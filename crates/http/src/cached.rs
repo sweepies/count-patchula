@@ -158,9 +158,9 @@ struct Host {
 /// so the map is bounded by the reads in flight, not by every URL ever read.
 #[derive(Default)]
 struct Reads(Mutex<BTreeMap<String, Read>>);
-/// The last answer for a read, when it finished, and whether its request
-/// carried credentials, which a caller served the same answer records too.
-type Read = Arc<tokio::sync::Mutex<Option<(Instant, Response, bool)>>>;
+/// The last answer for a read, when it finished, and what its request
+/// sent, which a caller served the same answer records too.
+type Read = Arc<tokio::sync::Mutex<Option<(Instant, Response, crate::tracked::Sent)>>>;
 /// A caller's hold on a read. Dropping it, on every path including
 /// cancellation, removes the entry once no other caller holds it.
 struct Lease<'a> {
@@ -179,7 +179,7 @@ impl Reads {
     async fn coalesce(
         &self,
         key: String,
-        fetch: impl Future<Output = (Result<Response, Error>, bool)>,
+        fetch: impl Future<Output = (Result<Response, Error>, crate::tracked::Sent)>,
         share: fn(&Response) -> bool,
     ) -> Result<Response, Error> {
         let started = Instant::now();
@@ -190,18 +190,16 @@ impl Reads {
             read: Some(read),
         };
         let mut previous = lease.read().lock().await;
-        if let Some((finished, response, credentialed)) = &*previous
+        if let Some((finished, response, sent)) = &*previous
             && *finished >= started
         {
-            if *credentialed {
-                crate::tracked::sent();
-            }
+            crate::tracked::record(sent);
             return Ok(response.clone());
         }
-        let (response, credentialed) = fetch.await;
+        let (response, sent) = fetch.await;
         let response = response?;
         if share(&response) {
-            *previous = Some((Instant::now(), response.clone(), credentialed));
+            *previous = Some((Instant::now(), response.clone(), sent));
         }
         Ok(response)
     }
@@ -551,6 +549,7 @@ impl Cached {
     ) -> Result<Response, Error> {
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
         validate_url(&url)?;
+        crate::tracked::requested(url.as_str());
         let url = mirrored(&self.inner.options.credentials, &url).unwrap_or(url);
         let trace = RequestTrace::new(method.as_str(), &url);
         let mut request = Request::new(method, url.clone());
@@ -664,6 +663,7 @@ impl Cached {
     ) -> Result<Response, Error> {
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
         validate_url(&url)?;
+        crate::tracked::requested(url.as_str());
         let trace = RequestTrace::new("GET", &url);
         let mut request = Request::new(Method::GET, url.clone());
         if let Some((username, password)) = credentials {
@@ -758,6 +758,7 @@ impl Cached {
     ) -> Result<Prepared, Error> {
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
         validate_url(&url)?;
+        crate::tracked::requested(url.as_str());
         let registry = access.registry();
         // An operator mirror stands in for a public registry; there is no
         // fallback to the public one. Container registries are never mirrored,
@@ -991,6 +992,7 @@ impl Cached {
                 if redirects.len() > MAX_REDIRECTS || !redirects.insert(next.to_string()) {
                     return Err(Error::Configuration);
                 }
+                crate::tracked::requested(next.as_str());
                 if next.origin() != target.origin() {
                     for name in [
                         header::AUTHORIZATION,

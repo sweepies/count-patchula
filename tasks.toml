@@ -43,14 +43,16 @@ run = '[ ! -f benchmark-results/summary.txt ] || { echo "<pre>"; cat benchmark-r
 ["benchmarks:fleet"]
 description = "Simulate the server over a synthetic fleet offline and print runs, requests, worker time and staleness per day"
 usage = '''
-flag "--repos <n>" default="100" help="Repositories in the fleet"
+flag "--repos <n>" default="100" help="Repositories per installation"
+flag "--installations <n>" default="1" help="App installations, each with its own repositories over the same packages"
+flag "--mirrors <n>" default="1" help="Installations, from the last, that read npm through an operator mirror (at most installations - 1)"
 flag "--packages <n>" default="500" help="Packages their dependencies are drawn from"
 flag "--heavy <n>" default="300" help="Dependencies of the one dependency-heavy repository"
 flag "--days <n>" default="2" help="Simulated days"
 flag "--seed <n>" default="1" help="Seed for the fleet and its event schedule"
 flag "--latency-ms <n>" default="100" help="Latency charged per request, for worker time"
 '''
-run = 'FLEET_REPOS="$usage_repos" FLEET_PACKAGES="$usage_packages" FLEET_HEAVY="$usage_heavy" FLEET_DAYS="$usage_days" FLEET_SEED="$usage_seed" FLEET_LATENCY_MS="$usage_latency_ms" cargo test --release --locked -p patchula-server --test fleet -- --ignored --exact fleet_benchmark --nocapture'
+run = 'FLEET_REPOS="$usage_repos" FLEET_INSTALLATIONS="$usage_installations" FLEET_MIRRORS="$usage_mirrors" FLEET_PACKAGES="$usage_packages" FLEET_HEAVY="$usage_heavy" FLEET_DAYS="$usage_days" FLEET_SEED="$usage_seed" FLEET_LATENCY_MS="$usage_latency_ms" cargo test --release --locked -p patchula-server --test fleet -- --ignored --exact fleet_benchmark --nocapture'
 
 [ci]
 description = "Run every check GitHub runs, in parallel"

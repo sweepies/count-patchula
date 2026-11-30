@@ -20,7 +20,6 @@ use std::time::Duration;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
-const INSTALLATION: u64 = 1;
 const BOT: &str = "patchula[bot]";
 const SECRET: &[u8] = b"fleet-simulation-secret";
 /// Simulated time starts here, a Monday at midnight UTC.
@@ -42,6 +41,10 @@ pub struct Config {
     pub seed: u64,
     /// Latency every request is charged on Tokio's paused clock.
     pub latency: Duration,
+    /// Installations, counted from the last, that read npm through an
+    /// operator mirror; always one fewer than the installations at most,
+    /// so a single installation reads npm itself.
+    pub mirrors: usize,
 }
 
 /// An input change the event schedule makes.
@@ -195,6 +198,7 @@ impl Transport for Counting {
                 ("api.github.com", "/graphql") => "github-graphql".to_owned(),
                 ("api.github.com", _) => "github-rest".to_owned(),
                 ("registry.npmjs.org", _) => "npm".to_owned(),
+                (world::NPM_MIRROR, _) => "npm-mirror".to_owned(),
                 (world::REGISTRY, _) => "oci".to_owned(),
                 ("api.osv.dev", _) => "osv".to_owned(),
                 (host, _) => host.to_owned(),
@@ -238,6 +242,8 @@ pub struct Outcome {
     pub bounds: Vec<[String; 5]>,
     /// Oracle comparisons made, and how many matched.
     pub checks: (usize, usize),
+    /// `catalog` state rows in the server's cache at the end.
+    pub catalog_rows: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -480,6 +486,7 @@ struct Sim {
     app: Arc<patchula_github::app::App>,
     server: Server,
     reports: tempfile::TempDir,
+    installations: Vec<u64>,
     days: Vec<Day>,
     tracks: BTreeMap<String, Track>,
     staleness: BTreeMap<&'static str, Vec<i64>>,
@@ -491,13 +498,25 @@ struct Sim {
     advisories: u32,
 }
 
-fn settings(reports: &std::path::Path) -> Settings {
+/// The operator settings; `mirrored` installations read npm through
+/// [`world::NPM_MIRROR`].
+fn settings(reports: &std::path::Path, mirrored: &[u64]) -> Settings {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.pkl");
+    let registries = if mirrored.is_empty() {
+        String::new()
+    } else {
+        let ids: Vec<String> = mirrored.iter().map(u64::to_string).collect();
+        format!(
+            "registries {{\n  [\"https://{}/\"] {{\n    mirrorOf = \"https://registry.npmjs.org\"\n    allowedInstallations {{ {} }}\n  }}\n}}\n",
+            world::NPM_MIRROR,
+            ids.join(" ")
+        )
+    };
     std::fs::write(
         &path,
         format!(
-            "amends \"PatchulaSettings.pkl\"\nserver {{\n  coalescingMs = 0\n  reportDirectory = {:?}\n  reportsKept = 100000\n}}\n",
+            "amends \"PatchulaSettings.pkl\"\n{registries}server {{\n  coalescingMs = 0\n  reportDirectory = {:?}\n  reportsKept = 100000\n}}\n",
             reports.display().to_string()
         ),
     )
@@ -513,13 +532,19 @@ pub async fn run(config: Config) -> Outcome {
     patchula_cache::clock::freeze(start_ms);
     let mut rng = Rng::new(config.seed);
     let (world, repos) = fleet::generate(&mut rng, &config.size, start_ms);
+    let installations: Vec<u64> = (1..=config.size.installations as u64).collect();
     let github = Arc::new(FakeGitHub::new(&repos[0].name));
-    {
-        let mut state = github.state();
-        state.installations = vec![INSTALLATION];
-    }
+    github.state().installations = installations.clone();
     for repo in &repos[1..] {
         github.add_repository(&repo.name, true);
+    }
+    for repo in &repos {
+        github
+            .state()
+            .repositories
+            .get_mut(&repo.name)
+            .unwrap()
+            .installation = Some(repo.installation);
     }
     for package in world.packages.iter().filter(|p| p.kind == Kind::Action) {
         github.add_repository(&package.name, false);
@@ -545,7 +570,7 @@ pub async fn run(config: Config) -> Outcome {
     });
     let pem = patchula_testkit::app_key::AppKey::generate().pkcs1_pem();
     let app = patchula_github::app::App::new(
-        INSTALLATION,
+        1,
         pem.as_bytes(),
         transport.clone(),
         &patchula_github::Options {
@@ -555,8 +580,15 @@ pub async fn run(config: Config) -> Outcome {
     )
     .unwrap();
     let reports = tempfile::tempdir().unwrap();
-    let settings = settings(reports.path());
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let mirrors = config.mirrors.min(installations.len() - 1);
+    let settings = settings(
+        reports.path(),
+        &installations[installations.len() - mirrors..],
+    );
+    // On disk, so the end can count the `catalog` rows it holds.
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache_path = cache_dir.path().join("cache.sqlite");
+    let cache = Cache::open(&cache_path, Default::default()).await.unwrap();
     let server = Server::new(
         app.clone(),
         transport.clone(),
@@ -585,6 +617,7 @@ pub async fn run(config: Config) -> Outcome {
         app,
         server,
         reports,
+        installations,
         days: Vec::new(),
         tracks,
         staleness: BTreeMap::new(),
@@ -596,7 +629,16 @@ pub async fn run(config: Config) -> Outcome {
     };
     sim.walk().await;
     patchula_cache::clock::thaw();
+    let catalog_rows = rusqlite::Connection::open(&cache_path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM state WHERE namespace LIKE 'catalog@%'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap() as u64;
     Outcome {
+        catalog_rows,
         bounds: sim.bounds.table(),
         days: sim.days,
         staleness: sim.staleness,
@@ -953,7 +995,7 @@ impl Sim {
         let repo = &self.repos[r];
         let body = serde_json::to_vec(&serde_json::json!({
             "ref": "refs/heads/main", "after": repo.head(),
-            "installation": {"id": INSTALLATION}, "sender": {"login": "octo-dev"},
+            "installation": {"id": repo.installation}, "sender": {"login": "octo-dev"},
             "repository": {"id": r + 100, "full_name": repo.name, "default_branch": "main", "private": false},
         }))
         .unwrap();
@@ -980,41 +1022,60 @@ impl Sim {
         self.drain().await;
     }
 
-    /// Compares each of `repos` with the oracle's fresh answer.
+    /// Compares each of `repos` with the oracle's fresh answer: a dry run
+    /// per installation, each under that installation's credentials.
     async fn check(&mut self, repos: &[String]) {
         self.transport.on.store(false, Ordering::SeqCst);
-        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let (credentials, _) =
-            patchula_engine::settings::credentials(&self.settings, Some(INSTALLATION));
-        let engine = Engine::from_settings(
-            &self.settings,
-            credentials,
-            Auth::Credentials(self.app.installation(INSTALLATION)),
-            self.settings.concurrency,
-            self.settings.recheck(None),
-            cache,
-            self.transport.clone(),
-        )
-        .await
-        .unwrap();
-        let report = engine
-            .run_at(
-                Options {
-                    repositories: repos.to_vec(),
-                    ..Options::default()
-                },
-                true,
-                false,
-                self.clock(),
+        let mut rows = Vec::new();
+        let mut actions = Vec::new();
+        for installation in self.installations.clone() {
+            let mine: Vec<String> = repos
+                .iter()
+                .filter(|name| {
+                    self.repos
+                        .iter()
+                        .any(|r| &r.name == *name && r.installation == installation)
+                })
+                .cloned()
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+            let (credentials, _) =
+                patchula_engine::settings::credentials(&self.settings, Some(installation));
+            let engine = Engine::from_settings(
+                &self.settings,
+                credentials,
+                Auth::Credentials(self.app.installation(installation)),
+                self.settings.concurrency,
+                self.settings.recheck(None),
+                cache,
+                self.transport.clone(),
             )
             .await
             .unwrap();
+            let report = engine
+                .run_at(
+                    Options {
+                        repositories: mine,
+                        ..Options::default()
+                    },
+                    true,
+                    false,
+                    self.clock(),
+                )
+                .await
+                .unwrap();
+            rows.extend(report.repositories);
+            actions.extend(report.actions);
+        }
         let mut verdicts = Vec::new();
         for repo in repos {
             // The settled answer is the row of the repository's last full
             // run: a quiet sweep finishes a repository only when its replay
             // hashes the same.
-            let oracle = report.repositories.iter().find(|r| &r.repository == repo);
+            let oracle = rows.iter().find(|r| &r.repository == repo);
             let mut groups = match (self.rows.get(repo), oracle) {
                 (Some(old), Some(new)) => differences(old, new),
                 _ => BTreeMap::from([(Group::Row, "no settled or oracle row".to_owned())]),
@@ -1022,8 +1083,7 @@ impl Sim {
             // A dry run reads no PR inventory, so every branch it would
             // keep open reads `planned`: compare that set with the PRs the
             // Count really has open.
-            let planned: BTreeSet<String> = report
-                .actions
+            let planned: BTreeSet<String> = actions
                 .iter()
                 .flat_map(|actions| &actions.branches)
                 .filter(|b| &b.repository == repo && b.status == BranchStatus::Planned)
@@ -1217,6 +1277,7 @@ pub fn summary(outcome: &Outcome) -> String {
         out.push_str(&row.join("\t"));
         out.push('\n');
     }
+    out.push_str(&format!("\ncatalog_rows\t{}\n", outcome.catalog_rows));
     out.push_str(&format!(
         "\nchecks\t{}\tmatched\t{}\tviolations\t{}\n",
         outcome.checks.0,

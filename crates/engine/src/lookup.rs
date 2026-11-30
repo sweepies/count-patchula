@@ -1645,8 +1645,8 @@ impl Engine {
             .map(|(key, revalidate)| async move {
                 let sources = if revalidate { fresh } else { &self.sources };
                 let (package, reading) = read(sources, key);
-                let ((key, result), credentialed) = patchula_http::tracked(Box::pin(reading)).await;
-                if credentialed {
+                let ((key, result), what) = patchula_http::tracked(Box::pin(reading)).await;
+                if what.credentials {
                     mark_sent(sent, package);
                 }
                 if counted {

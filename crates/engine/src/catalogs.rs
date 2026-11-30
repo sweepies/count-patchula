@@ -17,29 +17,45 @@ pub(crate) struct Saved<'a> {
     /// The versions the lookup described: a view serves only a lookup
     /// whose candidates these cover, since the rest are listed unchecked.
     candidates: patchula_datasource::Candidates,
+    /// Every URL the lookup asked for. A run reads a public view only when
+    /// none of its own operator entries covers one of them, so a view read
+    /// anonymously never stands in for a lookup that would have gone
+    /// through a mirror or carried credentials.
+    urls: BTreeSet<String>,
 }
+/// Whom a stored view serves.
 #[derive(Serialize)]
-pub(crate) struct CatalogScope {
-    versions_host: bool,
-    package: PackageId,
-    credential_scope: String,
-    /// The operator registry entries the view may have been read with,
-    /// as `Engine::registry_scope` digests them.
-    registries: String,
-    /// Whom a mise catalog was listed for; `Run` for every other source.
-    access: CatalogAccess,
+pub(crate) enum CatalogScope {
+    /// Every run whose own lookup would send no credential: no credential
+    /// of any kind reached the view, and no operator entry covered a URL it
+    /// was read from. Shared by every installation and credential.
+    Public {
+        versions_host: bool,
+        package: PackageId,
+    },
+    /// The credential and operator entries it was read under.
+    Scoped {
+        versions_host: bool,
+        package: PackageId,
+        credential_scope: String,
+        /// The operator registry entries the view may have been read with,
+        /// as `Engine::registry_scope` digests them.
+        registries: String,
+        /// Whom a mise catalog was listed for; `Run` for every other source.
+        access: CatalogAccess,
+    },
 }
 /// A key's `MiseAccess` with a repository named by its numeric id, so a
 /// repository that later takes a renamed one's name never reads its views.
 #[derive(Serialize)]
-enum CatalogAccess {
+pub(crate) enum CatalogAccess {
     Run,
     Public,
     Repository(u64),
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 43;
+    const VERSION: u32 = 44;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -56,10 +72,28 @@ const MS_PER_HOUR: i64 = 3_600_000;
 fn eligible(fetched: i64, now: i64, hours: u32) -> bool {
     now >= fetched && now.saturating_sub(fetched) < i64::from(hours) * MS_PER_HOUR
 }
+/// Whether `key`'s lookup can be public at all: its source reads no GitHub
+/// with the run's token and hands no tool a token. GitHub releases and tags
+/// (and the Pkl packages read from them), mise listings and flake inputs
+/// stay scoped; a mise lookup's `Public` listing is shared as
+/// `mise-ls-remote` state already.
+fn public_source((_, id, access): &LookupKey) -> bool {
+    *access == MiseAccess::Run
+        && !matches!(
+            id.source,
+            Source::GithubReleases | Source::GithubTags | Source::Pkl | Source::Mise | Source::Nix
+        )
+}
+fn public_scope(key: &LookupKey) -> CatalogScope {
+    CatalogScope::Public {
+        versions_host: key.0,
+        package: key.1.clone(),
+    }
+}
 impl Engine {
-    /// `key`'s stored view's scope; `None` when its repository's id cannot
+    /// `key`'s scoped view's scope; `None` when its repository's id cannot
     /// be read, and then nothing is reused or stored for it.
-    async fn catalog_scope(&self, key: &LookupKey) -> Option<CatalogScope> {
+    async fn scoped(&self, key: &LookupKey) -> Option<CatalogScope> {
         let access = match &key.2 {
             MiseAccess::Run => CatalogAccess::Run,
             MiseAccess::Public => CatalogAccess::Public,
@@ -67,13 +101,56 @@ impl Engine {
                 CatalogAccess::Repository(self.github.scoped_repository_id(repository)?.await.ok()?)
             }
         };
-        Some(CatalogScope {
+        Some(CatalogScope::Scoped {
             versions_host: key.0,
             package: key.1.clone(),
             credential_scope: self.github.credential_scope().into(),
             registries: self.registry_scope.clone(),
             access,
         })
+    }
+    /// Whether an operator entry of this run's, with or without
+    /// credentials, or a mirror covers any of `urls`.
+    fn operator_covers(&self, urls: &BTreeSet<String>) -> bool {
+        urls.iter().any(|url| self.http.operator_covers(url))
+    }
+    /// `key`'s stored view, if any: the public one when this run's lookup
+    /// would send no credential to the URLs it was read from, else the
+    /// scoped one.
+    async fn saved(&self, key: &LookupKey) -> Result<Option<Saved<'static>>> {
+        if public_source(key)
+            && let Some(saved) = self
+                .cache
+                .state::<Saved<'static>>(&public_scope(key))
+                .await?
+            && !self.operator_covers(&saved.urls)
+        {
+            return Ok(Some(saved));
+        }
+        match self.scoped(key).await {
+            Some(scope) => Ok(self.cache.state::<Saved<'static>>(&scope).await?),
+            None => Ok(None),
+        }
+    }
+    /// The scope a view fetched for `key` is stored under, given what its
+    /// lookup sent. Public only when its source can be, no operator entry
+    /// covered a URL it asked for, and no request carried credentials. A
+    /// lookup that met the first two but sent a credential anyway is stored
+    /// scoped, and logged: the prediction was wrong.
+    async fn view_scope(
+        &self,
+        key: &LookupKey,
+        sent: &patchula_http::Sent,
+    ) -> Option<CatalogScope> {
+        if public_source(key) && !self.operator_covers(&sent.urls) {
+            if !sent.credentials {
+                return Some(public_scope(key));
+            }
+            tracing::warn!(target: "patchula_engine", package = %key.1.name,
+                source = ?key.1.source,
+                "a lookup predicted public sent a credential; its view is stored scoped");
+        }
+        self.scoped(key).await
     }
     pub(super) async fn age_catalogs(
         &self,
@@ -92,11 +169,10 @@ impl Engine {
         let cached = stream::iter(keys)
             .map(|key| async move {
                 let hours = reuse_hours(*waits.get(&key).unwrap_or(&0));
-                let saved = match self.catalog_scope(&key).await {
-                    Some(scope) if !force.contains(&key) && hours.is_some() => {
-                        self.cache.state::<Saved<'static>>(&scope).await?
-                    }
-                    _ => None,
+                let saved = if !force.contains(&key) && hours.is_some() {
+                    self.saved(&key).await?
+                } else {
+                    None
                 };
                 Ok::<_, Error>((key, hours, saved))
             })
@@ -131,13 +207,18 @@ impl Engine {
             }
         }
         let fresh = self.sources.revalidating();
-        let ((mut fetched, sent), (forced, sent_forced)) = tokio::join!(
+        let ((mut fetched, mut sends), (forced, sends_forced)) = tokio::join!(
             self.catalogs(ordinary, &self.sources, vias, candidates),
             self.catalogs(forced, &fresh, vias, candidates)
         );
         fetched.extend(forced);
-        credentialed.extend(sent);
-        credentialed.extend(sent_forced);
+        sends.extend(sends_forced);
+        credentialed.extend(
+            sends
+                .iter()
+                .filter(|(_, sent)| sent.credentials)
+                .map(|(key, _)| key.clone()),
+        );
         let mut views = Vec::new();
         for (key, result) in &fetched {
             if let Ok(catalog) = result {
@@ -155,7 +236,18 @@ impl Engine {
                         reused: false,
                     },
                 );
-                let Some(scope) = self.catalog_scope(key).await else {
+                // A view with no record of what its lookup sent is scoped.
+                let (scope, sent) = match sends.remove(key) {
+                    Some(sent) => (self.view_scope(key, &sent).await, sent),
+                    None => (
+                        self.scoped(key).await,
+                        patchula_http::Sent {
+                            credentials: true,
+                            ..Default::default()
+                        },
+                    ),
+                };
+                let Some(scope) = scope else {
                     continue;
                 };
                 views.push((
@@ -163,8 +255,9 @@ impl Engine {
                     Saved {
                         fetched_at: now.timestamp_millis(),
                         catalog: std::borrow::Cow::Borrowed(catalog),
-                        credentialed: credentialed.contains(key),
+                        credentialed: sent.credentials,
                         candidates: candidates.get(key).cloned().unwrap_or_default(),
+                        urls: sent.urls,
                     },
                 ));
             }
@@ -183,7 +276,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 43;
+    const VERSION: u32 = 44;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.

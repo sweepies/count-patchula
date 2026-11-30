@@ -279,7 +279,7 @@ pub use credentials::{Auth, Credential, entry_for, prefix as url_prefix};
 mod trace;
 pub use trace::{PhaseTrace, RequestTrace, TOKEN_SHAPES};
 mod tracked;
-pub use tracked::tracked;
+pub use tracked::{Sent, tracked};
 
 #[cfg(test)]
 mod tests {
