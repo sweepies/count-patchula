@@ -57,7 +57,12 @@ tags the last run resolved — overlap revalidation, so the first warm run
 after a cold one already prefetches them. Hints only schedule work: the
 validated extraction and policy decide the report, a manual retry reads a
 hinted answer again, and a prefetched image digest the run no longer wants
-is dropped.
+is dropped. The OSV advisory batch needs only the extraction, so it goes out
+as soon as the scan ends and the plan names its queries, beside a prefetch
+that may still be in flight; the catalog and current-ref reads wait for the
+prefetch, whose answers they reuse. The second pass, which promotes a
+vulnerable lockfile package and re-reads a vulnerable dependency's
+catalog, still runs after the advisories.
 A run that will write reads its control and write inventory beside the
 head check as well: that read anchors its per-page checks on its own
 first page and is kept only when its default branch, head commit and

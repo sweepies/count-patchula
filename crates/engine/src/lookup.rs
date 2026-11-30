@@ -41,15 +41,46 @@ impl Discovery {
 /// Digests read for each key: a git ref's commit or an image tag's digest.
 pub(super) type Digests = BTreeMap<DigestKey, std::result::Result<String, Failure>>;
 
+/// What the hinted digest prefetch read.
+pub(super) struct Prefetched {
+    /// Hinted ref and mutable tag digests.
+    digests: Digests,
+    /// Hinted image tag digests.
+    image_digests: Digests,
+    /// How long the prefetch took, in microseconds.
+    micros: u64,
+    /// When it ended.
+    ended: Instant,
+}
+
+/// The hinted digest prefetch, started beside the scan and driven by it, so
+/// it keeps running while the lookup's first stages start; the fetch stage
+/// awaits it before the reads that use its answers.
+pub(super) type Prefetch<'a> = std::pin::Pin<
+    Box<
+        futures_util::future::MaybeDone<
+            std::pin::Pin<Box<dyn std::future::Future<Output = Prefetched> + Send + 'a>>,
+        >,
+    >,
+>;
+
+/// `work`'s output, with `prefetch` polled beside it so its requests keep
+/// moving; the prefetch is not waited for.
+async fn beside<F: std::future::Future>(prefetch: &mut Prefetch<'_>, work: F) -> F::Output {
+    tokio::pin!(work);
+    std::future::poll_fn(|cx| {
+        let _ = prefetch.as_mut().poll(cx);
+        work.as_mut().poll(cx)
+    })
+    .await
+}
+
 /// What the scan stage produced.
-pub(super) struct Scanned {
+pub(super) struct Scanned<'a> {
     pub work: Vec<Work>,
     pub extraction: u64,
-    pub prefetch: u64,
-    /// Hinted ref and mutable tag digests, prefetched beside the scan.
-    pub digests: Digests,
-    /// Hinted image tag digests, prefetched beside the scan.
-    pub image_digests: Digests,
+    /// The prefetch, possibly still in flight.
+    pub prefetch: Prefetch<'a>,
 }
 
 /// The digest keys a run's resolution wanted, for the next run's prefetch
@@ -242,8 +273,26 @@ impl Engine {
     /// The hinted digest reads a scan overlaps: the refs the last runs
     /// recorded, the mutable tags they tracked, and the image tags they
     /// resolved, as ref and image digests. A quiet sweep's lookup prefetches
-    /// exactly these before its stages.
-    pub(super) async fn prefetch_digests(
+    /// exactly these beside its stages.
+    pub(super) fn prefetch<'a>(
+        &'a self,
+        discovery: &'a Discovery,
+        sent: &'a Mutex<BTreeSet<Sent>>,
+    ) -> Prefetch<'a> {
+        Box::pin(futures_util::future::maybe_done(Box::pin(async move {
+            let started = Instant::now();
+            let _phase = PhaseTrace::new("lookup.prefetch");
+            let (digests, image_digests) = self.prefetch_digests(discovery, sent).await;
+            Prefetched {
+                digests,
+                image_digests,
+                micros: micros(started),
+                ended: Instant::now(),
+            }
+        })))
+    }
+
+    async fn prefetch_digests(
         &self,
         discovery: &Discovery,
         sent: &Mutex<BTreeSet<Sent>>,
@@ -280,14 +329,14 @@ impl Engine {
     }
 
     /// Stage: scan — read every repository's config and files; hinted digests
-    /// prefetch alongside.
-    pub(super) async fn scan_all(
-        &self,
-        discovery: &Discovery,
+    /// prefetch alongside and may still be in flight when the scan returns.
+    pub(super) async fn scan_all<'a>(
+        &'a self,
+        discovery: &'a Discovery,
         options: &Options,
         read_controls: bool,
-        sent: &Mutex<BTreeSet<Sent>>,
-    ) -> Result<Scanned> {
+        sent: &'a Mutex<BTreeSet<Sent>>,
+    ) -> Result<Scanned<'a>> {
         self.progress
             .stage(Stage::Extraction, discovery.repos.len());
         let override_config = options.config.as_ref();
@@ -464,22 +513,14 @@ impl Engine {
                 micros(started),
             )
         };
-        let prefetch = async {
-            let started = Instant::now();
-            let _phase = PhaseTrace::new("lookup.prefetch");
-            (
-                self.prefetch_digests(discovery, sent).await,
-                micros(started),
-            )
-        };
-        let ((work, extraction), ((digests, image_digests), prefetch)) =
-            tokio::join!(scans, prefetch);
+        // The prefetch is polled beside the scans but not waited for: what
+        // the plan asks next (the OSV batch) needs only the extraction.
+        let mut prefetch = self.prefetch(discovery, sent);
+        let (work, extraction) = beside(&mut prefetch, scans).await;
         Ok(Scanned {
             work: work?,
             extraction,
             prefetch,
-            digests,
-            image_digests,
         })
     }
 
@@ -489,30 +530,34 @@ impl Engine {
     pub(super) async fn lookup_tail(
         &self,
         discovery: &Discovery,
-        scanned: Scanned,
+        scanned: Scanned<'_>,
         now: DateTime<Utc>,
         sent: &Mutex<BTreeSet<Sent>>,
     ) -> Result<LookupTail> {
         let mut work = scanned.work;
+        let mut prefetch = scanned.prefetch;
         work.sort_by(|a, b| a.report.repository.cmp(&b.report.repository));
-        let mut lookups = Lookups {
-            digests: scanned.digests,
-            image_digests: scanned.image_digests,
-            ..Default::default()
-        };
+        let mut lookups = Lookups::default();
         let phase = PhaseTrace::new("lookup");
         let started = Instant::now();
-        let plan = self.plan_lookups(&mut work, discovery).await?;
+        let plan = beside(&mut prefetch, self.plan_lookups(&mut work, discovery)).await?;
         // Every pinned image's current digest is read whatever the lookup
         // finds, so those SBOM reads run beside the lookup and digest
         // stages; the image stage reads only what they leave.
         let current_reads = current_sbom_reads(&work);
         let current_sboms = self.read_sboms(current_reads.clone(), sent);
-        let prefetch = scanned.prefetch;
         let stages = async {
-            self.fetch_lookups(&plan, &mut work, &mut lookups, now, sent)
+            let prefetched = self
+                .fetch_lookups(&plan, prefetch, &mut work, &mut lookups, now, sent)
                 .await?;
-            let lookup = prefetch + micros(started);
+            // The prefetch's own time plus the lookup work after both it and
+            // the scan ended; the OSV batch may overlap the prefetch.
+            let lookup = prefetched.micros
+                + micros(if prefetched.ended > started {
+                    prefetched.ended
+                } else {
+                    started
+                });
             drop(phase);
             let phase = PhaseTrace::new("policy.evaluate");
             let (eval_keys, proposal_cpu_time) =
@@ -782,27 +827,19 @@ impl Engine {
         Ok(())
     }
 
-    /// Stage: fetch — aged catalogs, current-ref digests, and OSV advisories;
-    /// then the vulnerable catalog refetch and lockfile promotions a
-    /// vulnerable package earns.
+    /// Stage: fetch — OSV advisories beside the rest of the prefetch, then
+    /// aged catalogs and current-ref digests once it ends; then the
+    /// vulnerable catalog refetch and lockfile promotions a vulnerable
+    /// package earns. Returns what the prefetch read and how long it took.
     pub(super) async fn fetch_lookups(
         &self,
         plan: &Plan,
+        mut prefetch: Prefetch<'_>,
         work: &mut [Work],
         lookups: &mut Lookups,
         now: DateTime<Utc>,
         sent: &Mutex<BTreeSet<Sent>>,
-    ) -> Result<()> {
-        // Hints may refer to dependencies removed by the new commit/config.
-        // A ref under a manual retry is read again even when a hint has it.
-        let current_refs: BTreeMap<DigestKey, bool> = plan
-            .current_refs
-            .iter()
-            .filter(|(key, revalidate)| **revalidate || !lookups.digests.contains_key(*key))
-            .map(|(key, revalidate)| (key.clone(), *revalidate))
-            .collect();
-        self.progress
-            .stage(Stage::Lookup, plan.keys.len() + current_refs.len());
+    ) -> Result<Prefetched> {
         let mut plain_queries = BTreeSet::new();
         let mut fresh_queries = BTreeSet::new();
         for (query, revalidate) in &plan.advisories {
@@ -827,18 +864,42 @@ impl Engine {
         };
         let fresh_sources = &self.sources.revalidating();
         let vias = mise_vias(work);
-        let (remaining, refs, advisories) = tokio::join!(
-            self.age_catalogs(
-                plan.keys.clone(),
-                &plan.waits,
-                &plan.forced,
-                &vias,
-                &plan.candidates,
-                now
-            ),
-            self.digests(current_refs, fresh_sources, true, sent),
-            advisories
-        );
+        // The OSV batch needs only the plan, so it goes out beside the
+        // prefetch; the catalog and current-ref reads wait for the prefetch,
+        // whose answers they reuse.
+        let reads = async {
+            prefetch.as_mut().await;
+            let prefetched = prefetch
+                .as_mut()
+                .take_output()
+                .expect("the prefetch is awaited once");
+            // Hints may refer to dependencies removed by the new
+            // commit/config. A ref under a manual retry is read again even
+            // when a hint has it.
+            let current_refs: BTreeMap<DigestKey, bool> = plan
+                .current_refs
+                .iter()
+                .filter(|(key, revalidate)| **revalidate || !prefetched.digests.contains_key(*key))
+                .map(|(key, revalidate)| (key.clone(), *revalidate))
+                .collect();
+            self.progress
+                .stage(Stage::Lookup, plan.keys.len() + current_refs.len());
+            let (remaining, refs) = tokio::join!(
+                self.age_catalogs(
+                    plan.keys.clone(),
+                    &plan.waits,
+                    &plan.forced,
+                    &vias,
+                    &plan.candidates,
+                    now
+                ),
+                self.digests(current_refs, fresh_sources, true, sent),
+            );
+            (prefetched, remaining, refs)
+        };
+        let ((mut prefetched, remaining, refs), advisories) = tokio::join!(reads, advisories);
+        lookups.digests = std::mem::take(&mut prefetched.digests);
+        lookups.image_digests = std::mem::take(&mut prefetched.image_digests);
         lookups.advisories = advisories.unwrap_or_else(|error| {
             for repo in work.iter_mut() {
                 if repo.evaluator.is_some()
@@ -937,7 +998,7 @@ impl Engine {
             lookups.evidence.extend(evidence);
             lookups.credentialed.extend(credentialed);
         }
-        Ok(())
+        Ok(prefetched)
     }
 
     /// Stage: evaluate — policy proposals per dependency, held targets,

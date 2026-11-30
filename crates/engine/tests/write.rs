@@ -4307,6 +4307,80 @@ async fn depth_pin_warm_lookup() {
     check_transcript();
 }
 
+/// The sandbox with the mutable-tag prefetch (`FreshTagDigests`) charged
+/// one more round trip than every other request, so it outlasts the warm
+/// extraction as the real query does on a large batch.
+struct SlowPrefetch(Arc<Sandbox>);
+impl Transport for SlowPrefetch {
+    fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        let slow = request
+            .body()
+            .and_then(|body| body.as_bytes())
+            .is_some_and(|body| String::from_utf8_lossy(body).contains("FreshTagDigests"));
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(DEPTH_LATENCY).await;
+            }
+            self.0.send(request).await
+        })
+    }
+}
+
+/// A warm lookup whose OSV listings have expired, as on an hourly run, with
+/// a prefetch that outlasts extraction: the OSV batch goes out when
+/// extraction ends, beside the prefetch, instead of after it.
+#[tokio::test(start_paused = true)]
+async fn depth_pin_warm_lookup_with_expired_advisories() {
+    // Every catalog is reused under a wait, as an hourly run reuses them
+    // under the default one, so no catalog read follows the prefetch.
+    let mut files = depth_files();
+    let config = files["patchula.pkl"].replace("waitHours = 0", "waitHours = 2");
+    files.insert("patchula.pkl".into(), config);
+    let fake = depth_sandbox(files);
+    fake.hosts.set_latency(DEPTH_LATENCY);
+    let engine = Engine::with_http_options(
+        "offline-installation",
+        Cache::open(":memory:", Default::default()).await.unwrap(),
+        4,
+        Arc::new(SlowPrefetch(fake.clone())),
+        patchula_http::Options {
+            advisory_freshness_secs: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .with_versions_host(false)
+    .with_advisories();
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    // As in `depth_pin_warm_lookup`, the second run leaves the mutable-tag
+    // prefetch hint the steady state needs.
+    engine.lookup(options()).await.unwrap();
+    engine.lookup(options()).await.unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..DEPTH_SAMPLES {
+        fake.clear_log();
+        let started = tokio::time::Instant::now();
+        let warm = engine.lookup(options()).await.unwrap();
+        samples.push(started.elapsed());
+        assert_eq!(warm.repositories[0].status, Status::Complete);
+        let log = fake.log();
+        let count = |needle: &str| {
+            log.iter()
+                .filter(|(_, path, body)| {
+                    path.contains(needle) || body.to_string().contains(needle)
+                })
+                .count()
+        };
+        assert_eq!(count("querybatch"), 1, "an expired listing is asked again");
+        assert_eq!(count("FreshTagDigests"), 1, "the mutable tag is prefetched");
+    }
+    check_depth(DEPTH_LATENCY, samples);
+    check_transcript();
+}
+
 /// A no-op real run's depth pin: the run after a write must only read.
 #[tokio::test(start_paused = true)]
 async fn depth_pin_noop_run() {
