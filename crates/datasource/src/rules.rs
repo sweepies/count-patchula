@@ -1,6 +1,6 @@
 //! The registry rules the Count's lookups follow, supplied to the generic
-//! HTTP client: OCI digest immutability, tag-page and Go proxy floors,
-//! remembered 404s, Docker Hub's pull quota and its mirror's 429s.
+//! HTTP client: OCI digest immutability, tag-page, referrers and Go proxy
+//! floors, remembered 404s, Docker Hub's pull quota and its mirror's 429s.
 use patchula_cache::HttpEntry;
 use patchula_http::{Options, RegistryRules, Response};
 use reqwest::{Method, Url};
@@ -64,11 +64,16 @@ fn immutable(url: &Url) -> bool {
     url.path().contains("/manifests/sha256:") || url.path().contains("/blobs/sha256:")
 }
 
+/// An OCI 1.1 `referrers/<digest>` listing.
+fn referrers_list(url: &Url) -> bool {
+    url.path().contains("/referrers/sha256:")
+}
+
 /// An OCI 1.1 referrers listing or its `sha256-<hex>` fallback tag.
 fn referrer(url: &Url) -> bool {
-    let path = url.path();
-    path.contains("/referrers/sha256:")
-        || path
+    referrers_list(url)
+        || url
+            .path()
             .rsplit_once("/manifests/sha256-")
             .is_some_and(|(_, hex)| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -85,6 +90,12 @@ impl RegistryRules for Rules {
         // sends an ETag without max-age, so every warm read would otherwise
         // be a conditional request per page.
         if registry && url.path().ends_with("/tags/list") {
+            return Some(self.registry_freshness);
+        }
+        // A referrers list grows only when someone attaches an artifact to
+        // the subject later, and registries answer it without validators, so
+        // it would otherwise be a full GET on every run.
+        if registry && referrers_list(url) && (200..300).contains(&entry.status) {
             return Some(self.registry_freshness);
         }
         if url.host_str() == Some(GO_PROXY)
@@ -446,6 +457,55 @@ mod tests {
         .unwrap();
         client.registry_get(tags, "text/plain", None).await.unwrap();
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
+    }
+
+    /// A referrers list without validators is served locally inside the
+    /// registry floor; a zero floor, `no-cache` and a manual retry each send
+    /// it to the registry.
+    #[tokio::test]
+    async fn referrers_lists_get_registry_grace() {
+        let hex = "b".repeat(64);
+        let list = format!("https://ghcr.io/v2/example/image/referrers/sha256:{hex}");
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        cached_entry(&cache, &list, None, 300, None).await;
+        let client = |rules, transport| {
+            Cached::with_options(
+                cache.clone(),
+                transport,
+                Options {
+                    rules,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            client(rules(3600, 3600), Arc::new(Never))
+                .registry_get(&list, "text/plain", None)
+                .await
+                .unwrap()
+                .body,
+            b"catalog"
+        );
+        let transport = Arc::new(Count(AtomicUsize::new(0)));
+        client(rules(3600, 3600), transport.clone())
+            .revalidating()
+            .registry_get(&list, "text/plain", None)
+            .await
+            .unwrap();
+        assert_eq!(transport.0.load(Ordering::Relaxed), 1, "manual retry");
+        cached_entry(&cache, &list, None, 300, None).await;
+        client(rules(0, 3600), transport.clone())
+            .registry_get(&list, "text/plain", None)
+            .await
+            .unwrap();
+        assert_eq!(transport.0.load(Ordering::Relaxed), 2, "zero floor");
+        cached_entry(&cache, &list, Some("no-cache"), 300, None).await;
+        client(rules(3600, 3600), transport.clone())
+            .registry_get(&list, "text/plain", None)
+            .await
+            .unwrap();
+        assert_eq!(transport.0.load(Ordering::Relaxed), 3, "no-cache");
     }
 
     #[tokio::test]

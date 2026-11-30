@@ -265,8 +265,12 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   whether or not they carry an ETag or Last-Modified: Docker Hub sends an ETag
   and no max-age, which would otherwise cost a conditional request per page on
   every run. After expiry every page is revalidated, so additions, deletions
-  and retargeting anywhere are seen. Manifest and tag digests keep their
-  upstream policy.
+  and retargeting anywhere are seen. It also applies to successful OCI 1.1
+  `referrers/<digest>` lists from any registry. Registries send those with no
+  validators, so each warm run would otherwise fetch them in full; a list only
+  grows when an SBOM or signature is attached later, which can go unseen for
+  up to the window. Their `sha256-<hex>` fallback tags, manifest and tag
+  digests keep their upstream policy.
 - `http.goFreshnessSecs` (3600) applies to public `proxy.golang.org` `@v/list`
   and `@latest`, even when the upstream max-age is shorter. `.info` documents
   keep the upstream policy.
