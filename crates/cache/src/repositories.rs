@@ -207,18 +207,27 @@ impl Cache {
         .await
     }
 
-    /// Applies the visibility a webhook delivery names to a known
-    /// repository. Private applies at once; public changes nothing, as in
-    /// [`Cache::repositories_delivered`]. Returns whether the delivery says
-    /// public while the repository is stored private, which only a live
-    /// read settles.
-    pub async fn repository_delivered(&self, repo: &str, private: bool) -> Result<bool> {
+    /// Applies the visibility a webhook delivery from `installation` names.
+    /// Private applies at once, and to a repository not yet listed too: its
+    /// row is added private, so the evidence outlives a run or discovery
+    /// that read the repository public before the delivery and adds it
+    /// later. Public changes nothing, as in [`Cache::repositories_delivered`].
+    /// Returns whether the delivery says public while the repository is
+    /// stored private, which only a live read settles.
+    pub async fn repository_delivered(
+        &self,
+        installation: u64,
+        repo: &str,
+        private: bool,
+    ) -> Result<bool> {
         let repo = repo.to_owned();
         self.call(move |store| {
             if private {
                 store.conn.execute(
-                    "UPDATE server_repositories SET private=1,private_at=MAX(private_at,?2) WHERE repo=?1",
-                    params![repo, now_ms()],
+                    "INSERT INTO server_repositories (repo,installation,private,private_at) \
+                     VALUES (?1,?2,1,?3) ON CONFLICT(repo) DO UPDATE SET \
+                     private=1,private_at=MAX(private_at,excluded.private_at)",
+                    params![repo, installation as i64, now_ms()],
                 )?;
                 return Ok(false);
             }
@@ -461,6 +470,32 @@ mod tests {
         );
     }
 
+    /// A private delivery for a repository not listed yet is kept: a run or
+    /// discovery that read it public before the delivery cannot add it
+    /// public afterwards.
+    #[tokio::test]
+    async fn private_evidence_for_an_unlisted_repository_outlives_a_stale_add() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache.sqlite"), Options::default())
+            .await
+            .unwrap();
+        let read_at = now_ms();
+        while now_ms() <= read_at {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            !cache
+                .repository_delivered(1, "acme/new", true)
+                .await
+                .unwrap()
+        );
+        cache
+            .repositories_added(1, vec![("acme/new".into(), false)], read_at)
+            .await
+            .unwrap();
+        assert!(cache.repository("acme/new").await.unwrap().unwrap().private);
+    }
+
     #[tokio::test]
     async fn webhooks_change_visibility_and_membership() {
         let directory = tempfile::tempdir().unwrap();
@@ -476,10 +511,15 @@ mod tests {
             .await
             .unwrap();
         cache.repository_ran(run("acme/app", 100)).await.unwrap();
-        assert!(!cache.repository_delivered("acme/app", true).await.unwrap());
         assert!(
             !cache
-                .repository_delivered("acme/unknown", false)
+                .repository_delivered(1, "acme/app", true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !cache
+                .repository_delivered(1, "acme/unknown", false)
                 .await
                 .unwrap()
         );
@@ -487,7 +527,10 @@ mod tests {
         assert!(app.private);
         assert_eq!(app.ran_at, Some(100), "visibility keeps the run");
         assert!(
-            cache.repository_delivered("acme/app", false).await.unwrap(),
+            cache
+                .repository_delivered(1, "acme/app", false)
+                .await
+                .unwrap(),
             "a delivery saying public asks for a live read"
         );
         assert_eq!(
@@ -508,7 +551,10 @@ mod tests {
         );
         assert!(!cache.repository("acme/app").await.unwrap().unwrap().private);
         assert!(
-            !cache.repository_delivered("acme/app", false).await.unwrap(),
+            !cache
+                .repository_delivered(1, "acme/app", false)
+                .await
+                .unwrap(),
             "a public repository needs no read"
         );
         cache
@@ -560,7 +606,12 @@ mod tests {
         // The read starts, the delivery is stored, then the read's answer.
         let started = later().await;
         later().await;
-        assert!(!cache.repository_delivered("acme/app", true).await.unwrap());
+        assert!(
+            !cache
+                .repository_delivered(1, "acme/app", true)
+                .await
+                .unwrap()
+        );
         assert!(
             !cache
                 .repository_visibility("acme/app", false, started)
@@ -639,7 +690,10 @@ mod tests {
             .unwrap();
         let walk = later().await;
         later().await;
-        cache.repository_delivered("acme/app", true).await.unwrap();
+        cache
+            .repository_delivered(1, "acme/app", true)
+            .await
+            .unwrap();
         cache
             .repositories_listed(
                 1,

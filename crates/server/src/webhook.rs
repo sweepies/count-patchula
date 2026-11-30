@@ -107,6 +107,7 @@ pub(crate) struct Issue {
 pub(crate) struct Changes {
     pub body: Option<BodyChange>,
     pub repository: Option<RepositoryChange>,
+    pub owner: Option<OwnerChange>,
 }
 #[derive(Deserialize)]
 pub(crate) struct BodyChange {
@@ -115,6 +116,19 @@ pub(crate) struct BodyChange {
 #[derive(Deserialize)]
 pub(crate) struct RepositoryChange {
     pub name: Option<NameChange>,
+}
+#[derive(Deserialize)]
+pub(crate) struct OwnerChange {
+    pub from: Option<OwnerFrom>,
+}
+#[derive(Deserialize)]
+pub(crate) struct OwnerFrom {
+    pub user: Option<Login>,
+    pub organization: Option<Login>,
+}
+#[derive(Deserialize)]
+pub(crate) struct Login {
+    pub login: Option<String>,
 }
 #[derive(Deserialize)]
 pub(crate) struct NameChange {
@@ -542,23 +556,36 @@ async fn track(
                 .collect();
             cache.repositories_removed(removed).await?
         }
-        // The payload names the repository as it is now. A rename names the
-        // old one too; after a transfer, discovery drops the old name.
+        // The payload names the repository as it is now, and the old name
+        // too: a rename gives the old repository name, a transfer the old
+        // owner. The old row goes at once, so a private repository's record
+        // is never left public under the name it had.
         ("repository", action @ ("renamed" | "transferred")) => {
-            let old = payload
-                .changes
-                .as_ref()
-                .and_then(|changes| changes.repository.as_ref())
-                .and_then(|change| change.name.as_ref())
-                .and_then(|name| name.from.as_deref())
-                .zip(repository.and_then(name))
-                .filter(|_| action == "renamed")
-                // A change of case only is the same repository.
-                .filter(|(from, repo)| {
-                    repo.split_once('/')
-                        .is_none_or(|(_, now)| !now.eq_ignore_ascii_case(from))
-                })
-                .and_then(|(from, repo)| Some(format!("{}/{from}", repo.split_once('/')?.0)));
+            let changes = payload.changes.as_ref();
+            let old = repository.and_then(name).and_then(|repo| {
+                let (owner, short) = repo.split_once('/')?;
+                let old = if action == "renamed" {
+                    let from = changes?
+                        .repository
+                        .as_ref()?
+                        .name
+                        .as_ref()?
+                        .from
+                        .as_deref()?;
+                    // A change of case only is the same repository.
+                    (!short.eq_ignore_ascii_case(from)).then(|| format!("{owner}/{from}"))?
+                } else {
+                    let from = changes?.owner.as_ref()?.from.as_ref()?;
+                    let login = from
+                        .organization
+                        .as_ref()
+                        .or(from.user.as_ref())?
+                        .login
+                        .as_deref()?;
+                    (!owner.eq_ignore_ascii_case(login)).then(|| format!("{login}/{short}"))?
+                };
+                Some(old)
+            });
             if let Some(old) = old {
                 cache
                     .repositories_removed(vec![old.to_ascii_lowercase()])
@@ -585,7 +612,7 @@ async fn track(
     if let (Some(repo), Some(private)) = (
         repository.and_then(name),
         repository.and_then(|repo| repo.private),
-    ) && cache.repository_delivered(&repo, private).await?
+    ) && cache.repository_delivered(id, &repo, private).await?
     {
         unread.push(repo);
     }

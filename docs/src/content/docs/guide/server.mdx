@@ -358,8 +358,9 @@ found until it runs again as a public repository.
 Discovery and installation events decide which repositories are listed:
 
 - a sweep replaces each installation's list;
-- repositories added to or removed from an installation, and renamed ones,
-  come and go straight away;
+- repositories added to or removed from an installation, and renamed or
+  transferred ones, come and go straight away (a rename or transfer drops the
+  old name at once);
 - an uninstalled installation's repositories go within a minute;
 - a run of a repository the server has not listed yet adds it once GitHub
   confirms it is in the installation;
@@ -370,7 +371,9 @@ Discovery and installation events decide which repositories are listed:
   saying it is public (or adding it as public) makes the server read the
   repository from GitHub, after answering the delivery. Until that read
   answers public, the repository stays hidden, and if the read fails it stays
-  hidden until the next sweep;
+  hidden until the next sweep. A delivery saying private for a repository the
+  server has not listed yet adds it hidden, so a run or sweep that read it as
+  public just before cannot show it afterwards;
 - a run can hide a repository but never show it, since a webhook may have
   changed it during the run.
 

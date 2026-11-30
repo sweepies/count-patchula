@@ -2000,6 +2000,25 @@ async fn webhooks_keep_the_public_repositories_current() {
         [("owner/renamed".into(), false)],
         "a rename drops the old name"
     );
+    let mut transferred = payload();
+    transferred["action"] = json!("transferred");
+    transferred["repository"] = json!({"full_name": "neworg/renamed", "private": false});
+    transferred["changes"] = json!({"owner": {"from": {"organization": {"login": "Owner"}}}});
+    send("repository", "transferred", transferred).await;
+    assert!(
+        names()
+            .await
+            .iter()
+            .all(|(repo, _)| repo != "owner/renamed"),
+        "a transfer drops the old name"
+    );
+    let mut unlisted = payload();
+    unlisted["repository"] = json!({"full_name": "owner/unlisted", "private": true});
+    send("push", "push-unlisted", unlisted).await;
+    assert!(
+        names().await.contains(&("owner/unlisted".into(), true)),
+        "private evidence for an unlisted repository is kept"
+    );
 }
 
 /// GitHub redelivers out of order, so a delivery can make a repository
