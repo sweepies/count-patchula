@@ -437,6 +437,7 @@ mod security_tests {
                 number: Some(1),
                 title: "update @mallory/pkg".into(),
                 targets: vec![],
+                grouped: false,
                 green: None,
             }])
             .contains("update @\u{200d}mallory/pkg")

@@ -827,6 +827,7 @@ fn open_update_prs_on_the_dashboard_carry_batch_checkboxes() {
         number: Some(9),
         title: "other".into(),
         targets: vec![patchula_update::testing::change("other")],
+        grouped: false,
         green: None,
     }])
     .build();

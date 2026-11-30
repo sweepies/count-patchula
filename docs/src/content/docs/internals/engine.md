@@ -218,7 +218,13 @@ waits while any file the Count reads failed to read or parse, since a
 missing member can't be ruled out. Its targets set `whole_extraction`,
 which any `File` or `Source` warning makes uncertain. The group PR's body
 carries a `patchula-grouped` marker beside its targets, so closing it as
-obsolete waits the same way.
+obsolete waits the same way. A batch item records whether its source PR
+carried that marker, and the batch PR depends on the union of its items:
+their targets, and `whole_extraction` when any item is grouped. Closing,
+branch cleanup and auto-merge all read that union, from the items marker
+for an open or restored batch PR and from the plan's items for one this
+run builds. A group PR written before the marker existed has none and is
+treated as ungrouped until its body is rewritten.
 A target is uncertain under a `Repository` warning, a `Source` warning for
 its source, a `Package` warning or lookup failure for its source and
 package, or a `File` warning in its file's directory or an ancestor of it;

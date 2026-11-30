@@ -5362,6 +5362,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
             number: Some(7),
             title: "batched".into(),
             targets,
+            grouped: false,
             green: None,
         }])
         .build();

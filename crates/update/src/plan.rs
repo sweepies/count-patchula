@@ -340,6 +340,9 @@ impl Plan {
         if let Some(members) = &self.members {
             depends = depends.and(members.clone());
         }
+        if let Some(items) = self.batch_items() {
+            depends = depends.and(crate::Depends::batch(items));
+        }
         if let Some(pr) = self.restored_pr() {
             depends = depends.and(crate::Depends::of_tracked(pr));
         }

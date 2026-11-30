@@ -1022,6 +1022,7 @@ fn batched(targets: Vec<crate::plan::Change>) -> Vec<crate::batch::Item> {
         number: None,
         title: "batched".into(),
         targets,
+        grouped: false,
         green: None,
     }]
 }

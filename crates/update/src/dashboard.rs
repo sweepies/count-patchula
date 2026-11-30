@@ -1737,6 +1737,7 @@ mod tests {
                 number: None,
                 title: "batched".into(),
                 targets: vec![change()],
+                grouped: false,
                 green: None,
             }])
             .build();

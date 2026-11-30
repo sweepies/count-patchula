@@ -73,18 +73,24 @@ impl Depends {
         {
             return Self::Extraction;
         }
-        let grouped =
-            markers::section(body).is_some_and(|section| section.contains(markers::GROUPED));
         if let Some(items) =
             markers::section_json::<Vec<crate::batch::Item>>(body, markers::ITEMS, markers::PAYLOAD)
         {
-            return Self::changes(items.iter().flat_map(|item| &item.targets));
+            return Self::batch(&items);
         }
         match markers::section_json::<Vec<Change>>(body, markers::TARGETS, markers::PAYLOAD) {
-            Some(changes) if grouped => Self::changes(&changes).grouped(),
+            Some(changes) if markers::grouped(body) => Self::changes(&changes).grouped(),
             Some(changes) => Self::changes(&changes),
             None => Self::Everything,
         }
+    }
+    /// What the batch PR of `items` depends on: what each item's source PR
+    /// did, its targets, and the whole extraction when any was a group PR.
+    pub(crate) fn batch(items: &[crate::batch::Item]) -> Self {
+        items.iter().fold(Self::changes([]), |depends, item| {
+            let one = Self::changes(&item.targets);
+            depends.and(if item.grouped { one.grouped() } else { one })
+        })
     }
     /// Also depending on the whole extraction, as a grouped PR does: its
     /// members are what the extraction found, so a file that failed to read

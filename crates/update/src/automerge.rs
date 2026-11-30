@@ -780,6 +780,42 @@ mod tests {
         ));
     }
 
+    /// A batch PR holding a group PR's update waits, as the group PR would,
+    /// while a file elsewhere failed to parse: a member it hid may be
+    /// missing from the batched targets. An unrelated failed lookup still
+    /// holds nothing, and an ungrouped item is not held by that file.
+    #[test]
+    fn a_batch_with_a_grouped_item_waits_while_a_member_may_be_missing() {
+        use patchula_report::{Scope, Warning};
+        let item = |grouped| crate::batch::Item {
+            origin: "o".repeat(64),
+            number: Some(2),
+            title: "group".into(),
+            targets: vec![crate::plan::testing::change("a")],
+            grouped,
+            green: None,
+        };
+        let batch = |grouped| merging_plan().batch(vec![item(grouped)]).build();
+        let malformed = Warning::new(
+            Scope::File {
+                path: "services/b/package.json".into(),
+            },
+            "services/b/package.json: skipped: expected value",
+        );
+        assert!(!allows(
+            &merging_report(vec![malformed.clone()], vec![]),
+            &batch(true)
+        ));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &batch(true)
+        ));
+        assert!(allows(
+            &merging_report(vec![malformed], vec![]),
+            &batch(false)
+        ));
+    }
+
     /// A plan a write receipt restored depends on every file the receipt
     /// says it publishes, not only the manifests it edits: a lockfile it
     /// regenerated in another directory that no longer reads holds it.
