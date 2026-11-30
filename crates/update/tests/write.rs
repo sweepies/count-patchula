@@ -3536,6 +3536,114 @@ async fn a_group_pr_with_an_uncertain_member_stays_open() {
     check_transcript();
 }
 
+/// The PR body with its targets marker naming `package` from `source` in
+/// `file` instead of the update it was written for.
+fn retargeted(body: &str, file: &str, source: Source, package: &str) -> String {
+    let range = targets_marker(body);
+    let marker = &body[range.clone()];
+    let json = &marker["<!-- patchula-targets:".len()..marker.len() - " -->".len()];
+    let mut targets: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+    targets[0]["file"] = json!(file);
+    targets[0]["source"] = json!(source);
+    targets[0]["package"] = json!(package);
+    let mut body = body.to_owned();
+    body.replace_range(
+        range,
+        &format!(
+            "<!-- patchula-targets:{} -->",
+            serde_json::to_string(&targets).unwrap()
+        ),
+    );
+    body
+}
+
+/// An image security PR stays open while the image's SBOM or OSV.dev's
+/// advisories for it could not be read: the plan may have dropped the
+/// update only because the rebuild's fixes could not be told. Another
+/// image's unreadable comparison does not hold it.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_image_comparison_keeps_its_security_pr_open() {
+    let mut keep = Vec::new();
+    let image = |body: &str| retargeted(body, "Dockerfile", Source::Docker, "library/nginx");
+    let unreadable = |package: &'static str| {
+        move |repo: &mut Repository, _, _: &str| {
+            let mut dependency = repo.package_files[0].dependencies[0].clone();
+            dependency.package = package.into();
+            let metadata = dependency.metadata.as_mut().unwrap();
+            metadata.source = Source::Docker;
+            dependency.updates[0].image = Some(patchula_report::ImageCheck {
+                state: patchula_report::ImageState::Unreadable,
+                detail: Some("OSV.dev failed: 503".into()),
+                ..Default::default()
+            });
+            repo.package_files.push(PackageFile {
+                path: "Dockerfile".into(),
+                dependencies: vec![dependency],
+            });
+        }
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, image, unreadable("library/nginx")).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, image, unreadable("library/redis")).await,
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A Gradle script or `gradle.properties` that cannot be read may define
+/// any version variable, so variable resolution stops for the whole build.
+/// A PR updating a variable in the root `gradle.properties` stays open
+/// when a nested one cannot be read, though its declaration vanished.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_nested_gradle_properties_keeps_a_root_properties_pr_open() {
+    let mut keep = Vec::new();
+    let properties =
+        |body: &str| retargeted(body, "gradle.properties", Source::Maven, "com.example:lib");
+    let extracted = |nested: patchula_manager::Text| {
+        let (mut config, _) = pr_config();
+        config.managers = vec![Manager::Gradle];
+        let scanner = Scanner::new(&config).unwrap();
+        let mut files = Files::new();
+        files.insert("gradle.properties".into(), "libVersion=1.0.0\n".into());
+        files.insert(
+            "build.gradle".into(),
+            "dependencies {\n    implementation \"com.example:lib:$libVersion\"\n}\n".into(),
+        );
+        files.insert("sub/gradle.properties".into(), nested);
+        scanner.extract(&files).unwrap()
+    };
+    let read = extracted("other=1\n".into());
+    assert!(
+        read.dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties" && d.package == "com.example:lib"),
+        "{:?}",
+        read.dependencies
+    );
+    let unread = extracted(patchula_manager::Text::Unread(
+        patchula_manager::Unread::Failed,
+    ));
+    assert!(
+        !unread
+            .dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties"),
+        "the root declaration vanishes"
+    );
+    let warnings = unread.warnings;
+    let nested = move |repo: &mut Repository, _, _: &str| {
+        repo.warnings.extend(warnings);
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, properties, nested).await,
+        (false, false)
+    );
+    check_transcript();
+}
+
 #[test]
 fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
     // Self-authored manifests and target facts from the owner's patchula report.

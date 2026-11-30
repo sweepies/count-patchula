@@ -1,10 +1,13 @@
 //! What the scoped warnings cannot prove by type: that a file which fails
-//! to parse leaves every declaration it changes uncertain under the
-//! matching rule, so no PR touching that declaration is closed or merged.
-//! Each corpus file in turn is replaced with text no manager parses, the
-//! corpus is extracted again, and every declaration that disappeared or
-//! changed must be reached by the warnings that extraction gave.
-use patchula_manager::{Files, Scanner};
+//! to parse, or cannot be read, leaves every declaration it changes
+//! uncertain under the matching rule, so no PR touching that declaration is
+//! closed or merged. Each corpus file in turn is replaced with text no
+//! manager parses, and then marked unread, the corpus is extracted again,
+//! and every declaration that disappeared or changed must be reached by the
+//! warnings that extraction gave. An unread file reaches readers a broken
+//! one does not (a properties file another file's variables resolve
+//! through, an inherited parent), so both run.
+use patchula_manager::{Files, Scanner, Text, Unread};
 use patchula_report::{Repository, Status};
 use patchula_update::evidence::Target;
 use patchula_update::{Depends, Evidence};
@@ -56,8 +59,7 @@ fn declarations(scanner: &Scanner, files: &Files) -> BTreeMap<Target, BTreeSet<S
     out
 }
 
-#[test]
-fn a_file_that_fails_to_parse_leaves_what_it_changes_uncertain() {
+fn unreached(broken: impl Fn() -> Text) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
     let config = patchula_config::load(&root).unwrap();
     let scanner = Scanner::new(&config).unwrap();
@@ -78,7 +80,7 @@ fn a_file_that_fails_to_parse_leaves_what_it_changes_uncertain() {
     let mut unreached = Vec::new();
     for path in files.keys() {
         let mut corrupted = files.clone();
-        corrupted.insert(path.clone(), "{{{ [[[ <<< \"\n\t= : ]]] }}} >".into());
+        corrupted.insert(path.clone(), broken());
         let extraction = match scanner.extract(&corrupted) {
             Ok(extraction) => extraction,
             // The whole repository fails, and nothing is closed or merged.
@@ -127,5 +129,17 @@ fn a_file_that_fails_to_parse_leaves_what_it_changes_uncertain() {
             }
         }
     }
+    unreached
+}
+
+#[test]
+fn a_file_that_fails_to_parse_leaves_what_it_changes_uncertain() {
+    let unreached = unreached(|| "{{{ [[[ <<< \"\n\t= : ]]] }}} >".into());
+    assert!(unreached.is_empty(), "{unreached:#?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_leaves_what_it_changes_uncertain() {
+    let unreached = unreached(|| Text::Unread(Unread::Failed));
     assert!(unreached.is_empty(), "{unreached:#?}");
 }

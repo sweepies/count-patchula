@@ -4,13 +4,14 @@
 //! Closing an obsolete PR, deleting a branch and merging a PR each need a
 //! [`Certain`], and [`Evidence::certain`] is the only way to get one. A
 //! decision names what it depends on as a [`Depends`]; the report's scoped
-//! warnings and lookup failures, folded once per run into an [`Evidence`],
-//! say what is uncertain. Unknown is always the widest case: a PR whose
-//! marker does not read depends on [`Depends::Everything`], and a warning
-//! whose producer cannot attribute it is [`Scope::Repository`].
+//! warnings, lookup failures and unreadable image comparisons, folded once
+//! per run into an [`Evidence`], say what is uncertain. Unknown is always
+//! the widest case: a PR whose marker does not read depends on
+//! [`Depends::Everything`], and a warning whose producer cannot attribute
+//! it is [`Scope::Repository`].
 use crate::markers;
 use crate::{Change, pull_requests};
-use patchula_report::{Repository, Scope};
+use patchula_report::{ImageState, Repository, Scope};
 use patchula_words::Source;
 use std::collections::BTreeSet;
 
@@ -155,6 +156,33 @@ impl Evidence {
             evidence
                 .packages
                 .insert((failure.datasource, failure.package.clone()));
+        }
+        // An image comparison that could not be read, because an SBOM or
+        // OSV.dev failed (or the new digest is gone), says nothing about what
+        // the rebuild fixes: the plan may have dropped a security update only
+        // for that. It lives on the update, not in the warnings, so the
+        // dashboard and PR text stay as they are.
+        for dep in repository
+            .package_files
+            .iter()
+            .flat_map(|file| &file.dependencies)
+        {
+            if !dep.updates.iter().any(|update| {
+                update
+                    .image
+                    .as_ref()
+                    .is_some_and(|image| image.state == ImageState::Unreadable)
+            }) {
+                continue;
+            }
+            match &dep.metadata {
+                Some(metadata) => {
+                    evidence
+                        .packages
+                        .insert((metadata.source, dep.package.clone()));
+                }
+                None => evidence.repository = true,
+            }
         }
         evidence
     }

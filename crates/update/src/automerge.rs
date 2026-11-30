@@ -737,6 +737,60 @@ mod tests {
         assert!(allows(&merging_report(vec![], vec![]), &unknown));
     }
 
+    /// A plan a write receipt restored depends on every file the receipt
+    /// says it publishes, not only the manifests it edits: a lockfile it
+    /// regenerated in another directory that no longer reads holds it.
+    #[test]
+    fn a_restored_plan_waits_on_every_file_its_receipt_writes() {
+        use patchula_report::{FileAction, Scope, Warning};
+        let file = |path: &str| FileAction {
+            path: path.into(),
+            blob_sha: "s".into(),
+            diff: String::new(),
+        };
+        let mut plan = merging_plan()
+            .edit("package.json", "{}", file("package.json"))
+            .build();
+        let mut pr = pull_request_json(1);
+        let marker = pr["body"].as_str().unwrap().to_owned();
+        pr["body"] = json!(format!(
+            "{}\n{marker}",
+            crate::markers::hidden(crate::markers::TARGETS, &plan.changes())
+        ));
+        let pr: model::PullRequest = serde_json::from_value(pr).unwrap();
+        plan.restored(
+            "c",
+            "t",
+            "fingerprint",
+            vec![file("package.json"), file("app/package-lock.json")],
+            pr.into(),
+        );
+        assert!(allows(&merging_report(vec![], vec![]), &plan));
+        let lock = Warning::new(
+            Scope::File {
+                path: "app/package-lock.json".into(),
+            },
+            "app/package-lock.json: skipped: the Count could not read it",
+        );
+        assert!(!allows(&merging_report(vec![lock], vec![]), &plan));
+    }
+
+    /// An update whose image comparison could not be read, because an SBOM
+    /// or OSV.dev failed, waits: what the rebuild fixes or brings in is
+    /// unknown.
+    #[test]
+    fn an_unreadable_image_comparison_holds_the_update() {
+        let plan = merging_plan().build();
+        let mut repo = merging_report(vec![], vec![]);
+        repo.package_files[0].dependencies[0].updates[0].image =
+            Some(patchula_report::ImageCheck {
+                state: patchula_report::ImageState::Unreadable,
+                detail: Some("OSV.dev failed: 503".into()),
+                ..Default::default()
+            });
+        assert!(!allows(&repo, &plan));
+    }
+
     /// Lockfile maintenance depends on extraction alone: a failed lookup
     /// does not hold it, a file that did not parse does.
     #[test]

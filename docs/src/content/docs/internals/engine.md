@@ -198,16 +198,22 @@ with a backoff. Control and inventory reads use the same mapping.
 
 **Certainty.** Closing an obsolete PR, deleting a branch and merging a PR
 each take a `Certain` proof, and `Evidence::certain` is the only way to get
-one. The write path folds the report's scoped warnings and lookup failures
-into one `Evidence` after lookup and before any write; closure, cleanup and
+one. The write path folds the report's scoped warnings, lookup failures and
+image comparisons that could not be read (an SBOM or OSV.dev failed, which
+makes that image's package uncertain) into one `Evidence` after lookup and
+before any write; closure, cleanup and
 auto-merge, on both the full and the receipts path, decide on that one
 snapshot, so warnings the write path adds later (lockfile tools, caches)
 change none of them. Each decision names what it `Depends` on:
 `Everything`, `Extraction` (lockfile maintenance), or a set of targets
 (file, source, package) and files. An open PR's targets come from its own
 `patchula-targets` or batch marker, so they are known when this run no
-longer finds the package; an unreadable marker is `Everything`. A grouped
-plan adds every declaration its group rule takes in this run's extraction.
+longer finds the package; an unreadable marker is `Everything`. A plan
+depends on its targets and every file it publishes: the plan's file
+actions, which hold the edited manifests, every path a lockfile run changed
+or removed, and, for a plan a write receipt restored, the receipt's files.
+A grouped plan adds every declaration its group rule takes in this run's
+extraction.
 A target is uncertain under a `Repository` warning, a `Source` warning for
 its source, a `Package` warning or lookup failure for its source and
 package, or a `File` warning in its file's directory or an ancestor of it;

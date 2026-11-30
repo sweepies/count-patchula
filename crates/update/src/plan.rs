@@ -326,15 +326,17 @@ impl Plan {
     }
     /// What merging the plan's PR depends on: lockfile maintenance on
     /// extraction alone; any other plan on the declarations it updates and
-    /// the files it writes, its group's whole membership, and what its
-    /// restored PR's own markers name.
+    /// every file it publishes, its group's whole membership, and what its
+    /// restored PR's own markers name. The published files are the plan's
+    /// file actions, which every stage sets: the edited manifests when
+    /// built, every path the lockfile run changed or removed when
+    /// generated, and the receipt's files when restored.
     pub fn depends(&self) -> crate::Depends {
         if self.is_maintenance() {
             return crate::Depends::Extraction;
         }
         let mut depends = crate::Depends::changes(&self.changes)
-            .with_files(self.contents.keys())
-            .with_files(self.deleted());
+            .with_files(self.action.files.iter().map(|file| &file.path));
         if let Some(members) = &self.members {
             depends = depends.and(members.clone());
         }

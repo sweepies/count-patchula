@@ -187,7 +187,11 @@ open in a run where something it depends on is uncertain:
   could not be read, so a file that failed to parse never makes its updates
   look obsolete;
 - every lookup of its source is uncertain, such as npm behind an `.npmrc`
-  registry that needs an environment variable;
+  registry that needs an environment variable, or every Gradle dependency
+  whose version is a variable when a Gradle script or `gradle.properties`
+  could not be read;
+- its image's SBOM, or OSV.dev's advisories for the image, could not be
+  read, so the Count cannot tell what a rebuild fixes;
 - something repository-wide is uncertain, such as an advisory lookup on
   OSV.dev that failed.
 

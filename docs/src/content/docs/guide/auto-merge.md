@@ -49,8 +49,9 @@ holds:
   age. Creating an update early from the dashboard does not waive that.
   Schedule windows do not apply to merging.
 - Nothing the PR depends on is uncertain in this run, as for
-  [closing a PR](/guide/pull-requests/#closing-a-pr): its packages' lookups,
-  the files it edits and the directories above them, its sources, and
+  [closing a PR](/guide/pull-requests/#closing-a-pr): its packages' lookups
+  and image security data, every file it writes (lockfiles included) and the
+  directories above them, its sources, and
   anything repository-wide such as an advisory lookup that failed. A group
   PR also waits while any package its group rule takes is uncertain,
   including a member whose lookup failed and that therefore dropped out of
