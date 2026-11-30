@@ -1878,19 +1878,33 @@ async fn an_unreadable_check_event_pull_fails_the_lookup() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
+/// Answers every live visibility read with public.
+struct Public;
+impl crate::webhook::ReadVisibility for Public {
+    fn private<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
+}
 #[tokio::test]
 async fn webhooks_keep_the_public_repositories_current() {
     let _capture = LOG_TEST_LOCK.lock().await;
-    let state = state().await;
+    let state = state().await.with_visibility(Arc::new(Public));
     let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
     let send = |event: &'static str, id: &'static str, payload: Value| {
         let router = router.clone();
+        let state = state.clone();
         async move {
             let response = router
                 .oneshot(request(serde_json::to_vec(&payload).unwrap(), event, id))
                 .await
                 .unwrap();
             assert!(response.status().is_success(), "{event} {id}");
+            state.acknowledgements.drain(Duration::from_secs(5)).await;
         }
     };
     let names = || async {
@@ -1968,6 +1982,113 @@ async fn webhooks_keep_the_public_repositories_current() {
         [("owner/renamed".into(), false)],
         "a rename drops the old name"
     );
+}
+
+/// GitHub redelivers out of order, so a delivery can make a repository
+/// private but only a live read makes it public: a stale "public" delivery
+/// replayed after a "private" one never publishes a private repository.
+#[tokio::test]
+async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    {
+        let mut state = github.state();
+        state.installations = vec![1];
+        state.repo_mut().installed = true;
+        state.repo_mut().private = true;
+    }
+    let transport: Arc<dyn Transport> = github.clone();
+    let state = state().await;
+    let runner = Arc::new(Engines {
+        app: lookup_app(transport.clone(), 1),
+        transport,
+        cache: state.cache.clone(),
+        engines: Mutex::new(BTreeMap::new()),
+        writers: Default::default(),
+        repositories: Default::default(),
+        pulls: Default::default(),
+        records: Arc::new(tokio::sync::Semaphore::new(RECORD_PERMITS as usize)),
+        record_tasks: Mutex::new(JoinSet::new()),
+        recheck: None,
+        bot_login: "patchula[bot]".into(),
+        derived_url: None,
+        signs_in: false,
+    });
+    let state = state.with_visibility(runner);
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let send = |event: &'static str, id: &'static str, payload: &Value| {
+        let router = router.clone();
+        let state = state.clone();
+        let body = serde_json::to_vec(payload).unwrap();
+        async move {
+            let response = router.oneshot(request(body, event, id)).await.unwrap();
+            assert!(response.status().is_success(), "{event} {id}");
+            state.acknowledgements.drain(Duration::from_secs(60)).await;
+        }
+    };
+    let private = || async {
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private
+    };
+    let reads = || {
+        github
+            .requests()
+            .iter()
+            .filter(|(method, path)| method == "GET" && path == "/repos/owner/repo")
+            .count()
+    };
+    // Added as public while GitHub already calls it private: it is stored
+    // private, and the live read keeps it so.
+    send(
+        "installation_repositories",
+        "added",
+        &json!({"action": "added", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repositories_added": [{"full_name": "owner/repo", "private": false}]}),
+    )
+    .await;
+    assert!(private().await);
+    assert_eq!(reads(), 1);
+    // A "private" delivery applies at once, with no read.
+    let mut privatized = payload();
+    privatized["action"] = json!("privatized");
+    privatized["repository"]["private"] = json!(true);
+    send("repository", "privatized", &privatized).await;
+    assert_eq!(reads(), 1);
+    // A stale "public" delivery replayed after it: the live read says
+    // private, so it stays private.
+    let mut publicized = payload();
+    publicized["action"] = json!("publicized");
+    publicized["repository"]["private"] = json!(false);
+    send("repository", "stale-publicized", &publicized).await;
+    assert!(private().await);
+    assert_eq!(reads(), 2);
+    // A real publicize becomes public through the live read.
+    github.state().repo_mut().private = false;
+    send("repository", "publicized", &publicized).await;
+    assert!(!private().await);
+    assert_eq!(reads(), 3);
+    // A public repository needs no read for a delivery calling it public.
+    let mut push = payload();
+    push["repository"]["private"] = json!(false);
+    send("push", "push", &push).await;
+    assert_eq!(reads(), 3);
+    // A failed live read leaves it private.
+    send("repository", "privatized-again", &privatized).await;
+    github
+        .on(Matcher::Route {
+            method: reqwest::Method::GET,
+            path: "/repos/owner/repo".into(),
+        })
+        .times(1)
+        .respond(500, json!({"message":"Server Error"}));
+    send("repository", "publicized-again", &publicized).await;
+    assert!(private().await);
+    assert_eq!(reads(), 4);
+    patchula_testkit::transcripts::check(&transcripts());
 }
 
 /// Hangs on every request, so a run can only end when its future is
@@ -2648,7 +2769,7 @@ async fn a_payload_of_the_wrong_shape_is_rejected() {
 /// API learns them whether or not the delivery starts a batch.
 #[tokio::test]
 async fn an_installation_created_tracks_its_repositories() {
-    let state = state().await;
+    let state = state().await.with_visibility(Arc::new(Public));
     let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
     let mut install = payload();
     install["action"] = json!("created");
@@ -2665,6 +2786,7 @@ async fn an_installation_created_tracks_its_repositories() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
     let repos = state.cache.repositories().await.unwrap();
     assert!(
         repos

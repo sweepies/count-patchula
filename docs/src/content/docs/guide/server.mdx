@@ -143,16 +143,20 @@ deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-w
 on its own, so the server asks it to. At start, and then every ten minutes, it
 reads the App's recent deliveries with the App JWT and asks GitHub to
 redeliver each one none of whose attempts, original or redelivered, got a
-2xx and whose newest attempt got no answer or a 5xx: one answered 503, or sent
-while the server was down or restarting. A delivery the server refused
-outright, such as a bad signature (401) or a body over 2 MiB (413), is not
-redelivered, since it would be refused again. A delivery with any successful
+2xx and whose newest attempt got no answer, a 5xx, or a 408 or 429: one
+answered 503, sent while the server was down or restarting, or refused for a
+moment by a proxy in front of it. A delivery the server refused outright,
+such as a bad signature (401), a malformed delivery (400) or a body over
+2 MiB (413), is not redelivered, since it would be refused again. A delivery with any successful
 attempt is left alone, and one already asked for
 is asked again only once that redelivery has failed too. The server keeps how
 far it read in its cache, so each pass reads only newer deliveries, with five
-minutes of overlap; the first start reads all GitHub keeps, a few days. A
-failed pass is logged and the next one tries again; it never holds up
-webhooks. This covers the App's own webhook, not a repository or
+minutes of overlap; the first start reads all GitHub keeps, a few days, up to
+100,000 deliveries. Past that it keeps the newest and logs that it stopped,
+leaving older ones to the sweep. Redelivery requests are paced like the
+Count's other writes to GitHub, and a rate-limit refusal ends the pass; the
+next pass picks up where it stopped. A failed pass is logged and the next one
+tries again; it never holds up webhooks. This covers the App's own webhook, not a repository or
 organisation webhook pointed at the server.
 
 Repository and organisation webhooks can omit the installation; the server
@@ -360,8 +364,15 @@ Discovery and installation events decide which repositories are listed:
 - a run of a repository the server has not listed yet adds it once GitHub
   confirms it is in the installation;
 - settings that no longer allow a repository hide it at once;
-- every webhook about a repository updates its visibility, and a run can hide
-  it but never show it, since a webhook may have changed it during the run.
+- a webhook can hide a repository but never show it. GitHub can send
+  deliveries late and out of order, and a redelivery replays an old payload,
+  so a delivery saying a repository is private applies at once, while one
+  saying it is public (or adding it as public) makes the server read the
+  repository from GitHub, after answering the delivery. Until that read
+  answers public, the repository stays hidden, and if the read fails it stays
+  hidden until the next sweep;
+- a run can hide a repository but never show it, since a webhook may have
+  changed it during the run.
 
 A private repository is never shown, and neither is one whose visibility the
 server could not read.

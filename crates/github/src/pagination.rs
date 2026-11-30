@@ -137,9 +137,29 @@ pub(crate) async fn walk<Fut>(
     first: Url,
     max_pages: usize,
     resolve: impl Fn(&str) -> Result<Url>,
+    fetch: impl FnMut(Url) -> Fut,
+    page: impl FnMut(&Response) -> Result<bool>,
+) -> Result<()>
+where
+    Fut: std::future::Future<Output = Result<Response>>,
+{
+    if walk_capped(first, max_pages, resolve, fetch, page).await? {
+        Ok(())
+    } else {
+        Err(Error::Pagination)
+    }
+}
+
+/// [`walk`], except that reaching `max_pages` with a next link left is
+/// `Ok(false)` rather than an error, for a caller that can use the pages it
+/// read. A finished walk is `Ok(true)`.
+pub(crate) async fn walk_capped<Fut>(
+    first: Url,
+    max_pages: usize,
+    resolve: impl Fn(&str) -> Result<Url>,
     mut fetch: impl FnMut(Url) -> Fut,
     mut page: impl FnMut(&Response) -> Result<bool>,
-) -> Result<()>
+) -> Result<bool>
 where
     Fut: std::future::Future<Output = Result<Response>>,
 {
@@ -151,14 +171,14 @@ where
         }
         let response = fetch(url.clone()).await?;
         if page(&response)? {
-            return Ok(());
+            return Ok(true);
         }
         match next_link(&response, &url)? {
             Some(target) => url = resolve(target.as_str())?,
-            None => return Ok(()),
+            None => return Ok(true),
         }
     }
-    Err(Error::Pagination)
+    Ok(false)
 }
 
 /// The `rel="next"` target of a REST page's Link headers, resolved against

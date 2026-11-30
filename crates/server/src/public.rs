@@ -2,7 +2,10 @@
 //! public repository he runs. It needs no sign-in, so it never shows a private
 //! repository or one the settings no longer allow. The server records a
 //! repository after each run that writes, and discovery keeps the list and
-//! each repository's visibility current.
+//! each repository's visibility current. A webhook payload or a run of a
+//! recorded repository can make it private, never public, since either may
+//! be older than the repository's last change: a webhook leads to a live
+//! read of GitHub instead.
 use crate::reload::Reload;
 use axum::{
     Json, Router,

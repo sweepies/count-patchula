@@ -221,6 +221,52 @@ pub struct Webhook {
     pub(crate) api: Option<crate::remote::Api>,
     acknowledger: Option<Arc<dyn Acknowledge>>,
     pub(crate) acknowledgements: Acknowledgements,
+    visibility: Option<Arc<dyn ReadVisibility>>,
+    reads: Reads,
+}
+/// Reads a repository's visibility live, as its installation: the only
+/// way a delivery leads to a repository becoming public.
+pub(crate) trait ReadVisibility: Send + Sync + 'static {
+    /// Whether `repo` is private now.
+    fn private<'a>(
+        &'a self,
+        installation: u64,
+        repo: &'a str,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, crate::runtime::Error>>;
+}
+/// The live visibility reads in flight, by repository: how many, and
+/// whether a delivery made the repository private while they ran. Such a
+/// read's answer may predate the change, so it is not left standing as
+/// public. Only repositories being read have an entry.
+#[derive(Clone, Default)]
+struct Reads(Arc<std::sync::Mutex<std::collections::HashMap<String, (usize, bool)>>>);
+impl Reads {
+    fn start(&self, repo: &str) {
+        let mut reads = self.0.lock().expect("reads lock");
+        let entry = reads.entry(repo.to_owned()).or_default();
+        entry.0 += 1;
+    }
+    /// Notes a delivery saying `repo` is private, before it is stored.
+    fn privatized(&self, repo: &str) {
+        if let Some(entry) = self.0.lock().expect("reads lock").get_mut(repo) {
+            entry.1 = true;
+        }
+    }
+    /// Ends a read of `repo`, returning whether a delivery made it private
+    /// while the read ran.
+    fn finish(&self, repo: &str) -> bool {
+        let mut reads = self.0.lock().expect("reads lock");
+        let Some(entry) = reads.get_mut(repo) else {
+            return false;
+        };
+        let privatized = entry.1;
+        entry.0 -= 1;
+        if entry.0 == 0 {
+            reads.remove(repo);
+        }
+        privatized
+    }
 }
 /// Writes the server's acknowledgement of a ticked re-check box: the
 /// rebasing banner, through the installation's own paced client.
@@ -245,7 +291,13 @@ impl Webhook {
             api: None,
             acknowledger: None,
             acknowledgements: Acknowledgements::default(),
+            visibility: None,
+            reads: Reads::default(),
         }
+    }
+    pub(crate) fn with_visibility(mut self, visibility: Arc<dyn ReadVisibility>) -> Self {
+        self.visibility = Some(visibility);
+        self
     }
     pub(crate) fn with_acknowledger(mut self, acknowledger: Arc<dyn Acknowledge>) -> Self {
         self.acknowledger = Some(acknowledger);
@@ -369,11 +421,14 @@ pub async fn receive(
         }
         Err(reason) => (Vec::new(), reason),
     };
-    if let Err(error) = track(&state.cache, event, &payload, &settings).await {
-        return Failure::new(error.kind())
-            .delivery(event, delivery, &payload)
-            .response(StatusCode::SERVICE_UNAVAILABLE);
-    }
+    let unread = match track(&state.cache, event, &payload, &settings, &state.reads).await {
+        Ok(unread) => unread,
+        Err(error) => {
+            return Failure::new(error.kind())
+                .delivery(event, delivery, &payload)
+                .response(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
     let enqueued = !work.is_empty();
     // A pull request edit enqueues one repository's work, which names the
     // installation and repository an acknowledgement writes to.
@@ -401,6 +456,30 @@ pub async fn receive(
         }
     };
     log_delivery(event, delivery, &payload, outcome, reason, resolution);
+    if let Some((installation, repos)) = unread
+        && let Some(visibility) = state.visibility.clone()
+    {
+        // The repositories stay private until the read, which runs after
+        // the answer so it never holds up GitHub's ten-second delivery
+        // timeout.
+        let (cache, reads, settings) = (state.cache.clone(), state.reads.clone(), settings.clone());
+        state
+            .acknowledgements
+            .spawn(async move {
+                for repo in repos {
+                    read_visibility(
+                        &cache,
+                        &reads,
+                        visibility.as_ref(),
+                        installation,
+                        &repo,
+                        &settings,
+                    )
+                    .await;
+                }
+            })
+            .await;
+    }
     if outcome == "accepted/enqueued"
         && let Some(acknowledger) = state.acknowledger.clone()
         && let Some((installation, repo, number)) = recheck_tick(event, &payload, &work_target)
@@ -466,17 +545,34 @@ fn recheck_tick(
 }
 /// Keeps the repositories behind the public API current, whether or not the
 /// delivery starts a batch: installations add and remove them, and every
-/// repository payload carries the repository's visibility.
-pub(crate) async fn track(
+/// repository payload carries the repository's visibility. A payload can
+/// make a repository private but never public, since GitHub may send it
+/// late or out of order; returns the installation and the repositories it
+/// says are public that are stored private, which only a live read makes
+/// public.
+async fn track(
     cache: &Cache,
     event: &str,
     payload: &Payload,
     settings: &Settings,
-) -> patchula_cache::Result<()> {
+    reads: &Reads,
+) -> patchula_cache::Result<Option<(u64, Vec<String>)>> {
     let Some(id) = payload.installation.as_ref().and_then(|i| i.id) else {
-        return Ok(());
+        return Ok(None);
     };
+    let mut unread = Vec::new();
     let name = |repo: &Repository| repo.full_name.as_deref().map(str::to_ascii_lowercase);
+    let action = payload.action.as_deref().unwrap_or("");
+    for repo in payload
+        .repository
+        .iter()
+        .chain(payload.added(event, action).into_iter().flatten())
+        // Unknown visibility is stored as private too.
+        .filter(|repo| repo.private != Some(false))
+        .filter_map(name)
+    {
+        reads.privatized(&repo);
+    }
     let listed = |repos: &[Repository]| -> Vec<(String, bool)> {
         repos
             .iter()
@@ -486,9 +582,8 @@ pub(crate) async fn track(
             .collect()
     };
     let repository = payload.repository.as_ref();
-    let action = payload.action.as_deref().unwrap_or("");
     if let Some(added) = payload.added(event, action) {
-        cache.repositories_added(id, listed(added)).await?;
+        unread.extend(cache.repositories_delivered(id, listed(added)).await?);
     }
     match (event, action) {
         ("installation_repositories", "removed") => {
@@ -531,7 +626,11 @@ pub(crate) async fn track(
                     .as_ref()
                     .and_then(|repo| repo.private)
                     .unwrap_or(true);
-                cache.repositories_added(id, vec![(repo, private)]).await?;
+                unread.extend(
+                    cache
+                        .repositories_delivered(id, vec![(repo, private)])
+                        .await?,
+                );
             }
         }
         _ => {}
@@ -539,10 +638,49 @@ pub(crate) async fn track(
     if let (Some(repo), Some(private)) = (
         repository.and_then(name),
         repository.and_then(|repo| repo.private),
-    ) {
-        cache.repository_visibility(&repo, private).await?;
+    ) && cache.repository_delivered(&repo, private).await?
+    {
+        unread.push(repo);
     }
-    Ok(())
+    unread.sort();
+    unread.dedup();
+    Ok((!unread.is_empty()).then_some((id, unread)))
+}
+/// Stores `repo`'s visibility as a live read finds it. A failed read leaves
+/// it private, as does a delivery that made it private while the read ran.
+async fn read_visibility(
+    cache: &Cache,
+    reads: &Reads,
+    visibility: &dyn ReadVisibility,
+    installation: u64,
+    repo: &str,
+    settings: &Settings,
+) {
+    reads.start(repo);
+    let read = visibility.private(installation, repo, settings).await;
+    let stored = match &read {
+        Ok(private) => cache.repository_visibility(repo, *private).await,
+        Err(_) => Ok(()),
+    };
+    // A delivery noted before this check stores private after the write
+    // above or rewrites it here; one noted after it stores private after
+    // the write.
+    let stored = if reads.finish(repo) && matches!(read, Ok(false)) {
+        cache.repository_visibility(repo, true).await
+    } else {
+        stored
+    };
+    match (read, stored) {
+        (Err(error), _) => {
+            tracing::warn!(target: "patchula_server", installation, repository = repo, %error,
+                "cannot read the repository's visibility; it stays private until the next discovery")
+        }
+        (Ok(_), Err(error)) => {
+            tracing::warn!(target: "patchula_server", installation, repository = repo, error_kind = error.kind(),
+                "cannot store the repository's visibility")
+        }
+        (Ok(_), Ok(())) => {}
+    }
 }
 fn log_delivery(
     event: &str,

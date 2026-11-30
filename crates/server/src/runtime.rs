@@ -209,7 +209,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         accepting: webhook.accepting.clone(),
         runner: runner.clone(),
     });
-    let webhook = webhook.with_api(api).with_acknowledger(runner.clone());
+    let webhook = webhook
+        .with_api(api)
+        .with_acknowledger(runner.clone())
+        .with_visibility(runner.clone());
     let ready = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind(options.listen)
         .await
@@ -830,6 +833,30 @@ fn engine_key(id: u64, settings: &Settings) -> EngineKey {
             "registry credentials unavailable; its lookups run without them");
     }
     (settings.http.clone(), credentials)
+}
+impl crate::webhook::ReadVisibility for Engines {
+    fn private<'a>(
+        &'a self,
+        installation: u64,
+        repo: &'a str,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            let client = installation_client(
+                &self.app,
+                installation,
+                &self.cache,
+                settings,
+                &self.transport,
+            )?;
+            let repository = client
+                .get_fresh::<patchula_github::model::Repository>(&format!("repos/{repo}"))
+                .await
+                .map_err(Error::cause("repository visibility read failed"))?;
+            // Unknown visibility counts as private, which the public API hides.
+            Ok(repository.private.unwrap_or(true))
+        })
+    }
 }
 impl crate::webhook::Acknowledge for Engines {
     fn acknowledge<'a>(

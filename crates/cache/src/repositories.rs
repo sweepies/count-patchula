@@ -1,4 +1,10 @@
 //! The server's record of each repository it runs, for its read-only API.
+//!
+//! The API shows public repositories without a sign-in, so a webhook
+//! delivery, which may be older than the repository's last change, can make
+//! a repository private but never public. It becomes public from a discovery
+//! listing, a live read ([`Cache::repository_visibility`]), or the first run
+//! of a repository not yet recorded; a later run can only make it private.
 use crate::{Cache, Result};
 use rusqlite::{OptionalExtension, params};
 
@@ -46,6 +52,16 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         queued_at: row.get(5)?,
         running: row.get::<_, Option<bool>>(6)?.unwrap_or(false),
     })
+}
+
+/// Whether a known repository is stored private; `None` when unknown.
+fn stored_private(conn: &rusqlite::Connection, repo: &str) -> rusqlite::Result<Option<bool>> {
+    conn.query_row(
+        "SELECT private FROM server_repositories WHERE repo=?1",
+        [repo],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 const ADD: &str = "INSERT INTO server_repositories (repo,installation,private) VALUES (?1,?2,?3) \
@@ -100,6 +116,57 @@ impl Cache {
         .await
     }
 
+    /// Adds the `(repo, private)` repositories a webhook delivery names to
+    /// an installation, keeping any runs. A delivery can make a repository
+    /// private but never public: GitHub may send it late or out of order, so
+    /// what it says may be stale. A new repository is stored private, and a
+    /// known one keeps its visibility unless the delivery says private.
+    /// Returns the repositories the delivery says are public that are stored
+    /// private: only a live read of each can make it public.
+    pub async fn repositories_delivered(
+        &self,
+        installation: u64,
+        delivered: Vec<(String, bool)>,
+    ) -> Result<Vec<String>> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let mut unread = Vec::new();
+            for (repo, private) in &delivered {
+                tx.execute(
+                    "INSERT INTO server_repositories (repo,installation,private) VALUES (?1,?2,1) \
+                     ON CONFLICT(repo) DO UPDATE SET installation=excluded.installation,private=MAX(private,?3)",
+                    params![repo, installation as i64, private],
+                )?;
+                if !private && stored_private(&tx, repo)? == Some(true) {
+                    unread.push(repo.clone());
+                }
+            }
+            tx.commit()?;
+            Ok(unread)
+        })
+        .await
+    }
+
+    /// Applies the visibility a webhook delivery names to a known
+    /// repository. Private applies at once; public changes nothing, as in
+    /// [`Cache::repositories_delivered`]. Returns whether the delivery says
+    /// public while the repository is stored private, which only a live
+    /// read settles.
+    pub async fn repository_delivered(&self, repo: &str, private: bool) -> Result<bool> {
+        let repo = repo.to_owned();
+        self.call(move |store| {
+            if private {
+                store.conn.execute(
+                    "UPDATE server_repositories SET private=1 WHERE repo=?1",
+                    [&repo],
+                )?;
+                return Ok(false);
+            }
+            Ok(stored_private(&store.conn, &repo)? == Some(true))
+        })
+        .await
+    }
+
     /// Removes repositories with their runs.
     pub async fn repositories_removed(&self, removed: Vec<String>) -> Result<()> {
         self.call(move |store| {
@@ -113,7 +180,9 @@ impl Cache {
         .await
     }
 
-    /// Sets a known repository's visibility.
+    /// Sets a known repository's visibility from a live read of it at
+    /// processing time, the only way besides a discovery listing that it
+    /// becomes public.
     pub async fn repository_visibility(&self, repo: &str, private: bool) -> Result<()> {
         let repo = repo.to_owned();
         self.call(move |store| {
@@ -318,28 +387,58 @@ mod tests {
             .await
             .unwrap();
         cache.repository_ran(run("acme/app", 100)).await.unwrap();
-        cache.repository_visibility("acme/app", true).await.unwrap();
-        cache
-            .repository_visibility("acme/unknown", false)
-            .await
-            .unwrap();
+        assert!(!cache.repository_delivered("acme/app", true).await.unwrap());
+        assert!(
+            !cache
+                .repository_delivered("acme/unknown", false)
+                .await
+                .unwrap()
+        );
         let app = cache.repository("acme/app").await.unwrap().unwrap();
         assert!(app.private);
         assert_eq!(app.ran_at, Some(100), "visibility keeps the run");
+        assert!(
+            cache.repository_delivered("acme/app", false).await.unwrap(),
+            "a delivery saying public asks for a live read"
+        );
+        assert_eq!(
+            cache
+                .repositories_delivered(1, vec![("acme/app".into(), false)])
+                .await
+                .unwrap(),
+            ["acme/app"]
+        );
+        let app = cache.repository("acme/app").await.unwrap().unwrap();
+        assert!(app.private, "a delivery never makes a repository public");
+        assert_eq!(app.ran_at, Some(100), "adding again keeps the run");
         cache
-            .repositories_added(1, vec![("acme/app".into(), false)])
+            .repository_visibility("acme/app", false)
             .await
             .unwrap();
-        assert_eq!(
-            cache.repository("acme/app").await.unwrap().unwrap().ran_at,
-            Some(100),
-            "adding again keeps the run"
+        assert!(!cache.repository("acme/app").await.unwrap().unwrap().private);
+        assert!(
+            !cache.repository_delivered("acme/app", false).await.unwrap(),
+            "a public repository needs no read"
         );
         cache
             .repositories_removed(vec!["acme/b".into()])
             .await
             .unwrap();
         assert_eq!(names(&cache).await, ["acme/app"]);
+        assert_eq!(
+            cache
+                .repositories_delivered(
+                    2,
+                    vec![("acme/new".into(), false), ("acme/hidden".into(), true)]
+                )
+                .await
+                .unwrap(),
+            ["acme/new"]
+        );
+        assert!(
+            cache.repository("acme/new").await.unwrap().unwrap().private,
+            "a repository a delivery adds starts private"
+        );
     }
 
     #[tokio::test]

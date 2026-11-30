@@ -70,7 +70,8 @@ async fn a_failed_delivery_is_redelivered_once() {
         Pass {
             read: 1,
             redelivered: 1,
-            refused: 0
+            refused: 0,
+            ..Pass::default()
         }
     );
     // Asked already, and no newer attempt: asking again would send it twice.
@@ -102,7 +103,8 @@ async fn a_delivery_with_any_successful_attempt_is_not_redelivered() {
         Pass {
             read: 4,
             redelivered: 0,
-            refused: 0
+            refused: 0,
+            ..Pass::default()
         }
     );
     assert!(redelivered(&github).is_empty());
@@ -143,7 +145,8 @@ async fn a_refused_redelivery_request_is_asked_again_and_holds_the_cursor() {
         Pass {
             read: 2,
             redelivered: 0,
-            refused: 1
+            refused: 1,
+            ..Pass::default()
         }
     );
     let held = github.state().deliveries[0].delivered_at.timestamp();
@@ -184,7 +187,8 @@ async fn the_cursor_advances_and_survives_a_restart() {
             Pass {
                 read: 150,
                 redelivered: 1,
-                refused: 0
+                refused: 0,
+                ..Pass::default()
             }
         );
         assert_eq!(listings(&github), 2);
@@ -211,7 +215,8 @@ async fn the_cursor_advances_and_survives_a_restart() {
         Pass {
             read: 3,
             redelivered: 1,
-            refused: 0
+            refused: 0,
+            ..Pass::default()
         }
     );
     assert_eq!(listings(&github), 3);
@@ -240,11 +245,127 @@ async fn a_refused_delivery_is_not_redelivered() {
         Pass {
             read: 5,
             redelivered: 2,
-            refused: 0
+            refused: 0,
+            ..Pass::default()
         }
     );
     let mut asked = redelivered(&github);
     asked.sort();
     assert_eq!(asked, vec![unanswered, flaky]);
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+#[tokio::test]
+async fn a_first_scan_past_the_page_cap_keeps_what_it_read() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    // Older than two pages reach: left to the sweep.
+    github.deliver("old-failure", 503, minutes(72 * 60));
+    for i in 1..250 {
+        github.deliver(&format!("delivery-{i}"), 202, minutes(72 * 60 - i * 10));
+    }
+    let recent = github.deliver("recent-failure", 503, minutes(1));
+    let newest = github
+        .state()
+        .deliveries
+        .last()
+        .unwrap()
+        .delivered_at
+        .timestamp();
+    let cache = memory().await;
+    let mut redelivery = Redelivery::new(app(&github), cache.clone());
+    redelivery.pages = 2;
+    assert_eq!(
+        redelivery.pass().await.unwrap(),
+        Pass {
+            read: 200,
+            redelivered: 1,
+            refused: 0,
+            truncated: true,
+            limited: false,
+        }
+    );
+    assert_eq!(listings(&github), 2);
+    assert_eq!(redelivered(&github), vec![recent]);
+    let cursor = cache
+        .state::<Cursor>(&CursorScope { app: 1 })
+        .await
+        .unwrap();
+    assert_eq!(
+        cursor,
+        Some(Cursor {
+            delivered_at: newest
+        })
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+#[tokio::test]
+async fn a_failed_delivery_behind_a_proxy_timeout_or_limit_is_redelivered() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    let timeout = github.deliver("proxy-timeout", 408, minutes(30));
+    let limited = github.deliver("proxy-limit", 429, minutes(20));
+    let mut redelivery = Redelivery::new(app(&github), memory().await);
+    assert_eq!(redelivery.pass().await.unwrap().redelivered, 2);
+    let mut asked = redelivered(&github);
+    asked.sort();
+    assert_eq!(asked, vec![timeout, limited]);
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rate_limited_refusal_ends_the_pass_and_the_next_resumes() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    let a = github.deliver("a", 503, minutes(10));
+    let b = github.deliver("b", 503, minutes(30));
+    let c = github.deliver("c", 503, minutes(20));
+    github.deliver("later", 200, minutes(1));
+    let route = Matcher::Route {
+        method: reqwest::Method::POST,
+        path: format!("/app/hook/deliveries/{a}/attempts"),
+    };
+    // GitHub refuses the first request of each of three passes, in turn:
+    // "the endpoint has been spammed", a secondary rate limit, and a 429.
+    github
+        .on(route.clone())
+        .times(1)
+        .respond(422, json!({"message":"Validation Failed"}));
+    github.on(route.clone()).times(1).respond(
+        403,
+        json!({"message":"You have exceeded a secondary rate limit"}),
+    );
+    github
+        .on(route)
+        .times(1)
+        .respond(429, json!({"message":"Too Many Requests"}));
+    let cache = memory().await;
+    let mut redelivery = Redelivery::new(app(&github), cache.clone());
+    let oldest = github.state().deliveries[1].delivered_at.timestamp();
+    for _ in 0..3 {
+        // The pass stops at the refusal: "b" and "c" go unasked, and the
+        // cursor holds at the oldest of them.
+        assert_eq!(
+            redelivery.pass().await.unwrap(),
+            Pass {
+                read: 4,
+                redelivered: 0,
+                refused: 1,
+                truncated: false,
+                limited: true,
+            }
+        );
+        let cursor = cache
+            .state::<Cursor>(&CursorScope { app: 1 })
+            .await
+            .unwrap();
+        assert_eq!(
+            cursor,
+            Some(Cursor {
+                delivered_at: oldest
+            })
+        );
+    }
+    // The next pass, paced after the rate limit, asks for all three.
+    assert_eq!(redelivery.pass().await.unwrap().redelivered, 3);
+    assert_eq!(redelivered(&github), vec![a, a, a, a, b, c]);
     patchula_testkit::transcripts::check(&transcripts());
 }
