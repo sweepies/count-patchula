@@ -431,8 +431,12 @@ can need CRDs the old bundle doesn't have. So the bundle moves as one piece:
   versions not proposed" as moving with `fluxcd/flux2`.
 - When an image in the bundle has a fix (an
   [image rebuild advisory](/guide/security/#container-image-rebuilds)), the
-  newest Flux release takes it: its update is a security update, labelled and
-  under `security.apply` rather than the routine wait.
+  Count reads which controller releases the newest Flux release ships, from
+  its manifests in `fluxcd/flux2`. If it ships that controller at or past the
+  fixing release, the Flux update is a security update, labelled and under
+  `security.apply` rather than the routine wait. A controller is often
+  released before the Flux release that bundles it; until then the fix stays
+  listed with the controller and the Flux update stays routine.
 - When the old bundle pinned its images to digests, the regenerated one is
   pinned too, to each new image's multi-arch index digest.
 

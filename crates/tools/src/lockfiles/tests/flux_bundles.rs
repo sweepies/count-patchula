@@ -46,8 +46,7 @@ impl Executor for FluxFixture {
                     "flux",
                     "install",
                     "--export",
-                    "--components=source-controller",
-                    "--components-extra=image-reflector-controller",
+                    "--components=source-controller,image-reflector-controller",
                 ]
             );
             let out = &spec.env[std::ffi::OsStr::new("FLUX_EXPORT")];

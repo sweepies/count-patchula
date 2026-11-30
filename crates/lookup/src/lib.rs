@@ -693,32 +693,36 @@ impl Evaluator {
                 .unwrap_or_default()
         })
     }
-    /// A generated Flux bundle's release when controller images it ships
-    /// have fixes (`fixes`, their advisory IDs): the newest release carries
-    /// the newest controllers, so it alone fixes them and answers to
-    /// `security.apply`, as a package fix does.
+    /// The newest stable release in `catalog`, as the catalog spells it.
+    pub fn newest_release(&self, dep: &Dependency, catalog: &Catalog) -> Option<String> {
+        let scheme = Ecosystem::of(dep.scheme, dep.source);
+        catalog
+            .versions
+            .iter()
+            .filter(|v| !v.deprecated && !v.yanked)
+            .filter_map(|v| Some((scheme.parse(&v.version).ok()?, v)))
+            .filter(|(parsed, v)| !prerelease(parsed, v))
+            .max_by(|a, b| scheme.order(&a.0, &b.0))
+            .map(|(_, v)| v.version.clone())
+    }
+    /// A generated Flux bundle's release when `release` ships controllers
+    /// that fix `fixes` (their advisory IDs): that release alone fixes them,
+    /// and answers to `security.apply`, as a package fix does.
     pub fn evaluate_bundle_fix(
         &self,
         dep: &Dependency,
         catalog: &Catalog,
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
+        release: &str,
         fixes: &[String],
     ) -> Result<Evaluation> {
         let scheme = Ecosystem::of(dep.scheme, dep.source);
-        let newest = catalog
-            .versions
-            .iter()
-            .filter(|v| !v.deprecated && !v.yanked)
-            .filter_map(|v| Some((scheme.parse(&v.version).ok()?, v)))
-            .filter(|(parsed, v)| !prerelease(parsed, v))
-            .map(|(parsed, _)| parsed)
-            .max_by(|a, b| scheme.order(a, b));
-        self.evaluate_fixing(dep, catalog, now, overrides, &|version: &str| match (
-            &newest,
-            scheme.parse(version),
-        ) {
-            (Some(newest), Ok(parsed)) if scheme.order(newest, &parsed).is_eq() => fixes.to_vec(),
+        let release = scheme.parse(release).map_err(|e| e.to_string())?;
+        self.evaluate_fixing(dep, catalog, now, overrides, &|version: &str| match scheme
+            .parse(version)
+        {
+            Ok(parsed) if scheme.order(&release, &parsed).is_eq() => fixes.to_vec(),
             _ => Vec::new(),
         })
     }

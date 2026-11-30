@@ -8,6 +8,7 @@ mod catalog;
 pub use catalog::{Catalog, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
+mod contents;
 mod dates;
 #[cfg(test)]
 mod derive_parity;

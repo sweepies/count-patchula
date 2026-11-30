@@ -16,27 +16,23 @@ pub const PACKAGE: &str = "fluxcd/flux2";
 /// Why a value inside a bundle is never edited on its own.
 pub const BUNDLED: &str = "moves with fluxcd/flux2: a generated Flux bundle is regenerated whole";
 
-/// The components `flux install` installs unless told otherwise; the others
-/// are its `--components-extra`.
-pub const DEFAULT_COMPONENTS: [&str; 4] = [
+/// Every component `flux install --components` accepts.
+pub const KNOWN_COMPONENTS: [&str; 7] = [
     "source-controller",
     "kustomize-controller",
     "helm-controller",
     "notification-controller",
-];
-/// The components `flux install --components-extra` accepts.
-pub const EXTRA_COMPONENTS: [&str; 3] = [
     "image-reflector-controller",
     "image-automation-controller",
     "source-watcher",
 ];
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^# Flux Version: (?<version>v\d+\.\d+\.\d+)[ \t]*$")
+    Regex::new(r"(?m)^# Flux Version: (?<version>v\d+\.\d+\.\d+)[ \t]*\r?$")
         .expect("Flux version pattern")
 });
 static COMPONENTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^# Components: (?<components>[^\r\n]*?)[ \t]*$")
+    Regex::new(r"(?m)^# Components: (?<components>[^\r\n]*?)[ \t]*\r?$")
         .expect("Flux components pattern")
 });
 /// A container image line with a tag, and the digest pinned after it.
@@ -87,9 +83,7 @@ pub fn header(text: &str) -> Result<Header, String> {
         .collect();
     let mut seen = BTreeSet::new();
     for component in &components {
-        if !DEFAULT_COMPONENTS.contains(&component.as_str())
-            && !EXTRA_COMPONENTS.contains(&component.as_str())
-        {
+        if !KNOWN_COMPONENTS.contains(&component.as_str()) {
             return Err(format!(
                 "the bundle header names an unknown component {component:?}"
             ));
@@ -105,22 +99,84 @@ pub fn header(text: &str) -> Result<Header, String> {
 }
 
 /// The `flux install` arguments that regenerate a bundle with `header`'s
-/// components, in the order the header lists them.
+/// components. `--components` takes extra components too, and the header
+/// records the list in the order given, so it is passed as written.
 pub fn install_args(header: &Header) -> Vec<String> {
-    let (extra, default): (Vec<&str>, Vec<&str>) = header
-        .components
-        .iter()
-        .map(String::as_str)
-        .partition(|c| EXTRA_COMPONENTS.contains(c));
-    let mut args = vec![
+    vec![
         "install".to_owned(),
         "--export".to_owned(),
-        format!("--components={}", default.join(",")),
-    ];
-    if !extra.is_empty() {
-        args.push(format!("--components-extra={}", extra.join(",")));
-    }
-    args
+        format!("--components={}", header.components.join(",")),
+    ]
+}
+
+/// The repository whose releases a bundle's header names, which records the
+/// controllers each release ships.
+pub const REPOSITORY: &str = "fluxcd/flux2";
+
+/// The Flux component `image` runs, for fluxcd's own controller images.
+pub fn component(image: &str) -> Option<&'static str> {
+    let name = image
+        .strip_prefix("ghcr.io/fluxcd/")
+        .or_else(|| image.strip_prefix("docker.io/fluxcd/"))
+        .or_else(|| image.strip_prefix("fluxcd/"))?;
+    KNOWN_COMPONENTS.into_iter().find(|c| *c == name)
+}
+
+/// The file in [`REPOSITORY`] that records which release of `component` a
+/// Flux release ships.
+pub fn kustomization(component: &str) -> String {
+    format!("manifests/bases/{component}/kustomization.yaml")
+}
+
+/// The release of `component` a Flux release ships: the one its
+/// [`kustomization`] downloads the deployment of.
+pub fn shipped(kustomization: &str, component: &str) -> Option<String> {
+    static DOWNLOAD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"releases/download/(?<version>v\d+\.\d+\.\d+)/(?<file>[a-z-]+)\.deployment\.yaml",
+        )
+        .expect("Flux deployment download pattern")
+    });
+    DOWNLOAD
+        .captures_iter(kustomization)
+        .find(|c| &c["file"] == component)
+        .map(|c| c["version"].to_owned())
+}
+
+/// A fix a controller image in a bundle would have taken on its own: the
+/// tag that fixes `advisories` for `image`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControllerFix {
+    pub image: String,
+    pub tag: String,
+    pub advisories: Vec<String>,
+}
+
+/// The advisories a Flux release fixes, given the controller releases it
+/// ships (`shipped`, by component): those of each fix whose controller it
+/// ships at or past the fixing tag. A controller it doesn't ship, or ships
+/// at an older release, fixes nothing.
+pub fn verified(fixes: &[ControllerFix], shipped: &BTreeMap<String, String>) -> Vec<String> {
+    let scheme = patchula_versioning::Ecosystem::of(
+        patchula_words::Scheme::Docker,
+        patchula_words::Source::Docker,
+    );
+    let mut advisories: Vec<String> = fixes
+        .iter()
+        .filter(|fix| {
+            let Some(version) = component(&fix.image).and_then(|c| shipped.get(c)) else {
+                return false;
+            };
+            match (scheme.parse(version), scheme.parse(&fix.tag)) {
+                (Ok(version), Ok(tag)) => scheme.order(&version, &tag).is_ge(),
+                _ => false,
+            }
+        })
+        .flat_map(|fix| fix.advisories.iter().cloned())
+        .collect();
+    advisories.sort();
+    advisories.dedup();
+    advisories
 }
 
 /// Whether any image in the bundle is pinned to a digest.
@@ -184,10 +240,45 @@ mod tests {
             [
                 "install",
                 "--export",
-                "--components=source-controller,kustomize-controller",
-                "--components-extra=image-reflector-controller",
+                "--components=source-controller,kustomize-controller,image-reflector-controller",
             ]
         );
+    }
+
+    #[test]
+    fn a_fix_counts_only_when_the_release_ships_its_controller_at_or_past_the_fixing_tag() {
+        let kustomization = "resources:\n- https://github.com/fluxcd/notification-controller/releases/download/v1.10.1/notification-controller.crds.yaml\n- https://github.com/fluxcd/notification-controller/releases/download/v1.10.1/notification-controller.deployment.yaml\n";
+        assert_eq!(
+            shipped(kustomization, "notification-controller").as_deref(),
+            Some("v1.10.1")
+        );
+        assert_eq!(shipped(kustomization, "source-controller"), None);
+        let shipped = BTreeMap::from([
+            ("notification-controller".to_owned(), "v1.10.1".to_owned()),
+            ("source-controller".to_owned(), "v1.8.4".to_owned()),
+        ]);
+        let fix = |image: &str, tag: &str, id: &str| ControllerFix {
+            image: image.into(),
+            tag: tag.into(),
+            advisories: vec![id.into()],
+        };
+        let fixes = [
+            // Shipped past its fix.
+            fix("ghcr.io/fluxcd/notification-controller", "v1.10.0", "A"),
+            // Shipped, but older than the fix: the controller came out first.
+            fix("ghcr.io/fluxcd/source-controller", "v1.8.5", "B"),
+            // Not shipped by the release at all.
+            fix("ghcr.io/fluxcd/helm-controller", "v1.7.2", "C"),
+            // Not a Flux controller.
+            fix("ghcr.io/example/notification-controller", "v1.0.0", "D"),
+        ];
+        assert_eq!(verified(&fixes, &shipped), ["A"]);
+    }
+
+    #[test]
+    fn a_crlf_header_is_read() {
+        let crlf = BUNDLE.replace('\n', "\r\n");
+        assert_eq!(header(&crlf).unwrap(), header(BUNDLE).unwrap());
     }
 
     #[test]

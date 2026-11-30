@@ -2,6 +2,7 @@
 //! digest-pinned proposals, image checks, advisories and lookup evidence.
 use super::*;
 use chrono::{DateTime, Utc};
+use patchula_manager::flux_bundle::{self, ControllerFix};
 use std::sync::Mutex;
 
 /// What report assembly reads for every dependency of a repository.
@@ -53,7 +54,7 @@ impl Engine {
             now,
             quiet_images: &quiet_images,
         };
-        let mut bundle_fixes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut bundle_fixes: BTreeMap<String, Vec<ControllerFix>> = BTreeMap::new();
         for dep in repo.dependencies.iter_mut() {
             let (value, dropped) = self.report_dependency(&mut repo.report, dep, &ctx).await;
             if !dropped.is_empty() {
@@ -64,13 +65,14 @@ impl Engine {
             }
             files.entry(dep.file.clone()).or_default().push(value);
         }
-        Self::secure_bundles(
+        self.secure_bundles(
             &mut repo.report,
             &repo.dependencies,
             &mut files,
             bundle_fixes,
             &ctx,
-        );
+        )
+        .await;
         repo.report.package_files = files
             .into_iter()
             .map(|(path, dependencies)| PackageFile {
@@ -90,7 +92,7 @@ impl Engine {
         report: &mut Repository,
         dep: &mut Dep,
         ctx: &ReportCtx<'_>,
-    ) -> (ReportDependency, BTreeSet<String>) {
+    ) -> (ReportDependency, Vec<ControllerFix>) {
         let ReportCtx {
             eval,
             config,
@@ -312,7 +314,7 @@ impl Engine {
         proposals.sort();
         proposals.dedup();
         let mut held_back = std::mem::take(&mut dep.evaluation.held_back);
-        let mut dropped_fixes = BTreeSet::new();
+        let mut dropped_fixes = Vec::new();
         // The lookup worked; only the declaration cannot be rewritten to allow
         // the release, so it is a notice rather than a failure.
         for missed in std::mem::take(&mut dep.evaluation.not_proposed) {
@@ -352,7 +354,15 @@ impl Engine {
             // What a generated bundle's controller would have fixed moves
             // to the bundle's Flux release (`secure_bundles`).
             if matches!(dep.form, patchula_manager::EditForm::Generated(_)) {
-                dropped_fixes = proposals.iter().flat_map(|p| p.fixes.clone()).collect();
+                dropped_fixes = proposals
+                    .iter()
+                    .filter(|p| !p.fixes.is_empty())
+                    .map(|p| ControllerFix {
+                        image: dep.package.clone(),
+                        tag: p.new_version.clone().unwrap_or_else(|| dep.current.clone()),
+                        advisories: p.fixes.clone(),
+                    })
+                    .collect();
             }
             proposals.clear();
             held_back.clear();
@@ -520,23 +530,26 @@ impl Engine {
     }
 
     /// A generated Flux bundle whose controller images have fixes they may
-    /// not take on their own: the bundle's Flux release takes them instead,
-    /// as a security update under `security.apply`, when its newest release
-    /// is one `security.apply` admits.
-    fn secure_bundles(
+    /// not take on their own: the bundle's newest Flux release takes the
+    /// fixes it ships controllers for, as a security update under
+    /// `security.apply`. Which controller releases it ships is read from
+    /// the release's own manifests; a fix it doesn't ship stays with the
+    /// controller, reported there.
+    async fn secure_bundles(
+        &self,
         report: &mut Repository,
         dependencies: &[Dep],
         files: &mut BTreeMap<String, Vec<ReportDependency>>,
-        bundle_fixes: BTreeMap<String, BTreeSet<String>>,
+        bundle_fixes: BTreeMap<String, Vec<ControllerFix>>,
         ctx: &ReportCtx<'_>,
     ) {
         let Some(eval) = ctx.eval else {
             return;
         };
-        for (file, fixes) in bundle_fixes {
+        for (file, controller_fixes) in bundle_fixes {
             let Some(dep) = dependencies.iter().find(|d| {
                 d.file == file
-                    && d.package == patchula_manager::flux_bundle::PACKAGE
+                    && d.package == flux_bundle::PACKAGE
                     && d.proposing().edits == patchula_manager::Edits::Regenerate
             }) else {
                 continue;
@@ -550,12 +563,48 @@ impl Engine {
             else {
                 continue;
             };
-            let fixes: Vec<String> = fixes.into_iter().collect();
+            let Some(release) = eval.newest_release(&dep.dependency, catalog) else {
+                continue;
+            };
+            let components: BTreeSet<&str> = controller_fixes
+                .iter()
+                .filter_map(|fix| flux_bundle::component(&fix.image))
+                .collect();
+            let paths: Vec<String> = components
+                .iter()
+                .map(|c| flux_bundle::kustomization(c))
+                .collect();
+            let texts = match self
+                .sources
+                .texts_at(flux_bundle::REPOSITORY, &release, &paths)
+                .await
+            {
+                Ok(texts) => texts,
+                Err(e) => {
+                    report.warnings.push(format!(
+                        "{}: cannot read which controllers Flux {release} ships: {e}",
+                        dep.name
+                    ));
+                    continue;
+                }
+            };
+            let shipped: BTreeMap<String, String> = components
+                .iter()
+                .filter_map(|c| {
+                    let text = texts.get(&flux_bundle::kustomization(c))?;
+                    Some(((*c).to_owned(), flux_bundle::shipped(text, c)?))
+                })
+                .collect();
+            let fixes = flux_bundle::verified(&controller_fixes, &shipped);
+            if fixes.is_empty() {
+                continue;
+            }
             let evaluation = match eval.evaluate_bundle_fix(
                 &dep.dependency,
                 catalog,
                 ctx.now,
                 &BTreeSet::new(),
+                &release,
                 &fixes,
             ) {
                 Ok(evaluation) => evaluation,

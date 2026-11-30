@@ -218,9 +218,9 @@ fn advisory(fixed: &str) -> Advisory {
     }
 }
 
-/// A generated Flux bundle's release when its controller images have fixes:
-/// the newest release takes them under `security.apply`, past the routine
-/// wait that holds it otherwise, and no older release claims them.
+/// A generated Flux bundle's release that ships fixed controllers takes the
+/// fixes under `security.apply`, past the routine wait that holds it
+/// otherwise, and no other release claims them.
 #[test]
 fn a_bundle_fix_takes_the_newest_flux_release_past_the_routine_wait() {
     let mut dep = dep(Manager::Flux, DependencyKind::Toolchain);
@@ -239,8 +239,10 @@ fn a_bundle_fix_takes_the_newest_flux_release_past_the_routine_wait() {
         .unwrap();
     assert!(routine.updates.is_empty(), "{:?}", routine.updates);
     let fixes = vec!["GHSA-0000-0000".to_owned()];
+    let newest = eval.newest_release(&dep, &catalog).unwrap();
+    assert_eq!(newest, "v2.10.1");
     let fix = eval
-        .evaluate_bundle_fix(&dep, &catalog, now(), &Default::default(), &fixes)
+        .evaluate_bundle_fix(&dep, &catalog, now(), &Default::default(), &newest, &fixes)
         .unwrap();
     let [update] = fix.updates.as_slice() else {
         panic!("one update: {:?}", fix.updates);
