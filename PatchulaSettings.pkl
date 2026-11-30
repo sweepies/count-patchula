@@ -23,8 +23,8 @@ class Http {
   defaultHostConcurrency: Int = 64
   /// Per-host overrides of `defaultHostConcurrency`, keyed by lowercase hostname.
   hostConcurrency: Mapping<String, Int> = new {}
-  /// Freshness seconds for OCI tag lists, with or without validators; 0 uses
-  /// upstream policy.
+  /// Freshness seconds for OCI tag lists and referrers lists, with or without
+  /// validators; 0 uses upstream policy.
   registryFreshnessSecs: Int = 3600
   /// Minimum freshness seconds for Go proxy lists and latest; 0 uses upstream
   /// policy.

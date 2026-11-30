@@ -179,8 +179,9 @@ their entry. A 404 for a digest, an OCI 1.1 `/referrers/` endpoint (whether the
 registry lacks the endpoint or has no referrers yet), a `sha256-<hex>` referrer
 tag, or a `.att`/`.sbom` tag is kept for a day, never longer. A referrer or
 cosign tag's manifest is read by the digest its HEAD names, so only the HEAD
-repeats; a registry that implements `/referrers/` has that listing revalidated
-on warm runs because new referrers can be attached to an existing digest.
+repeats; a registry that implements `/referrers/` has that listing kept for
+`http.registryFreshnessSecs` and read again after it, because new referrers
+can be attached to an existing digest.
 
 The image queries go to OSV in their own batch after the digest phase, because
 the new digests are known only then. Advisory records are read only for the

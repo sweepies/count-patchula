@@ -222,13 +222,10 @@ impl Engine {
             return Ok(BTreeSet::new());
         }
         let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
-        let (digests, image_digests) = self.prefetch_digests(&discovery, &sent).await;
         let scanned = Scanned {
             work,
             extraction: 0,
-            prefetch: 0,
-            digests,
-            image_digests,
+            prefetch: self.prefetch(&discovery, &sent),
         };
         let tail = self.lookup_tail(&discovery, scanned, now, &sent).await?;
         let mut quiet = BTreeSet::new();
