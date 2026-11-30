@@ -18,13 +18,10 @@ pub fn edits(
     match dep.proposing().edits {
         Edits::ReportOnly(reason) => return Err(reason.into()),
         // A locked input is never declared: the tool rewrites the lock.
-        Edits::Relock => return Ok(Vec::new()),
+        Edits::Relock | Edits::Regenerate => return Ok(Vec::new()),
         Edits::Manifest => {}
     }
     let descriptor = ecosystem(dep.manager);
-    if let Some(reason) = descriptor.edit_refusal(dep) {
-        return Err(reason);
-    }
     let raw = text
         .get(dep.location.start..dep.location.end)
         .ok_or("invalid UTF-8 edit range")?;

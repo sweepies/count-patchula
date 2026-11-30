@@ -29,6 +29,8 @@ pub enum Ecosystem {
     Apm,
     /// `.github/workflows/actions.lock`, for the workflows it already lists.
     Actions,
+    /// A generated Flux bundle, regenerated whole by `flux install --export`.
+    FluxBundle,
 }
 
 pub use patchula_manager::roles::ACTIONS_LOCK;
@@ -400,6 +402,24 @@ pub fn job(
         Manager::Terraform if dep.source == Source::Terraform => directory(&dep.file),
         // Terraform sources outside the registry have no lock entry to regenerate.
         Manager::Terraform => return Ok(None),
+        // A generated Flux bundle is regenerated whole at its new release.
+        // The job's package is the bundle's path: the one file it rewrites.
+        Manager::Flux => {
+            if dep.package != patchula_manager::flux_bundle::PACKAGE
+                || dep.proposing().edits != patchula_manager::Edits::Regenerate
+            {
+                return Ok(None);
+            }
+            return Ok(Some(Job::new(
+                Ecosystem::FluxBundle,
+                directory(&dep.file),
+                Scope::Package {
+                    package: dep.file.clone(),
+                    current: Some(dep.current.clone()),
+                    target: update.new_version.clone().or(update.new_value.clone()),
+                },
+            )));
+        }
         // actions.lock sits beside the workflows it lists: a step-level
         // action edit in a `.github/workflows/` workflow asks for it
         // regenerated. An in-repository `action.yml` edit needs it only
@@ -425,7 +445,6 @@ pub fn job(
         | Manager::Compose
         | Manager::Kubernetes
         | Manager::Kustomize
-        | Manager::Flux
         | Manager::HelmValues
         | Manager::PreCommit
         | Manager::Devcontainer
@@ -533,7 +552,7 @@ fn refresh(ecosystem: Ecosystem) -> Refresh {
         Ecosystem::Terraform => Refresh::Locks(&[Manager::Terraform]),
         Ecosystem::Mise => Refresh::Locks(&[Manager::Mise]),
         Ecosystem::Python => Refresh::Locks(&[Manager::Pyproject]),
-        Ecosystem::GradleWrapper => Refresh::Never,
+        Ecosystem::GradleWrapper | Ecosystem::FluxBundle => Refresh::Never,
         Ecosystem::Dotnet => Refresh::Locks(&[Manager::Nuget]),
         Ecosystem::Ruby => Refresh::Locks(&[Manager::Bundler]),
         Ecosystem::Php => Refresh::Locks(&[Manager::Composer]),
@@ -548,7 +567,7 @@ fn refresh(ecosystem: Ecosystem) -> Refresh {
 /// Every ecosystem, in the order refresh claims are tried: a lock name two
 /// ecosystems could read goes to the earlier one. An ecosystem whose
 /// `refresh` is `Never` claims nothing wherever it sits.
-const REFRESH_ORDER: [Ecosystem; 13] = [
+const REFRESH_ORDER: [Ecosystem; 14] = [
     Ecosystem::Node,
     Ecosystem::Cargo,
     Ecosystem::Python,
@@ -562,6 +581,7 @@ const REFRESH_ORDER: [Ecosystem; 13] = [
     Ecosystem::Terraform,
     Ecosystem::Actions,
     Ecosystem::GradleWrapper,
+    Ecosystem::FluxBundle,
 ];
 // A new `Ecosystem` variant fails to compile here until `REFRESH_ORDER`
 // places it.
@@ -578,7 +598,8 @@ const _: () = match Ecosystem::Node {
     | Ecosystem::Go
     | Ecosystem::Terraform
     | Ecosystem::Actions
-    | Ecosystem::GradleWrapper => (),
+    | Ecosystem::GradleWrapper
+    | Ecosystem::FluxBundle => (),
 };
 
 /// The refresh jobs `paths` holds under `config`: a supported lockfile's
@@ -868,12 +889,12 @@ pub fn ecosystem(manager: Manager) -> Option<Ecosystem> {
         Manager::Pyproject => Some(Ecosystem::Python),
         Manager::Terraform => Some(Ecosystem::Terraform),
         Manager::GithubActions => Some(Ecosystem::Actions),
+        Manager::Flux => Some(Ecosystem::FluxBundle),
         Manager::Helm
         | Manager::Dockerfile
         | Manager::Compose
         | Manager::Kubernetes
         | Manager::Kustomize
-        | Manager::Flux
         | Manager::HelmValues
         | Manager::PreCommit
         | Manager::Devcontainer

@@ -1050,28 +1050,22 @@ impl Engine {
                                 found,
                             ) {
                                 Ok(p) => {
-                                    let dep_key =
-                                        patchula_update::identity::extracted_key(&dep.dependency);
-                                    let targets: Vec<_> = p
-                                        .held_back
-                                        .iter()
-                                        .flat_map(|h| crate::held_targets(&dep_key, h))
-                                        .collect();
                                     if let Some(held) = &mut held {
-                                        held.extend(targets.iter().map(|(.., t)| t.clone()));
+                                        let dep_key = patchula_update::identity::extracted_key(
+                                            &dep.dependency,
+                                        );
+                                        held.extend(
+                                            p.held_back
+                                                .iter()
+                                                .flat_map(|h| crate::held_targets(&dep_key, h))
+                                                .map(|(.., t)| t),
+                                        );
                                     }
-                                    let mut permits = Vec::new();
-                                    let overrides: BTreeSet<_> = targets
-                                        .into_iter()
-                                        .filter(|(.., target)| {
-                                            repo.controls.create.contains(target)
-                                                || repo.controls.age_permits.contains(target)
-                                        })
-                                        .map(|(v, k, target)| {
-                                            permits.push(target);
-                                            (v.to_owned(), k.to_owned())
-                                        })
-                                        .collect();
+                                    let (overrides, permits) = age_overrides(
+                                        &repo.controls,
+                                        &dep.dependency,
+                                        &p.held_back,
+                                    );
                                     if overrides.is_empty() {
                                         evaluation = p;
                                     } else {
@@ -1688,4 +1682,28 @@ fn current_sbom_reads(work: &[Work]) -> BTreeMap<(String, String, String), bool>
 /// Record that a read for `package` carried credentials.
 fn mark_sent(sent: &Mutex<BTreeSet<Sent>>, package: Sent) {
     sent.lock().expect("sent packages").insert(package);
+}
+
+/// The dashboard overrides `controls` gives `dep`'s `held_back` releases:
+/// each ticked or age-permitted release as `(version, kind)`, and the
+/// targets that permit them.
+pub(super) fn age_overrides(
+    controls: &patchula_update::dashboard::Controls,
+    dep: &Dependency,
+    held_back: &[patchula_report::HeldBack],
+) -> (BTreeSet<(String, String)>, Vec<String>) {
+    let dep_key = patchula_update::identity::extracted_key(dep);
+    let mut permits = Vec::new();
+    let overrides = held_back
+        .iter()
+        .flat_map(|h| crate::held_targets(&dep_key, h))
+        .filter(|(.., target)| {
+            controls.create.contains(target) || controls.age_permits.contains(target)
+        })
+        .map(|(v, k, target)| {
+            permits.push(target);
+            (v.to_owned(), k.to_owned())
+        })
+        .collect();
+    (overrides, permits)
 }

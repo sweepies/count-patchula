@@ -2,6 +2,7 @@
 //! digest-pinned proposals, image checks, advisories and lookup evidence.
 use super::*;
 use chrono::{DateTime, Utc};
+use patchula_manager::flux_bundle::{self, ControllerFix};
 use std::sync::Mutex;
 
 /// What report assembly reads for every dependency of a repository.
@@ -53,10 +54,26 @@ impl Engine {
             now,
             quiet_images: &quiet_images,
         };
+        let mut bundle_fixes: BTreeMap<String, Vec<ControllerFix>> = BTreeMap::new();
         for dep in repo.dependencies.iter_mut() {
-            let value = self.report_dependency(&mut repo.report, dep, &ctx).await;
+            let (value, dropped) = self.report_dependency(&mut repo.report, dep, &ctx).await;
+            if !dropped.is_empty() {
+                bundle_fixes
+                    .entry(dep.file.clone())
+                    .or_default()
+                    .extend(dropped);
+            }
             files.entry(dep.file.clone()).or_default().push(value);
         }
+        self.secure_bundles(
+            &mut repo.report,
+            &repo.dependencies,
+            &repo.controls,
+            &mut files,
+            bundle_fixes,
+            &ctx,
+        )
+        .await;
         repo.report.package_files = files
             .into_iter()
             .map(|(path, dependencies)| PackageFile {
@@ -76,7 +93,7 @@ impl Engine {
         report: &mut Repository,
         dep: &mut Dep,
         ctx: &ReportCtx<'_>,
-    ) -> ReportDependency {
+    ) -> (ReportDependency, Vec<ControllerFix>) {
         let ReportCtx {
             eval,
             config,
@@ -298,6 +315,7 @@ impl Engine {
         proposals.sort();
         proposals.dedup();
         let mut held_back = std::mem::take(&mut dep.evaluation.held_back);
+        let mut dropped_fixes = Vec::new();
         // The lookup worked; only the declaration cannot be rewritten to allow
         // the release, so it is a notice rather than a failure.
         for missed in std::mem::take(&mut dep.evaluation.not_proposed) {
@@ -311,12 +329,10 @@ impl Engine {
                 Some(missed.reason),
             ));
         }
-        if matches!(
-            dep.proposing().edits,
-            patchula_manager::Edits::ReportOnly(_)
-        ) {
-            // Only copier update applies a template: report the
-            // newest eligible tag and propose nothing to edit.
+        if let patchula_manager::Edits::ReportOnly(reason) = dep.proposing().edits {
+            // Report the newest eligible release and propose nothing to
+            // edit. Only copier update applies a template; anything else
+            // says why it is not proposed.
             let rank = |kind: UpdateKind| match kind {
                 UpdateKind::Major => 0,
                 UpdateKind::Minor => 1,
@@ -330,9 +346,24 @@ impl Engine {
             {
                 let compare_url =
                     patchula_notes::compare_url(dep.source, &dep.package, &dep.current, &available);
+                let reason = (dep.kind != patchula_words::DependencyKind::Template)
+                    .then(|| reason.to_owned());
                 report
                     .notices
-                    .push(notice(dep, available, compare_url, None));
+                    .push(notice(dep, available, compare_url, reason));
+            }
+            // What a generated bundle's controller would have fixed moves
+            // to the bundle's Flux release (`secure_bundles`).
+            if matches!(dep.form, patchula_manager::EditForm::Generated { .. }) {
+                dropped_fixes = proposals
+                    .iter()
+                    .filter(|p| !p.fixes.is_empty())
+                    .map(|p| ControllerFix {
+                        image: dep.package.clone(),
+                        tag: p.new_version.clone().unwrap_or_else(|| dep.current.clone()),
+                        advisories: p.fixes.clone(),
+                    })
+                    .collect();
             }
             proposals.clear();
             held_back.clear();
@@ -413,7 +444,7 @@ impl Engine {
             .iter()
             .filter_map(|p| p.new_value.clone())
             .collect();
-        ReportDependency {
+        let row = ReportDependency {
             manager: dep.manager,
             name: dep.name.clone(),
             occurrence: None,
@@ -495,6 +526,200 @@ impl Engine {
                         .expect("sent packages")
                         .contains(&Sent::of(&dep.dependency)),
             }),
+        };
+        (row, dropped_fixes)
+    }
+
+    /// A generated Flux bundle whose controller images have fixes they may
+    /// not take on their own: a Flux release that ships those controllers
+    /// at or past their fixing releases takes the fixes, as a security
+    /// update under `security.apply`. Which controller releases a Flux
+    /// release ships is read from its own manifests, for each release a fix
+    /// could propose; a fix no proposable release ships stays with the
+    /// controller, reported there.
+    async fn secure_bundles(
+        &self,
+        report: &mut Repository,
+        dependencies: &[Dep],
+        controls: &patchula_update::dashboard::Controls,
+        files: &mut BTreeMap<String, Vec<ReportDependency>>,
+        bundle_fixes: BTreeMap<String, Vec<ControllerFix>>,
+        ctx: &ReportCtx<'_>,
+    ) {
+        let Some(eval) = ctx.eval else {
+            return;
+        };
+        for (file, controller_fixes) in bundle_fixes {
+            let Some(dep) = dependencies.iter().find(|d| {
+                d.file == file
+                    && d.package == flux_bundle::PACKAGE
+                    && d.proposing().edits == patchula_manager::Edits::Regenerate
+            }) else {
+                continue;
+            };
+            let Some(catalog) = dep
+                .needs
+                .catalog_key
+                .as_ref()
+                .and_then(|key| ctx.lookups.catalogs.get(key))
+                .and_then(|c| c.as_ref().ok())
+            else {
+                continue;
+            };
+            let scheme = patchula_versioning::Ecosystem::of(dep.scheme, dep.source);
+            let same = |a: &str, b: &str| match (scheme.parse(a), scheme.parse(b)) {
+                (Ok(a), Ok(b)) => scheme.order(&a, &b).is_eq(),
+                _ => false,
+            };
+            // The dashboard ticks the routine evaluation took, which the
+            // security evaluation keeps.
+            let overrides =
+                match eval.evaluate_with(&dep.dependency, catalog, ctx.now, &BTreeSet::new(), None)
+                {
+                    Ok(routine) => {
+                        crate::lookup::age_overrides(controls, &dep.dependency, &routine.held_back)
+                            .0
+                    }
+                    Err(e) => {
+                        report.warnings.push(format!("{}: {e}", dep.name));
+                        continue;
+                    }
+                };
+            // The releases a fix could propose, if each fixed everything.
+            let every: Vec<String> = controller_fixes
+                .iter()
+                .flat_map(|fix| fix.advisories.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let candidates: BTreeSet<String> = match eval.evaluate_bundle_fix(
+                &dep.dependency,
+                catalog,
+                ctx.now,
+                &overrides,
+                &|_| every.clone(),
+            ) {
+                Ok(evaluation) => evaluation
+                    .updates
+                    .iter()
+                    .filter(|u| !u.fixes.is_empty())
+                    .filter_map(|u| u.new_version.as_deref())
+                    .filter_map(|version| {
+                        // The tag as the catalog, and so Git, spells it.
+                        catalog
+                            .versions
+                            .iter()
+                            .find(|v| same(&v.version, version))
+                            .map(|v| v.version.clone())
+                    })
+                    .collect(),
+                Err(e) => {
+                    report.warnings.push(format!("{}: {e}", dep.name));
+                    continue;
+                }
+            };
+            let components: BTreeSet<&str> = controller_fixes
+                .iter()
+                .filter_map(|fix| flux_bundle::component(&fix.image))
+                .collect();
+            let paths: Vec<String> = components
+                .iter()
+                .map(|c| flux_bundle::kustomization(c))
+                .collect();
+            let mut verified: Vec<(String, Vec<String>)> = Vec::new();
+            for release in candidates {
+                let texts = match self
+                    .sources
+                    .texts_at(flux_bundle::REPOSITORY, &release, &paths)
+                    .await
+                {
+                    Ok(texts) => texts,
+                    Err(e) => {
+                        report.warnings.push(format!(
+                            "{}: cannot read which controllers Flux {release} ships: {e}",
+                            dep.name
+                        ));
+                        continue;
+                    }
+                };
+                let shipped: BTreeMap<String, String> = components
+                    .iter()
+                    .filter_map(|c| {
+                        let text = texts.get(&flux_bundle::kustomization(c))?;
+                        Some(((*c).to_owned(), flux_bundle::shipped(text, c)?))
+                    })
+                    .collect();
+                let fixes = flux_bundle::verified(&controller_fixes, &shipped);
+                if !fixes.is_empty() {
+                    verified.push((release, fixes));
+                }
+            }
+            if verified.is_empty() {
+                continue;
+            }
+            let fixes: Vec<String> = verified
+                .iter()
+                .flat_map(|(_, fixes)| fixes.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let evaluation = match eval.evaluate_bundle_fix(
+                &dep.dependency,
+                catalog,
+                ctx.now,
+                &overrides,
+                &|version| {
+                    verified
+                        .iter()
+                        .find(|(release, _)| same(release, version))
+                        .map(|(_, fixes)| fixes.clone())
+                        .unwrap_or_default()
+                },
+            ) {
+                Ok(evaluation) => evaluation,
+                Err(e) => {
+                    report.warnings.push(format!("{}: {e}", dep.name));
+                    continue;
+                }
+            };
+            // A release `security.apply` refuses leaves the routine
+            // proposals as they were.
+            if evaluation.updates.iter().all(|u| u.fixes.is_empty()) {
+                continue;
+            }
+            let rows = files.entry(file).or_default();
+            let advisories: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row.metadata.as_ref())
+                .flat_map(|metadata| &metadata.advisories)
+                .filter(|advisory| fixes.contains(&advisory.id))
+                .cloned()
+                .collect();
+            let Some(row) = rows.iter_mut().find(|row| {
+                row.manager == dep.manager
+                    && row.package == dep.package
+                    && row.current.value.as_deref() == Some(dep.current.as_str())
+            }) else {
+                continue;
+            };
+            let label = ctx
+                .config
+                .map(|c| c.security.label.as_str())
+                .unwrap_or_default();
+            row.updates = evaluation.updates;
+            for update in &mut row.updates {
+                if !update.fixes.is_empty() {
+                    security_label(&mut update.policy, label);
+                }
+            }
+            if let Some(metadata) = &mut row.metadata {
+                metadata.held_back = evaluation.held_back;
+                for advisory in advisories {
+                    if !metadata.advisories.contains(&advisory) {
+                        metadata.advisories.push(advisory);
+                    }
+                }
+            }
         }
     }
 }

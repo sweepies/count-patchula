@@ -7,6 +7,7 @@ mod checkout;
 mod context;
 mod credentials;
 mod dotnet;
+mod flux;
 mod go;
 mod mise;
 mod nix;
@@ -385,6 +386,7 @@ impl Runner {
                     }
                 }
                 Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
+                Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
             }
         }
         // Only manifests and lockfiles can enter the API commit. Reject links,
@@ -399,7 +401,14 @@ impl Runner {
             if before.map(|b| &b.content) == after {
                 continue;
             }
-            if !patchula_manager::roles::roles(&path).writable && work.edits.get(&path) != after {
+            // A Flux bundle job rewrites the one bundle it names.
+            let bundle = work.jobs.iter().any(|j| {
+                j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path.as_str())
+            });
+            if !patchula_manager::roles::roles(&path).writable
+                && work.edits.get(&path) != after
+                && !bundle
+            {
                 return Err(format!("tool modified unexpected file {path}").into());
             }
             if path.rsplit('/').next() == Some("mise.lock")

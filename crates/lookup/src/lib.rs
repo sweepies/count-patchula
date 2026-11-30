@@ -683,16 +683,40 @@ impl Evaluator {
         overrides: &std::collections::BTreeSet<(String, String)>,
         advisories: Option<Advisories<'_>>,
     ) -> Result<Evaluation> {
-        let proposing = dep.proposing();
         // Parsed once: `fixes` is asked about every candidate version.
         let fix_index =
             advisories.map(|(query, found)| crate::advisories::Fixes::new(dep, query, found));
-        let fixes = |version: &str| {
+        self.evaluate_fixing(dep, catalog, now, overrides, &|version: &str| {
             fix_index
                 .as_ref()
                 .map(|index| index.of(version))
                 .unwrap_or_default()
-        };
+        })
+    }
+    /// A generated Flux bundle's release, with `fixes` naming the advisories
+    /// each release's shipped controllers fix: a release that fixes some
+    /// answers to `security.apply`, as a package fix does.
+    pub fn evaluate_bundle_fix(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Evaluation> {
+        self.evaluate_fixing(dep, catalog, now, overrides, fixes)
+    }
+    /// [`Self::evaluate_with`], with `fixes` naming the advisories each
+    /// candidate version fixes.
+    fn evaluate_fixing(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Evaluation> {
+        let proposing = dep.proposing();
         if self.ignored(dep) {
             return Ok(Evaluation::default());
         }

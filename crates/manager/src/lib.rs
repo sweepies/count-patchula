@@ -6,6 +6,7 @@ mod bundler;
 pub use bundler::{RenderedGemfile, render_gemfile};
 mod copier;
 mod edit;
+pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
@@ -209,12 +210,16 @@ pub enum EditForm {
         digest_pointer: Option<String>,
         comment: bool,
     },
+    /// A value inside a generated file, spelled in `syntax`: it moves only
+    /// when the whole file is regenerated, never on its own. `regenerated`
+    /// says whether the run regenerates the file at all.
+    Generated { syntax: Syntax, regenerated: bool },
 }
 impl EditForm {
     /// The syntax the located value is spelled in.
     pub fn syntax(&self) -> Syntax {
         match self {
-            Self::Scalar(syntax) => *syntax,
+            Self::Scalar(syntax) | Self::Generated { syntax, .. } => *syntax,
             Self::Image { syntax, .. } => *syntax,
         }
     }
@@ -622,10 +627,6 @@ pub(crate) trait Ecosystem {
     /// The source a package only a lockfile records is looked up in, when
     /// this ecosystem's lockfile readers emit `Locked` entries.
     fn locked_source(&self) -> Option<Source> {
-        None
-    }
-    /// Why `dep` refuses edits outright, when it does.
-    fn edit_refusal(&self, _dep: &Dependency) -> Option<String> {
         None
     }
     /// Whether `dep` is inventory the Count records but never edits.

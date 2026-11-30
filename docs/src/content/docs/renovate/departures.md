@@ -145,6 +145,14 @@ As a GitHub App, the Count hands mise a read-only token scoped to the repository
 
 See [Nix](/guide/managers/#nix).
 
+### Generated Flux bundles move as one piece {#flux-bundles}
+
+- **Renovate:** Regenerates `gotk-components.yaml` for a new Flux release from the `# Components:` header; the controller images in it update on their own wherever a manager such as `kubernetes` is configured to read the file
+- **The Count:** The images in a generated bundle never update on their own, security fixes included; only a new Flux release moves them, by regenerating the bundle. A bundle that `flux install --export` at its own release doesn't reproduce is blocked rather than regenerated
+- **Why:** A controller from a newer release can need CRDs the old bundle doesn't serve, and the header doesn't record install options such as `--registry`, which a regeneration would silently drop
+
+See [generated Flux bundles](/guide/managers/#flux-bundles).
+
 ### Copier templates are reported, not applied {#copier-templates}
 
 - **Renovate:** Runs `copier update` to move a template to its new tag, with `--trust` when allowed

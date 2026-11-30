@@ -35,6 +35,7 @@ fn validate_targets(
     super::validate_targets(&work, config, files)
 }
 
+mod flux_bundles;
 mod real_actions_lock;
 mod real_node_sources;
 mod real_python_indexes;

@@ -173,6 +173,9 @@ pub enum Edits {
     /// No manifest edit: the tool relocks, and each lock's inputs move on
     /// their own branch.
     Relock,
+    /// No manifest edit: the tool regenerates the whole file the value
+    /// sits in, such as a generated Flux bundle at its new release.
+    Regenerate,
     /// Reported, never edited, for the reason given: an edit is refused
     /// with it.
     ReportOnly(&'static str),
