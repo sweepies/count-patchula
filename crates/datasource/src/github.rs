@@ -489,7 +489,8 @@ impl Client {
     /// set keeps each key in one chunk, so the result never depends on
     /// which finishes first.
     pub async fn fresh_tag_digests(&self, keys: &BTreeSet<(String, String)>) -> TagDigests {
-        let groups = tag_groups(keys);
+        let (tags, repositories) = tag_limits(keys.len(), self.github.concurrency());
+        let groups = tag_groups(keys, tags, repositories);
         let chunks = stream::iter(groups)
             .map(|chunk| async move { self.fresh_tag_chunk(&chunk).await })
             .buffer_unordered(self.github.concurrency())
@@ -657,22 +658,39 @@ fn peel(value: &Value) -> Option<&Value> {
     None
 }
 
-/// The most repositories one tag-digest document asks about. GitHub's
-/// latency for a document grows with the refs in it, and the prefetch wave
-/// waits for its slowest document, so many small documents sent side by side
-/// finish sooner than a few large ones (measured in profile 10).
-const REPOSITORIES_PER_QUERY: usize = 2;
-/// The most refs one tag-digest document asks about, small for the same
-/// reason. Each ref emits two `object(expression:)` fields (tag and bare
-/// expression).
-const TAGS_PER_QUERY: usize = 8;
+/// Bounds on the refs one tag-digest document asks about. GitHub's latency
+/// for a document grows with the refs in it, and the prefetch wave waits for
+/// its slowest document, so documents are kept small, but no smaller than
+/// the governor can send side by side: more documents than concurrent slots
+/// queue behind each other and finish later than fewer, larger ones
+/// (measured in profile 10). Each ref emits two `object(expression:)`
+/// fields (tag and bare expression).
+const MIN_TAGS_PER_QUERY: usize = 8;
+const MAX_TAGS_PER_QUERY: usize = 32;
+/// Refs per repository a document's limits allow: a document asks about at
+/// most a quarter as many repositories as refs.
+const TAGS_PER_REPOSITORY: usize = 4;
 
-/// Tag keys grouped into documents of at most `REPOSITORIES_PER_QUERY`
-/// repositories and `TAGS_PER_QUERY` refs; a repository with more refs is
+/// The refs and repositories one document may ask about when `keys` refs are
+/// sent through `concurrency` slots: as many documents as slots, within
+/// [`MIN_TAGS_PER_QUERY`] and [`MAX_TAGS_PER_QUERY`].
+fn tag_limits(keys: usize, concurrency: usize) -> (usize, usize) {
+    let tags = keys
+        .div_ceil(concurrency.max(1))
+        .clamp(MIN_TAGS_PER_QUERY, MAX_TAGS_PER_QUERY);
+    (tags, tags / TAGS_PER_REPOSITORY)
+}
+
+/// Tag keys grouped into documents of at most `repositories_per_query`
+/// repositories and `tags_per_query` refs; a repository with more refs is
 /// split across documents.
 /// Owned groups: a closure over borrowed slices is not general enough for
 /// the server's boxed Send futures.
-fn tag_groups(keys: &BTreeSet<(String, String)>) -> Vec<Vec<(String, String)>> {
+fn tag_groups(
+    keys: &BTreeSet<(String, String)>,
+    tags_per_query: usize,
+    repositories_per_query: usize,
+) -> Vec<Vec<(String, String)>> {
     let mut by_repository = BTreeMap::<&str, Vec<(String, String)>>::new();
     for key in keys {
         by_repository
@@ -683,9 +701,9 @@ fn tag_groups(keys: &BTreeSet<(String, String)>) -> Vec<Vec<(String, String)>> {
     let mut groups = Vec::new();
     let (mut current, mut repositories) = (Vec::<(String, String)>::new(), 0);
     for tags in by_repository.into_values() {
-        for piece in tags.chunks(TAGS_PER_QUERY) {
-            if repositories == REPOSITORIES_PER_QUERY
-                || current.len() + piece.len() > TAGS_PER_QUERY
+        for piece in tags.chunks(tags_per_query) {
+            if repositories == repositories_per_query
+                || current.len() + piece.len() > tags_per_query
             {
                 groups.push(std::mem::take(&mut current));
                 repositories = 0;
@@ -1320,17 +1338,31 @@ mod tests {
         // One repository with 100 tags splits; ten small ones share documents.
         let mut keys: BTreeSet<_> = (0..100).map(|t| key(0, t)).collect();
         keys.extend((1..=10).flat_map(|r| (0..2).map(move |t| key(r, t))));
-        let groups = tag_groups(&keys);
-        for group in &groups {
-            let repositories: BTreeSet<_> = group.iter().map(|(r, _)| r).collect();
-            assert!(
-                repositories.len() <= REPOSITORIES_PER_QUERY && group.len() <= TAGS_PER_QUERY,
-                "{group:?}"
-            );
+        for concurrency in [1, 4, 16, 64] {
+            let (tags, repositories_per_query) = tag_limits(keys.len(), concurrency);
+            let groups = tag_groups(&keys, tags, repositories_per_query);
+            for group in &groups {
+                let repositories: BTreeSet<_> = group.iter().map(|(r, _)| r).collect();
+                assert!(
+                    repositories.len() <= repositories_per_query && group.len() <= tags,
+                    "{group:?}"
+                );
+            }
+            let all: Vec<_> = groups.into_iter().flatten().collect();
+            assert_eq!(all.len(), keys.len(), "no key in two documents");
+            assert_eq!(all.into_iter().collect::<BTreeSet<_>>(), keys);
         }
-        let all: Vec<_> = groups.into_iter().flatten().collect();
-        assert_eq!(all.len(), keys.len(), "no key in two documents");
-        assert_eq!(all.into_iter().collect::<BTreeSet<_>>(), keys);
+    }
+
+    /// Documents shrink only as far as the governor's slots can send them
+    /// side by side: a server's four slots get the large documents back.
+    #[test]
+    fn tag_documents_are_sized_to_the_github_concurrency() {
+        assert_eq!(tag_limits(73, 4), (19, 4));
+        assert_eq!(tag_limits(73, 16), (8, 2));
+        assert_eq!(tag_limits(500, 4), (32, 8));
+        assert_eq!(tag_limits(3, 16), (8, 2));
+        assert_eq!(tag_limits(73, 0), (32, 8));
     }
 
     #[tokio::test]
