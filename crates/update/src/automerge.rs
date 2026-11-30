@@ -483,7 +483,10 @@ async fn one(
         }
     }
     // The cached PR keeps GitHub's shape: merged_at is when it merged.
-    pr.mark_merged(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    pr.mark_merged(
+        chrono::DateTime::<Utc>::from(patchula_cache::clock::now())
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    );
     Ok((PullRequestStatus::Merged, MergeNote::Reason(reason)))
 }
 

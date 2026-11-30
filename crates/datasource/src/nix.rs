@@ -51,7 +51,7 @@ impl Client {
             reference: reference.into(),
             credential_scope: self.github.credential_scope().into(),
         };
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = patchula_cache::clock::unix_ms();
         let resolved = match self.fresh_state::<Resolved>(&scope).await? {
             Some(saved) => saved,
             None => {

@@ -4,6 +4,7 @@
 #[cfg(test)]
 #[path = "../build_support.rs"]
 mod build_support;
+pub mod clock;
 pub mod installations;
 pub mod queue;
 pub mod repositories;

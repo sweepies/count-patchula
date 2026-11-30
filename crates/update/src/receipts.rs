@@ -566,7 +566,7 @@ async fn mark_prefix(cache: &Cache, repository: &str, prefix: &str) -> Result<()
             &crate::repository_scope(repository),
             &ReceiptsPrefix {
                 prefix: prefix.into(),
-                saved: chrono::Utc::now().timestamp(),
+                saved: patchula_cache::clock::unix_secs(),
             },
         )
         .await

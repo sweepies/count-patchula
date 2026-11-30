@@ -312,9 +312,7 @@ impl Client {
         let Some(saved) = self.cache.state::<S>(scope).await? else {
             return Ok(None);
         };
-        let age = chrono::Utc::now()
-            .timestamp_millis()
-            .saturating_sub(saved.fetched_at());
+        let age = patchula_cache::clock::unix_ms().saturating_sub(saved.fetched_at());
         let window = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
         Ok((0..window).contains(&age).then_some(saved))
     }

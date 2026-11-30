@@ -122,7 +122,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         .map_err(Error::cause("cannot open server cache"))?;
     tracing::info!(cold = cache.opened().cold(), "cache {}", cache.opened());
     cache
-        .recover_work(Utc::now().timestamp_millis())
+        .recover_work(now().timestamp_millis())
         .await
         .map_err(Error::cause("cannot recover pending work"))?;
     let transport: Arc<dyn Transport> = Arc::new(
@@ -554,7 +554,7 @@ impl Batch for Engines {
                     .enqueue_attributed(
                         None,
                         repos,
-                        Utc::now().timestamp_millis(),
+                        now().timestamp_millis(),
                         settings.server.coalescing_ms as i64,
                         attribution.clone(),
                     )
@@ -601,7 +601,7 @@ impl Batch for Engines {
             if quiet_sweep {
                 let quiet = {
                     let mut slot = self.engine(id, settings).await?;
-                    let quiet = slot.engine().sweep_quiet(&repositories, Utc::now()).await;
+                    let quiet = slot.engine().sweep_quiet(&repositories, now()).await;
                     slot.finish();
                     quiet
                 };
@@ -620,7 +620,7 @@ impl Batch for Engines {
                     return Ok(BatchOutcome::default());
                 }
             }
-            let started = Utc::now();
+            let started = now();
             let result = {
                 // Held before the engine, so an acknowledgement never waits
                 // on the slot while holding a repository a run wants.
@@ -628,13 +628,14 @@ impl Batch for Engines {
                 let mut slot = self.engine(id, settings).await?;
                 let result = slot
                     .engine()
-                    .run(
+                    .run_at(
                         patchula_engine::Options {
                             repositories: repositories.clone(),
                             ..patchula_engine::Options::default()
                         },
                         false,
                         false,
+                        now(),
                     )
                     .await;
                 slot.finish();
@@ -948,7 +949,7 @@ impl crate::remote::Runner for Engines {
     ) -> BoxFuture<'a, Result<Report, &'static str>> {
         use crate::remote::Mode;
         Box::pin(async move {
-            let started = Utc::now();
+            let started = now();
             let report = {
                 let _held = self.hold(installation, &repositories).await;
                 // The installation's own lock, so a remote run never races its
@@ -963,9 +964,9 @@ impl crate::remote::Runner for Engines {
                     ..patchula_engine::Options::default()
                 };
                 let result = match mode {
-                    Mode::Lookup => slot.engine().lookup(options).await,
-                    Mode::DryRun => slot.engine().run(options, true, false).await,
-                    Mode::Run => slot.engine().run(options, false, false).await,
+                    Mode::Lookup => slot.engine().lookup_at(options, now()).await,
+                    Mode::DryRun => slot.engine().run_at(options, true, false, now()).await,
+                    Mode::Run => slot.engine().run_at(options, false, false, now()).await,
                 }
                 .map_err(|error| {
                     tracing::error!(target: "patchula_server", installation, %error,
@@ -1141,7 +1142,7 @@ async fn output_report(
             // same instant apart.
             static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let name = report_name::name(
-                Utc::now(),
+                now(),
                 std::process::id(),
                 REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             );
@@ -1237,78 +1238,85 @@ async fn worker(
         if *stop.borrow() {
             return Ok(());
         }
-        let settings = settings.current();
-        let claims = cache
-            .claim_batch(Utc::now().timestamp_millis(), settings.server.batch_size)
-            .await
-            .map_err(Error::cause("queue claim failed"))?;
-        if claims.is_empty() {
+        if !work_once(&cache, &settings.current(), runner.as_ref()).await? {
             tokio::select! { _ = tokio::time::sleep(Duration::from_millis(100)) => {}, _ = stop.changed() => {} }
-            continue;
-        }
-        let work: Vec<_> = claims.iter().map(|c| c.work.clone()).collect();
-        let mut attribution = Attribution::default();
-        for claim in &claims {
-            attribution.merge(&claim.attribution);
-        }
-        tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(), reasons = ?attribution.reasons, delivery_ids = ?attribution.deliveries, "batch started");
-        let result = runner.run(&work, &settings, &attribution).await;
-        let (mut outcome, error) = match result {
-            Ok(outcome) => (outcome, None),
-            Err(error) => (BatchOutcome::whole("batch-operation"), Some(error)),
-        };
-        let finished: Vec<_> = claims
-            .into_iter()
-            .map(|claim| {
-                let finish = outcome.finish(&claim);
-                (claim, finish)
-            })
-            .collect();
-        let named = |wanted: Finish| -> Vec<&str> {
-            finished
-                .iter()
-                .filter(|(claim, finish)| *finish == wanted && !claim.work.repo.is_empty())
-                .map(|(claim, _)| claim.work.repo.as_str())
-                .collect()
-        };
-        let (retried, requeued) = (named(Finish::Failed), named(Finish::Requeue));
-        // Names of a large batch are capped; `batch finished` has the counts.
-        let listed = |names: &[&str]| -> Vec<String> {
-            let mut listed: Vec<_> = names
-                .iter()
-                .take(LOGGED_REPOSITORIES)
-                .map(|n| (*n).to_owned())
-                .collect();
-            if names.len() > LOGGED_REPOSITORIES {
-                listed.push(format!("… {} more", names.len() - LOGGED_REPOSITORIES));
-            }
-            listed
-        };
-        if outcome.failed() {
-            tracing::error!(target: "patchula_server", error = error.as_ref().map(|e| e.to_string()),
-                error_kinds = ?outcome.error_kinds, error_count = outcome.error_kinds.values().sum::<usize>(),
-                retried = ?listed(&retried), "batch failed; failed repositories will be retried with backoff");
-        }
-        if !requeued.is_empty() {
-            tracing::warn!(target: "patchula_server", reason = "repository changed during the run; requeued",
-                installation = work[0].installation, requeued = ?listed(&requeued), "batch requeued");
-        }
-        tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(),
-            success = !outcome.failed(), retried = retried.len(), requeued = requeued.len(), "batch finished");
-        cache
-            .finish_work(
-                finished,
-                Utc::now().timestamp_millis(),
-                settings.server.coalescing_ms as i64,
-            )
-            .await
-            .map_err(Error::cause("queue completion failed"))?;
-        // The batch's public record spawns only now that its claims are
-        // finished: waiting for a record slot can never hold queue rows.
-        if let Some(job) = outcome.record {
-            runner.record(job).await;
         }
     }
+}
+
+/// One worker turn: claims the next batch, runs it, finishes its claims and
+/// spawns its public record. `false` when nothing was available to claim.
+async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Result<bool, Error> {
+    let claims = cache
+        .claim_batch(now().timestamp_millis(), settings.server.batch_size)
+        .await
+        .map_err(Error::cause("queue claim failed"))?;
+    if claims.is_empty() {
+        return Ok(false);
+    }
+    let work: Vec<_> = claims.iter().map(|c| c.work.clone()).collect();
+    let mut attribution = Attribution::default();
+    for claim in &claims {
+        attribution.merge(&claim.attribution);
+    }
+    tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(), reasons = ?attribution.reasons, delivery_ids = ?attribution.deliveries, "batch started");
+    let result = runner.run(&work, settings, &attribution).await;
+    let (mut outcome, error) = match result {
+        Ok(outcome) => (outcome, None),
+        Err(error) => (BatchOutcome::whole("batch-operation"), Some(error)),
+    };
+    let finished: Vec<_> = claims
+        .into_iter()
+        .map(|claim| {
+            let finish = outcome.finish(&claim);
+            (claim, finish)
+        })
+        .collect();
+    let named = |wanted: Finish| -> Vec<&str> {
+        finished
+            .iter()
+            .filter(|(claim, finish)| *finish == wanted && !claim.work.repo.is_empty())
+            .map(|(claim, _)| claim.work.repo.as_str())
+            .collect()
+    };
+    let (retried, requeued) = (named(Finish::Failed), named(Finish::Requeue));
+    // Names of a large batch are capped; `batch finished` has the counts.
+    let listed = |names: &[&str]| -> Vec<String> {
+        let mut listed: Vec<_> = names
+            .iter()
+            .take(LOGGED_REPOSITORIES)
+            .map(|n| (*n).to_owned())
+            .collect();
+        if names.len() > LOGGED_REPOSITORIES {
+            listed.push(format!("… {} more", names.len() - LOGGED_REPOSITORIES));
+        }
+        listed
+    };
+    if outcome.failed() {
+        tracing::error!(target: "patchula_server", error = error.as_ref().map(|e| e.to_string()),
+            error_kinds = ?outcome.error_kinds, error_count = outcome.error_kinds.values().sum::<usize>(),
+            retried = ?listed(&retried), "batch failed; failed repositories will be retried with backoff");
+    }
+    if !requeued.is_empty() {
+        tracing::warn!(target: "patchula_server", reason = "repository changed during the run; requeued",
+            installation = work[0].installation, requeued = ?listed(&requeued), "batch requeued");
+    }
+    tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(),
+        success = !outcome.failed(), retried = retried.len(), requeued = requeued.len(), "batch finished");
+    cache
+        .finish_work(
+            finished,
+            now().timestamp_millis(),
+            settings.server.coalescing_ms as i64,
+        )
+        .await
+        .map_err(Error::cause("queue completion failed"))?;
+    // The batch's public record spawns only now that its claims are
+    // finished: waiting for a record slot can never hold queue rows.
+    if let Some(job) = outcome.record {
+        runner.record(job).await;
+    }
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1400,7 +1408,7 @@ async fn run_until(
     // panicking batch, counts them as failed so a run that takes the server
     // down backs off instead of looping at restart rate.
     if failure.is_some() {
-        cache.recover_work(Utc::now().timestamp_millis()).await
+        cache.recover_work(now().timestamp_millis()).await
     } else {
         cache.release_work().await
     }
@@ -1419,7 +1427,7 @@ async fn maintenance(
     // The first sweep is the next one the schedule names, never one at startup:
     // queued work survives restarts, and the readiness probe below checks the
     // installations straight away.
-    let mut next_sweep = sweep_after(&settings.current(), Utc::now());
+    let mut next_sweep = sweep_after(&settings.current(), now());
     let mut schedule = (
         settings.current().server.sweep_cron,
         settings.current().server.sweep_timezone,
@@ -1434,10 +1442,10 @@ async fn maintenance(
             current.server.sweep_timezone.clone(),
         );
         if new_schedule != schedule {
-            next_sweep = sweep_after(&current, Utc::now());
+            next_sweep = sweep_after(&current, now());
             schedule = new_schedule;
         }
-        let sweep_due = next_sweep.is_some_and(|next| next <= Utc::now());
+        let sweep_due = next_sweep.is_some_and(|next| next <= now());
         if sweep_due || tokio::time::Instant::now() >= probe_at {
             // A sweep is done once it is queued; a token probe failing after
             // that marks the server unready but does not queue it again.
@@ -1465,19 +1473,7 @@ async fn maintenance(
                     ));
                 }
                 if sweep_due {
-                    cache
-                        .enqueue_attributed(
-                            None,
-                            ids.iter()
-                                .copied()
-                                .map(|id| Work::repository(id, String::default()))
-                                .collect(),
-                            Utc::now().timestamp_millis(),
-                            current.server.coalescing_ms as i64,
-                            Attribution::reason("sweep"),
-                        )
-                        .await
-                        .map_err(Error::cause("cannot persist cron sweep"))?;
+                    enqueue_sweep(&cache, &ids, &current).await?;
                     swept = true;
                 }
                 for id in &ids {
@@ -1497,14 +1493,31 @@ async fn maintenance(
             probe_at = tokio::time::Instant::now() + Duration::from_secs(30);
             if sweep_due {
                 next_sweep = if swept {
-                    sweep_after(&current, Utc::now())
+                    sweep_after(&current, now())
                 } else {
-                    Some(Utc::now() + chrono::Duration::seconds(60))
+                    Some(now() + chrono::Duration::seconds(60))
                 };
             }
         }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = stop.changed() => {} }
     }
+}
+/// Queues the sweep: one discovery row per installation in `ids`.
+async fn enqueue_sweep(cache: &Cache, ids: &[u64], settings: &Settings) -> Result<(), Error> {
+    cache
+        .enqueue_attributed(
+            None,
+            ids.iter()
+                .copied()
+                .map(|id| Work::repository(id, String::default()))
+                .collect(),
+            now().timestamp_millis(),
+            settings.server.coalescing_ms as i64,
+            Attribution::reason("sweep"),
+        )
+        .await
+        .map(|_| ())
+        .map_err(Error::cause("cannot persist cron sweep"))
 }
 async fn check_candidate(client: &Client, work: &Work, bot: &str) -> Result<bool, Error> {
     let Some(numbers) = &work.check_prs else {
@@ -1536,6 +1549,10 @@ fn sweep_after(settings: &Settings, now: chrono::DateTime<Utc>) -> Option<chrono
         .next()
         .map(|next| next.with_timezone(&Utc))
 }
+/// The server's wall clock.
+fn now() -> DateTime<Utc> {
+    patchula_cache::clock::now().into()
+}
 async fn signal() {
     #[cfg(unix)]
     {
@@ -1549,5 +1566,7 @@ async fn signal() {
     }
 }
 
+#[cfg(feature = "testing")]
+pub mod testing;
 #[cfg(test)]
 mod tests;

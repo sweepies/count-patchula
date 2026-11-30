@@ -271,7 +271,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 13;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -404,7 +404,7 @@ impl Client {
             }
             pending = next;
         }
-        let fetched_at = chrono::Utc::now().timestamp_millis();
+        let fetched_at = patchula_cache::clock::unix_ms();
         let mut stored = Vec::with_capacity(listed.len());
         for (query, vulns) in listed {
             let vulns: Vec<(String, String)> =

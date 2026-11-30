@@ -237,7 +237,7 @@ impl Client {
         let lookup = self.mise_lookup()?;
         let access = self.tool_access(tool)?;
         let scope = self.mise_scope(lookup, tool, prefix, &access).await?;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = patchula_cache::clock::unix_ms();
         if let Some(saved) = self.fresh_state::<Listing>(&scope).await? {
             return Ok(saved.releases);
         }

@@ -1149,7 +1149,7 @@ impl FakeGitHub {
         state.deliveries.push(Delivery {
             id,
             guid: guid.into(),
-            delivered_at: chrono::Utc::now() - age,
+            delivered_at: now() - age,
             redelivery: false,
             status_code,
         });
@@ -1238,7 +1238,7 @@ impl FakeGitHub {
         let name = repo.name.clone();
         let base = repo.default_branch.clone();
         let first = repo.prs.keys().max().copied().unwrap_or(0);
-        let now = chrono::Utc::now();
+        let now = now();
         repo.trees
             .entry("seed-tree".into())
             .or_insert_with(|| json!([]));
@@ -1910,7 +1910,7 @@ impl FakeGitHub {
                     );
                 }
                 pr["auto_merge"] = if enabled {
-                    json!({"enabledAt":chrono::Utc::now().to_rfc3339()})
+                    json!({"enabledAt":now().to_rfc3339()})
                 } else {
                     Value::Null
                 };
@@ -1975,7 +1975,7 @@ impl FakeGitHub {
         let number = repo.prs.len() as u64 + 1;
         let name = repo.name.clone();
         let sha = repo.refs[&format!("refs/heads/{}", body["head"].as_str().unwrap())].clone();
-        let mut pr = json!({"number":number,"node_id":format!("pr-{number}"),"html_url":format!("https://github.com/{name}/pull/{number}"),"state":"open","title":body["title"],"body":body["body"],"head":{"ref":body["head"],"sha":sha,"repo":{"full_name":name}},"base":{"ref":body["base"],"repo":{"full_name":name}},"user":{"login":actor},"labels":[],"auto_merge":null,"merged_at":null,"created_at":chrono::Utc::now().to_rfc3339(),"draft":false,"mergeable":true,"mergeable_state":"clean"});
+        let mut pr = json!({"number":number,"node_id":format!("pr-{number}"),"html_url":format!("https://github.com/{name}/pull/{number}"),"state":"open","title":body["title"],"body":body["body"],"head":{"ref":body["head"],"sha":sha,"repo":{"full_name":name}},"base":{"ref":body["base"],"repo":{"full_name":name}},"user":{"login":actor},"labels":[],"auto_merge":null,"merged_at":null,"created_at":now().to_rfc3339(),"draft":false,"mergeable":true,"mergeable_state":"clean"});
         pr["head"]["label"] = json!("demo:branch");
         pr["head"]["repo"]["updated_at"] = json!("2026-10-15T00:00:00Z");
         pr["base"]["sha"] = json!(repo.base);
@@ -2060,7 +2060,7 @@ impl FakeGitHub {
         );
         let head = pr["head"]["ref"].as_str().unwrap().to_owned();
         pr["state"] = json!("closed");
-        pr["merged_at"] = json!(chrono::Utc::now().to_rfc3339());
+        pr["merged_at"] = json!(now().to_rfc3339());
         if repo.merge.delete_branch {
             repo.refs.remove(&format!("refs/heads/{head}"));
         }
@@ -2215,7 +2215,7 @@ impl FakeGitHub {
         {
             let _: u64 = id.parse().unwrap();
             state.minted += 1;
-            let expires = chrono::Utc::now() + chrono::Duration::hours(1);
+            let expires = now() + chrono::Duration::hours(1);
             let mut answer = json!({"token":format!("installation-token-{}",state.minted),
                    "expires_at":expires.to_rfc3339()});
             if let Some(ids) = body["repository_ids"].as_array() {
@@ -2334,7 +2334,7 @@ impl FakeGitHub {
         state.deliveries.push(Delivery {
             id: next,
             guid,
-            delivered_at: chrono::Utc::now(),
+            delivered_at: now(),
             redelivery: true,
             status_code,
         });
@@ -2857,6 +2857,12 @@ impl Transport for Hosts {
             Ok(reply)
         })
     }
+}
+
+/// The wall clock the fake stamps tokens, pulls and deliveries with: the
+/// same one the code under test reads, so a simulated clock moves both.
+fn now() -> chrono::DateTime<chrono::Utc> {
+    patchula_cache::clock::now().into()
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use reqwest::{
 };
 use std::{
     collections::BTreeMap,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 /// The derive engine: a module of its own so a change to the code that feeds
@@ -34,10 +34,7 @@ pub enum Error {
 
 /// Unix seconds now, for `entry`'s fetch time and freshness decisions.
 pub fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    patchula_cache::clock::unix_secs()
 }
 
 /// The only `HttpKey` builder. `sent` is the representation-selecting headers
@@ -212,9 +209,10 @@ pub fn retry_after(response: &Response) -> Option<Duration> {
         .ok()
         .map(Duration::from_secs)
         .or_else(|| {
-            httpdate::parse_http_date(value)
-                .ok()
-                .map(|date| date.duration_since(SystemTime::now()).unwrap_or_default())
+            httpdate::parse_http_date(value).ok().map(|date| {
+                date.duration_since(patchula_cache::clock::now())
+                    .unwrap_or_default()
+            })
         })
 }
 
@@ -345,7 +343,8 @@ mod tests {
     #[test]
     fn retry_after_reads_an_http_date() {
         let date = Box::leak(
-            httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(120)).into_boxed_str(),
+            httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(120))
+                .into_boxed_str(),
         );
         let delay = retry_after(&response(429, &[("retry-after", date)])).unwrap();
         assert!(delay > Duration::from_secs(60) && delay <= Duration::from_secs(120));

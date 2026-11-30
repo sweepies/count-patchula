@@ -224,6 +224,19 @@ pub fn check(path: &Path) {
     }
 }
 
+/// Drop this thread's transcript so far and count every live fake as
+/// checked. Only for a benchmark that reports request counters instead of
+/// pinning requests: a transcript of a whole simulated fleet would be
+/// huge, so it discards it as it goes.
+pub fn discard() {
+    WATCHED.with(|watched| {
+        for flag in watched.borrow().iter().flat_map(Weak::upgrade) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    TRANSCRIPT.with(|log| log.borrow_mut().0.clear());
+}
+
 /// Compare this test's run depths with its snapshot line, or record the
 /// depth when `PATCHULA_UPDATE_TRANSCRIPTS` is set. Each `elapsed` is one
 /// repetition's virtual time on Tokio's paused clock divided by the fixed

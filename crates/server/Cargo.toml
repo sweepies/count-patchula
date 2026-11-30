@@ -10,6 +10,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The runtime pieces the fleet simulation (tests/fleet) drives, and the
+# simulated clock it walks them with. Only the crate's own dev-dependency
+# enables it.
+testing = ["dep:tower", "patchula-cache/sim-clock"]
+
 [dependencies]
 patchula-cache = { path = "../cache" }
 patchula-config = { path = "../config" }
@@ -35,8 +41,11 @@ tracing = "0.1"
 futures-util = "0.3"
 miette = { version = "7", features = ["fancy-no-backtrace"] }
 serde_path_to_error = "0.1"
+tower = { version = "0.5", features = ["util"], optional = true }
 
 [dev-dependencies]
+patchula-server = { path = ".", features = ["testing"] }
+patchula-cache = { path = "../cache", features = ["paused-clock"] }
 patchula-testkit = { path = "../testkit" }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
