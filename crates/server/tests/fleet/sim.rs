@@ -922,7 +922,7 @@ impl Sim {
 
     /// A person's push to repository `r`: the README changes, and now and
     /// then they move a dependency to its newest release themselves. Returns
-    /// the package they moved.
+    /// the package whose version they changed, if any.
     fn push(&mut self, r: usize) -> Option<usize> {
         let world = self.world.lock().unwrap();
         let repo = &mut self.repos[r];
@@ -933,12 +933,15 @@ impl Sim {
             .copied()
             .filter(|i| world.packages[*i].kind == Kind::Npm)
             .collect();
-        let moved = (!npm.is_empty() && self.rng.chance(0.3)).then(|| {
-            let index = npm[self.rng.below(npm.len())];
-            repo.deps
-                .insert(index, world.packages[index].latest().version.clone());
-            index
-        });
+        let moved = (!npm.is_empty() && self.rng.chance(0.3))
+            .then(|| {
+                let index = npm[self.rng.below(npm.len())];
+                let latest = world.packages[index].latest().version.clone();
+                let previous = repo.deps.insert(index, latest.clone());
+                // Already at its newest release: the push changes no version.
+                (previous.as_ref() != Some(&latest)).then_some(index)
+            })
+            .flatten();
         let files = repo.files(&world);
         self.github
             .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
