@@ -205,9 +205,10 @@ and kept in the cache; of an SBOM only the OS packages are kept. A digest,
 OCI `/referrers/` endpoint, referrer tag or cosign tag the registry lacks is
 asked about again a day later. A warm run costs one batched OSV query for the
 images past their listing freshness, sent once the new digests are known, plus
-revalidating `/referrers/` on registries that implement it and a HEAD per
-referrer or cosign attestation tag, since new attestations can be attached to
-an existing digest. OSV's
+a HEAD per referrer or cosign attestation tag, since new attestations can be
+attached to an existing digest. A `/referrers/` listing is kept for
+`http.registryFreshnessSecs` (an hour by default), so an SBOM attached to a
+digest after it was read shows up once that time has passed. OSV's
 full record is read for the five most severe advisories a rebuild fixes and the
 five most severe it brings in, so the PR's table and its list of introduced
 advisories carry them; later ones are read only when every fix read so far is

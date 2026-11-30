@@ -64,9 +64,13 @@ fn immutable(url: &Url) -> bool {
     url.path().contains("/manifests/sha256:") || url.path().contains("/blobs/sha256:")
 }
 
-/// An OCI 1.1 `referrers/<digest>` listing.
+/// An OCI 1.1 `referrers/<digest>` listing. Pagination links may
+/// percent-encode the digest's colon.
 fn referrers_list(url: &Url) -> bool {
-    url.path().contains("/referrers/sha256:")
+    let path = url.path();
+    path.contains("/referrers/sha256:")
+        || path.contains("/referrers/sha256%3A")
+        || path.contains("/referrers/sha256%3a")
 }
 
 /// An OCI 1.1 referrers listing or its `sha256-<hex>` fallback tag.
@@ -327,6 +331,23 @@ mod tests {
     /// A manifest GET's 429 is Docker Hub's pull limit when its counter
     /// reads zero, its body says so, or it omits `Retry-After` — the pull
     /// limit is the one throttle that does not ask to be retried.
+    /// A pagination link that percent-encodes the digest's colon is the
+    /// same listing.
+    #[test]
+    fn encoded_referrers_links_are_referrers_lists() {
+        let digest = "0".repeat(64);
+        for colon in [":", "%3A", "%3a"] {
+            let url = Url::parse(&format!(
+                "https://ghcr.io/v2/o/i/referrers/sha256{colon}{digest}?n=10"
+            ))
+            .unwrap();
+            assert!(referrers_list(&url), "{url}");
+        }
+        assert!(!referrers_list(
+            &Url::parse("https://ghcr.io/v2/o/referrers/manifests/latest").unwrap()
+        ));
+    }
+
     #[test]
     fn a_manifest_429_is_a_pull_limit_only_on_the_evidence() {
         let rules = registry_rules(&Options::default());
