@@ -232,6 +232,22 @@ pub fn plan(local: &Local, updates: &[&Update]) -> Result<Plan, String> {
             ));
             continue;
         }
+        // A generated file moves only when its tool regenerates it whole,
+        // which `apply` never runs.
+        if targets
+            .iter()
+            .any(|d| d.proposing().edits == patchula_manager::Edits::Regenerate)
+        {
+            skipped.push((
+                index,
+                format!(
+                    "{} in {} moves by regenerating the whole file, which apply does not do; \
+                     let the Count's pull request regenerate it",
+                    update.name, update.file
+                ),
+            ));
+            continue;
+        }
         let value = update.value.as_deref().unwrap_or(&update.current);
         let text = match files[&update.file].read() {
             Ok(text) => text,

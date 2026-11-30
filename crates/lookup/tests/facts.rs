@@ -217,3 +217,34 @@ fn advisory(fixed: &str) -> Advisory {
         }],
     }
 }
+
+/// A generated Flux bundle's release when its controller images have fixes:
+/// the newest release takes them under `security.apply`, past the routine
+/// wait that holds it otherwise, and no older release claims them.
+#[test]
+fn a_bundle_fix_takes_the_newest_flux_release_past_the_routine_wait() {
+    let mut dep = dep(Manager::Flux, DependencyKind::Toolchain);
+    dep.package = "fluxcd/flux2".into();
+    dep.scheme = Scheme::Loose;
+    dep.current = "v2.9.5".into();
+    dep.resolved = Some("v2.9.5".into());
+    let mut catalog = catalog(&["v2.9.5", "v2.10.0", "v2.10.1", "v2.11.0-rc.1"]);
+    for version in &mut catalog.versions {
+        version.published_at = Some("2025-12-31T23:00:00Z".into());
+    }
+    catalog.versions[3].prerelease = true;
+    let eval = eval();
+    let routine = eval
+        .evaluate_with(&dep, &catalog, now(), &Default::default(), None)
+        .unwrap();
+    assert!(routine.updates.is_empty(), "{:?}", routine.updates);
+    let fixes = vec!["GHSA-0000-0000".to_owned()];
+    let fix = eval
+        .evaluate_bundle_fix(&dep, &catalog, now(), &Default::default(), &fixes)
+        .unwrap();
+    let [update] = fix.updates.as_slice() else {
+        panic!("one update: {:?}", fix.updates);
+    };
+    assert_eq!(update.new_version.as_deref(), Some("v2.10.1"));
+    assert_eq!(update.fixes, fixes);
+}

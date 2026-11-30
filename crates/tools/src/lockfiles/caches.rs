@@ -58,6 +58,7 @@ pub(super) enum Bin {
     Apm,
     ActionsLock,
     Mise,
+    Flux,
 }
 
 /// One binary's cache wiring, or `None` for a tool with no cache to keep.
@@ -88,6 +89,7 @@ impl Bin {
             Self::Apm => "apm",
             Self::ActionsLock => "gh-actions-lock",
             Self::Mise => "mise",
+            Self::Flux => "flux",
         }
     }
     /// The program `Run::Direct` starts: the binary itself, except Poetry,
@@ -128,7 +130,13 @@ impl Bin {
             Self::Bundle => cache(&[("BUNDLE_USER_CACHE", "bundler")], true),
             // Terraform's `providers lock` keeps no package cache, nix and
             // apm keep their own, and `mise lock` downloads only to checksum.
-            Self::Terraform | Self::Nix | Self::Apm | Self::ActionsLock | Self::Mise => {
+            // `flux install --export` prints embedded manifests.
+            Self::Terraform
+            | Self::Nix
+            | Self::Apm
+            | Self::ActionsLock
+            | Self::Mise
+            | Self::Flux => {
                 return None;
             }
         })

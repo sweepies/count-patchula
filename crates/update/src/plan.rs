@@ -835,7 +835,7 @@ pub fn plan(
 /// the tool must be told — the three cannot merge.
 fn no_manifest_edit(dep: &Dependency, update: &Update) -> bool {
     dep.kind == patchula_words::DependencyKind::Transitive
-        || dep.proposing().edits == Edits::Relock
+        || matches!(dep.proposing().edits, Edits::Relock | Edits::Regenerate)
         || (update.new_value.is_none() && update.new_version.is_some())
 }
 

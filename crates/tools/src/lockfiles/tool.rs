@@ -148,6 +148,7 @@ pub(super) fn descriptor(ecosystem: Ecosystem) -> &'static Tool {
         Ecosystem::Nix => &super::nix::DESCRIPTOR,
         Ecosystem::Apm => &super::apm::DESCRIPTOR,
         Ecosystem::Actions => &super::actions::DESCRIPTOR,
+        Ecosystem::FluxBundle => &super::flux::DESCRIPTOR,
     }
 }
 
@@ -167,6 +168,7 @@ pub(super) fn descriptors() -> impl Iterator<Item = &'static Tool> {
         Ecosystem::Nix,
         Ecosystem::Apm,
         Ecosystem::Actions,
+        Ecosystem::FluxBundle,
     ]
     .into_iter()
     .map(descriptor)

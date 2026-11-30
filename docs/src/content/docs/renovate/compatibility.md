@@ -35,7 +35,7 @@ Managers the Count supports, under Renovate's names:
 | `docker-compose` | `compose` | |
 | `kubernetes` | `kubernetes` | on by default; Renovate needs file patterns |
 | `kustomize` | `kustomize` | |
-| `flux` | `flux` | |
+| `flux` | `flux` | generated bundles regenerated only when their release reproduces them; their images never update alone |
 | `helm-values` | `helm-values` | |
 | `helmv3` | `helm` | partial: `Chart.lock` is not regenerated |
 | `terraform` | `terraform` | public registry only; no git modules |

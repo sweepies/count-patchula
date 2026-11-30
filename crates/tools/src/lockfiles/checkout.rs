@@ -234,7 +234,12 @@ impl Runner {
             let actions = actions
                 && (patchula_manager::roles::github_workflow(path)
                     || patchula_manager::roles::action_file(path));
-            let needed = materialized(path) || work.edits.contains_key(path);
+            // A Flux bundle job reads and rewrites the one bundle it names.
+            let bundle = work
+                .jobs
+                .iter()
+                .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
+            let needed = materialized(path) || work.edits.contains_key(path) || bundle;
             if !needed && !cargo && !actions {
                 continue;
             }

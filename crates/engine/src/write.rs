@@ -614,7 +614,11 @@ impl Write<'_> {
     ) {
         if let Some(runner) = &self.engine.lockfiles {
             self.engine.progress.stage(Stage::Lockfiles, plans.len());
-            let warnings = patchula_update::lock_all(runner, plans, snapshot, config, &|| {
+            let generator = PinnedBundles {
+                runner,
+                sources: &self.engine.sources,
+            };
+            let warnings = patchula_update::lock_all(&generator, plans, snapshot, config, &|| {
                 self.engine.progress.advance(1)
             })
             .await;
@@ -695,5 +699,63 @@ impl Write<'_> {
         .await;
         repo.warnings.append(&mut settlement.warnings);
         settlement
+    }
+}
+
+/// The lockfile runner, with each regenerated Flux bundle's images pinned to
+/// their multi-arch index digests when the bundle it replaces pinned them.
+struct PinnedBundles<'a> {
+    runner: &'a patchula_tools::Runner,
+    sources: &'a patchula_datasource::Client,
+}
+
+impl patchula_lockfiles::Generate for PinnedBundles<'_> {
+    fn generate<'a>(
+        &'a self,
+        work: &'a patchula_lockfiles::Work<'a>,
+        config: &'a Config,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = std::result::Result<
+                        patchula_lockfiles::Generated,
+                        patchula_lockfiles::Failure,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        use patchula_manager::flux_bundle;
+        Box::pin(async move {
+            let mut generated =
+                patchula_lockfiles::Generate::generate(self.runner, work, config).await?;
+            let bundles = work
+                .jobs
+                .iter()
+                .filter(|j| j.ecosystem == patchula_lockfiles::Ecosystem::FluxBundle)
+                .filter_map(patchula_lockfiles::Job::package);
+            for path in bundles {
+                let Some(file) = generated.files.get_mut(path) else {
+                    continue;
+                };
+                let (Some(base), Some(content)) = (&file.base, &mut file.content) else {
+                    continue;
+                };
+                if !flux_bundle::pinned(&base.content) {
+                    continue;
+                }
+                let mut digests = std::collections::BTreeMap::new();
+                for (image, tag) in flux_bundle::images(content) {
+                    let digest = self
+                        .sources
+                        .registry_digest(&image, &tag)
+                        .await
+                        .map_err(|e| format!("{path}: digest of {image}:{tag}: {e}"))?;
+                    digests.insert((image, tag), digest);
+                }
+                *content = flux_bundle::pin(content, &digests)?;
+            }
+            Ok(generated)
+        })
     }
 }

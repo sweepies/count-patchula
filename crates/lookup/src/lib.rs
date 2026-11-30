@@ -683,16 +683,56 @@ impl Evaluator {
         overrides: &std::collections::BTreeSet<(String, String)>,
         advisories: Option<Advisories<'_>>,
     ) -> Result<Evaluation> {
-        let proposing = dep.proposing();
         // Parsed once: `fixes` is asked about every candidate version.
         let fix_index =
             advisories.map(|(query, found)| crate::advisories::Fixes::new(dep, query, found));
-        let fixes = |version: &str| {
+        self.evaluate_fixing(dep, catalog, now, overrides, &|version: &str| {
             fix_index
                 .as_ref()
                 .map(|index| index.of(version))
                 .unwrap_or_default()
-        };
+        })
+    }
+    /// A generated Flux bundle's release when controller images it ships
+    /// have fixes (`fixes`, their advisory IDs): the newest release carries
+    /// the newest controllers, so it alone fixes them and answers to
+    /// `security.apply`, as a package fix does.
+    pub fn evaluate_bundle_fix(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &[String],
+    ) -> Result<Evaluation> {
+        let scheme = Ecosystem::of(dep.scheme, dep.source);
+        let newest = catalog
+            .versions
+            .iter()
+            .filter(|v| !v.deprecated && !v.yanked)
+            .filter_map(|v| Some((scheme.parse(&v.version).ok()?, v)))
+            .filter(|(parsed, v)| !prerelease(parsed, v))
+            .map(|(parsed, _)| parsed)
+            .max_by(|a, b| scheme.order(a, b));
+        self.evaluate_fixing(dep, catalog, now, overrides, &|version: &str| match (
+            &newest,
+            scheme.parse(version),
+        ) {
+            (Some(newest), Ok(parsed)) if scheme.order(newest, &parsed).is_eq() => fixes.to_vec(),
+            _ => Vec::new(),
+        })
+    }
+    /// [`Self::evaluate_with`], with `fixes` naming the advisories each
+    /// candidate version fixes.
+    fn evaluate_fixing(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Evaluation> {
+        let proposing = dep.proposing();
         if self.ignored(dep) {
             return Ok(Evaluation::default());
         }

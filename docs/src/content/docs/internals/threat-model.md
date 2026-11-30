@@ -149,6 +149,12 @@ On top of that, each tool keeps the rule like this:
   inputs without evaluating the flake's outputs, with `max-jobs = 0` and the
   flake's `nixConfig` ignored. The Gradle wrapper is checked against Gradle's
   published checksum, not run.
+- **flux** (generated Flux bundles): fluxcd's own release binary, installed
+  through mise's `aqua` backend at the release the bundle's header or its
+  update names. The repository picks only which official release runs, as a
+  tool pin does. `flux install --export` prints the manifests built into
+  that release and reads nothing from the repository. The release must be an
+  exact `vX.Y.Z`, and each component one of Flux's own, before the CLI starts.
 
 Each refusal and Git guard has a canary test that runs the real tool over a
 dependency whose scripts, backend or gemspec write a marker file, reached

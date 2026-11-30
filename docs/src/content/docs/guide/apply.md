@@ -49,6 +49,9 @@ writes the rest:
   `Cargo.lock`, which only its package manager can update;
 - an update the file already allows, such as a new release inside a range
   like `~> 6.0`, where only the lockfile would change;
+- a new Flux release for a [generated Flux bundle](/guide/managers/#flux-bundles),
+  which only regenerating the whole file moves; the Count's pull request does
+  that;
 - a declaration that changed between the lookup and the write.
 
 Every file is opened for writing before any is changed, so a file that is
