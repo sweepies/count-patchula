@@ -32,6 +32,10 @@ pub struct Repo {
     pub deps: BTreeMap<usize, String>,
     /// Lockfile-only package index → locked version.
     pub locked: BTreeMap<usize, String>,
+    /// Image and action package index → the digest the repository pins:
+    /// the tag's digest when the repository was made. A person's push keeps
+    /// it, so a tag that moves later leaves the pin behind.
+    pub pins: BTreeMap<usize, String>,
     /// Pushes so far; each one changes the README and the head.
     pub pushes: u32,
 }
@@ -101,8 +105,8 @@ impl Repo {
         }
         let images: Vec<String> = of(Kind::Image)
             .enumerate()
-            .map(|(stage, (p, tag))| {
-                let digest = &p.version(tag).expect("a declared image tag").digest;
+            .zip(self.pins_of(world, Kind::Image))
+            .map(|((stage, (p, tag)), digest)| {
                 format!(
                     "FROM {REGISTRY}/{}:{tag}@{digest} AS stage{stage}\n",
                     p.name
@@ -113,10 +117,8 @@ impl Repo {
             files.insert("Dockerfile".into(), images.concat());
         }
         let steps: Vec<String> = of(Kind::Action)
-            .map(|(p, version)| {
-                let sha = &p.version(version).expect("a declared action").digest;
-                format!("      - uses: {}@{sha} # v{version}\n", p.name)
-            })
+            .zip(self.pins_of(world, Kind::Action))
+            .map(|((p, version), sha)| format!("      - uses: {}@{sha} # v{version}\n", p.name))
             .collect();
         if !steps.is_empty() {
             files.insert(
@@ -131,6 +133,14 @@ impl Repo {
             files.insert("patchula.pkl".into(), config);
         }
         files
+    }
+    /// The pinned digests of the repository's packages of `kind`, in
+    /// package index order.
+    fn pins_of<'a>(&'a self, world: &'a World, kind: Kind) -> impl Iterator<Item = &'a String> {
+        self.pins
+            .iter()
+            .filter(move |(index, _)| world.packages[**index].kind == kind)
+            .map(|(_, digest)| digest)
     }
     fn config(&self) -> Option<String> {
         let active = if self.shape == Shape::Lockfile {
@@ -219,8 +229,15 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             let actions = rng.between(2, 5);
             chosen.extend(pick(rng, Kind::Action, actions));
         }
+        let mut pins = BTreeMap::new();
         for index in chosen {
-            deps.insert(index, declared(rng, &world.packages[index]));
+            let package = &world.packages[index];
+            let version = declared(rng, package);
+            if matches!(package.kind, Kind::Image | Kind::Action) {
+                let digest = &package.version(&version).expect("a declared tag").digest;
+                pins.insert(index, digest.clone());
+            }
+            deps.insert(index, version);
         }
         if shape == Shape::Lockfile {
             let count = rng.between(5, 20);
@@ -234,6 +251,7 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             wait,
             deps,
             locked,
+            pins,
             pushes: 0,
         });
     }

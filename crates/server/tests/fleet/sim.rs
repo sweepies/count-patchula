@@ -42,9 +42,6 @@ pub struct Config {
     pub seed: u64,
     /// Latency every request is charged on Tokio's paused clock.
     pub latency: Duration,
-    /// Keep the request transcript for `transcripts::check`; a benchmark
-    /// discards it hour by hour instead.
-    pub transcript: bool,
 }
 
 /// An input change the event schedule makes.
@@ -150,24 +147,6 @@ impl Bounds {
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
     }
-    /// The bound for `event`'s difference in a dependency's
-    /// `metadata.tagDigests` alone, on a repository waiting `wait` hours:
-    /// longer than [`Bounds::of`] only after an action's tag moved, for a
-    /// known staleness of today's server.
-    ///
-    /// The server proposes the moved tag's new digest at the next sweep,
-    /// but `metadata.tagDigests` (the tag's observed commit) comes from the
-    /// tag catalog, which a waiting repository reuses for `reuse_hours`.
-    /// The settled row keeps the old commit beside the new proposal until
-    /// the catalog is read again, at the sweep after the window ends. A
-    /// difference past this bound, or a `tagDigests` difference no tag move
-    /// explains, still fails the run.
-    pub fn tag_digests(&self, event: Event, wait: u32) -> i64 {
-        match event {
-            Event::ActionTagMove => SLACK_MS + Self::catalog_reuse(wait) + self.sweep,
-            _ => self.of(event, wait),
-        }
-    }
     /// The bound table as TSV rows: kind, formula, minutes at each wait.
     pub fn table(&self) -> Vec<[String; 5]> {
         let formula = |event: Event| match event {
@@ -180,7 +159,7 @@ impl Bounds {
             Event::DroppedPush => "FULL_RUN (6 h) + sweep + slack",
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
         };
-        let mut rows: Vec<[String; 5]> = Event::ALL
+        Event::ALL
             .iter()
             .map(|event| {
                 [
@@ -191,23 +170,7 @@ impl Bounds {
                     minutes(self.of(*event, 24)),
                 ]
             })
-            .collect();
-        let tag = Event::ActionTagMove;
-        rows.push([
-            format!("{} (tagDigests only, known)", tag.name()),
-            "reuse_hours(waitHours) + sweep + slack".to_owned(),
-            minutes(self.tag_digests(tag, 0)),
-            minutes(self.tag_digests(tag, 2)),
-            minutes(self.tag_digests(tag, 24)),
-        ]);
-        rows.push([
-            "rejected releases, report-only dependency (known)".to_owned(),
-            "none: depends on the run, not on time".to_owned(),
-            "-".to_owned(),
-            "-".to_owned(),
-            "-".to_owned(),
-        ]);
-        rows
+            .collect()
     }
 }
 
@@ -272,15 +235,9 @@ pub struct Outcome {
     /// Milliseconds from each event to the server's matching answer.
     pub staleness: BTreeMap<&'static str, Vec<i64>>,
     pub violations: Vec<Violation>,
-    /// Differences past their normal bound but within the longer bound of
-    /// a known fault of today's server, see [`Bounds::tag_digests`] and
-    /// [`Group::Rejected`].
-    pub known: Vec<Violation>,
     pub bounds: Vec<[String; 5]>,
     /// Oracle comparisons made, and how many matched.
     pub checks: (usize, usize),
-    /// The fake, kept alive until the test checks its transcript.
-    pub _github: Arc<FakeGitHub>,
 }
 
 #[derive(Clone, Debug)]
@@ -289,48 +246,57 @@ struct Pending {
     at: i64,
     /// [`Bounds::of`].
     bound: i64,
-    /// [`Bounds::tag_digests`].
-    tag_digests: i64,
-    /// The package the event changed; `None` for a push, which may change
-    /// anything in the repository.
-    package: Option<String>,
+    /// What the event changed.
+    reach: Reach,
+}
+
+/// What an event changed in a repository, and so which differences it
+/// can explain.
+#[derive(Clone, Debug)]
+enum Reach {
+    /// A delivered push, which may change anything in the repository.
+    Repository,
+    /// A dropped push: the commit, so the row, and the package it moved to
+    /// its newest release, if it moved one.
+    Push(Option<String>),
+    /// One package's releases or tags.
+    Package(String),
 }
 
 impl Pending {
-    fn new(bounds: &Bounds, event: Event, wait: u32, at: i64, package: Option<String>) -> Self {
+    fn new(bounds: &Bounds, event: Event, wait: u32, at: i64, reach: Reach) -> Self {
         Self {
             event,
             at,
             bound: bounds.of(event, wait),
-            tag_digests: bounds.tag_digests(event, wait),
-            package,
+            reach,
         }
     }
-    /// Whether this event can explain a difference in `group`. Only a tag
-    /// move, or a push, explains a difference in `tagDigests` alone.
+    /// Whether this event can explain a difference in `group`.
     fn covers(&self, group: &Group) -> bool {
-        let Some(package) = &self.package else {
-            return true;
-        };
-        let names = |dep: &String| dep == package || dep.ends_with(&format!("/{package}"));
-        match group {
-            Group::Dependency(dep) | Group::Rejected(dep) => names(dep),
-            Group::TagDigests(dep) => self.event == Event::ActionTagMove && names(dep),
-            Group::Branch(branch) => {
-                let slug = package.replace(['/', '.'], "-");
-                branch.contains(&format!("/{slug}-")) || branch.contains(&format!("-{slug}-"))
+        match &self.reach {
+            Reach::Repository => true,
+            Reach::Push(package) => {
+                *group == Group::Row || package.as_ref().is_some_and(|p| names(p, group))
             }
-            Group::Row => false,
+            Reach::Package(package) => names(package, group),
         }
     }
-    /// When a difference in `group` this event explains is past its
-    /// bound; `known` applies the longer bound of a known staleness.
-    fn deadline(&self, group: &Group, known: bool) -> i64 {
-        let bound = match group {
-            Group::TagDigests(_) if known => self.tag_digests,
-            _ => self.bound,
-        };
-        self.at + bound
+    /// When a difference this event explains is past its bound.
+    fn deadline(&self) -> i64 {
+        self.at + self.bound
+    }
+}
+
+/// Whether `group` is a difference in `package`'s entry or PR.
+fn names(package: &str, group: &Group) -> bool {
+    match group {
+        Group::Dependency(dep) => dep == package || dep.ends_with(&format!("/{package}")),
+        Group::Branch(branch) => {
+            let slug = package.replace(['/', '.'], "-");
+            branch.contains(&format!("/{slug}-")) || branch.contains(&format!("-{slug}-"))
+        }
+        Group::Row => false,
     }
 }
 
@@ -339,19 +305,6 @@ impl Pending {
 enum Group {
     /// A dependency's report entry, by package.
     Dependency(String),
-    /// Only a dependency's `metadata.tagDigests`, which has its own bound
-    /// after a tag move, see [`Bounds::tag_digests`].
-    TagDigests(String),
-    /// Only `metadata.lookup.rejected` of a dependency with major, minor
-    /// and patch updates disabled: a known fault of today's server, never
-    /// a violation past its normal bound.
-    ///
-    /// Such a dependency loads no catalog of its own, so its rejected
-    /// (deprecated or yanked) releases come from a catalog another
-    /// dependency in the same run loaded under the same key, or are empty
-    /// when none did. Its row therefore depends on which repositories share
-    /// the run, not on time, and no bound ends the difference.
-    Rejected(String),
     /// A PR the Count should have open and has not, or the reverse.
     Branch(String),
     /// Anything else in the report row: the commit, warnings, failures.
@@ -362,29 +315,18 @@ impl std::fmt::Display for Group {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Group::Dependency(dep) => write!(f, "dependency {dep}"),
-            Group::TagDigests(dep) => write!(f, "tagDigests of {dep}"),
-            Group::Rejected(dep) => write!(f, "rejected releases of {dep}"),
             Group::Branch(branch) => write!(f, "PR {branch}"),
             Group::Row => f.write_str("row"),
         }
     }
 }
 
-/// How far past its bounds a difference got.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Verdict {
-    /// Past its normal bound, within a known fault's longer bound.
-    Known,
-    /// Past every bound: fails the run.
-    Violation,
-}
-
 /// What one observation of a repository books.
 struct Booked {
     /// Each event it absorbed, with its staleness.
     absorbed: Vec<(Event, i64)>,
-    /// Each difference newly past a bound.
-    findings: Vec<(Verdict, Violation)>,
+    /// Each difference newly past its bound.
+    findings: Vec<Violation>,
 }
 
 /// The oracle's bookkeeping for one repository.
@@ -393,8 +335,8 @@ struct Track {
     pending: Vec<Pending>,
     /// Each current difference: when it was first seen, and its last diff.
     seen: BTreeMap<Group, (i64, String)>,
-    /// The verdict each current difference already got.
-    reported: BTreeMap<Group, Verdict>,
+    /// Each current difference already reported past its bound.
+    reported: BTreeSet<Group>,
     /// The previous observation's instant.
     last: i64,
 }
@@ -444,9 +386,9 @@ impl Track {
         let mut kept = later;
         let mut absorbed = Vec::new();
         for p in active {
-            // A push is absorbed once the row names its commit; it may
-            // still explain any difference, so it covers every group.
-            let open = if p.package.is_none() {
+            // A delivered push is absorbed once the row names its commit;
+            // it may still explain any difference, so it covers every group.
+            let open = if matches!(p.reach, Reach::Repository) {
                 groups.contains_key(&Group::Row)
             } else {
                 groups.keys().any(|g| p.covers(g))
@@ -470,8 +412,8 @@ impl Track {
                 .iter()
                 .filter(|p| p.at <= now && p.covers(&group))
                 .collect();
-            let reported = self.reported.get(&group).copied();
-            if let Some((verdict, violation)) = judge(
+            let reported = self.reported.contains(&group);
+            if let Some(violation) = judge(
                 repo,
                 &group,
                 since,
@@ -481,16 +423,16 @@ impl Track {
                 sweep,
                 reported,
             ) {
-                self.reported.insert(group, verdict);
-                findings.push((verdict, violation));
+                self.reported.insert(group);
+                findings.push(violation);
             }
         }
         Booked { absorbed, findings }
     }
 }
 
-/// The verdict on a difference in `group` at `now`, when it is worse than
-/// the one it already got.
+/// The violation a difference in `group` is at `now`, when it is past its
+/// deadline and not yet `reported`.
 #[allow(clippy::too_many_arguments)]
 fn judge(
     repo: &str,
@@ -500,40 +442,27 @@ fn judge(
     covering: &[&Pending],
     now: i64,
     sweep: i64,
-    reported: Option<Verdict>,
-) -> Option<(Verdict, Violation)> {
-    let deadline = |known: bool| match group {
-        Group::Rejected(_) if known => i64::MAX,
-        _ => covering
-            .iter()
-            .map(|p| p.deadline(group, known))
-            .max()
-            .unwrap_or(since + sweep + SLACK_MS),
-    };
-    let verdict = if now > deadline(true) {
-        Verdict::Violation
-    } else if now > deadline(false) {
-        Verdict::Known
-    } else {
-        return None;
-    };
-    if reported >= Some(verdict) {
+    reported: bool,
+) -> Option<Violation> {
+    let deadline = covering
+        .iter()
+        .map(|p| p.deadline())
+        .max()
+        .unwrap_or(since + sweep + SLACK_MS);
+    if reported || now <= deadline {
         return None;
     }
     let oldest = covering.iter().map(|p| p.at).min().unwrap_or(since);
     let mut events: Vec<&'static str> = covering.iter().map(|p| p.event.name()).collect();
     events.sort();
     events.dedup();
-    Some((
-        verdict,
-        Violation {
-            repo: repo.to_owned(),
-            at: world::iso(now),
-            events,
-            age_minutes: (now - oldest) / 60_000,
-            detail: format!("{group}: {diff}"),
-        },
-    ))
+    Some(Violation {
+        repo: repo.to_owned(),
+        at: world::iso(now),
+        events,
+        age_minutes: (now - oldest) / 60_000,
+        detail: format!("{group}: {diff}"),
+    })
 }
 
 struct Sim {
@@ -555,7 +484,6 @@ struct Sim {
     tracks: BTreeMap<String, Track>,
     staleness: BTreeMap<&'static str, Vec<i64>>,
     violations: Vec<Violation>,
-    known: Vec<Violation>,
     checks: (usize, usize),
     /// Each repository's report row from its last full run.
     rows: BTreeMap<String, patchula_report::Repository>,
@@ -661,7 +589,6 @@ pub async fn run(config: Config) -> Outcome {
         tracks,
         staleness: BTreeMap::new(),
         violations: Vec::new(),
-        known: Vec::new(),
         checks: (0, 0),
         rows: BTreeMap::new(),
         moves: 0,
@@ -674,9 +601,7 @@ pub async fn run(config: Config) -> Outcome {
         days: sim.days,
         staleness: sim.staleness,
         violations: sim.violations,
-        known: sim.known,
         checks: sim.checks,
-        _github: sim.github,
     }
 }
 
@@ -765,12 +690,11 @@ impl Sim {
         self.drain().await;
         let all: Vec<String> = self.tracks.keys().cloned().collect();
         self.check(&all).await;
-        if !self.config.transcript {
-            patchula_testkit::transcripts::discard();
-            self.github.state().log.clear();
-            self.github.state().traffic.clear();
-            self.hosts.clear();
-        }
+        // Nothing checks the transcript, so it is dropped hour by hour.
+        patchula_testkit::transcripts::discard();
+        self.github.state().log.clear();
+        self.github.state().traffic.clear();
+        self.hosts.clear();
     }
 
     /// Runs the queue dry and books what the batches did.
@@ -819,10 +743,18 @@ impl Sim {
             .collect()
     }
 
-    fn pend(&mut self, repo: usize, event: Event, at: i64, package: Option<usize>) {
+    fn pend(&mut self, repo: usize, event: Event, at: i64, package: usize) {
+        let reach = Reach::Package(self.name(package));
+        self.pend_reach(repo, event, at, reach);
+    }
+
+    fn name(&self, package: usize) -> String {
+        self.world.lock().unwrap().packages[package].name.clone()
+    }
+
+    fn pend_reach(&mut self, repo: usize, event: Event, at: i64, reach: Reach) {
         let wait = self.repos[repo].wait;
-        let package = package.map(|index| self.world.lock().unwrap().packages[index].name.clone());
-        let pending = Pending::new(&self.bounds, event, wait, at, package);
+        let pending = Pending::new(&self.bounds, event, wait, at, reach);
         if let Some(track) = self.tracks.get_mut(&self.repos[repo].name) {
             track.pending.push(pending);
         }
@@ -856,15 +788,10 @@ impl Sim {
                 self.publish(index, event == Event::Prerelease);
                 let readers = self.readers(index);
                 for r in &readers {
-                    self.pend(*r, event, now, Some(index));
+                    self.pend(*r, event, now, index);
                     let wait = self.repos[*r].wait;
                     if event == Event::Publish && wait > 0 {
-                        self.pend(
-                            *r,
-                            Event::Eligible,
-                            now + i64::from(wait) * HOUR_MS,
-                            Some(index),
-                        );
+                        self.pend(*r, Event::Eligible, now + i64::from(wait) * HOUR_MS, index);
                     }
                 }
                 readers
@@ -880,7 +807,7 @@ impl Sim {
                     v.deprecated = true;
                 }
                 for r in &readers {
-                    self.pend(*r, event, now, Some(index));
+                    self.pend(*r, event, now, index);
                 }
                 readers
             }
@@ -907,17 +834,20 @@ impl Sim {
                 drop(world);
                 let readers = self.readers(index);
                 for r in &readers {
-                    self.pend(*r, event, now, Some(index));
+                    self.pend(*r, event, now, index);
                 }
                 readers
             }
             Event::Push | Event::DroppedPush => {
                 let r = self.rng.below(self.repos.len());
-                self.push(r);
-                if event == Event::Push {
+                let moved = self.push(r).map(|index| self.name(index));
+                let reach = if event == Event::Push {
                     self.deliver(r).await;
-                }
-                self.pend(r, event, now, None);
+                    Reach::Repository
+                } else {
+                    Reach::Push(moved)
+                };
+                self.pend_reach(r, event, now, reach);
                 vec![r]
             }
             Event::ActionTagMove | Event::ImageTagMove => {
@@ -943,7 +873,7 @@ impl Sim {
                 }
                 drop(world);
                 for r in &readers {
-                    self.pend(*r, event, now, Some(index));
+                    self.pend(*r, event, now, index);
                 }
                 readers
             }
@@ -991,8 +921,9 @@ impl Sim {
     }
 
     /// A person's push to repository `r`: the README changes, and now and
-    /// then they move a dependency to its newest release themselves.
-    fn push(&mut self, r: usize) {
+    /// then they move a dependency to its newest release themselves. Returns
+    /// the package they moved.
+    fn push(&mut self, r: usize) -> Option<usize> {
         let world = self.world.lock().unwrap();
         let repo = &mut self.repos[r];
         repo.pushes += 1;
@@ -1002,14 +933,16 @@ impl Sim {
             .copied()
             .filter(|i| world.packages[*i].kind == Kind::Npm)
             .collect();
-        if !npm.is_empty() && self.rng.chance(0.3) {
+        let moved = (!npm.is_empty() && self.rng.chance(0.3)).then(|| {
             let index = npm[self.rng.below(npm.len())];
             repo.deps
                 .insert(index, world.packages[index].latest().version.clone());
-        }
+            index
+        });
         let files = repo.files(&world);
         self.github
             .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
+        moved
     }
 
     async fn deliver(&mut self, r: usize) {
@@ -1141,12 +1074,7 @@ impl Sim {
         for (event, age) in booked.absorbed {
             self.staleness.entry(event.name()).or_default().push(age);
         }
-        for (verdict, violation) in booked.findings {
-            match verdict {
-                Verdict::Known => self.known.push(violation),
-                Verdict::Violation => self.violations.push(violation),
-            }
-        }
+        self.violations.extend(booked.findings);
     }
 }
 
@@ -1192,20 +1120,8 @@ fn differences(
         .map(|key| {
             let (old, new) = (old_deps.get(key), new_deps.get(key));
             let package = old.or(new).unwrap().0.clone();
-            let group = if without(old, &["tagDigests"]) == without(new, &["tagDigests"]) {
-                Group::TagDigests(package)
-            } else if [old, new]
-                .iter()
-                .all(|d| d.is_some_and(|d| report_only(&d.1)))
-                && without(old, &["tagDigests", "lookup.rejected"])
-                    == without(new, &["tagDigests", "lookup.rejected"])
-            {
-                Group::Rejected(package)
-            } else {
-                Group::Dependency(package)
-            };
             (
-                group,
+                Group::Dependency(package),
                 format!(
                     "settled {} / oracle {}",
                     old.map_or("-".into(), |d| d.1.to_string()),
@@ -1222,38 +1138,6 @@ fn differences(
         );
     }
     groups
-}
-
-/// A dependency's report entry without the `metadata` fields `paths`
-/// names (`lookup.rejected` is `rejected` inside `lookup`).
-fn without(dep: Option<&(String, serde_json::Value)>, paths: &[&str]) -> Option<serde_json::Value> {
-    dep.map(|d| {
-        let mut value = d.1.clone();
-        for path in paths {
-            let mut node = value.get_mut("metadata");
-            let mut keys = path.split('.').peekable();
-            while let (Some(key), Some(parent)) = (keys.next(), node) {
-                if keys.peek().is_none() {
-                    parent.as_object_mut().map(|m| m.remove(key));
-                    node = None;
-                } else {
-                    node = parent.get_mut(key);
-                }
-            }
-        }
-        value
-    })
-}
-
-/// Whether a dependency's report entry has major, minor and patch
-/// updates disabled, so it loads no catalog of its own.
-fn report_only(dep: &serde_json::Value) -> bool {
-    let disabled = &dep["metadata"]["lookup"]["disabledUpdates"];
-    ["major", "minor", "patch"].iter().all(|kind| {
-        disabled
-            .as_array()
-            .is_some_and(|d| d.iter().any(|v| v == kind))
-    })
 }
 
 /// Drops evaluation and fetch clocks, which change on every run.
@@ -1331,26 +1215,20 @@ pub fn summary(outcome: &Outcome) -> String {
         out.push('\n');
     }
     out.push_str(&format!(
-        "\nchecks\t{}\tmatched\t{}\tviolations\t{}\tknown\t{}\n",
+        "\nchecks\t{}\tmatched\t{}\tviolations\t{}\n",
         outcome.checks.0,
         outcome.checks.1,
         outcome.violations.len(),
-        outcome.known.len()
     ));
-    for (label, list) in [
-        ("violation", &outcome.violations),
-        ("known", &outcome.known),
-    ] {
-        for v in list {
-            out.push_str(&format!(
-                "{label}\t{}\t{}\t{}\t{} min\t{}\n",
-                v.repo,
-                v.at,
-                v.events.join(","),
-                v.age_minutes,
-                v.detail
-            ));
-        }
+    for v in &outcome.violations {
+        out.push_str(&format!(
+            "violation\t{}\t{}\t{}\t{} min\t{}\n",
+            v.repo,
+            v.at,
+            v.events.join(","),
+            v.age_minutes,
+            v.detail
+        ));
     }
     out
 }
@@ -1366,16 +1244,18 @@ mod tests {
     };
 
     fn pending(event: Event, wait: u32, at: i64) -> Pending {
-        Pending::new(&BOUNDS, event, wait, at, Some("acme/setup".to_owned()))
+        Pending::new(
+            &BOUNDS,
+            event,
+            wait,
+            at,
+            Reach::Package("acme/setup".to_owned()),
+        )
     }
 
     fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
         let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
         track.observe("o/r", now, HOUR_MS, groups.collect())
-    }
-
-    fn verdicts(findings: &[(Verdict, Violation)]) -> Vec<Verdict> {
-        findings.iter().map(|f| f.0).collect()
     }
 
     #[test]
@@ -1387,8 +1267,8 @@ mod tests {
         assert!(findings.is_empty(), "within the 65 min bound");
         let Booked { absorbed, findings } = observe(&mut track, 120 * MIN, &[]);
         assert_eq!(absorbed, vec![(Event::ImageTagMove, 120 * MIN)]);
-        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
-        assert_eq!(findings[0].1.age_minutes, 120);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].age_minutes, 120);
     }
 
     #[test]
@@ -1403,65 +1283,27 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_digests_difference_with_no_tag_move_behind_it_is_a_violation() {
-        let digests = Group::TagDigests("acme/setup".to_owned());
-        let mut track = Track::default();
-        // A held-back release explains a dependency difference for a day,
-        // not one in `tagDigests` alone.
-        track.pending.push(pending(Event::Publish, 24, 0));
-        observe(&mut track, 0, std::slice::from_ref(&digests));
-        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&digests)).findings;
-        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
-    }
-
-    #[test]
-    fn a_tag_digests_difference_after_a_tag_move_is_known_until_the_catalog_window_ends() {
-        let digests = Group::TagDigests("acme/setup".to_owned());
-        let mut track = Track::default();
-        track.pending.push(pending(Event::ActionTagMove, 24, 0));
-        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&digests)).findings;
-        assert_eq!(verdicts(&findings), vec![Verdict::Known]);
-        let findings = observe(&mut track, 24 * HOUR_MS, std::slice::from_ref(&digests)).findings;
-        assert!(findings.is_empty(), "23 h + sweep + slack not yet past");
-        let findings = observe(&mut track, 25 * HOUR_MS, std::slice::from_ref(&digests)).findings;
-        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
-    }
-
-    #[test]
-    fn rejected_releases_of_a_report_only_dependency_stay_known() {
-        let rejected = Group::Rejected("acme/setup".to_owned());
-        let mut track = Track::default();
-        observe(&mut track, 0, std::slice::from_ref(&rejected));
-        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&rejected)).findings;
-        assert_eq!(verdicts(&findings), vec![Verdict::Known]);
-        let findings = observe(&mut track, 48 * HOUR_MS, &[]).findings;
-        assert!(findings.is_empty(), "already reported as known");
-    }
-
-    #[test]
-    fn only_a_dependency_with_every_version_update_disabled_is_report_only() {
-        let entry = |disabled: &[&str]| serde_json::json!({"metadata": {"lookup": {"disabledUpdates": disabled, "rejected": []}}});
-        assert!(report_only(&entry(&[
-            "major", "minor", "patch", "pin", "digest"
-        ])));
-        assert!(!report_only(&entry(&["major", "minor"])));
-        let stripped = without(
-            Some(&(String::new(), entry(&["major"]))),
-            &["lookup.rejected"],
-        )
-        .unwrap();
-        assert_eq!(
-            stripped["metadata"]["lookup"],
-            serde_json::json!({"disabledUpdates": ["major"]})
-        );
-    }
-
-    #[test]
     fn a_dependency_difference_after_a_tag_move_keeps_the_sweep_bound() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
         track.pending.push(pending(Event::ActionTagMove, 24, 0));
         let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&dep)).findings;
-        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
+        assert_eq!(findings.len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_push_explains_only_the_row_and_the_package_it_moved() {
+        let mut track = Track::default();
+        let reach = Reach::Push(Some("acme/setup".to_owned()));
+        track
+            .pending
+            .push(Pending::new(&BOUNDS, Event::DroppedPush, 0, 0, reach));
+        let moved = Group::Dependency("acme/setup".to_owned());
+        let other = Group::Dependency("acme/other".to_owned());
+        let groups = [Group::Row, moved, other];
+        observe(&mut track, 0, &groups);
+        let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
+        let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
+        assert_eq!(explained, vec!["dependency acme/other: diff"]);
     }
 }
