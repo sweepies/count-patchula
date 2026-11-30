@@ -150,6 +150,24 @@ impl Bounds {
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
     }
+    /// The bound for `event`'s difference in a dependency's
+    /// `metadata.tagDigests` alone, on a repository waiting `wait` hours:
+    /// longer than [`Bounds::of`] only after an action's tag moved, for a
+    /// known staleness of today's server.
+    ///
+    /// The server proposes the moved tag's new digest at the next sweep,
+    /// but `metadata.tagDigests` (the tag's observed commit) comes from the
+    /// tag catalog, which a waiting repository reuses for `reuse_hours`.
+    /// The settled row keeps the old commit beside the new proposal until
+    /// the catalog is read again, at the sweep after the window ends. A
+    /// difference past this bound, or a `tagDigests` difference no tag move
+    /// explains, still fails the run.
+    pub fn tag_digests(&self, event: Event, wait: u32) -> i64 {
+        match event {
+            Event::ActionTagMove => SLACK_MS + Self::catalog_reuse(wait) + self.sweep,
+            _ => self.of(event, wait),
+        }
+    }
     /// The bound table as TSV rows: kind, formula, minutes at each wait.
     pub fn table(&self) -> Vec<[String; 5]> {
         let formula = |event: Event| match event {
@@ -162,7 +180,7 @@ impl Bounds {
             Event::DroppedPush => "FULL_RUN (6 h) + sweep + slack",
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
         };
-        Event::ALL
+        let mut rows: Vec<[String; 5]> = Event::ALL
             .iter()
             .map(|event| {
                 [
@@ -173,7 +191,23 @@ impl Bounds {
                     minutes(self.of(*event, 24)),
                 ]
             })
-            .collect()
+            .collect();
+        let tag = Event::ActionTagMove;
+        rows.push([
+            format!("{} (tagDigests only, known)", tag.name()),
+            "reuse_hours(waitHours) + sweep + slack".to_owned(),
+            minutes(self.tag_digests(tag, 0)),
+            minutes(self.tag_digests(tag, 2)),
+            minutes(self.tag_digests(tag, 24)),
+        ]);
+        rows.push([
+            "rejected releases, report-only dependency (known)".to_owned(),
+            "none: depends on the run, not on time".to_owned(),
+            "-".to_owned(),
+            "-".to_owned(),
+            "-".to_owned(),
+        ]);
+        rows
     }
 }
 
@@ -223,18 +257,6 @@ pub struct Day {
     pub events: BTreeMap<&'static str, usize>,
 }
 
-/// Staleness the oracle finds in today's server, reported rather than
-/// fixed in the simulation's change: a violation in one of these groups is
-/// listed as known and does not fail the run.
-///
-/// - `tagDigests`: after an action's version tag moves, the server
-///   proposes the new digest at the next sweep, but the dependency's
-///   `metadata.tagDigests` (the tag's observed commit) comes from the tag
-///   catalog, which a waiting repository reuses for `reuse_hours`; the
-///   stored answer keeps the old commit beside the new proposal until the
-///   catalog is read again.
-pub const KNOWN: &[&str] = &["tagDigests"];
-
 /// A difference from the oracle that outlived its bound.
 #[derive(Clone, Debug)]
 pub struct Violation {
@@ -250,7 +272,9 @@ pub struct Outcome {
     /// Milliseconds from each event to the server's matching answer.
     pub staleness: BTreeMap<&'static str, Vec<i64>>,
     pub violations: Vec<Violation>,
-    /// Violations of a [`KNOWN`] kind.
+    /// Differences past their normal bound but within the longer bound of
+    /// a known fault of today's server, see [`Bounds::tag_digests`] and
+    /// [`Group::Rejected`].
     pub known: Vec<Violation>,
     pub bounds: Vec<[String; 5]>,
     /// Oracle comparisons made, and how many matched.
@@ -263,28 +287,50 @@ pub struct Outcome {
 struct Pending {
     event: Event,
     at: i64,
+    /// [`Bounds::of`].
     bound: i64,
+    /// [`Bounds::tag_digests`].
+    tag_digests: i64,
     /// The package the event changed; `None` for a push, which may change
     /// anything in the repository.
     package: Option<String>,
 }
 
 impl Pending {
-    /// Whether this event can explain a difference in `group`.
+    fn new(bounds: &Bounds, event: Event, wait: u32, at: i64, package: Option<String>) -> Self {
+        Self {
+            event,
+            at,
+            bound: bounds.of(event, wait),
+            tag_digests: bounds.tag_digests(event, wait),
+            package,
+        }
+    }
+    /// Whether this event can explain a difference in `group`. Only a tag
+    /// move, or a push, explains a difference in `tagDigests` alone.
     fn covers(&self, group: &Group) -> bool {
         let Some(package) = &self.package else {
             return true;
         };
+        let names = |dep: &String| dep == package || dep.ends_with(&format!("/{package}"));
         match group {
-            Group::Dependency(dep) | Group::TagDigests(dep) => {
-                dep == package || dep.ends_with(&format!("/{package}"))
-            }
+            Group::Dependency(dep) | Group::Rejected(dep) => names(dep),
+            Group::TagDigests(dep) => self.event == Event::ActionTagMove && names(dep),
             Group::Branch(branch) => {
                 let slug = package.replace(['/', '.'], "-");
                 branch.contains(&format!("/{slug}-")) || branch.contains(&format!("-{slug}-"))
             }
             Group::Row => false,
         }
+    }
+    /// When a difference in `group` this event explains is past its
+    /// bound; `known` applies the longer bound of a known staleness.
+    fn deadline(&self, group: &Group, known: bool) -> i64 {
+        let bound = match group {
+            Group::TagDigests(_) if known => self.tag_digests,
+            _ => self.bound,
+        };
+        self.at + bound
     }
 }
 
@@ -293,9 +339,19 @@ impl Pending {
 enum Group {
     /// A dependency's report entry, by package.
     Dependency(String),
-    /// Only a dependency's `metadata.tagDigests`: a known staleness of
-    /// today's server, see [`KNOWN`].
+    /// Only a dependency's `metadata.tagDigests`, which has its own bound
+    /// after a tag move, see [`Bounds::tag_digests`].
     TagDigests(String),
+    /// Only `metadata.lookup.rejected` of a dependency with major, minor
+    /// and patch updates disabled: a known fault of today's server, never
+    /// a violation past its normal bound.
+    ///
+    /// Such a dependency loads no catalog of its own, so its rejected
+    /// (deprecated or yanked) releases come from a catalog another
+    /// dependency in the same run loaded under the same key, or are empty
+    /// when none did. Its row therefore depends on which repositories share
+    /// the run, not on time, and no bound ends the difference.
+    Rejected(String),
     /// A PR the Count should have open and has not, or the reverse.
     Branch(String),
     /// Anything else in the report row: the commit, warnings, failures.
@@ -307,19 +363,177 @@ impl std::fmt::Display for Group {
         match self {
             Group::Dependency(dep) => write!(f, "dependency {dep}"),
             Group::TagDigests(dep) => write!(f, "tagDigests of {dep}"),
+            Group::Rejected(dep) => write!(f, "rejected releases of {dep}"),
             Group::Branch(branch) => write!(f, "PR {branch}"),
             Group::Row => f.write_str("row"),
         }
     }
 }
 
+/// How far past its bounds a difference got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Verdict {
+    /// Past its normal bound, within a known fault's longer bound.
+    Known,
+    /// Past every bound: fails the run.
+    Violation,
+}
+
+/// What one observation of a repository books.
+struct Booked {
+    /// Each event it absorbed, with its staleness.
+    absorbed: Vec<(Event, i64)>,
+    /// Each difference newly past a bound.
+    findings: Vec<(Verdict, Violation)>,
+}
+
+/// The oracle's bookkeeping for one repository.
 #[derive(Default)]
 struct Track {
     pending: Vec<Pending>,
-    /// When each current difference was first seen.
-    first_seen: BTreeMap<Group, i64>,
-    /// Differences already reported as violations.
-    reported: BTreeSet<Group>,
+    /// Each current difference: when it was first seen, and its last diff.
+    seen: BTreeMap<Group, (i64, String)>,
+    /// The verdict each current difference already got.
+    reported: BTreeMap<Group, Verdict>,
+    /// The previous observation's instant.
+    last: i64,
+}
+
+impl Track {
+    /// Books one comparison at `now` and returns the staleness of each
+    /// event it absorbs and each difference newly past a bound.
+    ///
+    /// An event is absorbed once no difference it could explain remains,
+    /// and its staleness runs from the event's own instant. A difference
+    /// is judged against the latest deadline among the events that could
+    /// explain it, or, when none can, one sweep after it was first seen:
+    /// while it is still present, and once more when it heals. A
+    /// difference that healed since the previous observation is judged at
+    /// `now`, the first instant the oracle saw it gone, so one that heals
+    /// after its deadline between two observations is a violation too.
+    fn observe(
+        &mut self,
+        repo: &str,
+        now: i64,
+        sweep: i64,
+        groups: BTreeMap<Group, String>,
+    ) -> Booked {
+        let last = std::mem::replace(&mut self.last, now);
+        let mut findings = Vec::new();
+        let healed: Vec<Group> = self
+            .seen
+            .keys()
+            .filter(|g| !groups.contains_key(*g))
+            .cloned()
+            .collect();
+        for group in healed {
+            let (since, diff) = self.seen.remove(&group).unwrap();
+            let reported = self.reported.remove(&group);
+            // Only events from before it was last seen can explain it.
+            let covering: Vec<&Pending> = self
+                .pending
+                .iter()
+                .filter(|p| p.at <= last && p.covers(&group))
+                .collect();
+            let diff = format!("healed by {}, last {diff}", world::iso(now));
+            findings.extend(judge(
+                repo, &group, since, &diff, &covering, now, sweep, reported,
+            ));
+        }
+        let (active, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.at <= now);
+        let mut kept = later;
+        let mut absorbed = Vec::new();
+        for p in active {
+            // A push is absorbed once the row names its commit; it may
+            // still explain any difference, so it covers every group.
+            let open = if p.package.is_none() {
+                groups.contains_key(&Group::Row)
+            } else {
+                groups.keys().any(|g| p.covers(g))
+            };
+            if open {
+                kept.push(p);
+            } else {
+                absorbed.push((p.event, now - p.at));
+            }
+        }
+        self.pending = kept;
+        for (group, diff) in groups {
+            let seen = self
+                .seen
+                .entry(group.clone())
+                .or_insert_with(|| (now, String::new()));
+            seen.1 = diff;
+            let since = seen.0;
+            let covering: Vec<&Pending> = self
+                .pending
+                .iter()
+                .filter(|p| p.at <= now && p.covers(&group))
+                .collect();
+            let reported = self.reported.get(&group).copied();
+            if let Some((verdict, violation)) = judge(
+                repo,
+                &group,
+                since,
+                &self.seen[&group].1,
+                &covering,
+                now,
+                sweep,
+                reported,
+            ) {
+                self.reported.insert(group, verdict);
+                findings.push((verdict, violation));
+            }
+        }
+        Booked { absorbed, findings }
+    }
+}
+
+/// The verdict on a difference in `group` at `now`, when it is worse than
+/// the one it already got.
+#[allow(clippy::too_many_arguments)]
+fn judge(
+    repo: &str,
+    group: &Group,
+    since: i64,
+    diff: &str,
+    covering: &[&Pending],
+    now: i64,
+    sweep: i64,
+    reported: Option<Verdict>,
+) -> Option<(Verdict, Violation)> {
+    let deadline = |known: bool| match group {
+        Group::Rejected(_) if known => i64::MAX,
+        _ => covering
+            .iter()
+            .map(|p| p.deadline(group, known))
+            .max()
+            .unwrap_or(since + sweep + SLACK_MS),
+    };
+    let verdict = if now > deadline(true) {
+        Verdict::Violation
+    } else if now > deadline(false) {
+        Verdict::Known
+    } else {
+        return None;
+    };
+    if reported >= Some(verdict) {
+        return None;
+    }
+    let oldest = covering.iter().map(|p| p.at).min().unwrap_or(since);
+    let mut events: Vec<&'static str> = covering.iter().map(|p| p.event.name()).collect();
+    events.sort();
+    events.dedup();
+    Some((
+        verdict,
+        Violation {
+            repo: repo.to_owned(),
+            at: world::iso(now),
+            events,
+            age_minutes: (now - oldest) / 60_000,
+            detail: format!("{group}: {diff}"),
+        },
+    ))
 }
 
 struct Sim {
@@ -607,15 +821,10 @@ impl Sim {
 
     fn pend(&mut self, repo: usize, event: Event, at: i64, package: Option<usize>) {
         let wait = self.repos[repo].wait;
-        let bound = self.bounds.of(event, wait);
         let package = package.map(|index| self.world.lock().unwrap().packages[index].name.clone());
+        let pending = Pending::new(&self.bounds, event, wait, at, package);
         if let Some(track) = self.tracks.get_mut(&self.repos[repo].name) {
-            track.pending.push(Pending {
-                event,
-                at,
-                bound,
-                package,
-            });
+            track.pending.push(pending);
         }
     }
 
@@ -921,70 +1130,21 @@ impl Sim {
             .collect()
     }
 
-    /// Books one comparison. An event is absorbed once no difference it
-    /// could explain remains; a difference fails the run once every event
-    /// that could explain it is past its bound, or, when none can, one
-    /// sweep after it was first seen.
+    /// Books one comparison, see [`Track::observe`].
     fn observe(&mut self, repo: &str, groups: BTreeMap<Group, String>) {
-        let now = self.now;
         self.checks.0 += 1;
         if groups.is_empty() {
             self.checks.1 += 1;
         }
-        let sweep = self.bounds.sweep;
         let track = self.tracks.get_mut(repo).expect("a tracked repository");
-        let (active, later): (Vec<_>, Vec<_>) = track.pending.drain(..).partition(|p| p.at <= now);
-        let mut kept = later;
-        for p in active {
-            // A push is absorbed once the row names its commit; it may
-            // still explain any difference, so it covers every group.
-            let open = if p.package.is_none() {
-                groups.contains_key(&Group::Row)
-            } else {
-                groups.keys().any(|g| p.covers(g))
-            };
-            if open {
-                kept.push(p);
-            } else {
-                self.staleness
-                    .entry(p.event.name())
-                    .or_default()
-                    .push(now - p.at);
-            }
+        let booked = track.observe(repo, self.now, self.bounds.sweep, groups);
+        for (event, age) in booked.absorbed {
+            self.staleness.entry(event.name()).or_default().push(age);
         }
-        track.pending = kept;
-        track.first_seen.retain(|g, _| groups.contains_key(g));
-        track.reported.retain(|g| groups.contains_key(g));
-        for (group, diff) in groups {
-            let since = *track.first_seen.entry(group.clone()).or_insert(now);
-            let covering: Vec<&Pending> = track
-                .pending
-                .iter()
-                .filter(|p| p.at <= now && p.covers(&group))
-                .collect();
-            let deadline = covering
-                .iter()
-                .map(|p| p.at + p.bound)
-                .max()
-                .unwrap_or(since + sweep + SLACK_MS);
-            if now > deadline && track.reported.insert(group.clone()) {
-                let oldest = covering.iter().map(|p| p.at).min().unwrap_or(since);
-                let mut events: Vec<&'static str> =
-                    covering.iter().map(|p| p.event.name()).collect();
-                events.sort();
-                events.dedup();
-                let violation = Violation {
-                    repo: repo.to_owned(),
-                    at: world::iso(now),
-                    events,
-                    age_minutes: (now - oldest) / 60_000,
-                    detail: format!("{group}: {diff}"),
-                };
-                if matches!(group, Group::TagDigests(_)) && KNOWN.contains(&"tagDigests") {
-                    self.known.push(violation);
-                } else {
-                    self.violations.push(violation);
-                }
+        for (verdict, violation) in booked.findings {
+            match verdict {
+                Verdict::Known => self.known.push(violation),
+                Verdict::Violation => self.violations.push(violation),
             }
         }
     }
@@ -1032,19 +1192,15 @@ fn differences(
         .map(|key| {
             let (old, new) = (old_deps.get(key), new_deps.get(key));
             let package = old.or(new).unwrap().0.clone();
-            let without = |d: Option<&(String, serde_json::Value)>| {
-                d.map(|d| {
-                    let mut value = d.1.clone();
-                    if let Some(metadata) =
-                        value.get_mut("metadata").and_then(|m| m.as_object_mut())
-                    {
-                        metadata.remove("tagDigests");
-                    }
-                    value
-                })
-            };
-            let group = if without(old) == without(new) {
+            let group = if without(old, &["tagDigests"]) == without(new, &["tagDigests"]) {
                 Group::TagDigests(package)
+            } else if [old, new]
+                .iter()
+                .all(|d| d.is_some_and(|d| report_only(&d.1)))
+                && without(old, &["tagDigests", "lookup.rejected"])
+                    == without(new, &["tagDigests", "lookup.rejected"])
+            {
+                Group::Rejected(package)
             } else {
                 Group::Dependency(package)
             };
@@ -1066,6 +1222,38 @@ fn differences(
         );
     }
     groups
+}
+
+/// A dependency's report entry without the `metadata` fields `paths`
+/// names (`lookup.rejected` is `rejected` inside `lookup`).
+fn without(dep: Option<&(String, serde_json::Value)>, paths: &[&str]) -> Option<serde_json::Value> {
+    dep.map(|d| {
+        let mut value = d.1.clone();
+        for path in paths {
+            let mut node = value.get_mut("metadata");
+            let mut keys = path.split('.').peekable();
+            while let (Some(key), Some(parent)) = (keys.next(), node) {
+                if keys.peek().is_none() {
+                    parent.as_object_mut().map(|m| m.remove(key));
+                    node = None;
+                } else {
+                    node = parent.get_mut(key);
+                }
+            }
+        }
+        value
+    })
+}
+
+/// Whether a dependency's report entry has major, minor and patch
+/// updates disabled, so it loads no catalog of its own.
+fn report_only(dep: &serde_json::Value) -> bool {
+    let disabled = &dep["metadata"]["lookup"]["disabledUpdates"];
+    ["major", "minor", "patch"].iter().all(|kind| {
+        disabled
+            .as_array()
+            .is_some_and(|d| d.iter().any(|v| v == kind))
+    })
 }
 
 /// Drops evaluation and fetch clocks, which change on every run.
@@ -1165,4 +1353,115 @@ pub fn summary(outcome: &Outcome) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: i64 = 60_000;
+    const BOUNDS: Bounds = Bounds {
+        sweep: HOUR_MS,
+        advisory: HOUR_MS,
+    };
+
+    fn pending(event: Event, wait: u32, at: i64) -> Pending {
+        Pending::new(&BOUNDS, event, wait, at, Some("acme/setup".to_owned()))
+    }
+
+    fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
+        let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
+        track.observe("o/r", now, HOUR_MS, groups.collect())
+    }
+
+    fn verdicts(findings: &[(Verdict, Violation)]) -> Vec<Verdict> {
+        findings.iter().map(|f| f.0).collect()
+    }
+
+    #[test]
+    fn a_difference_that_heals_after_its_deadline_between_checks_is_a_violation() {
+        let dep = Group::Dependency("acme/setup".to_owned());
+        let mut track = Track::default();
+        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        let findings = observe(&mut track, 60 * MIN, std::slice::from_ref(&dep)).findings;
+        assert!(findings.is_empty(), "within the 65 min bound");
+        let Booked { absorbed, findings } = observe(&mut track, 120 * MIN, &[]);
+        assert_eq!(absorbed, vec![(Event::ImageTagMove, 120 * MIN)]);
+        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
+        assert_eq!(findings[0].1.age_minutes, 120);
+    }
+
+    #[test]
+    fn a_difference_that_heals_within_its_deadline_passes() {
+        let dep = Group::Dependency("acme/setup".to_owned());
+        let mut track = Track::default();
+        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        observe(&mut track, 30 * MIN, std::slice::from_ref(&dep));
+        let Booked { absorbed, findings } = observe(&mut track, 60 * MIN, &[]);
+        assert_eq!(absorbed, vec![(Event::ImageTagMove, 60 * MIN)]);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn a_tag_digests_difference_with_no_tag_move_behind_it_is_a_violation() {
+        let digests = Group::TagDigests("acme/setup".to_owned());
+        let mut track = Track::default();
+        // A held-back release explains a dependency difference for a day,
+        // not one in `tagDigests` alone.
+        track.pending.push(pending(Event::Publish, 24, 0));
+        observe(&mut track, 0, std::slice::from_ref(&digests));
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&digests)).findings;
+        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
+    }
+
+    #[test]
+    fn a_tag_digests_difference_after_a_tag_move_is_known_until_the_catalog_window_ends() {
+        let digests = Group::TagDigests("acme/setup".to_owned());
+        let mut track = Track::default();
+        track.pending.push(pending(Event::ActionTagMove, 24, 0));
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&digests)).findings;
+        assert_eq!(verdicts(&findings), vec![Verdict::Known]);
+        let findings = observe(&mut track, 24 * HOUR_MS, std::slice::from_ref(&digests)).findings;
+        assert!(findings.is_empty(), "23 h + sweep + slack not yet past");
+        let findings = observe(&mut track, 25 * HOUR_MS, std::slice::from_ref(&digests)).findings;
+        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
+    }
+
+    #[test]
+    fn rejected_releases_of_a_report_only_dependency_stay_known() {
+        let rejected = Group::Rejected("acme/setup".to_owned());
+        let mut track = Track::default();
+        observe(&mut track, 0, std::slice::from_ref(&rejected));
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&rejected)).findings;
+        assert_eq!(verdicts(&findings), vec![Verdict::Known]);
+        let findings = observe(&mut track, 48 * HOUR_MS, &[]).findings;
+        assert!(findings.is_empty(), "already reported as known");
+    }
+
+    #[test]
+    fn only_a_dependency_with_every_version_update_disabled_is_report_only() {
+        let entry = |disabled: &[&str]| serde_json::json!({"metadata": {"lookup": {"disabledUpdates": disabled, "rejected": []}}});
+        assert!(report_only(&entry(&[
+            "major", "minor", "patch", "pin", "digest"
+        ])));
+        assert!(!report_only(&entry(&["major", "minor"])));
+        let stripped = without(
+            Some(&(String::new(), entry(&["major"]))),
+            &["lookup.rejected"],
+        )
+        .unwrap();
+        assert_eq!(
+            stripped["metadata"]["lookup"],
+            serde_json::json!({"disabledUpdates": ["major"]})
+        );
+    }
+
+    #[test]
+    fn a_dependency_difference_after_a_tag_move_keeps_the_sweep_bound() {
+        let dep = Group::Dependency("acme/setup".to_owned());
+        let mut track = Track::default();
+        track.pending.push(pending(Event::ActionTagMove, 24, 0));
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        assert_eq!(verdicts(&findings), vec![Verdict::Violation]);
+    }
 }

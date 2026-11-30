@@ -172,10 +172,14 @@ things for each configured repository:
 A difference is attributed to a dependency (by package), a PR branch (by
 the package it names) or the rest of the row, and each event covers the
 differences its package can explain; a push covers everything. A
-difference fails the run once every event that could explain it is older
-than its bound, or one sweep after it was first seen when no event can. An
-event is absorbed, and its staleness recorded, once no difference it could
-explain remains.
+difference's deadline is the latest among the events that could explain
+it, each counted from the event's own instant, or one sweep after it was
+first seen when no event can. It fails the run when an observation finds
+it past its deadline, or when it heals after its deadline: a difference
+gone by an observation is judged at that observation's instant, the first
+the oracle saw it gone, so one that heals between two observations still
+counts. An event is absorbed, and its staleness from its own instant
+recorded, once no difference it could explain remains.
 
 Today's bounds, from the code and the default settings:
 
@@ -193,12 +197,23 @@ Today's bounds, from the code and the default settings:
 hour by default; slack is five minutes, for the minute rounding of event
 times. The simulation prints the table with its values.
 
-Staleness the oracle finds in today's server is listed in `KNOWN` in
-`sim.rs`: reported as known in the summary, not failing the run. One is
-there today: after an action's version tag moves, the next sweep proposes
-the new digest, but the dependency's `metadata.tagDigests` keeps the old
-commit until the repository's tag catalog is read again, up to
-`reuse_hours(waitHours)` later.
+Two faults of today's server have their own entries, reported as known in
+the summary rather than failing the run:
+
+- **`tagDigests` after a tag move.** After an action's version tag moves,
+  the next sweep proposes the new digest, but the dependency's
+  `metadata.tagDigests` keeps the old commit until the repository's tag
+  catalog is read again. A difference in `tagDigests` alone that a moved
+  tag explains is known past sweep + slack and fails past
+  `reuse_hours(waitHours)` + sweep + slack. A `tagDigests` difference no
+  tag move (or push) explains gets no longer bound.
+- **Rejected releases of a report-only dependency.** A dependency with
+  major, minor and patch updates disabled loads no catalog of its own, so
+  its `metadata.lookup.rejected` comes from a catalog another dependency in
+  the same run loaded under the same key, or is empty when none did. The
+  row depends on which repositories share the run, not on time, so a
+  difference in that field alone is known once past its bound and never
+  fails.
 
 ### Running it
 
