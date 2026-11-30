@@ -454,20 +454,16 @@ type MiseVias = BTreeMap<LookupKey, MiseRepository>;
 /// describes every version.
 type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
 type Catalogs = BTreeMap<LookupKey, std::result::Result<patchula_datasource::Catalog, Failure>>;
-/// `keys` in the order the lookup fan-out starts them: forge tag catalogs
-/// first, each a tag listing followed by serial date pages, so the longest
-/// chains begin with the stage instead of queueing behind hundreds of
-/// single-request registry reads on other hosts. The sort is stable, so key
-/// order holds within each group; results are keyed, so order changes only
-/// timing.
-fn dispatch_order(mut keys: Vec<LookupKey>) -> Vec<LookupKey> {
-    keys.sort_by_key(|(_, id, _)| {
-        !matches!(
-            id.source,
-            Source::GithubTags | Source::GithubReleases | Source::ForgeTags
-        )
-    });
-    keys
+/// Whether `key` is a forge tag catalog: a tag listing followed by serial
+/// date pages, the longest chain in the lookup stage. These run in their own
+/// fan-out beside the registry reads, so they start with the stage instead
+/// of queueing behind hundreds of single-request reads on other hosts, and
+/// a batch with many of them never holds registry reads back either.
+fn chained((_, id, _): &LookupKey) -> bool {
+    matches!(
+        id.source,
+        Source::GithubTags | Source::GithubReleases | Source::ForgeTags
+    )
 }
 #[allow(dead_code)]
 mod repository_head {
@@ -1083,10 +1079,14 @@ impl Engine {
         const FALLBACK_FAN_OUT: usize = 16;
         /// Independent catalog lookups run this many at once.
         const LOOKUP_FAN_OUT: usize = 100;
+        /// Forge tag catalogs run this many at once, beside the others:
+        /// enough to keep a forge's request slots busy while chains wait on
+        /// their date pages.
+        const CHAIN_FAN_OUT: usize = 32;
         let (releases, others): (Vec<_>, Vec<_>) = keys
             .into_iter()
             .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
-        let others = dispatch_order(others);
+        let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
         let mut groups = Vec::new();
         for enabled in [true, false] {
             let packages: Vec<_> = releases
@@ -1143,18 +1143,27 @@ impl Engine {
             })
             .buffer_unordered(RELEASES_FAN_OUT)
             .collect::<Vec<_>>();
+        let lookup = |key: LookupKey| async move {
+            let result = Self::lookup_key(sources, &key, vias, candidates).await;
+            self.progress.advance(1);
+            (key, result)
+        };
+        let chains = stream::iter(chains)
+            .map(lookup)
+            .buffer_unordered(CHAIN_FAN_OUT)
+            .collect::<Vec<_>>();
         let others = stream::iter(others)
-            .map(|key| async move {
-                let result = Self::lookup_key(sources, &key, vias, candidates).await;
-                self.progress.advance(1);
-                (key, result)
-            })
+            .map(lookup)
             .buffer_unordered(LOOKUP_FAN_OUT)
             .collect::<Vec<_>>();
-        let (groups, others) = tokio::join!(batched, others);
+        let (groups, chains, others) = tokio::join!(batched, chains, others);
         let mut results = Catalogs::new();
         let mut credentialed = BTreeSet::new();
-        for (key, (result, sent)) in others.into_iter().chain(groups.into_iter().flatten()) {
+        for (key, (result, sent)) in chains
+            .into_iter()
+            .chain(others)
+            .chain(groups.into_iter().flatten())
+        {
             if sent {
                 credentialed.insert(key.clone());
             }
@@ -1721,34 +1730,15 @@ mod tests {
     use super::*;
     use patchula_http::{Exchange, Transport};
 
-    /// Forge tag keys start before registry keys, which keep their order.
+    /// Forge tag catalogs run in their own fan-out; registry keys don't.
     #[test]
-    fn dispatch_order_starts_forge_tags_first() {
+    fn forge_tag_catalogs_are_chained() {
         let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
-        let keys: BTreeSet<LookupKey> = [
-            key(Source::Npm, "a"),
-            key(Source::GithubTags, "actions/checkout"),
-            key(Source::Crates, "serde"),
-            key(Source::ForgeTags, "codeberg.org/o/r"),
-            key(Source::Npm, "z"),
-            key(Source::GithubTags, "actions/cache"),
-        ]
-        .into();
-        let names: Vec<_> = dispatch_order(keys.into_iter().collect())
-            .into_iter()
-            .map(|(_, id, _)| id.name)
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "actions/cache",
-                "actions/checkout",
-                "codeberg.org/o/r",
-                "a",
-                "z",
-                "serde",
-            ]
-        );
+        assert!(chained(&key(Source::GithubTags, "actions/checkout")));
+        assert!(chained(&key(Source::GithubReleases, "cli/cli")));
+        assert!(chained(&key(Source::ForgeTags, "codeberg.org/o/r")));
+        assert!(!chained(&key(Source::Npm, "a")));
+        assert!(!chained(&key(Source::Crates, "serde")));
     }
 
     struct Never;
