@@ -244,6 +244,13 @@ pub trait RegistryRules: Send + Sync + std::fmt::Debug {
     fn remember_missing(&self, _url: &Url) -> Option<Duration> {
         None
     }
+    /// Whether a 429 at this URL means the registry does not hold the
+    /// content yet, as a pull-through mirror answers while it fetches it,
+    /// rather than a throttle: it is answered at once, with no cooldown and
+    /// no retry.
+    fn absent_on_429(&self, _url: &Url) -> bool {
+        false
+    }
     /// Whether this request counts against a pull quota.
     fn pull_quota(&self, _method: &Method, _url: &Url) -> bool {
         false
@@ -489,6 +496,15 @@ impl Cached {
     /// The operator entry whose credentials requests to `url` carry.
     pub fn credential(&self, url: &str) -> Option<&Credential> {
         matching(&self.inner.options.credentials, &Url::parse(url).ok()?)
+    }
+    /// Whether any operator entry covers `url`: one whose prefix covers it,
+    /// with or without credentials, or a mirror standing in for it.
+    pub fn operator_covers(&self, url: &str) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return true;
+        };
+        let credentials = &self.inner.options.credentials;
+        matching(credentials, &url).is_some() || mirrored(credentials, &url).is_some()
     }
     /// The operator entry a plain read of `url` (`get`, `uncached`) is
     /// answered under: the mirror standing in for it when one does, else the
@@ -1018,7 +1034,10 @@ impl Cached {
                 // available digest pins depend on which response finishes first.
                 self.cooldown(&target, window, true)?;
             }
-            if access.throttled() && response.status == StatusCode::TOO_MANY_REQUESTS {
+            if access.throttled()
+                && response.status == StatusCode::TOO_MANY_REQUESTS
+                && !self.inner.options.rules.absent_on_429(&target)
+            {
                 // Only manifest GETs consume Docker Hub's pull counter, so only
                 // their 429 can mean it is spent. A HEAD or tag-list 429 cools
                 // the host for the counter's window when it names one (that is

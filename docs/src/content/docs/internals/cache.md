@@ -247,7 +247,9 @@ must initialise tracing for the warnings to show.
   and hold back manifest GETs for the quota window (six hours when Docker Hub
   names none). HEAD and tag-list requests don't use the pull quota, so their 429
   cools the whole host only for a window the counter names; otherwise it is an
-  ordinary throttle.
+  ordinary throttle. A `mirror.gcr.io` 429 means the mirror hasn't fetched the
+  content yet: it is returned at once, with no cooldown and no retry, and the
+  read goes to Docker Hub (see [Docker Hub mirror](#docker-hub-mirror)).
 - Overlapping identical registry and derived reads share one request. Each
   shared answer lives only while a caller waits on it, so memory follows the
   reads in flight, not every URL read since the server started.
@@ -327,6 +329,26 @@ own cache key. The top-level `Docker-Content-Digest` identifies the
 multi-architecture index. A missing header or an unsupported HEAD (405 or 501)
 falls back to GET, hashing the body if needed. Docker Hub does not count HEAD
 checks against the pull quota.
+
+## Docker Hub mirror
+
+A manifest or blob of a public Docker Hub image that is addressed by digest is
+read from `mirror.gcr.io` first (`Client::content` in
+`crates/datasource/src/docker.rs`), unless Docker Hub's own answer is already
+fresh in the cache. Each answer is cached under its own URL, so a mirror answer
+and a Docker Hub answer for the same digest are separate entries holding the
+same bytes. Both are digest-addressed, so both stay fresh for ten years. A
+mirror answer is used only when its bytes hash to the digest. For a blob, the
+derived body (`oci-config-notes`, `image-platform`, `sbom-os`) records the
+blob's SHA-256 for that check. Anything else (a 429, a 404, another error or
+other bytes) sends the read to Docker Hub. A mirror 404 is remembered for a
+day like any other digest 404. A 429 is not cached, so the next run asks the
+mirror again, by which time it has usually fetched the content.
+
+The mirror is skipped when any operator entry covers the Docker Hub URL (with
+or without credentials), when a `mirrorOf` stands in for it, and when an entry
+covers the `mirror.gcr.io` URL. Reads by tag, tag lists and tag-to-digest
+HEADs always go to Docker Hub.
 
 ## Write receipts
 

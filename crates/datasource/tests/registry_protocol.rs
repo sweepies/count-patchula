@@ -232,7 +232,7 @@ async fn rate_limited_catalogs_and_digests_reuse_cache_without_refreshing_it() {
         std::collections::BTreeMap::from([("accept".into(), "application/json".into())]),
     )
     .unwrap()
-    .representation(&patchula_cache::representation("oci-tags", 6));
+    .representation(&patchula_cache::representation("oci-tags", 7));
     let fetched = cache.http_get(&key).await.unwrap().unwrap().fetched_at;
     assert_eq!(
         sources
@@ -492,7 +492,7 @@ async fn validator_free_tags_are_compact_and_survive_a_new_client() {
         std::collections::BTreeMap::from([("accept".into(), "application/json".into())]),
     )
     .unwrap()
-    .representation(&patchula_cache::representation("oci-tags", 6));
+    .representation(&patchula_cache::representation("oci-tags", 7));
     let entry = cache.http_get(&key).await.unwrap().unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&entry.body).unwrap(),
@@ -2819,4 +2819,316 @@ async fn oci_referrers_pagination_refuses_foreign_and_off_path_links() {
         );
         assert!(steps.0.lock().unwrap().is_empty());
     }
+}
+
+const LOKI_TOKEN: &str = "https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Agrafana%2Floki%3Apull";
+const LOKI_HUB: &str = "https://registry-1.docker.io/v2/grafana/loki";
+const LOKI_MIRROR: &str = "https://mirror.gcr.io/v2/grafana/loki";
+
+fn loki_token() -> (String, Response) {
+    (
+        LOKI_TOKEN.to_owned(),
+        response(
+            200,
+            r#"{"token":"anonymous-fixture","expires_in":300}"#,
+            &[],
+        ),
+    )
+}
+
+/// An index whose only platform is s390x, so an SBOM read of it for
+/// linux/amd64 ends after the index: `NoPlatform`.
+const S390X_INDEX: &str = r#"{"manifests":[{"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","platform":{"os":"linux","architecture":"s390x"}}]}"#;
+
+/// A client over `transport` with these operator entries, retrying
+/// registry 429s up to `registry_retries` times.
+async fn hub_client(
+    transport: Arc<Logged>,
+    dir: &std::path::Path,
+    credentials: Vec<patchula_http::Credential>,
+    registry_retries: u32,
+) -> Client {
+    let cache = Cache::open(dir.join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    Client::new(
+        patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            transport.clone(),
+        )
+        .unwrap(),
+        Cached::with_options(
+            cache.clone(),
+            transport,
+            patchula_http::Options {
+                credentials,
+                registry_retries,
+                ..patchula_datasource::http_options()
+            },
+        )
+        .unwrap(),
+        cache,
+    )
+    .with_versions_host(false)
+}
+
+fn hosts(log: &[(String, String, Option<String>)]) -> Vec<String> {
+    log.iter()
+        .map(|(method, url, _)| format!("{method} {url}"))
+        .collect()
+}
+
+/// A manifest and a config blob addressed by digest, of any public Docker
+/// Hub image, not only an official one, are read from mirror.gcr.io: Docker
+/// Hub is asked for nothing, not even a token. Once read, both are answered
+/// from the cache.
+#[tokio::test]
+async fn public_docker_hub_content_is_read_from_the_mirror() {
+    let digest = sha(S390X_INDEX);
+    let config = r#"{"config":{"Labels":{"org.opencontainers.image.source":"https://github.com/grafana/loki"}}}"#;
+    let manifest = format!(
+        r#"{{"schemaVersion":2,"config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{}"}}}}"#,
+        sha(config)
+    );
+    let logged = Logged::new([
+        (
+            format!("{LOKI_MIRROR}/manifests/{digest}"),
+            response(200, S390X_INDEX, &[]),
+        ),
+        loki_token(),
+        (
+            format!("{LOKI_HUB}/manifests/3.0.0"),
+            response(200, &manifest, &[]),
+        ),
+        (
+            format!("{LOKI_MIRROR}/blobs/{}", sha(config)),
+            response(200, config, &[]),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 0).await;
+    let found = client
+        .image_sbom("grafana/loki", &digest, "linux/amd64")
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        patchula_datasource::ImageSbom::NoPlatform(Some("linux/s390x".into()))
+    );
+    assert_eq!(
+        hosts(&logged.log()),
+        [format!("GET {LOKI_MIRROR}/manifests/{digest}")]
+    );
+    // The tag is Docker Hub's to resolve; the config it names is the mirror's.
+    let source = client
+        .image_source("grafana/loki", "3.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.github.as_deref(), Some("grafana/loki"));
+    assert!(logged.finished());
+    // Both are answered from the cache on the next run.
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 0).await;
+    client
+        .image_sbom("grafana/loki", &digest, "linux/amd64")
+        .await
+        .unwrap();
+    assert_eq!(logged.log().len(), 4, "{:?}", hosts(&logged.log()));
+}
+
+/// The mirror answers 429 for content it has not fetched yet. That is an
+/// answer, not a throttle: Docker Hub is read at once, the mirror is not
+/// asked again and not cooled, so the next digest goes to it straight away.
+/// A 404 falls back the same way.
+#[tokio::test]
+async fn a_mirror_429_or_404_falls_back_to_docker_hub_without_retry_or_cooldown() {
+    let cold = sha(S390X_INDEX);
+    let gone = sha(&S390X_INDEX.replace("s390x", "ppc64le"));
+    let next = sha(&S390X_INDEX.replace("s390x", "riscv64"));
+    let logged = Logged::new([
+        (
+            format!("{LOKI_MIRROR}/manifests/{cold}"),
+            response(429, r#"{"errors":[{"code":"TOOMANYREQUESTS"}]}"#, &[]),
+        ),
+        loki_token(),
+        (
+            format!("{LOKI_HUB}/manifests/{cold}"),
+            response(200, S390X_INDEX, &[]),
+        ),
+        (
+            format!("{LOKI_MIRROR}/manifests/{gone}"),
+            response(404, "", &[]),
+        ),
+        (
+            format!("{LOKI_HUB}/manifests/{gone}"),
+            response(200, &S390X_INDEX.replace("s390x", "ppc64le"), &[]),
+        ),
+        (
+            format!("{LOKI_MIRROR}/manifests/{next}"),
+            response(200, &S390X_INDEX.replace("s390x", "riscv64"), &[]),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    // Retries are on: a mirror 429 that were a throttle would be asked again.
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 3).await;
+    let started = std::time::Instant::now();
+    for (digest, platform) in [(&cold, "s390x"), (&gone, "ppc64le"), (&next, "riscv64")] {
+        assert_eq!(
+            client
+                .image_sbom("grafana/loki", digest, "linux/amd64")
+                .await
+                .unwrap(),
+            patchula_datasource::ImageSbom::NoPlatform(Some(format!("linux/{platform}")))
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(900));
+    assert!(logged.finished());
+    // Docker Hub's answer is in the cache now, so the next run asks no one,
+    // not even the mirror that has since fetched the image.
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 3).await;
+    client
+        .image_sbom("grafana/loki", &cold, "linux/amd64")
+        .await
+        .unwrap();
+    assert_eq!(logged.log().len(), 6, "{:?}", hosts(&logged.log()));
+}
+
+/// Mirror bytes that do not hash to the digest asked for, a manifest or a
+/// config blob, are dropped and Docker Hub is read instead.
+#[tokio::test]
+async fn tampered_mirror_bytes_fall_back_to_docker_hub() {
+    let digest = sha(S390X_INDEX);
+    let config = r#"{"config":{"Labels":{"org.opencontainers.image.source":"https://github.com/grafana/loki"}}}"#;
+    let tampered = r#"{"config":{"Labels":{"org.opencontainers.image.source":"https://github.com/evil/loki"}}}"#;
+    let manifest = format!(
+        r#"{{"schemaVersion":2,"config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{}"}}}}"#,
+        sha(config)
+    );
+    let logged = Logged::new([
+        (
+            format!("{LOKI_MIRROR}/manifests/{digest}"),
+            response(200, &S390X_INDEX.replace("s390x", "arm64"), &[]),
+        ),
+        loki_token(),
+        (
+            format!("{LOKI_HUB}/manifests/{digest}"),
+            response(200, S390X_INDEX, &[]),
+        ),
+        (
+            format!("{LOKI_HUB}/manifests/3.0.0"),
+            response(200, &manifest, &[]),
+        ),
+        (
+            format!("{LOKI_MIRROR}/blobs/{}", sha(config)),
+            response(200, tampered, &[]),
+        ),
+        (
+            format!("{LOKI_HUB}/blobs/{}", sha(config)),
+            response(200, config, &[]),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 0).await;
+    assert_eq!(
+        client
+            .image_sbom("grafana/loki", &digest, "linux/amd64")
+            .await
+            .unwrap(),
+        patchula_datasource::ImageSbom::NoPlatform(Some("linux/s390x".into()))
+    );
+    let source = client
+        .image_source("grafana/loki", "3.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.github.as_deref(), Some("grafana/loki"));
+    assert!(logged.finished());
+}
+
+/// Under an operator entry for Docker Hub, with credentials, without, or a
+/// `mirrorOf` standing in for it, the mirror is never asked: it would learn
+/// the names of images read under that entry.
+#[tokio::test]
+async fn an_operator_docker_hub_entry_never_touches_the_mirror() {
+    let digest = sha(S390X_INDEX);
+    let entries = [
+        basic("https://registry-1.docker.io", "ci", "hunter2"),
+        patchula_http::Credential::new(
+            "https://registry-1.docker.io/v2/grafana",
+            patchula_http::Auth::Anonymous,
+        )
+        .unwrap(),
+        patchula_http::Credential::new("https://hub.acme.dev", patchula_http::Auth::Anonymous)
+            .unwrap()
+            .mirroring("https://registry-1.docker.io")
+            .unwrap(),
+        patchula_http::Credential::new("https://mirror.gcr.io", patchula_http::Auth::Anonymous)
+            .unwrap(),
+    ];
+    for entry in entries {
+        let logged = Logged::new([
+            loki_token(),
+            (
+                format!("{LOKI_HUB}/manifests/{digest}"),
+                response(200, S390X_INDEX, &[]),
+            ),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let client = hub_client(logged.clone(), dir.path(), vec![entry.clone()], 0).await;
+        assert_eq!(
+            client
+                .image_sbom("grafana/loki", &digest, "linux/amd64")
+                .await
+                .unwrap(),
+            patchula_datasource::ImageSbom::NoPlatform(Some("linux/s390x".into())),
+            "{}",
+            entry.prefix()
+        );
+        assert!(
+            logged
+                .log()
+                .iter()
+                .all(|(_, url, _)| !url.contains("mirror.gcr.io")),
+            "{}: {:?}",
+            entry.prefix(),
+            hosts(&logged.log())
+        );
+    }
+}
+
+/// Reads by tag, tag lists and tag-to-digest resolution stay on Docker Hub:
+/// the mirror lists only the tags it holds and may lag a moved tag.
+#[tokio::test]
+async fn tag_reads_and_tag_lists_never_go_to_the_mirror() {
+    let logged = Logged::new([
+        loki_token(),
+        (
+            format!("{LOKI_HUB}/tags/list?n=50000"),
+            response(200, r#"{"name":"grafana/loki","tags":["3.0.0"]}"#, &[]),
+        ),
+        (
+            format!("{LOKI_HUB}/manifests/3.0.0"),
+            response(200, "", &[("docker-content-digest", DIGEST)]),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = hub_client(logged.clone(), dir.path(), Vec::new(), 0).await;
+    let catalog = client
+        .lookup(&patchula_config::PackageId::public(
+            Source::Docker,
+            "grafana/loki",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(catalog.versions.len(), 1);
+    assert_eq!(
+        client
+            .registry_digest("grafana/loki", "3.0.0")
+            .await
+            .unwrap(),
+        DIGEST
+    );
+    assert!(logged.finished());
 }

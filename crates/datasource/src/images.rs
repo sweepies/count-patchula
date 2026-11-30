@@ -127,12 +127,12 @@ struct Platform {
 
 /// Hashes a body as it streams to the parser, so the stored form can stay
 /// addressed by the document's digest without the bytes being held.
-struct HashRead<'a> {
+pub(crate) struct HashRead<'a> {
     body: &'a mut dyn std::io::Read,
     sha256: sha2::Sha256,
 }
 impl<'a> HashRead<'a> {
-    fn new(body: &'a mut dyn std::io::Read) -> Self {
+    pub(crate) fn new(body: &'a mut dyn std::io::Read) -> Self {
         use sha2::Digest;
         Self {
             body,
@@ -140,7 +140,7 @@ impl<'a> HashRead<'a> {
         }
     }
     /// The digest of everything read so far.
-    fn digest(self) -> String {
+    pub(crate) fn digest(self) -> String {
         use sha2::Digest;
         self.sha256
             .finalize()
@@ -181,7 +181,7 @@ fn compact_platform(
     .map_err(|_| Document)
 }
 pub(crate) const IMAGE_PLATFORM: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("image-platform", 8, compact_platform);
+    patchula_http::Derived::new("image-platform", 9, compact_platform);
 
 fn platform_name(os: &str, architecture: &str, variant: Option<&str>) -> String {
     match variant {
@@ -459,7 +459,7 @@ fn compact_sbom(
     serde_json::to_vec(&compact).map_err(|_| Document)
 }
 pub(crate) const SBOM_OS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("sbom-os", 8, compact_sbom);
+    patchula_http::Derived::new("sbom-os", 9, compact_sbom);
 
 /// OSV's ecosystem name for an OS release, when OSV covers it.
 fn ecosystem(kind: &str, namespace: &str, distro: Option<&(String, String)>) -> Option<String> {
@@ -483,7 +483,8 @@ fn ecosystem(kind: &str, namespace: &str, distro: Option<&(String, String)>) -> 
 
 impl Client {
     /// The SBOM that one image digest publishes for a platform such as
-    /// "linux/amd64". Docker official images are read from mirror.gcr.io
+    /// "linux/amd64". Manifests and blobs are read by digest through
+    /// `content`, so public Docker Hub content comes from mirror.gcr.io
     /// first. Every byte is checked against its digest, so a mirror cannot
     /// change what is read.
     pub async fn image_sbom(
@@ -494,31 +495,9 @@ impl Client {
     ) -> Result<ImageSbom> {
         validate_digest(digest)?;
         let (host, path) = identity(package)?;
-        if host == "registry-1.docker.io" && path.starts_with("library/") {
-            let mirrored = self
-                .read_sbom("mirror.gcr.io", &path, digest, platform)
-                .await;
-            if let Ok(found) = mirrored
-                && found != ImageSbom::Gone
-            {
-                return Ok(found);
-            }
-        }
-        self.read_sbom(&host, &path, digest, platform).await
-    }
-
-    async fn read_sbom(
-        &self,
-        host: &str,
-        path: &str,
-        digest: &str,
-        platform: &str,
-    ) -> Result<ImageSbom> {
+        let (host, path) = (host.as_str(), path.as_str());
         let url = |reference: &str| format!("https://{host}/v2/{path}/manifests/{reference}");
-        let index = match self
-            .registry(host, path, &url(digest), Read::Manifest)
-            .await
-        {
+        let index = match self.content(host, path, digest, Read::Manifest).await {
             Ok(response) => verified(&response.body, digest)?,
             Err(Error::Http(patchula_http::CacheError::Status(404))) => {
                 return Ok(ImageSbom::Gone);
@@ -555,9 +534,7 @@ impl Client {
             for attestation in attestations {
                 let reference = attestation["digest"].as_str().ok_or(Error::Invalid)?;
                 validate_digest(reference)?;
-                let response = self
-                    .registry(host, path, &url(reference), Read::Manifest)
-                    .await?;
+                let response = self.content(host, path, reference, Read::Manifest).await?;
                 let manifest = verified(&response.body, reference)?;
                 for layer in manifest["layers"].as_array().into_iter().flatten() {
                     if layer["annotations"]["in-toto.io/predicate-type"]
@@ -767,9 +744,7 @@ impl Client {
         };
         match digest_of(&head.headers) {
             Some(named) => {
-                let response = self
-                    .registry(host, path, &url(&named), Read::Manifest)
-                    .await?;
+                let response = self.content(host, path, &named, Read::Manifest).await?;
                 Ok(Some(verified(&response.body, &named)?))
             }
             None => {
@@ -841,15 +816,7 @@ impl Client {
             else {
                 continue;
             };
-            let response = match self
-                .registry(
-                    host,
-                    path,
-                    &format!("https://{host}/v2/{path}/manifests/{reference}"),
-                    Read::Manifest,
-                )
-                .await
-            {
+            let response = match self.content(host, path, reference, Read::Manifest).await {
                 Ok(response) => response,
                 Err(Error::Http(patchula_http::CacheError::Status(404))) => continue,
                 Err(error) => return Err(error),
@@ -906,12 +873,11 @@ impl Client {
     }
 
     async fn image_platform(&self, host: &str, path: &str, digest: &str) -> Result<Platform> {
-        let url = format!("https://{host}/v2/{path}/blobs/{digest}");
         let response = self
-            .registry(
+            .content(
                 host,
                 path,
-                &url,
+                digest,
                 Read::Blob {
                     accept: BLOB,
                     derived: IMAGE_PLATFORM,
@@ -927,13 +893,11 @@ impl Client {
 
     async fn sbom_blob(&self, host: &str, path: &str, layer: &Value) -> Result<Option<Compact>> {
         let digest = layer["digest"].as_str().ok_or(Error::Invalid)?;
-        validate_digest(digest)?;
-        let url = format!("https://{host}/v2/{path}/blobs/{digest}");
         let response = match self
-            .registry(
+            .content(
                 host,
                 path,
-                &url,
+                digest,
                 Read::Blob {
                     accept: BLOB,
                     derived: SBOM_OS,

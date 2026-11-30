@@ -541,7 +541,12 @@ registries {
   its JSON API, covers only the prefix it names; the rest is still read from
   the public registry.
 - Container registries are not mirrored: their token services belong to the
-  registry's own host.
+  registry's own host. Without any entry for Docker Hub, the Count reads
+  public Docker Hub manifests and blobs addressed by digest from
+  `mirror.gcr.io` first, checking every byte against the digest. An entry
+  covering Docker Hub, with or without credentials, or a `mirrorOf` for it
+  turns that off, so Google never sees the names of images read under an
+  entry.
 - Release notes and advisories come from GitHub and OSV.dev, not the registry,
   and are not mirrored.
 
