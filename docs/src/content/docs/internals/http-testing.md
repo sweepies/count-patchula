@@ -202,8 +202,9 @@ times. The simulation prints the table with its values.
 
 ### Running it
 
-The simulation is not part of the normal suite or CI, which run only the
-oracle's own unit tests. It runs on demand, as an ignored test, and a PR
+The simulation is excluded from the normal suite and from CI; the rest of
+the suite runs there as usual, the oracle's pure unit tests included. The
+simulation runs on demand, as an ignored test, and a PR
 that changes the scheduler, the cache or how catalogs are read runs it and
 reports the numbers. It discards its transcript as it goes and reports
 counters instead, and it fails when the oracle finds any difference past
