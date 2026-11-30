@@ -480,6 +480,25 @@ fn a_generated_flux_bundle_flux_does_not_read_tells_how_to_update_it() {
     );
 }
 
+/// A bundle whose header names no exact release, such as a release
+/// candidate, is never regenerated either, and says so.
+#[test]
+fn a_generated_flux_bundle_without_an_exact_release_tells_how_to_update_it() {
+    let text = FLUX_BUNDLE.replace("v2.9.5", "v2.10.0-rc.1");
+    let path = "clusters/demo/flux-system/gotk-components.yaml";
+    let deps = extract(&read_files([(path.into(), text)]));
+    assert!(deps.iter().all(|d| d.package != "fluxcd/flux2"), "{deps:?}");
+    for image in deps
+        .iter()
+        .filter(|d| d.kind == DependencyKind::ContainerImage)
+    {
+        assert_eq!(
+            image.proposing().edits,
+            patchula_manager::Edits::ReportOnly(patchula_manager::flux_bundle::UNREGENERATED)
+        );
+    }
+}
+
 /// The same images outside a generated bundle keep updating on their own.
 #[test]
 fn images_outside_a_generated_flux_bundle_still_update() {

@@ -372,6 +372,8 @@ pub(super) fn extract(
             _ => {}
         }
     }
+    // Only a bundle whose release `flux` extracts above is regenerated.
+    let regenerated = regenerated && flux_bundle::version_span(text).is_some();
     if bundle {
         // Everything else in a bundle belongs to its Flux release, whichever
         // manager reads it: the controller images move only with the bundle,

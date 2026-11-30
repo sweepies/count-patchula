@@ -16,9 +16,10 @@ pub const PACKAGE: &str = "fluxcd/flux2";
 /// Why a value inside a bundle is never edited on its own.
 pub const BUNDLED: &str = "moves with fluxcd/flux2: a generated Flux bundle is regenerated whole";
 
-/// Why a value inside a bundle the `flux` manager doesn't read is never
-/// edited either.
-pub const UNREGENERATED: &str = "moves only when its generated Flux bundle is regenerated, and the flux manager doesn't read this file; enable it for the file to update the bundle";
+/// Why a value inside a bundle the Count can't regenerate is never edited
+/// either: the `flux` manager doesn't read the file, or its header names no
+/// exact Flux release.
+pub const UNREGENERATED: &str = "moves only when its generated Flux bundle is regenerated, which needs the flux manager to read this file and its header to name an exact Flux release (vX.Y.Z)";
 
 /// Every component `flux install --components` accepts.
 pub const KNOWN_COMPONENTS: [&str; 7] = [

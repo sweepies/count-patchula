@@ -430,8 +430,9 @@ can need CRDs the old bundle doesn't have. So the bundle moves as one piece:
   detected dependencies, and a newer controller is listed under "Newer
   versions not proposed" as moving with `fluxcd/flux2`. When the `flux`
   manager doesn't read the file (it is off, or its `files` patterns leave the
-  file out), nothing regenerates the bundle and the images stay as they are;
-  the reason says to enable `flux` for the file.
+  file out), or the header names no exact release (a release candidate such
+  as `v2.10.0-rc.1`), nothing regenerates the bundle and the images stay as
+  they are; the reason says what regeneration needs.
 - When an image in the bundle has a fix (an
   [image rebuild advisory](/guide/security/#container-image-rebuilds)), the
   Count reads which controller releases the newest Flux release ships, from
