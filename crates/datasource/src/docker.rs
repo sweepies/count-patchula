@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    images::HashRead,
+    rules::{DOCKER_HUB, DOCKER_HUB_MIRROR},
+};
 use patchula_cache::{HttpEntry, HttpKey};
 use patchula_http::conditional;
 use reqwest::Url;
@@ -47,14 +51,17 @@ fn validate_tag(tag: &str) -> Result<()> {
     }
 }
 /// What release notes read from a config blob: an image's source and version
-/// labels, and a Helm chart's `sources` and Artifact Hub changes.
+/// labels, and a Helm chart's `sources` and Artifact Hub changes, with the
+/// blob's SHA-256 so a read by digest can be checked.
 fn compact_config(
     body: &mut dyn std::io::Read,
 ) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
-    let value: Value = patchula_http::conditional::json_document(body)
+    let mut read = HashRead::new(body);
+    let value: Value = patchula_http::conditional::json_document(&mut read)
         .map_err(|_| patchula_http::CacheError::Document)?;
     let labels = &value["config"]["Labels"];
     serde_json::to_vec(&serde_json::json!({
+        "sha256": read.digest(),
         "org.opencontainers.image.source": labels["org.opencontainers.image.source"],
         "org.opencontainers.image.version": labels["org.opencontainers.image.version"],
         "chart": upstream::ChartNotes::from_metadata(&value),
@@ -62,7 +69,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 6, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 7, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -193,7 +200,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 6);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 7);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -217,7 +224,28 @@ fn compact_tags(
     serde_json::to_vec(&page).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 6, compact_tags);
+    patchula_http::Derived::new("oci-tags", 7, compact_tags);
+
+/// Whether `response` is the content `digest` addresses: a manifest's bytes
+/// hash to it, and a blob's derived body names it as its `sha256`.
+fn holds(response: &patchula_http::Response, read: Read, digest: &str) -> bool {
+    let sha256 = match read {
+        Read::Manifest => sha256_hex(&response.body),
+        Read::Blob { .. } => {
+            match serde_json::from_slice::<Value>(&response.body)
+                .ok()
+                .and_then(|body| body["sha256"].as_str().map(str::to_owned))
+            {
+                Some(sha256) => sha256,
+                None => return false,
+            }
+        }
+        Read::Head | Read::Referrers | Read::Tags => return false,
+    };
+    digest
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.eq_ignore_ascii_case(&sha256))
+}
 
 pub(crate) fn identity(package: &str) -> Result<(String, String)> {
     let package = package.strip_prefix("oci://").unwrap_or(package);
@@ -339,7 +367,7 @@ impl Client {
         // before its first read instead of after the 401 that would name the
         // service, unless the cache answers the read without the registry.
         // Minting under the scope's lock makes concurrent reads share one
-        // token. Registry reads are never mirrored, so the read reaches `url`
+        // token. No operator mirror stands in for a registry, so the read reaches `url`
         // and the token service is the one that registry's own 401 names. A
         // failed mint fails the read, as it would after that 401.
         let mut bearer = live(&saved).map(str::to_owned);
@@ -421,6 +449,40 @@ impl Client {
             }
         }
         self.answered(host, path, url, read, response).await
+    }
+
+    /// The manifest (`Read::Manifest`) or blob (`Read::Blob`) that `digest`
+    /// addresses. Public Docker Hub content is read from mirror.gcr.io first,
+    /// unless Docker Hub's own answer is already fresh in the cache, and from
+    /// Docker Hub when the mirror answers anything but bytes that hash to
+    /// `digest`. A blob's `derived` body must carry the blob's `sha256` for
+    /// that check. The mirror is never asked about an image any operator
+    /// entry covers, so it never learns the names of images read under one.
+    pub(crate) async fn content(
+        &self,
+        host: &str,
+        path: &str,
+        digest: &str,
+        read: Read,
+    ) -> Result<patchula_http::Response> {
+        validate_digest(digest)?;
+        let kind = match read {
+            Read::Manifest => "manifests",
+            Read::Blob { .. } => "blobs",
+            Read::Head | Read::Referrers | Read::Tags => return Err(Error::Invalid),
+        };
+        let url = format!("https://{host}/v2/{path}/{kind}/{digest}");
+        let mirror = format!("https://{DOCKER_HUB_MIRROR}/v2/{path}/{kind}/{digest}");
+        if host == DOCKER_HUB
+            && !self.http.operator_covers(&url)
+            && !self.http.operator_covers(&mirror)
+            && matches!(self.registry_fresh(&url, read).await, Ok(None))
+            && let Ok(response) = self.registry(DOCKER_HUB_MIRROR, path, &mirror, read).await
+            && holds(&response, read, digest)
+        {
+            return Ok(response);
+        }
+        self.registry(host, path, &url, read).await
     }
 
     /// A pull token for `path` from the token service at `realm`, asked
@@ -670,14 +732,17 @@ impl Client {
         // platform's own manifest overrides it.
         let mut annotated_source = None;
         for _ in 0..4 {
-            let response = self
-                .registry(
+            let response = if validate_digest(&reference).is_ok() {
+                self.content(host, path, &reference, Read::Manifest).await?
+            } else {
+                self.registry(
                     host,
                     path,
                     &format!("https://{host}/v2/{path}/manifests/{reference}"),
                     Read::Manifest,
                 )
-                .await?;
+                .await?
+            };
             let manifest: Value = serde_json::from_slice(&response.body)?;
             if let Some(source) =
                 manifest["annotations"]["org.opencontainers.image.source"].as_str()
@@ -685,12 +750,11 @@ impl Client {
                 annotated_source = Some(source.to_owned());
             }
             if let Some(digest) = manifest["config"]["digest"].as_str() {
-                validate_digest(digest)?;
                 let response = self
-                    .registry(
+                    .content(
                         host,
                         path,
-                        &format!("https://{host}/v2/{path}/blobs/{digest}"),
+                        digest,
                         Read::Blob {
                             accept: "application/json",
                             derived: OCI_CONFIG_NOTES,

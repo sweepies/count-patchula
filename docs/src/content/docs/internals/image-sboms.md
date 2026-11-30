@@ -71,11 +71,16 @@ carries the first platform the index does list, skipping attestations) or
    envelope or Sigstore bundle, whose subject is the digest it was found for.
 4. Each blob's SHA-256 is checked against its digest.
 
-A Docker official image (`library/*` on Docker Hub) is read from
-`mirror.gcr.io` first, and from Docker Hub only when the mirror fails or
-answers 404. Because every byte is checked against its digest, the mirror
-can't change what is read. Registry tokens, retries and rate limits go
-through the same client as every other registry read.
+Every manifest and blob above that is addressed by digest is read through
+`Client::content`. A tag's manifest read by GET, when the HEAD named no
+digest, stays on the registry. For a public Docker Hub image, `content` tries `mirror.gcr.io` first, and Docker Hub
+when the mirror answers 429 (it hasn't fetched the content yet), 404, any
+other error, or bytes that don't hash to the digest. Because every byte is
+checked against its digest, the mirror can't change what is read. Referrers
+and the HEADs of fallback and cosign tags go to Docker Hub. An operator entry
+for Docker Hub turns the mirror off; see [Docker Hub
+mirror](/internals/cache/#docker-hub-mirror). Registry tokens, retries and
+rate limits go through the same client as every other registry read.
 
 SPDX 2.x is read on its own, in an in-toto statement, in a DSSE envelope
 around one, or in a Sigstore bundle (`dsseEnvelope`) around that. The blob is
@@ -224,7 +229,11 @@ so it costs the same with the check on or off.
   at once and taken in order, OCI 1.1 `/referrers/` (with pagination, Sigstore
   bundles, provenance skipping, direct SPDX artifacts, and subject checks) and
   the `sha256-<hex>` fallback tag layout (`actions/attest-sbom`) with error
-  precedence, and an official image the mirror lacks is read from Docker Hub.
+  precedence; and for the Docker Hub mirror: a mirror hit asks Docker Hub for
+  nothing, a mirror 429 or 404 falls back with no retry or cooldown, tampered
+  mirror bytes fall back, an operator Docker Hub entry (credentials, none, or
+  `mirrorOf`) never reaches the mirror, and tag reads and tag lists never go
+  to it.
 - `crates/lookup/src/images.rs` unit tests: fixed, removed and introduced
   advisories across platforms, an advisory listed for two packages, state
   precedence, and which current-digest states are warnings.

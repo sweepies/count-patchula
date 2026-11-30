@@ -135,10 +135,13 @@ tag update of a pinned image. A first pin has nothing to compare against.
   in-toto subject must be the image's digest, or the `sha256-<digest>.sbom`
   tag, for the platform's digest first and then the index's.
 
-Every manifest and SBOM is checked against its SHA-256 digest. Docker official
-images are read from `mirror.gcr.io`, Google's mirror of Docker Hub, so they
-don't count against Docker Hub's anonymous pull limit; when the mirror lacks a
-digest, Docker Hub is asked. The Count never downloads image layers.
+Every manifest and SBOM is checked against its SHA-256 digest. For public Docker
+Hub images, manifests and blobs addressed by digest are read from
+`mirror.gcr.io`, Google's mirror of Docker Hub, so they don't count against
+Docker Hub's anonymous pull limit. When the mirror lacks a digest or answers
+with other bytes, Docker Hub is asked. The mirror is never used for an image
+that an operator [registry entry](/guide/sources/#private-registries) covers.
+The Count never downloads image layers.
 
 **What is asked.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
 (`deb` and `apk` in the SBOM's package URLs). OSV files Debian and Ubuntu

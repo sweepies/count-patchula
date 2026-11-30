@@ -1,6 +1,6 @@
 //! The registry rules the Count's lookups follow, supplied to the generic
 //! HTTP client: OCI digest immutability, tag-page and Go proxy floors,
-//! remembered 404s and Docker Hub's pull quota.
+//! remembered 404s, Docker Hub's pull quota and its mirror's 429s.
 use patchula_cache::HttpEntry;
 use patchula_http::{Options, RegistryRules, Response};
 use reqwest::{Method, Url};
@@ -11,7 +11,10 @@ use std::{sync::Arc, time::Duration};
 const IMMUTABLE: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
 /// How long a registry's 404 for a digest or a cosign tag is kept.
 const MISSING: Duration = Duration::from_secs(24 * 3600);
-const DOCKER_HUB: &str = "registry-1.docker.io";
+pub(crate) const DOCKER_HUB: &str = "registry-1.docker.io";
+/// Google's pull-through mirror of Docker Hub. It answers 429 for content it
+/// has not cached yet and fetches it in the background.
+pub(crate) const DOCKER_HUB_MIRROR: &str = "mirror.gcr.io";
 /// Docker Hub's pull quota window when a response does not name one: six
 /// hours.
 const PULL_WINDOW: Duration = Duration::from_secs(6 * 3600);
@@ -96,6 +99,9 @@ impl RegistryRules for Rules {
             || referrer(url)
             || [".att", ".sbom"].iter().any(|s| url.path().ends_with(s)))
         .then_some(MISSING)
+    }
+    fn absent_on_429(&self, url: &Url) -> bool {
+        url.host_str() == Some(DOCKER_HUB_MIRROR)
     }
     fn pull_quota(&self, method: &Method, url: &Url) -> bool {
         *method == Method::GET

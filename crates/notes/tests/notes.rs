@@ -190,6 +190,12 @@ async fn every_ecosystem_resolves_its_own_metadata_conditionally_without_credent
             "https://registry-1.docker.io/v2/library/redis/manifests/2.0.0".into(),
             json!({"config":{"digest":format!("sha256:{digest}")}}),
         ),
+        // The mirror is asked first; bytes that do not hash to the digest
+        // send the read on to Docker Hub.
+        (
+            format!("https://mirror.gcr.io/v2/library/redis/blobs/sha256:{digest}"),
+            json!({"config":{"Labels":{}}}),
+        ),
         (
             format!("https://registry-1.docker.io/v2/library/redis/blobs/sha256:{digest}"),
             json!({"config":{"Labels":{}}}),
