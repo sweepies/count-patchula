@@ -189,7 +189,7 @@ open in a run where something it depends on is uncertain:
 - every lookup of its source is uncertain, such as npm behind an `.npmrc`
   registry that needs an environment variable, or every Gradle dependency
   whose version is a variable when a Gradle script or `gradle.properties`
-  could not be read, or every mise tool when a mise config that may include
+  could not be read, or a Gradle script could not be parsed, or every mise tool when a mise config that may include
   task files could not be read or parsed;
 - its image's SBOM, or OSV.dev's advisories for the image, could not be
   read, so the Count cannot tell what a rebuild fixes;
@@ -201,7 +201,9 @@ a PR whose dependency was removed, or whose file was deleted, still closes
 while an unrelated lookup fails. A group PR stays open while any member it
 lists is uncertain, and also while any file the Count reads failed to read or
 parse, or any source's lookups are all uncertain, since a missing member
-can't be ruled out. The batch PR depends on its items, and lockfile
+can't be ruled out. The batch PR depends on everything its items depend on,
+including that whole-extraction rule for an item that came from a group PR,
+and lockfile
 maintenance on extraction alone. A PR whose recorded targets cannot be read,
 and a branch with no open PR, wait for a run in which nothing is uncertain.
 A warning from lockfile generation, or about the run's own caches, is no

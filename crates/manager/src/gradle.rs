@@ -227,7 +227,8 @@ fn script(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
 }
 
 /// Why a build script the lexer cannot read is skipped.
-const UNLEXED: &str = "a comment, string or template does not end, or braces do not balance";
+pub(crate) const UNLEXED: &str =
+    "a comment, string or template does not end, or braces do not balance";
 
 /// The wrapper's distribution version. A recorded `distributionSha256Sum`
 /// is refreshed by the lockfile runner from Gradle's published checksum.

@@ -3683,6 +3683,52 @@ async fn an_unreadable_nested_gradle_properties_keeps_a_root_properties_pr_open(
     check_transcript();
 }
 
+/// A Gradle script the lexer cannot read may define any version variable,
+/// so variable resolution stops as it does for an unread file, and a root
+/// `gradle.properties` PR whose declaration vanished stays open.
+#[tokio::test(start_paused = true)]
+async fn an_unlexable_gradle_script_keeps_a_variable_backed_pr_open() {
+    let mut keep = Vec::new();
+    let properties =
+        |body: &str| retargeted(body, "gradle.properties", Source::Maven, "com.example:lib");
+    let (mut config, _) = pr_config();
+    config.managers = vec![Manager::Gradle];
+    let scanner = Scanner::new(&config).unwrap();
+    let mut files = Files::new();
+    files.insert("gradle.properties".into(), "libVersion=1.0.0\n".into());
+    files.insert(
+        "build.gradle".into(),
+        "dependencies {\n    implementation \"com.example:lib:$libVersion\"\n}\n".into(),
+    );
+    files.insert("sub/build.gradle".into(), "ext {\n    other = \"1\n".into());
+    let extraction = scanner.extract(&files).unwrap();
+    assert!(
+        !extraction
+            .dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties"),
+        "the root declaration vanishes"
+    );
+    assert!(
+        extraction.warnings.iter().any(|w| w.message
+            == format!(
+                "sub/build.gradle: {}; no Gradle version variable is extracted",
+                "a comment, string or template does not end, or braces do not balance"
+            )),
+        "{:?}",
+        extraction.warnings
+    );
+    let warnings = extraction.warnings;
+    let unlexable = move |repo: &mut Repository, _, _: &str| {
+        repo.warnings.extend(warnings);
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, properties, unlexable).await,
+        (false, false)
+    );
+    check_transcript();
+}
+
 /// A mise config that cannot be read or parsed may include task files from
 /// any folder, which then read as configs and lose their task tools. A PR
 /// updating a task tool in `shared/tasks/build.toml` stays open while

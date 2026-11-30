@@ -244,50 +244,47 @@ fn references(path: &str, text: &str, out: &mut Vec<Reference>) {
 /// Every dependency whose version is a variable, located at its definition,
 /// or a warning that none is extracted.
 ///
-/// An unread script or properties file may define or redefine any name,
-/// so no definition can be trusted to be the only one, and resolution stops.
-/// The warning is scoped to Maven: every dependency resolution produces is
-/// a Maven one, and any of them, in any directory, may be among those it
-/// drops.
+/// An unread script or properties file, or a script the lexer cannot read,
+/// may define or redefine any name, so no definition can be trusted to be
+/// the only one, and resolution stops. The warning is scoped to Maven:
+/// every dependency resolution produces is a Maven one, and any of them, in
+/// any directory, may be among those it drops.
 pub(super) fn extract(
     files: &Files,
     selected: impl Fn(&str) -> bool,
 ) -> Result<Vec<Dependency>, Warning> {
+    let abandoned = |why: String| {
+        Warning::new(
+            Scope::Source {
+                source: Source::Maven,
+            },
+            format!("{why}; no Gradle version variable is extracted"),
+        )
+    };
     let mut definitions = Vec::new();
     let mut uses = Vec::new();
-    let mut masked = BTreeMap::new();
+    // Each selected file's text, and a script's text without comments.
     let mut read = Vec::new();
     for (path, text) in files.iter().filter(|(p, _)| selected(p)) {
-        match text.read() {
-            Ok(text) => read.push((path, text)),
-            Err(unread) => {
-                return Err(Warning::new(
-                    Scope::Source {
-                        source: Source::Maven,
-                    },
-                    format!(
-                        "{}; no Gradle version variable is extracted",
-                        unread.reason(path)
-                    ),
-                ));
-            }
-        }
-    }
-    for (path, text) in read {
+        let text = text
+            .read()
+            .map_err(|unread| abandoned(unread.reason(path)))?;
         let leaf = crate::roles::leaf(path);
         if leaf == "gradle.properties" {
-            properties(path, text, &mut definitions);
+            read.push((path, text, None));
         } else if leaf.ends_with(".gradle") || leaf.ends_with(".gradle.kts") {
-            // A script the lexer cannot read defines nothing here; its own
-            // extraction is skipped with a warning.
-            let Some(text) = masked
-                .entry(path.as_str())
-                .or_insert_with(|| crate::gradle::without_comments(path, text))
-            else {
-                continue;
-            };
-            script_definitions(path, text, &mut definitions);
-            references(path, text, &mut uses);
+            let masked = crate::gradle::without_comments(path, text)
+                .ok_or_else(|| abandoned(format!("{path}: {}", crate::gradle::UNLEXED)))?;
+            read.push((path, text, Some(masked)));
+        }
+    }
+    for (path, text, masked) in &read {
+        match masked {
+            None => properties(path, text, &mut definitions),
+            Some(text) => {
+                script_definitions(path, text, &mut definitions);
+                references(path, text, &mut uses);
+            }
         }
     }
     let mut by_name = BTreeMap::<String, Vec<Definition>>::new();
