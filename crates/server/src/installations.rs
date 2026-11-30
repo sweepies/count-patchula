@@ -25,7 +25,7 @@ impl Resolver {
     pub(crate) async fn resolve(&self, payload: &Payload) -> Result<Option<u64>, &'static str> {
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.resolve_at(payload, chrono::Utc::now().timestamp()),
+            self.resolve_at(payload, patchula_cache::clock::unix_secs()),
         )
         .await
         .map_err(|_| "installation-resolution-timeout")?

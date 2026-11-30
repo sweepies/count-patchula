@@ -114,6 +114,130 @@ makes. And a write pin's depth is mostly the governor's one-second
 write pacing, not round trips — a read that fits inside a pacing
 window adds no wave.
 
+## Fleet simulation
+
+`crates/server/tests/fleet/` simulates the server over a synthetic fleet,
+offline, on the pieces above. It measures what the server costs and checks
+how stale its answers get, so a change to the scheduler can be compared
+with today's.
+
+- **Fleet.** One installation with N repositories whose dependencies are
+  drawn from a seeded Zipf-like popularity over P packages: npm packages,
+  images on an OCI registry (`registry.example`), GitHub actions pinned to
+  commits, and npm packages only a `package-lock.json` names. Repository 0
+  holds hundreds of npm dependencies. A tenth of the repositories have no
+  `patchula.pkl`, and lockfile repositories are report-only, since a
+  lockfile change needs a lockfile tool. Configured repositories wait 0, 2
+  or 24 hours.
+- **Upstreams.** A state machine per package: versions, publish times,
+  deprecations, digests and OSV advisories, served through `Hosts` (npm,
+  the registry, OSV.dev) and `FakeGitHub` (action tags and releases). npm
+  and the registry answer ETags and 304s, so revalidations count as the
+  requests they are.
+- **Events.** A seeded schedule over the simulated days: publishes and
+  prereleases, releases reaching a repository's `waitHours`, deprecations
+  of a repository's current version, advisories (on a direct and on a
+  lockfile-only package), pushes with and without their webhook, moved
+  action tags and moved image tags.
+- **Server.** The real runtime through `patchula_server::testing`, which
+  the crate's `testing` feature builds: the same engines, queue, webhook
+  router, sweep enqueue and worker turn `serve` runs. The simulation
+  decides when the sweep fires (from `sweepCron`), posts signed webhook
+  deliveries through the router, and drains the queue.
+- **Clock.** Every wall-clock read on the server's path, the cache's, the
+  HTTP freshness rules' and the datasources' goes through
+  `patchula_cache::clock`; the GitHub client keeps the system clock, so
+  installation tokens are not re-minted as simulated hours pass. The `sim-clock` feature, which only the
+  `testing` feature enables, adds `clock::freeze`, and the simulation sets
+  the clock to each simulated instant. Normal builds read the system
+  clock. Because the setting is process-wide, the simulation is its own
+  test binary. Tokio's paused clock times the batches: worker seconds are
+  the virtual time batches take at a fixed per-request latency.
+
+### The oracle
+
+After each event and after each hourly sweep, the oracle builds a fresh
+engine with an empty cache, from the same operator settings and App, and
+dry-runs the affected repositories at the simulated instant. It compares two
+things for each configured repository:
+
+- the dry run's report row with the row of the repository's last full run,
+  which is the answer the server settled on, since a quiet sweep finishes a
+  repository only when its replay hashes the same; the comparison clears
+  the fields time alone fills, as the quiet sweep's hash does;
+- the PRs: every PR the Count has open must be one the dry run plans, and
+  as many planned PRs must be open as `prs.concurrent` allows. A dry run
+  reads no PR inventory, so it cannot apply the limit itself.
+
+A difference is attributed to a dependency (by package), a PR branch (by
+the package it names) or the rest of the row, and each event covers the
+differences its package can explain; a push covers everything. A
+difference's deadline is the latest among the events that could explain
+it, each counted from the event's own instant, or one sweep after it was
+first seen when no event can. It fails the run when an observation finds
+it past its deadline, or when it heals after its deadline: a difference
+gone by an observation is judged at that observation's instant, the first
+the oracle saw it gone, against the events pending when it was last seen,
+so one that heals between two observations still counts. An event that
+arrives after that last sighting is not used for it. An event is absorbed, and its staleness from its own instant
+recorded, once no difference it could explain remains.
+
+Today's bounds, from the code and the default settings:
+
+| Event | Bound |
+| --- | --- |
+| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack |
+| Release reaching `waitHours` | sweep + slack (`next_due`) |
+| Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
+| Push with webhook | slack |
+| Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
+| Moved action tag, moved image tag | sweep + slack |
+
+`reuse_hours(w)` is 0 for `w = 0`, else `w - 1` clamped to 1–24 hours
+(`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
+hour by default; slack is five minutes, for the minute rounding of event
+times. The simulation prints the table with its values.
+
+Two faults of today's server have their own entries. Inside the limits
+below they are reported as known in the summary rather than failing the
+run:
+
+- **`tagDigests` after a tag move.** After an action's version tag moves,
+  the next sweep proposes the new digest, but the dependency's
+  `metadata.tagDigests` keeps the old commit until the repository's tag
+  catalog is read again. A difference in `tagDigests` alone that a moved
+  tag explains is known past sweep + slack and fails past
+  `reuse_hours(waitHours)` + sweep + slack. A `tagDigests` difference no
+  tag move (or push) explains gets the ordinary one-sweep bound and fails
+  past it.
+- **Rejected releases of a report-only dependency.** A dependency with
+  major, minor and patch updates disabled loads no catalog of its own, so
+  its `metadata.lookup.rejected` comes from a catalog another dependency in
+  the same run loaded under the same key, or is empty when none did. The
+  row depends on which repositories share the run, not on time, so a
+  difference in that field alone is known once past its bound and never
+  fails.
+
+### Running it
+
+`a_small_fleet_stays_within_todays_bounds` is an ordinary test: 12
+repositories, 40 packages, one day. It asserts the oracle, loose sanity
+checks on the counters, and its transcript. The benchmark is an ignored
+test; its transcript would be huge, so it discards it as it goes and
+reports counters instead:
+
+```sh
+mise run benchmarks:fleet
+mise run benchmarks:fleet --repos 200 --days 3 --seed 2
+```
+
+It prints TSV tables: per day, sweeps, batches, full runs by report
+status, repositories the quiet check skipped, worker seconds and requests
+by host (GitHub REST and GraphQL, npm, the registry, OSV); per event kind,
+how many were absorbed and their median and maximum staleness in minutes;
+the bound table; and any violations. The App's 30-second readiness probe is
+not simulated.
+
 ## mise
 
 A subprocess has no HTTP cassette. mise lookups run through

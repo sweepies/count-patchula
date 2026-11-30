@@ -74,11 +74,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 /// The server clock in UTC Unix milliseconds, which `private_at` and every
 /// `observed_at` use.
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or(0)
+    crate::clock::unix_ms()
 }
 
 /// Whether a known repository is stored private; `None` when unknown.

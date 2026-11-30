@@ -508,9 +508,5 @@ fn quarantine(path: &Path) -> Result<()> {
 
 /// UTC Unix seconds.
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
+    crate::clock::unix_secs()
 }

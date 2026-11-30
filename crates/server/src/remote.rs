@@ -256,7 +256,7 @@ async fn start(
         ));
     }
     let id = {
-        let now = chrono::Utc::now().timestamp();
+        let now = patchula_cache::clock::unix_secs();
         let mut jobs = api.0.jobs.lock().await;
         jobs.retain(|_, job| {
             job.state
@@ -315,7 +315,7 @@ async fn start(
             Err(_) => Err("the run exceeded the server's time limit"),
         };
         let success = result.is_ok();
-        let at = chrono::Utc::now().timestamp();
+        let at = patchula_cache::clock::unix_secs();
         let mut jobs = job.0.jobs.lock().await;
         if let Some(entry) = jobs.get_mut(&job_id) {
             entry.state = match result {
@@ -371,7 +371,7 @@ impl Api {
             .filter(|token| !token.is_empty())
             .ok_or_else(unauthorized)?;
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let now = chrono::Utc::now().timestamp();
+        let now = patchula_cache::clock::unix_secs();
         {
             let mut users = self.0.users.lock().await;
             users.retain(|_, (_, expires)| *expires > now);

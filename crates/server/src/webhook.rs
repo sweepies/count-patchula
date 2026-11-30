@@ -420,7 +420,7 @@ pub async fn receive(
         .enqueue(
             Some(delivery.into()),
             work,
-            chrono::Utc::now().timestamp_millis(),
+            patchula_cache::clock::unix_ms(),
             settings.server.coalescing_ms as i64,
         )
         .await;
