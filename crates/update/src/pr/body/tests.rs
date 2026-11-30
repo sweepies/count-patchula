@@ -174,6 +174,27 @@ fn a_body_is_reusable_only_when_nothing_it_records_changed() {
     assert!(!bodies.reusable(&retry, Some(&pr(&finished)), &marker));
 }
 
+/// A group PR's body says it is grouped, so closing it as obsolete waits on
+/// the whole extraction as merging it does; an ungrouped PR's does not.
+#[test]
+fn a_group_pr_body_depends_on_the_whole_extraction() {
+    let permits = BTreeMap::new();
+    let bodies = bodies(&permits);
+    let plan = update_plan("patchula/a-1.x", vec![change("a")]);
+    let grouped = testing::Draft::from(update_plan("patchula/a-1.x", vec![change("a")]))
+        .members(crate::Depends::changes(&[change("a")]).grouped())
+        .build();
+    let depends = |plan: &Plan| crate::Depends::of_pr(&bodies.draft(plan).finish());
+    assert_eq!(depends(&plan), crate::Depends::changes(&[change("a")]));
+    assert_eq!(
+        depends(&grouped),
+        crate::Depends::changes(&[change("a")]).grouped()
+    );
+    // The grouped marker changes the content hash, so a body written
+    // before it is rewritten.
+    assert_ne!(bodies.intent(&plan).1, bodies.intent(&grouped).1);
+}
+
 /// `reserved` counts what `finish` keeps beside the visible text: the start
 /// marker line, the tail and the closing room, so a tail that cannot fit is refused before
 /// any request builds the body.

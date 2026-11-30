@@ -716,6 +716,7 @@ mod tests {
                 })
                 .collect(),
             files: Default::default(),
+            whole_extraction: true,
         };
         let grouped = merging_plan()
             .members(members(&["private/image", "public/image"]))
@@ -735,6 +736,48 @@ mod tests {
             &unknown
         ));
         assert!(allows(&merging_report(vec![], vec![]), &unknown));
+    }
+
+    /// A grouped plan made while another member's manifest failed to parse
+    /// lists only the members the extraction found, so it waits on every
+    /// file and source warning anywhere; a failed lookup outside the group
+    /// still holds nothing.
+    #[test]
+    fn a_grouped_plan_waits_while_a_member_may_be_missing() {
+        use patchula_report::{Scope, Warning};
+        let grouped = merging_plan()
+            .members(crate::Depends::changes(&[crate::plan::testing::change("a")]).grouped())
+            .build();
+        let malformed = Warning::new(
+            Scope::File {
+                path: "services/b/package.json".into(),
+            },
+            "services/b/package.json: skipped: expected value",
+        );
+        assert!(!allows(
+            &merging_report(vec![malformed.clone()], vec![]),
+            &grouped
+        ));
+        let source = Warning::new(
+            Scope::Source {
+                source: patchula_words::Source::Maven,
+            },
+            "gradle.properties, which the Count cannot read",
+        );
+        assert!(!allows(
+            &merging_report(vec![source.clone()], vec![]),
+            &grouped
+        ));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &grouped
+        ));
+        // An ungrouped plan is not held by a file in another directory.
+        let plan = merging_plan().build();
+        assert!(allows(
+            &merging_report(vec![malformed, source], vec![]),
+            &plan
+        ));
     }
 
     /// A plan a write receipt restored depends on every file the receipt

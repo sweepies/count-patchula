@@ -113,6 +113,7 @@ fn unreached(broken: impl Fn() -> Text) -> Vec<String> {
             let depends = Depends::Targets {
                 targets: BTreeSet::from([target.clone()]),
                 files: BTreeSet::new(),
+                whole_extraction: false,
             };
             if evidence.certain(&depends).is_some() {
                 unreached.push(format!(

@@ -36,6 +36,10 @@ pub(crate) const REMOVE: &str = "<!-- patchula-batch-remove:";
 /// `<!-- patchula-targets:`, followed by a JSON list of changes and ` -->`,
 /// inside his section.
 pub(crate) const TARGETS: &str = "<!-- patchula-targets:";
+/// `<!-- patchula-grouped -->`, beside the targets marker inside his
+/// section of a group rule's PR: its targets are the members this run's
+/// extraction found, so a member a broken file hid may be missing.
+pub(crate) const GROUPED: &str = "<!-- patchula-grouped -->";
 /// `<!-- patchula-batch:`, followed by a JSON list of items and ` -->`,
 /// inside his section of the batch PR's body.
 pub(crate) const ITEMS: &str = "<!-- patchula-batch:";

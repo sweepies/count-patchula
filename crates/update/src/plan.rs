@@ -345,6 +345,10 @@ impl Plan {
         }
         depends
     }
+    /// Whether a group rule names the plan.
+    pub fn is_grouped(&self) -> bool {
+        self.members.is_some()
+    }
     /// A lockfile-maintenance plan refreshes locks rather than declarations.
     pub fn is_maintenance(&self) -> bool {
         matches!(self.kind, Kind::Maintenance)
@@ -855,9 +859,7 @@ pub fn plan(
             &items,
             Kind::Update,
         )?;
-        if let Ok((kind, group, _)) = serde_json::from_str::<(String, String, bool)>(&identity)
-            && kind == "group"
-        {
+        if let Some(group) = group_of(&identity) {
             plan.members = Some(group_members(&evaluator, dependencies, &group));
         }
         plans.push(plan);
@@ -865,8 +867,17 @@ pub fn plan(
     Ok(plans)
 }
 
+/// The group a plan identity names, when it is a group's.
+fn group_of(identity: &str) -> Option<String> {
+    serde_json::from_str::<(String, String, bool)>(identity)
+        .ok()
+        .filter(|(kind, _, _)| kind == "group")
+        .map(|(_, group, _)| group)
+}
+
 /// Every declaration in `dependencies` that `group`'s rule takes, whatever
-/// its lookup found; `Everything` when a rule cannot be evaluated.
+/// its lookup found, and the whole extraction, since a member a broken file
+/// hid is not among them; `Everything` when a rule cannot be evaluated.
 fn group_members(
     evaluator: &patchula_lookup::Evaluator,
     dependencies: &[Dependency],
@@ -889,6 +900,7 @@ fn group_members(
     crate::Depends::Targets {
         targets,
         files: BTreeSet::new(),
+        whole_extraction: true,
     }
 }
 

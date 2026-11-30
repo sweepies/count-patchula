@@ -43,9 +43,13 @@ pub enum Depends {
     /// maintenance.
     Extraction,
     /// These declarations, and these files beyond the ones they name.
+    /// With `whole_extraction`, also every file- and source-scoped warning
+    /// anywhere: a grouped PR's membership is read from the extraction, and
+    /// a member a broken file or source hid cannot be ruled out.
     Targets {
         targets: BTreeSet<Target>,
         files: BTreeSet<String>,
+        whole_extraction: bool,
     },
 }
 impl Depends {
@@ -54,12 +58,14 @@ impl Depends {
         Self::Targets {
             targets: changes.into_iter().map(Target::of).collect(),
             files: BTreeSet::new(),
+            whole_extraction: false,
         }
     }
     /// What an open PR of his depends on, from its own markers, which name
     /// what it was written from even when this run no longer finds it:
     /// lockfile maintenance by its identity, the batch PR by its items,
-    /// every other update by its targets. A PR none of them reads for
+    /// every other update by its targets, and a group PR also on the whole
+    /// extraction (see [`Depends::grouped`]). A PR none of them reads for
     /// depends on everything.
     pub(crate) fn of_pr(body: &str) -> Self {
         if markers::ownership_marker(body)
@@ -67,14 +73,31 @@ impl Depends {
         {
             return Self::Extraction;
         }
+        let grouped =
+            markers::section(body).is_some_and(|section| section.contains(markers::GROUPED));
         if let Some(items) =
             markers::section_json::<Vec<crate::batch::Item>>(body, markers::ITEMS, markers::PAYLOAD)
         {
             return Self::changes(items.iter().flat_map(|item| &item.targets));
         }
         match markers::section_json::<Vec<Change>>(body, markers::TARGETS, markers::PAYLOAD) {
+            Some(changes) if grouped => Self::changes(&changes).grouped(),
             Some(changes) => Self::changes(&changes),
             None => Self::Everything,
+        }
+    }
+    /// Also depending on the whole extraction, as a grouped PR does: its
+    /// members are what the extraction found, so a file that failed to read
+    /// or parse, or a source whose declarations could not all be resolved,
+    /// may hide one.
+    pub(crate) fn grouped(self) -> Self {
+        match self {
+            Self::Targets { targets, files, .. } => Self::Targets {
+                targets,
+                files,
+                whole_extraction: true,
+            },
+            other => other,
         }
     }
     /// What `pr` depends on.
@@ -95,24 +118,38 @@ impl Depends {
                 Self::Targets {
                     mut targets,
                     mut files,
+                    whole_extraction,
                 },
                 Self::Targets {
                     targets: more,
                     files: more_files,
+                    whole_extraction: more_extraction,
                 },
             ) => {
                 targets.extend(more);
                 files.extend(more_files);
-                Self::Targets { targets, files }
+                Self::Targets {
+                    targets,
+                    files,
+                    whole_extraction: whole_extraction || more_extraction,
+                }
             }
         }
     }
     /// Also depending on `files`.
     pub(crate) fn with_files<'a>(self, paths: impl IntoIterator<Item = &'a String>) -> Self {
         match self {
-            Self::Targets { targets, mut files } => {
+            Self::Targets {
+                targets,
+                mut files,
+                whole_extraction,
+            } => {
                 files.extend(paths.into_iter().cloned());
-                Self::Targets { targets, files }
+                Self::Targets {
+                    targets,
+                    files,
+                    whole_extraction,
+                }
             }
             other => other,
         }
@@ -196,12 +233,19 @@ impl Evidence {
                         || !self.packages.is_empty()
                 }
                 Depends::Extraction => !self.directories.is_empty(),
-                Depends::Targets { targets, files } => {
-                    targets.iter().any(|t| {
-                        self.sources.contains(&t.source)
-                            || self.packages.contains(&(t.source, t.package.clone()))
-                            || self.reaches(&t.file)
-                    }) || files.iter().any(|file| self.reaches(file))
+                Depends::Targets {
+                    targets,
+                    files,
+                    whole_extraction,
+                } => {
+                    (*whole_extraction
+                        && (!self.directories.is_empty() || !self.sources.is_empty()))
+                        || targets.iter().any(|t| {
+                            self.sources.contains(&t.source)
+                                || self.packages.contains(&(t.source, t.package.clone()))
+                                || self.reaches(&t.file)
+                        })
+                        || files.iter().any(|file| self.reaches(file))
                 }
             };
         (!uncertain).then_some(Certain(()))
@@ -269,6 +313,7 @@ mod tests {
             }]
             .into(),
             files: BTreeSet::new(),
+            whole_extraction: false,
         }
     }
     fn warn(scope: Scope) -> Warning {

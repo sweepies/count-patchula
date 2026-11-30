@@ -3536,6 +3536,45 @@ async fn a_group_pr_with_an_uncertain_member_stays_open() {
     check_transcript();
 }
 
+/// A group PR lists the members the extraction found when it was written,
+/// so closing it as obsolete waits while any file failed to read or parse:
+/// a member that file hid may still want the PR. A failed lookup outside
+/// the group does not hold it, and an ungrouped PR closes as before.
+#[tokio::test(start_paused = true)]
+async fn a_group_pr_stays_open_while_a_member_may_be_missing() {
+    let mut keep = Vec::new();
+    let grouped = |body: &str| {
+        let end = targets_marker(body).end;
+        let mut body = body.to_owned();
+        body.insert_str(end, "\n<!-- patchula-grouped -->");
+        body
+    };
+    let malformed = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(patchula_report::Scope::File {
+            path: "services/b/mise.toml".into(),
+        }));
+    };
+    let unrelated = |repo: &mut Repository, _, _: &str| {
+        repo.lookup_failures.push(failure(
+            patchula_words::Source::Docker,
+            "ghcr.io/acme/private",
+        ));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, grouped, malformed).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, grouped, unrelated).await,
+        (true, true)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, same, malformed).await,
+        (true, true)
+    );
+    check_transcript();
+}
+
 /// The PR body with its targets marker naming `package` from `source` in
 /// `file` instead of the update it was written for.
 fn retargeted(body: &str, file: &str, source: Source, package: &str) -> String {
@@ -3641,6 +3680,61 @@ async fn an_unreadable_nested_gradle_properties_keeps_a_root_properties_pr_open(
         obsolete_under(&mut keep, properties, nested).await,
         (false, false)
     );
+    check_transcript();
+}
+
+/// A mise config that cannot be read or parsed may include task files from
+/// any folder, which then read as configs and lose their task tools. A PR
+/// updating a task tool in `shared/tasks/build.toml` stays open while
+/// `sub/mise.toml`, which includes it, is broken, though its declaration
+/// vanished.
+#[tokio::test(start_paused = true)]
+async fn a_broken_including_mise_config_keeps_an_included_task_file_pr_open() {
+    let mut keep = Vec::new();
+    let task = |body: &str| retargeted(body, "shared/tasks/build.toml", Source::Mise, "node");
+    let extracted = |including: patchula_manager::Text| {
+        let (mut config, _) = pr_config();
+        config.managers = vec![Manager::Mise];
+        config.files = vec![patchula_config::FileSet {
+            manager: Manager::Mise,
+            paths: patchula_config::Patterns::compile(&[
+                "sub/mise.toml".to_owned(),
+                "shared/tasks/*.toml".to_owned(),
+            ])
+            .unwrap(),
+        }];
+        let scanner = Scanner::new(&config).unwrap();
+        let mut files = Files::new();
+        files.insert("sub/mise.toml".into(), including);
+        files.insert(
+            "shared/tasks/build.toml".into(),
+            "[build]\nrun = \"make\"\ntools = { node = \"22.0.0\" }\n".into(),
+        );
+        scanner.extract(&files).unwrap()
+    };
+    let task_tool = |extraction: &patchula_manager::Extraction| {
+        extraction
+            .dependencies
+            .iter()
+            .any(|d| d.file == "shared/tasks/build.toml" && d.package == "node")
+    };
+    let read = extracted("[task_config]\nincludes = [\"../shared/tasks\"]\n".into());
+    assert!(task_tool(&read), "{:?}", read.dependencies);
+    for broken in [
+        "[task_config\nincludes = [\"../shared/tasks\"]\n".into(),
+        patchula_manager::Text::Unread(patchula_manager::Unread::Failed),
+    ] {
+        let broken = extracted(broken);
+        assert!(!task_tool(&broken), "the task tool vanishes");
+        let warnings = broken.warnings;
+        let including = move |repo: &mut Repository, _, _: &str| {
+            repo.warnings.extend(warnings);
+        };
+        assert_eq!(
+            obsolete_under(&mut keep, task, including).await,
+            (false, false)
+        );
+    }
     check_transcript();
 }
 

@@ -213,11 +213,17 @@ depends on its targets and every file it publishes: the plan's file
 actions, which hold the edited manifests, every path a lockfile run changed
 or removed, and, for a plan a write receipt restored, the receipt's files.
 A grouped plan adds every declaration its group rule takes in this run's
-extraction.
+extraction, and depends on the whole extraction as well: a grouped PR also
+waits while any file the Count reads failed to read or parse, since a
+missing member can't be ruled out. Its targets set `whole_extraction`,
+which any `File` or `Source` warning makes uncertain. The group PR's body
+carries a `patchula-grouped` marker beside its targets, so closing it as
+obsolete waits the same way.
 A target is uncertain under a `Repository` warning, a `Source` warning for
 its source, a `Package` warning or lookup failure for its source and
 package, or a `File` warning in its file's directory or an ancestor of it;
-`Extraction` only under `Repository` and `File`; `Everything` under any
+`Extraction` only under `Repository` and `File`; targets with
+`whole_extraction` also under any `File` or `Source` warning; `Everything` under any
 scope but `Run`. Both enums are matched without a wildcard, so a new scope
 or dependency kind does not compile until someone decides what it blocks.
 

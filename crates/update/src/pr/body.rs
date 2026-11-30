@@ -332,12 +332,15 @@ impl Bodies<'_> {
             recheck_hashed(self.recheck),
             self.branch_permits.get(&plan.action().branch),
         );
-        // Only an advertised server joins the hash, so bodies written without
-        // one keep their hash.
+        // Only an advertised server, and the grouped marker beside a group
+        // PR's targets, join the hash, so bodies written without them keep
+        // their hash.
+        let grouped = plan.is_grouped().then_some(markers::GROUPED);
         let content_hash = hash(
-            &match &self.server {
-                None => serde_json::to_vec(&inputs),
-                Some(url) => serde_json::to_vec(&(inputs, url)),
+            &match (&self.server, grouped) {
+                (None, None) => serde_json::to_vec(&inputs),
+                (Some(url), None) => serde_json::to_vec(&(inputs, url)),
+                (server, Some(grouped)) => serde_json::to_vec(&(inputs, server, grouped)),
             }
             .expect("serializable body intent"),
         );
@@ -756,8 +759,13 @@ fn controls(plan: &Plan) -> String {
     let Some(targets) = targets_marker(plan) else {
         return String::new();
     };
+    let grouped = if plan.is_grouped() {
+        format!("{}\n", markers::GROUPED)
+    } else {
+        String::new()
+    };
     format!(
-        "- [ ] Add to the batch PR *(closes this PR and moves the update there)* {}\n{targets}\n",
+        "- [ ] Add to the batch PR *(closes this PR and moves the update there)* {}\n{targets}\n{grouped}",
         markers::ADD,
     )
 }
