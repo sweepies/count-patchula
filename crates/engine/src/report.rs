@@ -68,6 +68,7 @@ impl Engine {
         self.secure_bundles(
             &mut repo.report,
             &repo.dependencies,
+            &repo.controls,
             &mut files,
             bundle_fixes,
             &ctx,
@@ -353,7 +354,7 @@ impl Engine {
             }
             // What a generated bundle's controller would have fixed moves
             // to the bundle's Flux release (`secure_bundles`).
-            if matches!(dep.form, patchula_manager::EditForm::Generated(_)) {
+            if matches!(dep.form, patchula_manager::EditForm::Generated { .. }) {
                 dropped_fixes = proposals
                     .iter()
                     .filter(|p| !p.fixes.is_empty())
@@ -530,15 +531,17 @@ impl Engine {
     }
 
     /// A generated Flux bundle whose controller images have fixes they may
-    /// not take on their own: the bundle's newest Flux release takes the
-    /// fixes it ships controllers for, as a security update under
-    /// `security.apply`. Which controller releases it ships is read from
-    /// the release's own manifests; a fix it doesn't ship stays with the
+    /// not take on their own: a Flux release that ships those controllers
+    /// at or past their fixing releases takes the fixes, as a security
+    /// update under `security.apply`. Which controller releases a Flux
+    /// release ships is read from its own manifests, for each release a fix
+    /// could propose; a fix no proposable release ships stays with the
     /// controller, reported there.
     async fn secure_bundles(
         &self,
         report: &mut Repository,
         dependencies: &[Dep],
+        controls: &patchula_update::dashboard::Controls,
         files: &mut BTreeMap<String, Vec<ReportDependency>>,
         bundle_fixes: BTreeMap<String, Vec<ControllerFix>>,
         ctx: &ReportCtx<'_>,
@@ -563,8 +566,57 @@ impl Engine {
             else {
                 continue;
             };
-            let Some(release) = eval.newest_release(&dep.dependency, catalog) else {
-                continue;
+            let scheme = patchula_versioning::Ecosystem::of(dep.scheme, dep.source);
+            let same = |a: &str, b: &str| match (scheme.parse(a), scheme.parse(b)) {
+                (Ok(a), Ok(b)) => scheme.order(&a, &b).is_eq(),
+                _ => false,
+            };
+            // The dashboard ticks the routine evaluation took, which the
+            // security evaluation keeps.
+            let overrides =
+                match eval.evaluate_with(&dep.dependency, catalog, ctx.now, &BTreeSet::new(), None)
+                {
+                    Ok(routine) => {
+                        crate::lookup::age_overrides(controls, &dep.dependency, &routine.held_back)
+                            .0
+                    }
+                    Err(e) => {
+                        report.warnings.push(format!("{}: {e}", dep.name));
+                        continue;
+                    }
+                };
+            // The releases a fix could propose, if each fixed everything.
+            let every: Vec<String> = controller_fixes
+                .iter()
+                .flat_map(|fix| fix.advisories.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let candidates: BTreeSet<String> = match eval.evaluate_bundle_fix(
+                &dep.dependency,
+                catalog,
+                ctx.now,
+                &overrides,
+                &|_| every.clone(),
+            ) {
+                Ok(evaluation) => evaluation
+                    .updates
+                    .iter()
+                    .filter(|u| !u.fixes.is_empty())
+                    .filter_map(|u| u.new_version.as_deref())
+                    .filter_map(|version| {
+                        // The tag as the catalog, and so Git, spells it.
+                        catalog
+                            .versions
+                            .iter()
+                            .find(|v| same(&v.version, version))
+                            .map(|v| v.version.clone())
+                    })
+                    .collect(),
+                Err(e) => {
+                    report.warnings.push(format!("{}: {e}", dep.name));
+                    continue;
+                }
             };
             let components: BTreeSet<&str> = controller_fixes
                 .iter()
@@ -574,38 +626,55 @@ impl Engine {
                 .iter()
                 .map(|c| flux_bundle::kustomization(c))
                 .collect();
-            let texts = match self
-                .sources
-                .texts_at(flux_bundle::REPOSITORY, &release, &paths)
-                .await
-            {
-                Ok(texts) => texts,
-                Err(e) => {
-                    report.warnings.push(format!(
-                        "{}: cannot read which controllers Flux {release} ships: {e}",
-                        dep.name
-                    ));
-                    continue;
+            let mut verified: Vec<(String, Vec<String>)> = Vec::new();
+            for release in candidates {
+                let texts = match self
+                    .sources
+                    .texts_at(flux_bundle::REPOSITORY, &release, &paths)
+                    .await
+                {
+                    Ok(texts) => texts,
+                    Err(e) => {
+                        report.warnings.push(format!(
+                            "{}: cannot read which controllers Flux {release} ships: {e}",
+                            dep.name
+                        ));
+                        continue;
+                    }
+                };
+                let shipped: BTreeMap<String, String> = components
+                    .iter()
+                    .filter_map(|c| {
+                        let text = texts.get(&flux_bundle::kustomization(c))?;
+                        Some(((*c).to_owned(), flux_bundle::shipped(text, c)?))
+                    })
+                    .collect();
+                let fixes = flux_bundle::verified(&controller_fixes, &shipped);
+                if !fixes.is_empty() {
+                    verified.push((release, fixes));
                 }
-            };
-            let shipped: BTreeMap<String, String> = components
-                .iter()
-                .filter_map(|c| {
-                    let text = texts.get(&flux_bundle::kustomization(c))?;
-                    Some(((*c).to_owned(), flux_bundle::shipped(text, c)?))
-                })
-                .collect();
-            let fixes = flux_bundle::verified(&controller_fixes, &shipped);
-            if fixes.is_empty() {
+            }
+            if verified.is_empty() {
                 continue;
             }
+            let fixes: Vec<String> = verified
+                .iter()
+                .flat_map(|(_, fixes)| fixes.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
             let evaluation = match eval.evaluate_bundle_fix(
                 &dep.dependency,
                 catalog,
                 ctx.now,
-                &BTreeSet::new(),
-                &release,
-                &fixes,
+                &overrides,
+                &|version| {
+                    verified
+                        .iter()
+                        .find(|(release, _)| same(release, version))
+                        .map(|(_, fixes)| fixes.clone())
+                        .unwrap_or_default()
+                },
             ) {
                 Ok(evaluation) => evaluation,
                 Err(e) => {

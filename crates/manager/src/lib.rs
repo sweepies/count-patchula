@@ -211,14 +211,15 @@ pub enum EditForm {
         comment: bool,
     },
     /// A value inside a generated file, spelled in `syntax`: it moves only
-    /// when the whole file is regenerated, never on its own.
-    Generated(Syntax),
+    /// when the whole file is regenerated, never on its own. `regenerated`
+    /// says whether the run regenerates the file at all.
+    Generated { syntax: Syntax, regenerated: bool },
 }
 impl EditForm {
     /// The syntax the located value is spelled in.
     pub fn syntax(&self) -> Syntax {
         match self {
-            Self::Scalar(syntax) | Self::Generated(syntax) => *syntax,
+            Self::Scalar(syntax) | Self::Generated { syntax, .. } => *syntax,
             Self::Image { syntax, .. } => *syntax,
         }
     }

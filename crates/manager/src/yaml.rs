@@ -164,6 +164,7 @@ pub(super) fn extract(
     text: &Lines<'_>,
     documents: &[Value],
     repos: &BTreeMap<(String, String), (String, bool)>,
+    regenerated: bool,
 ) -> Result<Vec<Dependency>, String> {
     let mut scan = Scan {
         path,
@@ -373,10 +374,14 @@ pub(super) fn extract(
     }
     if bundle {
         // Everything else in a bundle belongs to its Flux release, whichever
-        // manager reads it: the controller images move only with the bundle.
+        // manager reads it: the controller images move only with the bundle,
+        // and never on their own even when `flux` doesn't regenerate it.
         for dep in &mut scan.out {
             if !is_flux_version(dep) {
-                dep.form = EditForm::Generated(dep.form.syntax());
+                dep.form = EditForm::Generated {
+                    syntax: dep.form.syntax(),
+                    regenerated,
+                };
             }
         }
     }
@@ -477,8 +482,12 @@ impl crate::Ecosystem for Descriptor {
                     ),
                 ..Proposing::BASE.pin
             },
-            edits: if matches!(dep.form, EditForm::Generated(_)) {
-                Edits::ReportOnly(flux_bundle::BUNDLED)
+            edits: if let EditForm::Generated { regenerated, .. } = dep.form {
+                Edits::ReportOnly(if regenerated {
+                    flux_bundle::BUNDLED
+                } else {
+                    flux_bundle::UNREGENERATED
+                })
             } else if is_flux_version(dep) {
                 // `flux install --export` rewrites the whole bundle.
                 Edits::Regenerate
@@ -513,7 +522,7 @@ impl crate::Ecosystem for Descriptor {
     }
     fn prepare<'a>(
         &self,
-        _scanner: &'a Scanner,
+        scanner: &'a Scanner,
         _files: &'a Files,
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
@@ -524,7 +533,8 @@ impl crate::Ecosystem for Descriptor {
                 let Some(documents) = yaml.documents.get(path) else {
                     return Ok(());
                 };
-                let result = extract(manager, path, text, documents, &yaml.repos);
+                let regenerated = scanner.selected(Manager::Flux, path);
+                let result = extract(manager, path, text, documents, &yaml.repos, regenerated);
                 // A file the family takes nothing from is never located. One
                 // it takes from, or fails on, must locate, or the whole file
                 // is skipped for every manager of the family, warned once.

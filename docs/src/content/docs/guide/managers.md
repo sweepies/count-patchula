@@ -428,7 +428,10 @@ can need CRDs the old bundle doesn't have. So the bundle moves as one piece:
   (`kubernetes`, `helm-values`), are never updated on their own: no new tags,
   no digest updates and no security fixes. They still appear among the
   detected dependencies, and a newer controller is listed under "Newer
-  versions not proposed" as moving with `fluxcd/flux2`.
+  versions not proposed" as moving with `fluxcd/flux2`. When the `flux`
+  manager doesn't read the file (it is off, or its `files` patterns leave the
+  file out), nothing regenerates the bundle and the images stay as they are;
+  the reason says to enable `flux` for the file.
 - When an image in the bundle has a fix (an
   [image rebuild advisory](/guide/security/#container-image-rebuilds)), the
   Count reads which controller releases the newest Flux release ships, from

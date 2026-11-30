@@ -461,6 +461,25 @@ fn a_generated_flux_bundle_moves_only_with_its_flux_release() {
     }
 }
 
+/// A bundle the `flux` manager doesn't read is never regenerated, and its
+/// images still never move on their own: they say how to update it.
+#[test]
+fn a_generated_flux_bundle_flux_does_not_read_tells_how_to_update_it() {
+    // The example config gives `flux` only apps/, infrastructure/ and
+    // clusters/; `kubernetes` reads every YAML file.
+    let path = "system/gotk-components.yaml";
+    let deps = extract(&read_files([(path.into(), FLUX_BUNDLE.into())]));
+    assert!(deps.iter().all(|d| d.package != "fluxcd/flux2"), "{deps:?}");
+    let image = deps
+        .iter()
+        .find(|d| d.manager == Manager::Kubernetes)
+        .expect("the controller image");
+    assert_eq!(
+        image.proposing().edits,
+        patchula_manager::Edits::ReportOnly(patchula_manager::flux_bundle::UNREGENERATED)
+    );
+}
+
 /// The same images outside a generated bundle keep updating on their own.
 #[test]
 fn images_outside_a_generated_flux_bundle_still_update() {

@@ -239,10 +239,14 @@ fn a_bundle_fix_takes_the_newest_flux_release_past_the_routine_wait() {
         .unwrap();
     assert!(routine.updates.is_empty(), "{:?}", routine.updates);
     let fixes = vec!["GHSA-0000-0000".to_owned()];
-    let newest = eval.newest_release(&dep, &catalog).unwrap();
-    assert_eq!(newest, "v2.10.1");
     let fix = eval
-        .evaluate_bundle_fix(&dep, &catalog, now(), &Default::default(), &newest, &fixes)
+        .evaluate_bundle_fix(&dep, &catalog, now(), &Default::default(), &|version| {
+            if version.trim_start_matches('v') == "2.10.1" {
+                fixes.clone()
+            } else {
+                Vec::new()
+            }
+        })
         .unwrap();
     let [update] = fix.updates.as_slice() else {
         panic!("one update: {:?}", fix.updates);
