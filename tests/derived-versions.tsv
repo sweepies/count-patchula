@@ -37,7 +37,7 @@ packagist-p2	4	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.
 rubygems-versions	4	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	c9318fc91d172168f7f1a11952af581234f40cd69aa3f017034af2aaca046d29
 forge-gitlab-tags	4	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	2d3e7d52ec0a3deb8057001d6d8bfb7a4d5964aace17c1f2d1b40e6f864c8a6b
 forge-gitea-tags	4	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	2d3e7d52ec0a3deb8057001d6d8bfb7a4d5964aace17c1f2d1b40e6f864c8a6b
-oci-config-notes	7	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json	427da6f1ef8e7896a3301e87fd22611b34612bc51e0aa022592fb025f4373e1e
+oci-config-notes	7	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2	427da6f1ef8e7896a3301e87fd22611b34612bc51e0aa022592fb025f4373e1e
 oci-tags	7	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	40b06bc658830254bb8e51542006487b2c3cbd220a7e227dd10f301cd702b618
 image-platform	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429
 sbom-os	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429

@@ -71,8 +71,9 @@ carries the first platform the index does list, skipping attestations) or
    envelope or Sigstore bundle, whose subject is the digest it was found for.
 4. Each blob's SHA-256 is checked against its digest.
 
-Every manifest and blob above is read by digest through `Client::content`.
-For a public Docker Hub image, that tries `mirror.gcr.io` first, and Docker Hub
+Every manifest and blob above that is addressed by digest is read through
+`Client::content`. A tag's manifest read by GET, when the HEAD named no
+digest, stays on the registry. For a public Docker Hub image, `content` tries `mirror.gcr.io` first, and Docker Hub
 when the mirror answers 429 (it hasn't fetched the content yet), 404, any
 other error, or bytes that don't hash to the digest. Because every byte is
 checked against its digest, the mirror can't change what is read. Referrers
