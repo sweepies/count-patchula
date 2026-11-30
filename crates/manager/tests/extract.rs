@@ -243,7 +243,17 @@ fn npm_is_strict_json_and_bun_lock_is_jsonc() {
             .extract(&read_files([("package.json".into(), text.into())]))
             .unwrap();
         assert!(extraction.dependencies.is_empty());
-        assert!(extraction.warnings[0].starts_with("package.json: skipped:"));
+        assert!(
+            extraction.warnings[0]
+                .message
+                .starts_with("package.json: skipped:")
+        );
+        assert_eq!(
+            extraction.warnings[0].scope,
+            patchula_report::Scope::File {
+                path: "package.json".into()
+            }
+        );
     }
 }
 /// A file that does not parse, such as an ERB-templated YAML config, is
@@ -328,7 +338,33 @@ fn unparseable_files_are_skipped_with_a_warning() {
     );
     assert_eq!(extraction.dependencies[0].file, "compose.yml");
     assert_eq!(extraction.warnings.len(), 1, "{:?}", extraction.warnings);
-    assert!(extraction.warnings[0].starts_with("config/email.yml: skipped:"));
+    assert!(
+        extraction.warnings[0]
+            .message
+            .starts_with("config/email.yml: skipped:")
+    );
+    // It leaves its own directory uncertain, nothing more.
+    assert_eq!(
+        extraction.warnings[0].scope,
+        patchula_report::Scope::File {
+            path: "config/email.yml".into()
+        }
+    );
+    // Once a Flux release resolves its chart through a `HelmRepository`,
+    // which any YAML file may hold, it leaves the whole repository
+    // uncertain: the release's chart would drop out with no warning.
+    let mut files = files;
+    files.insert(
+        "apps/release.yaml".into(),
+        "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: app\nspec:\n  chart:\n    spec:\n      chart: app\n      version: 1.0.0\n      sourceRef:\n        kind: HelmRepository\n        name: charts\n".into(),
+    );
+    let extraction = scanner.extract(&files).unwrap();
+    assert_eq!(
+        extraction.warnings[0].scope,
+        patchula_report::Scope::Repository,
+        "{:?}",
+        extraction.warnings
+    );
 }
 #[test]
 fn catalogs_and_node_version_files_are_npm_dependencies() {
@@ -2997,7 +3033,7 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
         extraction
             .warnings
             .iter()
-            .any(|w| w.contains("badlock/pyproject.toml"))
+            .any(|w| w.message.contains("badlock/pyproject.toml"))
     );
 }
 
@@ -3100,7 +3136,7 @@ fn a_toml_error_does_not_quote_the_line_it_is_on() {
     let extraction = python_scan(&files);
     assert!(!extraction.warnings.is_empty());
     for warning in &extraction.warnings {
-        assert!(!warning.contains("s3c"), "{warning}");
+        assert!(!warning.message.contains("s3c"), "{warning}");
     }
 }
 
@@ -4866,9 +4902,9 @@ dependencies {
     assert_eq!(extraction.warnings.len(), 1, "{:?}", extraction.warnings);
     let warning = &extraction.warnings[0];
     assert!(
-        warning.contains("build.gradle")
-            && warning.contains("build.shibboleth.net")
-            && warning.contains("this build's lookups fail"),
+        warning.message.contains("build.gradle")
+            && warning.message.contains("build.shibboleth.net")
+            && warning.message.contains("this build's lookups fail"),
         "{warning}"
     );
     for name in [

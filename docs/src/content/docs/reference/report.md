@@ -3,11 +3,11 @@ title: "JSON report"
 description: "The JSON report printed by patchula lookup --json and patchula run --json: repositories, dependencies, updates and lookup failures."
 ---
 `patchula lookup --json` and `patchula run --json` print one report for the
-whole batch. This page describes schema version 9.
+whole batch. This page describes schema version 10.
 
 ```json
 {
-  "schemaVersion": 9,
+  "schemaVersion": 10,
   "repositories": [{
     "repository": "owner/repo",
     "status": "complete",
@@ -31,7 +31,9 @@ whole batch. This page describes schema version 9.
 ```
 
 Readers should reject any other `schemaVersion`. Unknown fields are rejected
-too, so a new field means a new version. Version 9 removed a `heldBack`
+too, so a new field means a new version. Version 10 turned each
+[`warnings`](#warnings) entry from a string into an object with a `scope`
+and a `message`. Version 9 removed a `heldBack`
 entry's `count`, which always equalled the length of its `versions`.
 Version 8 added `cooldown` to a
 `heldBack` entry, naming the repository's committed Cargo cooldown (`hours`
@@ -56,7 +58,7 @@ update; version 3 added an image rebuild's `image` check.
 | `status` | `complete`, `skipped`, `stale` or `error` |
 | `reason` | Why it was skipped, raced or failed; null when complete |
 | `packageFiles` | Files with dependencies, each with a `path` and `dependencies` |
-| `warnings` | Optional. Files skipped, stale registry data and similar |
+| `warnings` | Optional. Files skipped, stale registry data and similar; see [below](#warnings) |
 | `skipped` | Optional. Declarations that are not read as versions, such as images built from variables: `manager`, `path`, `line`, `value` and `reason` |
 | `notices` | Optional. Newer versions that are reported and never proposed: a [Copier template](/guide/managers/#copier)'s tags, which only `copier update` applies, and a release whose declaration cannot be rewritten to allow it without guessing, such as a Composer `^1 \| ^2` needing 3.0. Each has `manager`, `path`, `line`, `name`, `package`, `current`, `available`, and `compareUrl` when the host has a compare page; the second kind also has a `reason` |
 | `lookupFailures` | Optional. Dependencies whose lookup failed; see [below](#lookup-failures) |
@@ -72,6 +74,30 @@ the stale view rather than report a failure. Only a real run reports it: the
 report carries `actions` and is never a dry run. The server runs the
 repository again, and `run` exits 5 when a repository went stale and none
 errored.
+
+## Warnings
+
+Each entry in `warnings` is a `message`, the text the CLI prints, and the
+`scope` of what it leaves uncertain. The scope decides which pull requests
+the Count still closes, cleans up and merges in that run; see
+[closing a PR](/guide/pull-requests/#closing-a-pr).
+
+```json
+"warnings": [
+  {"scope": {"kind": "file", "path": "config/app.yml"},
+   "message": "config/app.yml: skipped: invalid YAML"},
+  {"scope": {"kind": "package", "source": "github-tags", "package": "actions/checkout"},
+   "message": "actions/checkout: SHA pin has no version comment; replacement tag is unknown"}
+]
+```
+
+| `scope.kind` | Fields | Leaves uncertain |
+|---|---|---|
+| `repository` | | Everything: an advisory lookup that failed, an include chain too deep to read, an unread Flux file that may hold a `HelmRepository` |
+| `file` | `path` | What the file and the files beside and below it declare |
+| `source` | `source` | Every lookup from the source, such as npm behind a registry that needs an environment variable |
+| `package` | `source`, `package` | One package's lookup or evaluation |
+| `run` | | Nothing about the repository: the run's own caches, banners and lockfile tools |
 
 ## Lookup failures
 

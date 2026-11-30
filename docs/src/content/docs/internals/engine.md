@@ -105,7 +105,10 @@ assembly, and `digest` is any remaining ref wave. `lookup` overlaps
 `extraction`, so phase times must not be summed.
 
 An unavailable upstream is a warning; API, config and extraction failures are
-errors. The CLI writes the report to stdout, as text or with `--json` as
+errors. Every warning carries a scope, chosen by its producer: `Repository`
+when nothing narrower can be named, `File`, `Source`, `Package`, or `Run`
+for the run's own writes and caches. There is no default and no conversion
+from a bare string. The CLI writes the report to stdout, as text or with `--json` as
 JSON, and `-v` adds the counters and phase timings on stderr. It exits 1 for a batch failure or any
 per-repository error, and 2 for invalid config or options; `lookup` exits 4 when
 a lookup failed, while `run` reports failed lookups and exits 0. A `run`
@@ -192,6 +195,25 @@ protections have had their say, since an error always outranks a race. A
 stale repository records no schedule turn, so the rerun still sees the
 window the raced run covered; on the server it is requeued, never retried
 with a backoff. Control and inventory reads use the same mapping.
+
+**Certainty.** Closing an obsolete PR, deleting a branch and merging a PR
+each take a `Certain` proof, and `Evidence::certain` is the only way to get
+one. The write path folds the report's scoped warnings and lookup failures
+into one `Evidence` after lookup and before any write; closure, cleanup and
+auto-merge, on both the full and the receipts path, decide on that one
+snapshot, so warnings the write path adds later (lockfile tools, caches)
+change none of them. Each decision names what it `Depends` on:
+`Everything`, `Extraction` (lockfile maintenance), or a set of targets
+(file, source, package) and files. An open PR's targets come from its own
+`patchula-targets` or batch marker, so they are known when this run no
+longer finds the package; an unreadable marker is `Everything`. A grouped
+plan adds every declaration its group rule takes in this run's extraction.
+A target is uncertain under a `Repository` warning, a `Source` warning for
+its source, a `Package` warning or lookup failure for its source and
+package, or a `File` warning in its file's directory or an ancestor of it;
+`Extraction` only under `Repository` and `File`; `Everything` under any
+scope but `Run`. Both enums are matched without a wildcard, so a new scope
+or dependency kind does not compile until someone decides what it blocks.
 
 **Lockfiles.** Lockfiles are regenerated with the real tools through mise, in
 disposable trees backed by a persistent partial clone; see

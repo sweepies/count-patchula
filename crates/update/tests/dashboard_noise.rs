@@ -359,7 +359,10 @@ fn nothing_third_party_mentions_anyone_or_links_back() {
          "datasource":"crates","kind":"other","message":"registry said: contact @jdx, see #99"}
     ]))
     .unwrap();
-    repo.warnings.push("registry note for @jdx and #7".into());
+    repo.warnings.push(patchula_report::Warning::new(
+        patchula_report::Scope::Repository,
+        "registry note for @jdx and #7",
+    ));
     let text = render_with(&repo);
     assert_eq!(mention(&text), None, "{text}");
     for forged in [

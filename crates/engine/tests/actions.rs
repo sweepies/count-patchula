@@ -199,9 +199,9 @@ async fn a_sha_pin_without_a_version_comment_warns() {
     let repo = lookup(&report);
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     assert!(
-        repo.warnings
-            .iter()
-            .any(|w| w.contains("SHA pin has no version comment; replacement tag is unknown")),
+        repo.warnings.iter().any(|w| w
+            .message
+            .contains("SHA pin has no version comment; replacement tag is unknown")),
         "{:?}",
         repo.warnings
     );
@@ -229,10 +229,9 @@ async fn an_empty_tag_catalog_warns_the_lookup_is_unavailable() {
         .unwrap();
     let repo = lookup(&report);
     assert!(
-        repo.warnings
-            .iter()
-            .any(|w| w
-                .contains("registry returned an empty tag catalog; version lookup is unavailable")),
+        repo.warnings.iter().any(|w| w
+            .message
+            .contains("registry returned an empty tag catalog; version lookup is unavailable")),
         "{repo:#?}"
     );
     check_transcript();

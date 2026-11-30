@@ -917,9 +917,11 @@ impl Engine {
                                 .is_some_and(|q| plan.advisories.contains_key(q))
                     })
                 {
-                    repo.report
-                        .warnings
-                        .push(format!("advisory lookup on OSV.dev failed: {error}"));
+                    // Security proposals can vanish for any package.
+                    repo.report.warnings.push(Warning::new(
+                        Scope::Repository,
+                        format!("advisory lookup on OSV.dev failed: {error}"),
+                    ));
                 }
             }
             BTreeMap::new()
@@ -1084,14 +1086,16 @@ impl Engine {
                                                 held = None;
                                                 repo.report
                                                     .warnings
-                                                    .push(format!("{}: {e}", dep.name));
+                                                    .push(package_warning(&dep.dependency, e));
                                             }
                                         }
                                     }
                                 }
                                 Err(e) => {
                                     held = None;
-                                    repo.report.warnings.push(format!("{}: {e}", dep.name));
+                                    repo.report
+                                        .warnings
+                                        .push(package_warning(&dep.dependency, e));
                                 }
                             }
                         }
@@ -1142,9 +1146,9 @@ impl Engine {
                             }
                         }
                         if dep.digest.is_some() && dep.resolved.is_none() {
-                            repo.report.warnings.push(format!(
-                                "{}: SHA pin has no version comment; replacement tag is unknown",
-                                dep.name
+                            repo.report.warnings.push(package_warning(
+                                &dep.dependency,
+                                "SHA pin has no version comment; replacement tag is unknown",
                             ));
                         } else if dep.source == Source::GithubTags || dep.needs.forge {
                             // A forge resolves only tags, which its catalog

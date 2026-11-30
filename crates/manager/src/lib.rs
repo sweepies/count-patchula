@@ -54,6 +54,7 @@ mod yaml;
 mod yaml_locations;
 
 use patchula_config::{Config, PackageId, Registry};
+use patchula_report::{Scope, Warning};
 use patchula_words::{DependencyKind, Manager, Scheme, Source};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -497,7 +498,9 @@ fn hex(bytes: &[u8]) -> String {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Extraction {
     pub dependencies: Vec<Dependency>,
-    pub warnings: Vec<String>,
+    /// What extraction could not read, each scoped to what it leaves
+    /// uncertain.
+    pub warnings: Vec<Warning>,
     /// Lockfile packages no manifest declares, checked only for advisories.
     #[serde(default)]
     pub locked: Vec<Locked>,
@@ -691,6 +694,17 @@ pub(crate) struct Shared<'a> {
     pub feeds: Option<nuget::Feeds>,
 }
 
+/// The warning that skips the file at `path`: its own dependencies are
+/// missing from extraction.
+pub(crate) fn skipped(path: &str, why: impl std::fmt::Display) -> Warning {
+    Warning::new(
+        Scope::File {
+            path: path.to_owned(),
+        },
+        format!("{path}: skipped: {why}"),
+    )
+}
+
 /// One file's extraction: its dependencies on success, or a warning that
 /// skips it.
 pub(crate) fn file_result(
@@ -700,7 +714,7 @@ pub(crate) fn file_result(
 ) {
     match result {
         Ok(dependencies) => out.dependencies.extend(dependencies),
-        Err(e) => out.warnings.push(format!("{path}: skipped: {e}")),
+        Err(e) => out.warnings.push(skipped(path, e)),
     }
 }
 
@@ -976,9 +990,14 @@ impl Scanner {
                 Ok(text) => text,
                 Err(unread) => {
                     if self.config.managers.iter().any(|m| self.selects(*m, path)) {
-                        result
-                            .warnings
-                            .push(format!("{path}: skipped: {}", unread.why()));
+                        let mut warning = skipped(path, unread.why());
+                        // An unread Flux file may hold the `HelmRepository`
+                        // a release anywhere in the tree resolves through.
+                        let releases = shared.yaml.as_ref().is_some_and(|yaml| yaml.releases);
+                        if yaml::shares_repositories(self, path, releases) {
+                            warning.scope = Scope::Repository;
+                        }
+                        result.warnings.push(warning);
                     }
                     continue;
                 }

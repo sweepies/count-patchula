@@ -1272,7 +1272,15 @@ impl crate::Ecosystem for Descriptor {
                 let Some(repositories) = private_repositories(files) else {
                     return Ok(());
                 };
-                out.warnings.extend(repositories.warnings.iter().cloned());
+                out.warnings
+                    .extend(repositories.warnings.iter().map(|message| {
+                        Warning::new(
+                            Scope::Source {
+                                source: Source::Maven,
+                            },
+                            message.clone(),
+                        )
+                    }));
                 let Some(reason) = repositories.closed else {
                     return Ok(());
                 };

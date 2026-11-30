@@ -77,7 +77,12 @@ pub async fn command(
                 repo.reason.as_deref().unwrap_or("the lookup failed")
             )));
         }
-        warnings.extend(repo.reason.iter().chain(&repo.warnings).cloned());
+        warnings.extend(
+            repo.reason
+                .iter()
+                .cloned()
+                .chain(repo.warnings.iter().map(|w| w.message.clone())),
+        );
         failures.extend(&repo.lookup_failures);
     }
     let all = updates::updates(&report);

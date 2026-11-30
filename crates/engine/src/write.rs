@@ -4,10 +4,11 @@ use super::{Engine, Result, Stage, Work, fail, stale};
 use patchula_config::Config;
 use patchula_manager::Dependency;
 use patchula_report::{
-    BranchAction, BranchStatus, PullRequestAction, PullRequestStatus, Repository, Status,
+    BranchAction, BranchStatus, PullRequestAction, PullRequestStatus, Repository, Scope, Status,
+    Warning,
 };
 use patchula_update::dashboard::Controls;
-use patchula_update::{Hold, Inventory, Lifecycle, Plan, RestoreOutcome, Settlement};
+use patchula_update::{Evidence, Hold, Inventory, Lifecycle, Plan, RestoreOutcome, Settlement};
 
 /// One run's write context: what every repository's pipeline shares. All of
 /// it is read-only or internally synchronised — the notes client's memoised
@@ -59,7 +60,7 @@ pub(super) fn failed(repo: &mut Repository, failure: StepFailure) {
     match failure {
         StepFailure::Repo(reason) => fail(repo, reason),
         StepFailure::Stale(reason) => stale(repo, reason),
-        StepFailure::Warning(reason) => repo.warnings.push(reason),
+        StepFailure::Warning(reason) => repo.warnings.push(Warning::new(Scope::Run, reason)),
     }
 }
 
@@ -127,6 +128,10 @@ impl Write<'_> {
             .note_sources
             .with_mise_repository(Engine::mise_repository(work));
         let repo = &mut work.report;
+        // The one snapshot of what extraction and lookup left uncertain:
+        // closure, cleanup and auto-merge all decide on it, and nothing
+        // the write path warns about later changes it.
+        let evidence = Evidence::of(repo);
         let since = self.engine.last_run(&repo.repository).await?;
         let mut plans = match self.plans(repo, &config, &dependencies, &snapshot, since) {
             Ok(plans) => plans,
@@ -177,7 +182,7 @@ impl Write<'_> {
             match self.restore(repo, &config, &mut plans, inventory).await {
                 Ok(RestoreOutcome::Complete) => {
                     let settlement = self
-                        .settle(repo, &config, inventory, &mut plans, None)
+                        .settle(repo, &config, inventory, &mut plans, None, &evidence)
                         .await;
                     if settlement.merge_actions.iter().any(|a| {
                         matches!(
@@ -232,7 +237,7 @@ impl Write<'_> {
         }
         let mut lifecycle = if let Some(inventory) = inventory {
             match self
-                .lifecycle(repo, &config, &mut plans, &controls, inventory)
+                .lifecycle(repo, &config, &mut plans, &controls, inventory, &evidence)
                 .await
             {
                 Ok(state) => Some(state),
@@ -279,20 +284,23 @@ impl Write<'_> {
             {
                 match self.engine.clear_quiet(&repo.repository).await {
                     Ok(()) => state.announce(&self.engine.github, &plans).await,
-                    Err(error) => repo.warnings.push(format!(
-                        "quiet run cache: {error}; no rebasing banner shown"
+                    Err(error) => repo.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("quiet run cache: {error}; no rebasing banner shown"),
                     )),
                 }
             }
             self.lockfiles(repo, &mut plans, &mut snapshot, &config)
                 .await;
         }
-        // Cleanup decides on the lifecycle's degraded flag, the one obsolete
-        // closure used: lockfile warnings added since are no reason to
-        // doubt what extraction and lookup found obsolete.
+        // Cleanup decides each branch on the lifecycle's evidence, the one
+        // obsolete closure used.
         let cleanup = match (lifecycle.as_ref(), inventory) {
-            (Some(state), Some(inventory)) if !state.degraded() => {
-                self.cleanup(repo, &plans, inventory).await
+            (Some(state), Some(inventory)) if state.may_clean_up() => {
+                self.cleanup(repo, &plans, inventory, &|branch| {
+                    state.certain_branch(branch)
+                })
+                .await
             }
             _ => Ok(Vec::new()),
         };
@@ -310,8 +318,10 @@ impl Write<'_> {
                 if let Some(state) = lifecycle.as_mut()
                     && let Err(error) = state.withdraw(&self.engine.github).await
                 {
-                    repo.warnings
-                        .push(format!("rebasing banner not taken down: {error}"));
+                    repo.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("rebasing banner not taken down: {error}"),
+                    ));
                 }
                 return Ok(written);
             }
@@ -337,7 +347,14 @@ impl Write<'_> {
                 .publish_with_sources(&self.engine.github, &note_sources, &mut plans)
                 .await;
             let settlement = self
-                .settle(repo, &config, inventory, &mut plans, Some(&mut *state))
+                .settle(
+                    repo,
+                    &config,
+                    inventory,
+                    &mut plans,
+                    Some(&mut *state),
+                    &evidence,
+                )
                 .await;
             dashboard_failed(repo, &settlement);
             // A box left ticked or a banner left up must not be hidden by a
@@ -419,9 +436,10 @@ impl Write<'_> {
                 // among them — leaves no earlier answer for the sweep to
                 // skip the repository with; the next sweep runs it in full.
                 if let Err(error) = self.engine.clear_quiet(&work.report.repository).await {
-                    work.report
-                        .warnings
-                        .push(format!("quiet run cache: {error}"));
+                    work.report.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("quiet run cache: {error}"),
+                    ));
                 }
                 continue;
             }
@@ -585,6 +603,7 @@ impl Write<'_> {
         plans: &mut [Plan],
         controls: &Controls,
         inventory: &Inventory,
+        evidence: &Evidence,
     ) -> std::result::Result<Lifecycle, StepFailure> {
         let mut state = Lifecycle::prepare_with_controls(
             &self.engine.github,
@@ -595,6 +614,7 @@ impl Write<'_> {
             self.engine.recheck,
             controls,
             &inventory.actor,
+            evidence,
         )
         .await
         .map_err(StepFailure::from)?;
@@ -622,7 +642,10 @@ impl Write<'_> {
                 self.engine.progress.advance(1)
             })
             .await;
-            repo.warnings.extend(warnings);
+            // About this run's lockfile tools, not about what extraction
+            // or lookup found.
+            repo.warnings
+                .extend(warnings.into_iter().map(|w| Warning::new(Scope::Run, w)));
             repo.warnings.sort();
             repo.warnings.dedup();
         } else {
@@ -640,6 +663,7 @@ impl Write<'_> {
         repo: &Repository,
         plans: &[Plan],
         inventory: &Inventory,
+        certain: &(dyn Fn(&str) -> Option<patchula_update::Certain> + Sync),
     ) -> std::result::Result<Vec<BranchAction>, StepFailure> {
         patchula_update::cleanup(
             &self.engine.github,
@@ -649,6 +673,7 @@ impl Write<'_> {
             repo.default_branch.as_deref().expect("configured branch"),
             plans,
             inventory,
+            certain,
         )
         .await
         .map_err(StepFailure::from)
@@ -683,6 +708,7 @@ impl Write<'_> {
         inventory: &Inventory,
         plans: &mut [Plan],
         lifecycle: Option<&mut Lifecycle>,
+        evidence: &Evidence,
     ) -> Settlement {
         let mut settlement = patchula_update::settle(
             &self.engine.github,
@@ -692,12 +718,18 @@ impl Write<'_> {
             inventory,
             plans,
             lifecycle,
+            evidence,
             self.engine.recheck,
             self.engine.advertised_server.as_deref(),
             self.now,
         )
         .await;
-        repo.warnings.append(&mut settlement.warnings);
+        repo.warnings.extend(
+            settlement
+                .warnings
+                .drain(..)
+                .map(|w| Warning::new(Scope::Run, w)),
+        );
         settlement
     }
 }

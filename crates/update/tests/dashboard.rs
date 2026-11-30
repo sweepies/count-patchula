@@ -5,7 +5,7 @@ use serde_json::json;
 
 fn repository() -> Repository {
     serde_json::from_value(json!({"repository":"demo/app","status":"complete","reason":null,
-        "warnings":["fixture: cached after rate limiting","the cache was warmed by an earlier run"],"packageFiles":[{"path":"package.json","dependencies":[{
+        "warnings":[{"scope":{"kind":"package","source":"npm","package":"fixture"},"message":"fixture: cached after rate limiting"},{"scope":{"kind":"run"},"message":"the cache was warmed by an earlier run"}],"packageFiles":[{"path":"package.json","dependencies":[{
             "manager":"npm","name":"fixture","package":"fixture","current":{"value":"1.0.0","version":"1.0.0","digest":null},"updates":[],
             "metadata":{"source":"npm","kinds":[],"locations":[],"stale":{"catalog":123},"heldBack":[{
                 "version":"2.0.0","updateType":"major","publishedAt":"2026-10-15T00:00:00Z","eligibleAt":"2026-10-16T00:00:00Z"

@@ -320,7 +320,9 @@ fn an_unlexable_module_is_skipped_with_a_warning() {
     assert!(extraction.dependencies.is_empty());
     assert_eq!(extraction.warnings.len(), 1, "{:?}", extraction.warnings);
     assert!(
-        extraction.warnings[0].starts_with("x.pkl: skipped:"),
+        extraction.warnings[0]
+            .message
+            .starts_with("x.pkl: skipped:"),
         "{:?}",
         extraction.warnings
     );
