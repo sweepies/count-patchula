@@ -398,11 +398,32 @@ on every full write.
 
 ## Catalog views and release age
 
-Successful catalog views are stored as `catalog` state, scoped to the
-package, whether the versions host may stand in, the credential scope and a
-digest of every operator registry entry's scope (its prefix and credentials
-fingerprint), so adding, removing or rotating an entry misses every view read
-before, as the HTTP cache does. A view records the candidates its lookup
+Successful catalog views are stored as `catalog` state, each either public
+or scoped:
+
+- **Public** views are keyed by the package and whether the versions host
+  may stand in, and serve every installation and credential. A view is
+  stored public only when its source can be (not GitHub releases or tags,
+  the Pkl packages read from them, mise listings or flake inputs, which
+  read GitHub with the run's token or hand a tool one), no request made
+  for it carried credentials (an anonymous Docker Hub or GHCR pull token is
+  none), and no operator entry of the run, with or without credentials or
+  as a mirror, covered a URL it asked for. The view records those URLs, as
+  `patchula_http::tracked` saw them, and a run reads it only when none of
+  its own operator entries covers one of them. A lookup whose URLs no entry
+  covered but which sent credentials anyway is stored scoped and logged.
+  A registry the repository declared is part of the package, so a view read
+  from it is never another host's.
+- **Scoped** views hold everything else, keyed as before by the package,
+  the versions-host flag, the credential scope, whom a mise listing serves
+  and a digest of every operator registry entry's scope (its prefix and
+  credentials fingerprint), so adding, removing or rotating an entry misses
+  every scoped view read before, as the HTTP cache does. A run whose public
+  view is missing or covered by one of its entries reads its scoped view.
+
+Sharing GitHub releases and tags across installations would need to prove
+the repository public with a token that reads nothing private, so they stay
+scoped; within one installation they are shared as before. A view records the candidates its lookup
 described and serves only a lookup whose candidates those cover, so a
 dependency on an older version than the view was read for reads the catalog
 again rather than find its candidates unchecked. A
@@ -434,7 +455,7 @@ Whom a listing serves follows the token mise was handed (see
 [scoped tokens](/internals/github-client/#app-tokens)). `Sources::mise_access`
 decides it from the tool and the repository the lookup is made for (its name
 and visibility), and it is the third element of the batch's lookup key and
-part of the `catalog` scope. Release notes look a repository's mise tools up
+part of a scoped `catalog` view's key. Release notes look a repository's mise tools up
 through a client made for that repository, so they get the same access and
 read the same listings.
 

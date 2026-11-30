@@ -179,6 +179,21 @@ reach, never its secret:
 Two credentials share entries only when their reach is the same. A token
 narrowed to fewer repositories shares nothing with the full installation.
 
+Results read with no credential at all are public and need no scope. The
+HTTP cache already keys a response by the operator entry it was read under
+and shares the rest. A catalog view is shared across installations and
+credentials only when it is provably public: its source reads no GitHub
+with the run's token and hands no tool a token, `patchula_http::tracked`
+saw no credential on any request made for it, and no operator entry of the
+writing run (credentials, an open mirror or a withheld entry) covered a URL
+it asked for. A run reads a public view only when none of its own entries
+covers a URL the view was read from, so a run that would have gone through
+a mirror or sent credentials never takes an anonymous answer in their
+place. Anything else is keyed by the credential scope and the run's
+operator entries. A registry a repository names stays in the package's key,
+so reading a host anonymously gives nothing another repository could not
+get by naming the same host. GitHub releases and tags stay scoped.
+
 Permissions are not part of the scope. The endpoints the cache answers
 without asking GitHub are listed in one place,
 `patchula_github::unrevalidated::ENDPOINTS`: Git blobs, trees and commits by

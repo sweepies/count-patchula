@@ -38,6 +38,8 @@ pub struct Repo {
     pub pins: BTreeMap<usize, String>,
     /// Pushes so far; each one changes the README and the head.
     pub pushes: u32,
+    /// The App installation the repository belongs to.
+    pub installation: u64,
 }
 
 impl Repo {
@@ -160,7 +162,11 @@ impl Repo {
 /// The fleet's size and shape.
 #[derive(Clone, Debug)]
 pub struct Size {
+    /// Repositories per installation.
     pub repos: usize,
+    /// App installations, each with its own repositories over the one
+    /// package pool.
+    pub installations: usize,
     pub packages: usize,
     /// Dependencies of the one heavy repository.
     pub heavy: usize,
@@ -205,12 +211,13 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             .collect()
     };
     let mut repos = Vec::new();
-    for i in 0..size.repos {
-        let shape = if i == 0 {
+    for i in 0..size.repos * size.installations {
+        // Every installation gets the same mix of shapes.
+        let shape = if i % size.repos == 0 {
             Shape::Heavy
-        } else if i % 10 == 3 {
+        } else if i % size.repos % 10 == 3 {
             Shape::Unconfigured
-        } else if i % 7 == 2 {
+        } else if i % size.repos % 7 == 2 {
             Shape::Lockfile
         } else {
             Shape::Plain
@@ -253,6 +260,7 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             locked,
             pins,
             pushes: 0,
+            installation: 1 + (i / size.repos) as u64,
         });
     }
     (world, repos)

@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 /// The registry host the simulated images live on. Not Docker Hub, whose
 /// token and mirror dance is a datasource test's business, not the fleet's.
 pub const REGISTRY: &str = "registry.example";
+/// The operator mirror of npm some installations read through.
+pub const NPM_MIRROR: &str = "npm-mirror.example";
 /// The owner of every simulated action repository.
 pub const ACTIONS_OWNER: &str = "act-org";
 
@@ -238,15 +240,18 @@ fn conditional(request: &reqwest::Request, value: &Value) -> Response {
 
 /// Routes npm, the OCI registry and OSV.dev on `hosts` to `world`.
 pub fn script(hosts: &Hosts, world: &Arc<Mutex<World>>) {
-    let npm = world.clone();
-    hosts.script("registry.npmjs.org", move |request, _| {
-        let name = request.url().path().trim_start_matches('/').to_owned();
-        let name = percent_decode(&name);
-        match npm.lock().unwrap().packument(&name) {
-            Some(value) => conditional(request, &value),
-            None => respond(404, &[], b"{}".to_vec()),
-        }
-    });
+    // The mirror serves npm's packuments under the same paths.
+    for host in ["registry.npmjs.org", NPM_MIRROR] {
+        let npm = world.clone();
+        hosts.script(host, move |request, _| {
+            let name = request.url().path().trim_start_matches('/').to_owned();
+            let name = percent_decode(&name);
+            match npm.lock().unwrap().packument(&name) {
+                Some(value) => conditional(request, &value),
+                None => respond(404, &[], b"{}".to_vec()),
+            }
+        });
+    }
     let registry = world.clone();
     hosts.script(REGISTRY, move |request, _| {
         let path = request.url().path().to_owned();

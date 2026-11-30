@@ -277,6 +277,9 @@ pub struct Repository {
     /// `user/repos` and `installation/repositories` list repositories the
     /// token sees; upstreams seeded only for reads stay off them.
     pub installed: bool,
+    /// The installation whose `installation/repositories` lists it; `None`
+    /// lists it for every installation.
+    pub installation: Option<u64>,
     /// REST `private`, GraphQL `isPrivate` and the discovery listings'
     /// `private`.
     pub private: bool,
@@ -347,6 +350,7 @@ impl Repository {
             id: 0,
             node_id: format!("{name}-id"),
             installed: false,
+            installation: None,
             private: false,
             deleted: false,
             default_branch: "main".into(),
@@ -422,6 +426,8 @@ pub struct State {
     pub installations: Vec<u64>,
     /// Minted installation-token counter for `access_tokens`.
     minted: usize,
+    /// The installation each minted token belongs to.
+    token_installations: BTreeMap<String, u64>,
     /// The App's webhook delivery attempts, oldest first, which
     /// `app/hook/deliveries` lists newest first.
     pub deliveries: Vec<Delivery>,
@@ -506,6 +512,7 @@ impl State {
             repositories,
             actor: "patchula[bot]".into(),
             installations: vec![10],
+            token_installations: BTreeMap::new(),
             minted: 0,
             deliveries: Vec::new(),
             redelivery_statuses: Default::default(),
@@ -2213,10 +2220,14 @@ impl FakeGitHub {
             .and_then(|rest| rest.strip_suffix("/access_tokens"))
             && *method == Method::POST
         {
-            let _: u64 = id.parse().unwrap();
+            let installation: u64 = id.parse().unwrap();
             state.minted += 1;
+            let token = format!("installation-token-{}", state.minted);
+            state
+                .token_installations
+                .insert(token.clone(), installation);
             let expires = now() + chrono::Duration::hours(1);
-            let mut answer = json!({"token":format!("installation-token-{}",state.minted),
+            let mut answer = json!({"token":token,
                    "expires_at":expires.to_rfc3339()});
             if let Some(ids) = body["repository_ids"].as_array() {
                 // A scoped mint names repositories the installation sees;
@@ -2248,11 +2259,17 @@ impl FakeGitHub {
             let found = state.repositories.contains_key(spec)
                 && state.repositories[spec].installed
                 && !state.repositories[spec].deleted;
-            return Some(if found && let Some(id) = state.installations.first() {
-                json(200, json!({"id":id}))
-            } else {
-                json(404, json!({"message":"Not Found"}))
-            });
+            let id = state
+                .repositories
+                .get(spec)
+                .and_then(|repo| repo.installation);
+            return Some(
+                if found && let Some(id) = id.or(state.installations.first().copied()) {
+                    json(200, json!({"id":id}))
+                } else {
+                    json(404, json!({"message":"Not Found"}))
+                },
+            );
         }
         if let Some(org) = path
             .strip_prefix("/orgs/")
@@ -2341,8 +2358,9 @@ impl FakeGitHub {
         Some(json(202, json!({})))
     }
     /// The repository discovery listings: `user/repos` for token callers
-    /// and `installation/repositories` for installations.
-    fn discovery(&self, path: &str, state: &State) -> Option<Response> {
+    /// and `installation/repositories` for installations, each listing the
+    /// repositories of the installation whose token asks.
+    fn discovery(&self, request: &Request, path: &str, state: &State) -> Option<Response> {
         if let Some(query) = path.strip_prefix("/user/repos") {
             let _ = query;
             let repos: Vec<_> = state
@@ -2354,10 +2372,20 @@ impl FakeGitHub {
             return Some(json(200, json!(repos)));
         }
         if path.starts_with("/installation/repositories") {
+            let installation = request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .and_then(|token| state.token_installations.get(token));
             let repos: Vec<_> = state
                 .repositories
                 .values()
                 .filter(|repo| repo.installed)
+                .filter(|repo| {
+                    repo.installation
+                        .is_none_or(|id| installation.is_some_and(|asking| *asking == id))
+                })
                 .map(|repo| json!({"full_name":repo.name,"private":repo.private}))
                 .collect();
             return Some(json(
@@ -2379,7 +2407,7 @@ impl FakeGitHub {
             return reply;
         }
         if ctx.method == Method::GET
-            && let Some(reply) = self.discovery(path, state)
+            && let Some(reply) = self.discovery(request, path, state)
         {
             return reply;
         }

@@ -33,12 +33,14 @@ async fn fleet_benchmark() {
     let outcome = sim::run(sim::Config {
         size: fleet::Size {
             repos: knob("FLEET_REPOS", 100) as usize,
+            installations: knob("FLEET_INSTALLATIONS", 1).max(1) as usize,
             packages: knob("FLEET_PACKAGES", 500) as usize,
             heavy: knob("FLEET_HEAVY", 300) as usize,
         },
         days: knob("FLEET_DAYS", 2) as u32,
         seed: knob("FLEET_SEED", 1),
         latency: Duration::from_millis(knob("FLEET_LATENCY_MS", 100)),
+        mirrors: knob("FLEET_MIRRORS", 1) as usize,
     })
     .await;
     println!("{}", sim::summary(&outcome));

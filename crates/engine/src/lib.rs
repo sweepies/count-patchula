@@ -221,8 +221,9 @@ impl std::ops::Deref for Dep {
 /// evaluator exists and read by every later stage rather than re-derived.
 #[derive(Default)]
 struct Needs {
-    /// The catalog key its versions or forge tags are read under; kept even
-    /// when it initiates no fetch, since another dependency may share it.
+    /// The catalog key its versions or forge tags are read under. Only a
+    /// dependency that reads its catalog has one (see `Engine::needs`), so a
+    /// dependency that needs no lookup never borrows a batch-mate's catalog.
     catalog_key: Option<LookupKey>,
     /// Its versions are looked up; a forge catalog alone does not count.
     versions: bool,
@@ -398,25 +399,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 33;
+    const VERSION: u32 = 34;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 33;
+    const VERSION: u32 = 34;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -454,6 +455,8 @@ type MiseVias = BTreeMap<LookupKey, MiseRepository>;
 /// describes every version.
 type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
 type Catalogs = BTreeMap<LookupKey, std::result::Result<patchula_datasource::Catalog, Failure>>;
+/// What each key's catalog lookup sent.
+type Sends = BTreeMap<LookupKey, patchula_http::Sent>;
 /// Whether `key` is a forge tag catalog: a tag listing followed by serial
 /// date pages, the longest chain in the lookup stage. These run in their own
 /// fan-out beside the registry reads, so they start with the stage instead
@@ -782,8 +785,7 @@ impl Engine {
         }
         (enabled, id, self.mise_access(repo, dep))
     }
-    /// The catalog for `key`, and whether any request made for it carried
-    /// an operator entry's credentials or a registry account's token.
+    /// The catalog for `key`, and what the requests made for it sent.
     async fn lookup_key(
         sources: &Sources,
         key: &LookupKey,
@@ -791,9 +793,9 @@ impl Engine {
         candidates: &CatalogCandidates,
     ) -> (
         std::result::Result<patchula_datasource::Catalog, Failure>,
-        bool,
+        patchula_http::Sent,
     ) {
-        let (result, credentialed) =
+        let (result, sent) =
             // Boxed: lookups are large futures, and the run holds many.
             patchula_http::tracked(Box::pin(
                 sources
@@ -804,7 +806,7 @@ impl Engine {
                     .lookup(&key.1),
             ))
             .await;
-        (result.map_err(Failure::from), credentialed)
+        (result.map_err(Failure::from), sent)
     }
     pub async fn lookup(&self, options: Options) -> Result<Report> {
         self.lookup_at(options, chrono::Utc::now()).await
@@ -996,8 +998,8 @@ impl Engine {
         Ok((report, work))
     }
 
-    /// The catalogs for `keys`, and the keys whose lookups carried
-    /// credentials. A Pkl package's catalog is its repository's release
+    /// The catalogs for `keys`, and what each key's lookup sent. A Pkl
+    /// package's catalog is its repository's release
     /// catalog narrowed to its own tags, so each repository is fetched once,
     /// in the release batches, however many of its packages the run holds:
     /// `apple/pkl-pantry` publishes dozens.
@@ -1007,7 +1009,7 @@ impl Engine {
         sources: &Sources,
         vias: &MiseVias,
         candidates: &CatalogCandidates,
-    ) -> (Catalogs, BTreeSet<LookupKey>) {
+    ) -> (Catalogs, Sends) {
         let (pkl, mut keys): (BTreeSet<_>, BTreeSet<_>) = keys
             .into_iter()
             // A Pkl key with a registry (a templated extractor can attach
@@ -1033,8 +1035,7 @@ impl Engine {
                 (key, stream)
             })
             .collect();
-        let (mut results, mut credentialed) =
-            self.fetch_catalogs(keys, sources, vias, candidates).await;
+        let (mut results, mut sends) = self.fetch_catalogs(keys, sources, vias, candidates).await;
         // A borrowed repository's fetch stands in for its packages' progress.
         self.progress.advance(packages.len() - borrowed.len());
         for (key, stream) in packages {
@@ -1048,29 +1049,29 @@ impl Engine {
                 Some((Err(failure), _)) => Err(failure.clone()),
                 None => Err(Failure::from(patchula_datasource::Error::Invalid)),
             };
-            if stream
+            if let Some(sent) = stream
                 .as_ref()
-                .is_some_and(|(repository, _)| credentialed.contains(repository))
+                .and_then(|(repository, _)| sends.get(repository))
             {
-                credentialed.insert(key.clone());
+                sends.insert(key.clone(), sent.clone());
             }
             results.insert(key, result);
         }
         for repository in &borrowed {
             results.remove(repository);
-            credentialed.remove(repository);
+            sends.remove(repository);
         }
-        (results, credentialed)
+        (results, sends)
     }
-    /// The catalogs for `keys` as their sources answer, and the keys whose
-    /// lookups carried credentials.
+    /// The catalogs for `keys` as their sources answer, and what each key's
+    /// lookup sent.
     async fn fetch_catalogs(
         &self,
         keys: BTreeSet<LookupKey>,
         sources: &Sources,
         vias: &MiseVias,
         candidates: &CatalogCandidates,
-    ) -> (Catalogs, BTreeSet<LookupKey>) {
+    ) -> (Catalogs, Sends) {
         /// Packages one release-catalog batch asks for.
         const RELEASES_PER_BATCH: usize = 16;
         /// Concurrent release-catalog batch reads.
@@ -1104,40 +1105,42 @@ impl Engine {
             .map(|(enabled, packages)| async move {
                 let client = sources.clone().with_versions_host(enabled);
                 let count = packages.len();
-                let (batch, credentialed) =
+                let (batch, sent) =
                     patchula_http::tracked(Box::pin(client.release_catalogs(&packages))).await;
-                let catalogs: Vec<(LookupKey, (std::result::Result<_, Failure>, bool))> =
-                    match batch {
-                        Ok(results) => results
-                            .into_iter()
-                            .map(|(package, result)| {
+                let catalogs: Vec<(
+                    LookupKey,
+                    (std::result::Result<_, Failure>, patchula_http::Sent),
+                )> = match batch {
+                    Ok(results) => results
+                        .into_iter()
+                        .map(|(package, result)| {
+                            (
                                 (
-                                    (
-                                        enabled,
-                                        PackageId::public(Source::GithubReleases, package),
-                                        MiseAccess::Run,
-                                    ),
-                                    (result.map_err(Failure::from), credentialed),
-                                )
+                                    enabled,
+                                    PackageId::public(Source::GithubReleases, package),
+                                    MiseAccess::Run,
+                                ),
+                                (result.map_err(Failure::from), sent.clone()),
+                            )
+                        })
+                        .collect(),
+                    Err(_) => {
+                        stream::iter(packages)
+                            .map(|package| async move {
+                                let key = (
+                                    enabled,
+                                    PackageId::public(Source::GithubReleases, package),
+                                    MiseAccess::Run,
+                                );
+                                let result =
+                                    Self::lookup_key(sources, &key, vias, candidates).await;
+                                (key, result)
                             })
-                            .collect(),
-                        Err(_) => {
-                            stream::iter(packages)
-                                .map(|package| async move {
-                                    let key = (
-                                        enabled,
-                                        PackageId::public(Source::GithubReleases, package),
-                                        MiseAccess::Run,
-                                    );
-                                    let result =
-                                        Self::lookup_key(sources, &key, vias, candidates).await;
-                                    (key, result)
-                                })
-                                .buffer_unordered(FALLBACK_FAN_OUT)
-                                .collect()
-                                .await
-                        }
-                    };
+                            .buffer_unordered(FALLBACK_FAN_OUT)
+                            .collect()
+                            .await
+                    }
+                };
                 self.progress.advance(count);
                 catalogs
             })
@@ -1158,18 +1161,16 @@ impl Engine {
             .collect::<Vec<_>>();
         let (groups, chains, others) = tokio::join!(batched, chains, others);
         let mut results = Catalogs::new();
-        let mut credentialed = BTreeSet::new();
+        let mut sends = Sends::new();
         for (key, (result, sent)) in chains
             .into_iter()
             .chain(others)
             .chain(groups.into_iter().flatten())
         {
-            if sent {
-                credentialed.insert(key.clone());
-            }
+            sends.insert(key.clone(), sent);
             results.insert(key, result);
         }
-        (results, credentialed)
+        (results, sends)
     }
     async fn repositories(&self) -> Result<Vec<String>> {
         // One unreadable entry fails the listing: a silently skipped

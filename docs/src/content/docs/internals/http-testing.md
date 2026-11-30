@@ -121,17 +121,23 @@ offline, on the pieces above. It measures what the server costs and checks
 how stale its answers get, so a change to the scheduler can be compared
 with today's.
 
-- **Fleet.** One installation with N repositories whose dependencies are
-  drawn from a seeded Zipf-like popularity over P packages: npm packages,
+- **Fleet.** One or more App installations, each with N repositories whose
+  dependencies are drawn from a seeded Zipf-like popularity over the same P
+  packages: npm packages,
   images on an OCI registry (`registry.example`), GitHub actions pinned to
-  commits, and npm packages only a `package-lock.json` names. Repository 0
-  holds hundreds of npm dependencies. A tenth of the repositories have no
+  commits, and npm packages only a `package-lock.json` names. Each
+  installation's first repository holds hundreds of npm dependencies. With
+  more than one installation, the last ones (one by default) read npm
+  through an operator mirror (`npm-mirror.example`), which the operator
+  settings allow for those installations alone. A tenth of the repositories have no
   `patchula.pkl`, and lockfile repositories are report-only, since a
   lockfile change needs a lockfile tool. Configured repositories wait 0, 2
   or 24 hours.
 - **Upstreams.** A state machine per package: versions, publish times,
   deprecations, digests and OSV advisories, served through `Hosts` (npm,
-  the registry, OSV.dev) and `FakeGitHub` (action tags and releases). npm
+  the registry, OSV.dev, the npm mirror) and `FakeGitHub` (action tags and
+  releases), whose `installation/repositories` lists each installation's
+  own repositories to its token. npm
   and the registry answer ETags and 304s, so revalidations count as the
   requests they are.
 - **Events.** A seeded schedule over the simulated days: publishes and
@@ -157,8 +163,9 @@ with today's.
 ### The oracle
 
 After each event and after each hourly sweep, the oracle builds a fresh
-engine with an empty cache, from the same operator settings and App, and
-dry-runs the affected repositories at the simulated instant. It compares two
+engine with an empty cache for each installation, from the same operator
+settings and App, and dry-runs that installation's affected repositories at
+the simulated instant. It compares two
 things for each configured repository:
 
 - the dry run's report row with the row of the repository's last full run,
@@ -213,13 +220,15 @@ its bound:
 ```sh
 mise run benchmarks:fleet
 mise run benchmarks:fleet --repos 200 --days 3 --seed 2
+mise run benchmarks:fleet --installations 2 --mirrors 1
 ```
 
 It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
-by host (GitHub REST and GraphQL, npm, the registry, OSV); per event kind,
-how many were absorbed and their median and maximum staleness in minutes;
-the bound table; and any violations. The App's 30-second readiness probe is
+by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV);
+per event kind, how many were absorbed and their median and maximum
+staleness in minutes; the bound table; the `catalog` state rows the
+server's cache holds at the end; and any violations. The App's 30-second readiness probe is
 not simulated.
 
 ## mise

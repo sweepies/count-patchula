@@ -129,7 +129,7 @@ async fn warm_catalogs_survive_reopen_and_expire_at_the_effective_wait_boundary(
 }
 
 #[tokio::test]
-async fn zero_wait_and_forced_reads_keep_freshness_and_credentials_do_not_share_views() {
+async fn zero_wait_and_forced_reads_keep_freshness_and_public_views_serve_every_credential() {
     let cache = memory().await;
     let registry = Arc::new(Registry::default());
     for (wait, force, token, reused) in [
@@ -137,7 +137,9 @@ async fn zero_wait_and_forced_reads_keep_freshness_and_credentials_do_not_share_
         (24, false, "a", true),
         (0, false, "a", false),
         (24, true, "a", false),
-        (24, false, "b", false),
+        // Another credential, as another installation: the public package
+        // was read with no credential, so its view serves it too.
+        (24, false, "b", true),
     ] {
         let before = registry.requests.load(Ordering::SeqCst);
         let engine = engine(cache.clone(), registry.clone(), token);
@@ -150,13 +152,213 @@ async fn zero_wait_and_forced_reads_keep_freshness_and_credentials_do_not_share_
     }
 }
 
-/// A stored view is keyed by the operator registry entries it may have been
-/// read with: rotating or removing an entry misses every view read before,
-/// as the HTTP cache misses the responses keyed by the old entry.
+/// Every source a scope test reads, answered on any host: npm packuments,
+/// PyPI's JSON API, registry tag lists and anonymous pull tokens. Records
+/// each request's URL and whether it carried an Authorization header.
+#[derive(Default)]
+struct Upstream {
+    requests: std::sync::Mutex<Vec<(String, bool)>>,
+}
+impl Upstream {
+    fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+impl Transport for Upstream {
+    fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        Box::pin(async move {
+            let url = request.url().clone();
+            self.requests.lock().unwrap().push((
+                url.to_string(),
+                request.headers().contains_key("authorization"),
+            ));
+            let path = url.path();
+            let body = if path.ends_with("/token") {
+                json!({"token":"anonymous-pull","expires_in":300})
+            } else if path.ends_with("/tags/list") {
+                json!({"name":"image","tags":["1.0.0","2.0.0"]})
+            } else if path.starts_with("/pypi/") {
+                json!({"info":{},"releases":{"1.0.0":[{"upload_time_iso_8601":"2020-01-01T00:00:00Z","yanked":false}],"2.0.0":[{"upload_time_iso_8601":"2026-10-14T13:00:00Z","yanked":false}]}})
+            } else {
+                json!({"dist-tags":{"latest":"2.0.0"},"versions":{"1.0.0":{},"2.0.0":{}},"time":{"1.0.0":"2020-01-01T00:00:00Z","2.0.0":"2026-10-14T13:00:00Z"}})
+            };
+            Ok(Response {
+                status: reqwest::StatusCode::OK,
+                headers: [(
+                    reqwest::header::CONTENT_TYPE,
+                    "application/json".parse().unwrap(),
+                )]
+                .into_iter()
+                .collect(),
+                body: serde_json::to_vec(&body).unwrap(),
+                stale: None,
+            })
+        })
+    }
+}
+/// An installation: its own credential scope and operator entries over the
+/// shared cache.
+fn installation(
+    cache: &Cache,
+    upstream: &Arc<Upstream>,
+    token: &str,
+    entries: Vec<patchula_http::Credential>,
+) -> Engine {
+    Engine::with_http_options(
+        token,
+        cache.clone(),
+        4,
+        upstream.clone(),
+        patchula_http::Options {
+            credentials: entries,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .with_versions_host(false)
+}
+/// Whether `engine` reused a stored view for `key`, and the requests its
+/// read made, with whether each carried credentials.
+async fn read_key(
+    engine: &Engine,
+    upstream: &Upstream,
+    key: &LookupKey,
+) -> (bool, Vec<(String, bool)>) {
+    let before = upstream.count();
+    let (catalogs, evidence, _) = engine
+        .age_catalogs(
+            BTreeSet::from([key.clone()]),
+            &BTreeMap::from([(key.clone(), 24)]),
+            &BTreeSet::new(),
+            &MiseVias::new(),
+            &CatalogCandidates::new(),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        catalogs[key].is_ok(),
+        "{key:?}: {:?}",
+        catalogs[key].as_ref().err()
+    );
+    let requests = upstream.requests.lock().unwrap()[before..].to_vec();
+    (evidence[key].reused, requests)
+}
+fn bearer(prefix: &str) -> patchula_http::Credential {
+    patchula_http::Credential::new(
+        prefix,
+        patchula_http::Auth::Bearer {
+            token: "fixture-token".into(),
+        },
+    )
+    .unwrap()
+}
+
+/// Two installations reading the same public package: the second makes no
+/// request and reads the first's view. An installation whose operator entry
+/// covers the package's registry (credentials, or an open mirror) never
+/// reads the public view, and its own view, read through the entry, never
+/// becomes public: per source, including a registry a custom extractor
+/// attached.
+#[tokio::test]
+async fn public_views_are_shared_and_operator_entries_keep_their_own() {
+    let docker = PackageId::public(Source::Docker, "library/nginx");
+    let ghcr = PackageId::public(Source::Docker, "ghcr.io/acme/app");
+    let custom = PackageId::new(
+        Source::Npm,
+        Some("https://npm.custom.dev/".into()),
+        "widget",
+    );
+    let mirror = || {
+        patchula_http::Credential::new("https://npm.mirror.dev/", patchula_http::Auth::Anonymous)
+            .unwrap()
+            .mirroring("https://registry.npmjs.org/")
+            .unwrap()
+    };
+    type Entry = Box<dyn Fn() -> patchula_http::Credential>;
+    let cases: Vec<(&str, PackageId, Entry)> = vec![
+        (
+            "npm credentials",
+            PackageId::public(Source::Npm, "left-pad"),
+            Box::new(|| bearer("https://registry.npmjs.org/")),
+        ),
+        (
+            "npm mirror",
+            PackageId::public(Source::Npm, "right-pad"),
+            Box::new(mirror),
+        ),
+        (
+            "pypi",
+            PackageId::public(Source::Pypi, "requests"),
+            Box::new(|| bearer("https://pypi.org/")),
+        ),
+        (
+            "docker hub",
+            docker,
+            Box::new(|| bearer("https://registry-1.docker.io/")),
+        ),
+        ("ghcr", ghcr, Box::new(|| bearer("https://ghcr.io/"))),
+        (
+            "custom registry",
+            custom,
+            Box::new(|| bearer("https://npm.custom.dev/")),
+        ),
+    ];
+    for (name, package, entry) in cases {
+        let cache = memory().await;
+        let upstream = Arc::new(Upstream::default());
+        let key = (false, package, MiseAccess::Run);
+        // The entry's installation reads first, through its entry.
+        let entered = installation(&cache, &upstream, "entered", vec![entry()]);
+        let (reused, requests) = read_key(&entered, &upstream, &key).await;
+        assert!(!reused && !requests.is_empty(), "{name}");
+        // Its view is not public: an installation without the entry reads
+        // the package itself, anonymously.
+        let first = installation(&cache, &upstream, "first", Vec::new());
+        let (reused, requests) = read_key(&first, &upstream, &key).await;
+        assert!(
+            !reused,
+            "{name}: an entry's view served another installation"
+        );
+        assert!(!requests.is_empty(), "{name}");
+        // Only a registry's anonymous pull token is sent.
+        let anonymous = matches!(key.1.source, Source::Docker);
+        assert!(
+            requests
+                .iter()
+                .all(|(_, authorized)| anonymous || !*authorized),
+            "{name}: {requests:?}"
+        );
+        // The second installation reads the first's public view.
+        let second = installation(&cache, &upstream, "second", Vec::new());
+        let (reused, requests) = read_key(&second, &upstream, &key).await;
+        assert!(reused && requests.is_empty(), "{name}: {requests:?}");
+        // Another installation with the entry never reads the public view.
+        // (The HTTP cache may answer it: its responses are keyed by the
+        // entry too.)
+        let other = installation(&cache, &upstream, "entered-too", vec![entry()]);
+        let (reused, _) = read_key(&other, &upstream, &key).await;
+        assert!(!reused, "{name}: read the public view");
+    }
+}
+
+/// A view's operator entries key it: rotating or removing an entry misses
+/// every scoped view read before, as the HTTP cache misses the responses
+/// keyed by the old entry.
 #[tokio::test]
 async fn registry_entries_key_the_views_they_may_have_read() {
     let cache = memory().await;
-    let registry = Arc::new(Registry::default());
+    let upstream = Arc::new(Upstream::default());
+    let key = key("fixture");
+    let entry = |token: &str| {
+        patchula_http::Credential::new(
+            "https://registry.npmjs.org/",
+            patchula_http::Auth::Bearer {
+                token: token.into(),
+            },
+        )
+        .unwrap()
+    };
     for (token, reused) in [
         (Some("fixture-a"), false),
         (Some("fixture-a"), true),
@@ -164,34 +366,77 @@ async fn registry_entries_key_the_views_they_may_have_read() {
         (None, false),
         (None, true),
     ] {
-        let options = patchula_http::Options {
-            credentials: token
-                .map(|token| {
-                    patchula_http::Credential::new(
-                        "https://npm.acme.dev/",
-                        patchula_http::Auth::Bearer {
-                            token: token.into(),
-                        },
-                    )
-                    .unwrap()
-                })
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        let engine =
-            Engine::with_http_options("offline", cache.clone(), 4, registry.clone(), options)
-                .unwrap()
-                .with_versions_host(false);
-        let before = registry.requests.load(Ordering::SeqCst);
-        let (_, evidence) = read(&engine, 24, now(), false).await;
-        assert_eq!(
-            registry.requests.load(Ordering::SeqCst) - before,
-            usize::from(!reused),
-            "{token:?}"
+        let engine = installation(
+            &cache,
+            &upstream,
+            "offline",
+            token.map(entry).into_iter().collect(),
         );
-        assert_eq!(evidence[&key("fixture")].reused, reused, "{token:?}");
+        let (seen, _) = read_key(&engine, &upstream, &key).await;
+        assert_eq!(seen, reused, "{token:?}");
     }
+}
+
+/// GitHub releases and tags, the Pkl packages read from them, mise
+/// listings, flake inputs and any key with a mise access stay scoped even
+/// when no request carried a credential. A lookup whose prediction said
+/// public but that sent a credential anyway, or asked for a URL an
+/// operator entry covers, is stored scoped.
+#[tokio::test]
+async fn only_an_uncredentialed_lookup_of_a_public_source_is_stored_public() {
+    let upstream = Arc::new(Upstream::default());
+    let engine = installation(
+        &memory().await,
+        &upstream,
+        "offline",
+        vec![bearer("https://npm.acme.dev/")],
+    );
+    let public = |sent: &patchula_http::Sent, key: &LookupKey| {
+        let engine = &engine;
+        let (sent, key) = (sent.clone(), key.clone());
+        async move {
+            matches!(
+                engine.view_scope(&key, &sent).await,
+                Some(CatalogScope::Public { .. })
+            )
+        }
+    };
+    let clean = patchula_http::Sent {
+        credentials: false,
+        urls: BTreeSet::from(["https://registry.npmjs.org/fixture".into()]),
+    };
+    assert!(public(&clean, &key("fixture")).await);
+    for source in [
+        Source::GithubReleases,
+        Source::GithubTags,
+        Source::Pkl,
+        Source::Mise,
+        Source::Nix,
+    ] {
+        let key = (
+            false,
+            PackageId::public(source, "acme/tool"),
+            MiseAccess::Run,
+        );
+        assert!(!public(&clean, &key).await, "{source:?}");
+    }
+    for access in [
+        MiseAccess::Public,
+        MiseAccess::Repository("acme/app".into()),
+    ] {
+        let key = (false, PackageId::public(Source::Npm, "fixture"), access);
+        assert!(!public(&clean, &key).await);
+    }
+    let credentialed = patchula_http::Sent {
+        credentials: true,
+        ..clean.clone()
+    };
+    assert!(!public(&credentialed, &key("fixture")).await);
+    let covered = patchula_http::Sent {
+        credentials: false,
+        urls: BTreeSet::from(["https://npm.acme.dev/fixture".into()]),
+    };
+    assert!(!public(&covered, &key("fixture")).await);
 }
 
 fn config() -> Config {

@@ -1582,7 +1582,7 @@ async fn an_npm_package_is_read_from_its_own_registry_with_its_credentials() {
     let catalog = catalog.unwrap();
     assert!(catalog.versions.iter().any(|v| v.version == "1.1.0"));
     assert!(steps.0.lock().unwrap().is_empty());
-    assert!(credentialed);
+    assert!(credentialed.credentials);
     // Only npm and PyPI take a registry, and only an https one.
     for (source, registry) in [
         (Source::Crates, "https://npm.acme.dev/repo"),
@@ -1642,7 +1642,7 @@ async fn escaped_npm_names_are_refused_and_mirrored_reads_count_as_credentialed(
         client.lookup(&patchula_config::PackageId::public(Source::Npm, "react")),
     )
     .await;
-    assert!(catalog.is_ok() && credentialed);
+    assert!(catalog.is_ok() && credentialed.credentials);
     assert!(steps.0.lock().unwrap().is_empty());
 }
 
@@ -1688,7 +1688,7 @@ async fn a_python_package_is_read_from_its_private_index_or_not_at_all() {
         patchula_http::tracked(client.lookup(&id("acme_core", "https://pypi.acme.dev/simple/")))
             .await;
     let core = core.unwrap();
-    assert!(credentialed);
+    assert!(credentialed.credentials);
     assert!(
         core.versions
             .iter()
