@@ -307,7 +307,10 @@ fn lookup_app(transport: Arc<dyn Transport>, id: u64) -> Arc<App> {
         id,
         pem.as_bytes(),
         transport,
-        reqwest::Url::parse("https://api.github.com/").unwrap(),
+        &patchula_github::Options {
+            api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+            ..Default::default()
+        },
     )
     .unwrap()
 }
@@ -569,7 +572,10 @@ async fn discovery_skip_is_explicit_and_each_repository_report_gets_a_file() {
             1,
             pem.as_bytes(),
             transport.clone(),
-            reqwest::Url::parse("https://api.github.com/").unwrap(),
+            &patchula_github::Options {
+                api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap(),
         transport,
@@ -660,7 +666,10 @@ async fn an_unreadable_installation_listing_fails_the_batch() {
             1,
             pem.as_bytes(),
             transport.clone(),
-            reqwest::Url::parse("https://api.github.com/").unwrap(),
+            &patchula_github::Options {
+                api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap(),
         transport,
@@ -1878,19 +1887,41 @@ async fn an_unreadable_check_event_pull_fails_the_lookup() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
+/// Answers every live visibility read with public.
+struct Public;
+impl crate::webhook::ReadVisibility for Public {
+    fn private<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+/// Waits until the server clock is past every write so far, so a live
+/// read started next is newer than the private evidence before it.
+async fn tick() {
+    let start = patchula_cache::repositories::now_ms();
+    while patchula_cache::repositories::now_ms() <= start {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
 #[tokio::test]
 async fn webhooks_keep_the_public_repositories_current() {
     let _capture = LOG_TEST_LOCK.lock().await;
-    let state = state().await;
+    let state = state().await.with_visibility(Arc::new(Public));
     let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
     let send = |event: &'static str, id: &'static str, payload: Value| {
         let router = router.clone();
+        let state = state.clone();
         async move {
             let response = router
                 .oneshot(request(serde_json::to_vec(&payload).unwrap(), event, id))
                 .await
                 .unwrap();
             assert!(response.status().is_success(), "{event} {id}");
+            state.acknowledgements.drain(Duration::from_secs(5)).await;
         }
     };
     let names = || async {
@@ -1921,6 +1952,7 @@ async fn webhooks_keep_the_public_repositories_current() {
     privatized["repository"]["private"] = json!(true);
     send("repository", "privatized", privatized).await;
     assert_eq!(names().await[1], ("owner/repo".into(), true));
+    tick().await;
     let mut push = payload();
     push["repository"]["private"] = json!(false);
     send("push", "push", push).await;
@@ -1968,6 +2000,221 @@ async fn webhooks_keep_the_public_repositories_current() {
         [("owner/renamed".into(), false)],
         "a rename drops the old name"
     );
+    let mut transferred = payload();
+    transferred["action"] = json!("transferred");
+    transferred["repository"] = json!({"full_name": "neworg/renamed", "private": false});
+    transferred["changes"] = json!({"owner": {"from": {"organization": {"login": "Owner"}}}});
+    send("repository", "transferred", transferred).await;
+    assert!(
+        names()
+            .await
+            .iter()
+            .all(|(repo, _)| repo != "owner/renamed"),
+        "a transfer drops the old name"
+    );
+    let mut unlisted = payload();
+    unlisted["repository"] = json!({"full_name": "owner/unlisted", "private": true});
+    send("push", "push-unlisted", unlisted).await;
+    assert!(
+        names().await.contains(&("owner/unlisted".into(), true)),
+        "private evidence for an unlisted repository is kept"
+    );
+}
+
+/// GitHub redelivers out of order, so a delivery can make a repository
+/// private but only a live read makes it public: a stale "public" delivery
+/// replayed after a "private" one never publishes a private repository.
+#[tokio::test]
+async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    {
+        let mut state = github.state();
+        state.installations = vec![1];
+        state.repo_mut().installed = true;
+        state.repo_mut().private = true;
+    }
+    let transport: Arc<dyn Transport> = github.clone();
+    let state = state().await;
+    let runner = Arc::new(Engines {
+        app: lookup_app(transport.clone(), 1),
+        transport,
+        cache: state.cache.clone(),
+        engines: Mutex::new(BTreeMap::new()),
+        writers: Default::default(),
+        repositories: Default::default(),
+        pulls: Default::default(),
+        records: Arc::new(tokio::sync::Semaphore::new(RECORD_PERMITS as usize)),
+        record_tasks: Mutex::new(JoinSet::new()),
+        recheck: None,
+        bot_login: "patchula[bot]".into(),
+        derived_url: None,
+        signs_in: false,
+    });
+    let state = state.with_visibility(runner);
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let send = |event: &'static str, id: &'static str, payload: &Value| {
+        let router = router.clone();
+        let state = state.clone();
+        let body = serde_json::to_vec(payload).unwrap();
+        async move {
+            let response = router.oneshot(request(body, event, id)).await.unwrap();
+            assert!(response.status().is_success(), "{event} {id}");
+            state.acknowledgements.drain(Duration::from_secs(60)).await;
+        }
+    };
+    let private = || async {
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private
+    };
+    let reads = || {
+        github
+            .requests()
+            .iter()
+            .filter(|(method, path)| method == "GET" && path == "/repos/owner/repo")
+            .count()
+    };
+    // Added as public while GitHub already calls it private: it is stored
+    // private, and the live read keeps it so.
+    send(
+        "installation_repositories",
+        "added",
+        &json!({"action": "added", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repositories_added": [{"full_name": "owner/repo", "private": false}]}),
+    )
+    .await;
+    assert!(private().await);
+    assert_eq!(reads(), 1);
+    // A "private" delivery applies at once, with no read.
+    let mut privatized = payload();
+    privatized["action"] = json!("privatized");
+    privatized["repository"]["private"] = json!(true);
+    send("repository", "privatized", &privatized).await;
+    assert_eq!(reads(), 1);
+    // A stale "public" delivery replayed after it: the live read says
+    // private, so it stays private.
+    let mut publicized = payload();
+    publicized["action"] = json!("publicized");
+    publicized["repository"]["private"] = json!(false);
+    send("repository", "stale-publicized", &publicized).await;
+    assert!(private().await);
+    assert_eq!(reads(), 2);
+    // A real publicize becomes public through the live read.
+    github.state().repo_mut().private = false;
+    tick().await;
+    send("repository", "publicized", &publicized).await;
+    assert!(!private().await);
+    assert_eq!(reads(), 3);
+    // A public repository needs no read for a delivery calling it public.
+    let mut push = payload();
+    push["repository"]["private"] = json!(false);
+    send("push", "push", &push).await;
+    assert_eq!(reads(), 3);
+    // A failed live read leaves it private.
+    send("repository", "privatized-again", &privatized).await;
+    github
+        .on(Matcher::Route {
+            method: reqwest::Method::GET,
+            path: "/repos/owner/repo".into(),
+        })
+        .times(1)
+        .respond(500, json!({"message":"Server Error"}));
+    send("repository", "publicized-again", &publicized).await;
+    assert!(private().await);
+    assert_eq!(reads(), 4);
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Answers a live visibility read with public once released, signalling
+/// when the read has started.
+struct Gated {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+impl crate::webhook::ReadVisibility for Gated {
+    fn private<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(false)
+        })
+    }
+}
+/// A live read that started before a "private" delivery answers public
+/// after it: the one write the read makes is rejected, so the repository is
+/// never public in between, and stopping the read at shutdown leaves it
+/// private too. A read that starts after the delivery applies.
+#[tokio::test]
+async fn a_live_read_older_than_a_private_delivery_never_publishes() {
+    let _capture = LOG_TEST_LOCK.lock().await;
+    let gate = Arc::new(Gated {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let state = state().await.with_visibility(gate.clone());
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let send = |id: &'static str, private: bool| {
+        let router = router.clone();
+        let mut payload = payload();
+        payload["action"] = json!(if private { "privatized" } else { "publicized" });
+        payload["repository"]["private"] = json!(private);
+        async move {
+            let body = serde_json::to_vec(&payload).unwrap();
+            let response = router
+                .oneshot(request(body, "repository", id))
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{id}");
+        }
+    };
+    let private = || async {
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private
+    };
+    state
+        .cache
+        .repositories_added(1, vec![("owner/repo".into(), true)], 0)
+        .await
+        .unwrap();
+    // The read starts, the "private" delivery lands, then the read answers
+    // public.
+    tick().await;
+    send("publicized", false).await;
+    gate.started.notified().await;
+    tick().await;
+    send("privatized", true).await;
+    assert!(private().await);
+    gate.release.notify_one();
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
+    assert!(private().await, "the stale read's single write is rejected");
+    // Shutdown stops a read in flight: nothing was written, so it stays
+    // private.
+    tick().await;
+    send("shutdown-publicized", false).await;
+    gate.started.notified().await;
+    state.acknowledgements.drain(Duration::ZERO).await;
+    assert!(private().await);
+    // A read started after the private evidence applies.
+    tick().await;
+    send("publicized-again", false).await;
+    gate.started.notified().await;
+    gate.release.notify_one();
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
+    assert!(!private().await);
 }
 
 /// Hangs on every request, so a run can only end when its future is
@@ -2258,7 +2505,7 @@ async fn a_batch_releases_its_claim_before_recording() {
     let transport: Arc<dyn Transport> = gate.clone();
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
     cache
-        .repositories_added(1, vec![("owner/repo".into(), true)])
+        .repositories_added(1, vec![("owner/repo".into(), true)], 0)
         .await
         .unwrap();
     cache
@@ -2648,7 +2895,7 @@ async fn a_payload_of_the_wrong_shape_is_rejected() {
 /// API learns them whether or not the delivery starts a batch.
 #[tokio::test]
 async fn an_installation_created_tracks_its_repositories() {
-    let state = state().await;
+    let state = state().await.with_visibility(Arc::new(Public));
     let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
     let mut install = payload();
     install["action"] = json!("created");
@@ -2665,6 +2912,7 @@ async fn an_installation_created_tracks_its_repositories() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
     let repos = state.cache.repositories().await.unwrap();
     assert!(
         repos
@@ -2722,4 +2970,116 @@ async fn serve_rejects_settings_the_engine_rules_refuse() {
         error.contains("hostConcurrency"),
         "the settings rule's field must name the error: {error}"
     );
+}
+
+#[tokio::test]
+async fn a_delivery_answered_503_is_processed_when_redelivered_and_only_once() {
+    let state = state().await;
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let body = serde_json::to_vec(&payload()).unwrap();
+    // Draining: the answer is 503 and nothing records the delivery as seen.
+    state.accepting.store(false, Ordering::Release);
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(body.clone(), "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+    state.accepting.store(true, Ordering::Release);
+    // GitHub's redelivery carries the same delivery id and is processed.
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(body.clone(), "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let claims = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    // A second redelivery of the same delivery is a duplicate.
+    assert_eq!(
+        router
+            .oneshot(request(body, "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    state
+        .cache
+        .finish_work(Finish::Done.all(claims), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_redelivery_pass_leaves_webhooks_handled_and_retries() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    github
+        .on(Matcher::Route {
+            method: reqwest::Method::GET,
+            path: "/app/hook/deliveries".into(),
+        })
+        .times(1)
+        .respond(500, json!({"message":"Server Error"}));
+    let lost = github.deliver("lost", 503, chrono::Duration::minutes(1));
+    let state = state().await;
+    let posts = || {
+        github
+            .requests()
+            .into_iter()
+            .filter(|(method, _)| method == "POST")
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>()
+    };
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(crate::redelivery::run(
+        crate::redelivery::Redelivery::new(lookup_app(github.clone(), 1), state.cache.clone()),
+        stopped,
+    ));
+    while github.requests().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // The failed pass stops neither the loop nor webhook handling.
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    assert_eq!(
+        router
+            .oneshot(request(
+                serde_json::to_vec(&payload()).unwrap(),
+                "push",
+                "during-failure"
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(state.cache.queue_len().await.unwrap(), 1);
+    assert!(!task.is_finished());
+    // The next pass, one interval on, reads the listing and redelivers.
+    while posts().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert_eq!(
+        posts(),
+        vec![format!("/app/hook/deliveries/{lost}/attempts")]
+    );
+    assert_eq!(
+        github
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "GET")
+            .count(),
+        2
+    );
+    patchula_testkit::transcripts::check(&transcripts());
 }

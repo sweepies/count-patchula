@@ -15,7 +15,9 @@ client never reads the environment; the CLI and server supply the credentials.
 `app::App` holds a GitHub App's ID and private key. It signs RS256 JWTs,
 backdated 60 seconds and valid for ten minutes, and uses them to look up a
 repository's or organisation's installation, list installations and read the
-App's bot login, client ID and webhook URL. `App::installation` returns
+App's bot login, client ID and webhook URL, and to list the App's webhook
+deliveries (`App::hook_deliveries`, one entry per attempt, read back to a
+given time) and ask for one to be redelivered (`App::redeliver`). `App::installation` returns
 credentials that mint installation access tokens on demand. A token is reused
 until two minutes before it expires, and one lock per App means simultaneous
 requests never mint twice. When GitHub refuses a request with 401, the client

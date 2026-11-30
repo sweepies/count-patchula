@@ -41,7 +41,7 @@ oci-config-notes	7	crates/datasource/src/docker.rs,crates/datasource/src/images.
 oci-tags	7	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	40b06bc658830254bb8e51542006487b2c3cbd220a7e227dd10f301cd702b618
 image-platform	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429
 sbom-os	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429
-github-release-head	15	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	ffae466b28f92d55dbbfe40c83d52cd6bf1c3f75fad5942d982c2539417b63c4
+github-release-head	15	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	c17c229f13e0f0360a9f41ab96391906dac23f2c69994e2c5dc13ac2eddc24a8
 node-lts	1	crates/datasource/src/node.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	semver,serde,serde_json	615d86aae2092e86089bb6adc6f51a31248d15564c8faf3e744d8444926d2301
 anonymous-registry-pull-token	7	crates/datasource/src/docker.rs	chrono,serde,serde_json	608097146de8de3c8a0b1f91dc98712b4129e7fb357daa7abc4e3e1dee705129
 notes-adapter-listing	15	crates/notes/src/adapters.rs,crates/http/src/derive.rs	serde,serde_json	4e7ac3953415ae9e4a1d09e7102bd0bb6f593dac7de214e59dfc4a42fa5fc83b

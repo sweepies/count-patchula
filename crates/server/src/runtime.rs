@@ -51,7 +51,7 @@ impl Error {
         }
     }
     /// A `map_err` adapter: `message`, caused by the error it maps.
-    fn cause<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
+    pub(crate) fn cause<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
         message: &'static str,
     ) -> impl FnOnce(E) -> Self {
         move |cause| Self {
@@ -132,7 +132,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         options.app_id,
         &options.private_key,
         transport.clone(),
-        patchula_engine::settings::github_options(&settings.current()).api_url,
+        &patchula_engine::settings::github_options(&settings.current()),
     )
     .map_err(Error::cause("invalid GitHub App credentials"))?;
     // The image has no mise of its own: the first start installs the pinned
@@ -209,7 +209,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         accepting: webhook.accepting.clone(),
         runner: runner.clone(),
     });
-    let webhook = webhook.with_api(api).with_acknowledger(runner.clone());
+    let webhook = webhook
+        .with_api(api)
+        .with_acknowledger(runner.clone())
+        .with_visibility(runner.clone());
     let ready = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind(options.listen)
         .await
@@ -230,6 +233,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
             tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = reload_stop.changed() => {} }
         }
     });
+    let redelivery = tokio::spawn(crate::redelivery::run(
+        crate::redelivery::Redelivery::new(app.clone(), cache.clone()),
+        stopped.clone(),
+    ));
     let maintenance = tokio::spawn(maintenance(
         app,
         cache,
@@ -249,8 +256,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
     )
     .await;
     maintenance.abort();
+    redelivery.abort();
     reload.abort();
     let _ = maintenance.await;
+    let _ = redelivery.await;
     let _ = reload.await;
     // Closing the file would release it too; this says so.
     let _ = lock.unlock();
@@ -525,6 +534,9 @@ impl Batch for Engines {
             if work.iter().any(|w| w.repo.is_empty()) {
                 let mut repos = Vec::new();
                 let mut listed = Vec::new();
+                // Public entries apply only over private evidence older
+                // than the walk.
+                let observed_at = patchula_cache::repositories::now_ms();
                 let entries = patchula_engine::installation_repositories(&client)
                     .await
                     .map_err(Error::cause("installation discovery failed"))?;
@@ -549,7 +561,7 @@ impl Batch for Engines {
                     .await
                     .map_err(Error::cause("cannot persist discovered repositories"))?;
                 self.cache
-                    .repositories_listed(id, listed)
+                    .repositories_listed(id, listed, observed_at)
                     .await
                     .map_err(Error::cause("cannot record discovered repositories"))?;
                 tracing::info!(target: "patchula_server", installation = id,
@@ -824,6 +836,30 @@ fn engine_key(id: u64, settings: &Settings) -> EngineKey {
             "registry credentials unavailable; its lookups run without them");
     }
     (settings.http.clone(), credentials)
+}
+impl crate::webhook::ReadVisibility for Engines {
+    fn private<'a>(
+        &'a self,
+        installation: u64,
+        repo: &'a str,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            let client = installation_client(
+                &self.app,
+                installation,
+                &self.cache,
+                settings,
+                &self.transport,
+            )?;
+            let repository = client
+                .get_fresh::<patchula_github::model::Repository>(&format!("repos/{repo}"))
+                .await
+                .map_err(Error::cause("repository visibility read failed"))?;
+            // Unknown visibility counts as private, which the public API hides.
+            Ok(repository.private.unwrap_or(true))
+        })
+    }
 }
 impl crate::webhook::Acknowledge for Engines {
     fn acknowledge<'a>(

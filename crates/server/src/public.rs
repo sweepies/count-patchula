@@ -2,7 +2,12 @@
 //! public repository he runs. It needs no sign-in, so it never shows a private
 //! repository or one the settings no longer allow. The server records a
 //! repository after each run that writes, and discovery keeps the list and
-//! each repository's visibility current.
+//! each repository's visibility current. A webhook payload or a run of a
+//! recorded repository can make it private, never public, since either may
+//! be older than the repository's last change: a webhook leads to a live
+//! read of GitHub instead. A discovery listing or live read saying public
+//! applies only when it started after the newest evidence of private
+//! (`patchula_cache::repositories` states the rule).
 use crate::reload::Reload;
 use axum::{
     Json, Router,
@@ -438,7 +443,11 @@ async fn record_repository(
     if !known
         && member(name.to_owned()).await
         && let Err(error) = cache
-            .repositories_added(installation, vec![(name.to_owned(), private)])
+            .repositories_added(
+                installation,
+                vec![(name.to_owned(), private)],
+                started.timestamp_millis(),
+            )
             .await
     {
         tracing::warn!(target: "patchula_server", repository = name, error_kind = error.kind(),

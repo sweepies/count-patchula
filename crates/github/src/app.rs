@@ -1,7 +1,10 @@
 //! GitHub App JWTs and per-installation access tokens. No credentials reach SQLite.
 use crate::{
     Credentials, Error, Invalidation, Permissions, RepositoryId, Response, Result, Token,
-    Transport, base_headers, join_api, pagination::walk, valid_api_url,
+    Transport, base_headers,
+    governor::Governor,
+    join_api,
+    pagination::{walk, walk_capped},
 };
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -79,6 +82,56 @@ impl MintScope {
     }
 }
 
+/// One attempt at a webhook delivery, as `GET /app/hook/deliveries` lists
+/// it.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HookDelivery {
+    /// The attempt's id, which a redelivery request names.
+    pub id: u64,
+    /// The delivery's `X-GitHub-Delivery` value, shared by every attempt.
+    pub guid: String,
+    /// When the attempt was made, in Unix seconds.
+    #[serde(deserialize_with = "unix_seconds")]
+    pub delivered_at: i64,
+    /// Whether the attempt is a redelivery.
+    pub redelivery: bool,
+    /// The HTTP status the receiver answered; 0 when it gave none.
+    pub status_code: u16,
+}
+impl HookDelivery {
+    /// Whether the receiver answered this attempt with a 2xx.
+    pub fn succeeded(&self) -> bool {
+        (200..300).contains(&self.status_code)
+    }
+    /// Whether a redelivery could succeed where this attempt failed: the
+    /// receiver gave no answer, a 5xx, or a 408 or 429, which a proxy, CDN
+    /// or firewall in front of it may answer while it is fine minutes
+    /// later. Any other 4xx is the receiver refusing the delivery itself (a
+    /// bad signature, a malformed or oversized body), which a redelivery
+    /// would only repeat.
+    pub fn retryable(&self) -> bool {
+        matches!(self.status_code, 0 | 408 | 429) || self.status_code >= 500
+    }
+}
+/// What [`App::hook_deliveries`] read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookDeliveries {
+    /// The attempts read, newest first.
+    pub attempts: Vec<HookDelivery>,
+    /// Whether the page cap ended the listing before it reached back as
+    /// far as asked: older attempts went unread.
+    pub truncated: bool,
+}
+/// An RFC 3339 timestamp as Unix seconds.
+fn unix_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<i64, D::Error> {
+    let text = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+    DateTime::parse_from_rfc3339(&text)
+        .map(|at| at.timestamp())
+        .map_err(serde::de::Error::custom)
+}
+
 /// One mint's cached token, locked while it is minted.
 type MintSlot = Arc<Mutex<Option<CachedToken>>>;
 /// One repository's cached id, locked while it is read.
@@ -97,25 +150,38 @@ pub struct App {
     /// once for scoped mints: one slot per repository, so simultaneous
     /// mints for it read the id once.
     repository_ids: std::sync::Mutex<BTreeMap<(u64, String), IdSlot>>,
+    /// Paces the App's own writes, redelivery requests, with the client's
+    /// write budget and rate-limit handling. The App's JWT has its own rate
+    /// limits, apart from any installation's.
+    governor: Governor,
 }
 impl App {
+    /// An App reaching `options.api_url`, pacing its own requests by the
+    /// same `options` its installation clients use (`github.writeBurst`
+    /// among them).
     pub fn new(
         id: u64,
         pem: &[u8],
         transport: Arc<dyn Transport>,
-        api_url: Url,
+        options: &crate::Options,
     ) -> Result<Arc<Self>> {
-        if id == 0 || !valid_api_url(&api_url) {
+        if id == 0 {
             return Err(Error::Configuration);
         }
+        crate::Client::check_options(options)?;
         let key = EncodingKey::from_rsa_pem(pem).map_err(|_| Error::Configuration)?;
         Ok(Arc::new(Self {
             id,
             key,
-            api_url: crate::api_root(&api_url),
+            api_url: crate::api_root(&options.api_url),
             transport,
             tokens: Default::default(),
             repository_ids: Default::default(),
+            governor: Governor::new(
+                options.concurrency,
+                options.max_rate_wait,
+                options.write_burst,
+            ),
         }))
     }
     pub fn installation(self: &Arc<Self>, id: u64) -> Arc<dyn Credentials> {
@@ -187,6 +253,20 @@ impl App {
         bearer: &str,
         body: Option<Value>,
     ) -> Result<Response> {
+        let response = self.send_as(method, url, bearer, body).await?;
+        if !response.status.is_success() {
+            return Err(Error::Status(response.status.as_u16()));
+        }
+        Ok(response)
+    }
+    /// [`App::request_as`], returning whatever GitHub answered.
+    async fn send_as(
+        &self,
+        method: Method,
+        url: Url,
+        bearer: &str,
+        body: Option<Value>,
+    ) -> Result<Response> {
         let mut request = Request::new(method, url);
         let mut auth =
             HeaderValue::from_str(&format!("Bearer {bearer}")).map_err(|_| Error::Configuration)?;
@@ -200,15 +280,7 @@ impl App {
             );
             *request.body_mut() = Some(serde_json::to_vec(&body).map_err(|_| Error::Json)?.into());
         }
-        let response = self
-            .transport
-            .send(request)
-            .await
-            .map_err(Error::Transport)?;
-        if !response.status.is_success() {
-            return Err(Error::Status(response.status.as_u16()));
-        }
-        Ok(response)
+        self.transport.send(request).await.map_err(Error::Transport)
     }
     async fn request_json(&self, method: Method, path: &str, now: i64) -> Result<Value> {
         self.request_json_as(method, path, &self.jwt(now)?, None)
@@ -287,6 +359,73 @@ impl App {
         )
         .await?;
         Ok(ids)
+    }
+    /// The App's webhook deliveries, newest first: one entry per attempt,
+    /// the original and every redelivery, sharing the delivery's `guid`.
+    /// Pages are read until one reaches back past `since` (Unix seconds),
+    /// and entries older than it are left out; `None` reads all GitHub
+    /// keeps. At most `max_pages` pages are read: past that, what was read
+    /// is returned, marked truncated.
+    pub async fn hook_deliveries(
+        &self,
+        since: Option<i64>,
+        max_pages: usize,
+    ) -> Result<HookDeliveries> {
+        let mut attempts = Vec::new();
+        let complete =
+            walk_capped(
+                self.url("app/hook/deliveries?per_page=100")?,
+                max_pages,
+                |target| self.url(target),
+                |url| self.request(Method::GET, url, Utc::now().timestamp()),
+                |response| {
+                    let page: Vec<HookDelivery> =
+                        serde_json::from_slice(&response.body).map_err(|_| Error::Json)?;
+                    let reached = since.is_some_and(|since| {
+                        page.last()
+                            .is_some_and(|oldest| oldest.delivered_at < since)
+                    });
+                    attempts.extend(page.into_iter().filter(|delivery| {
+                        since.is_none_or(|since| delivery.delivered_at >= since)
+                    }));
+                    Ok(reached)
+                },
+            )
+            .await?;
+        Ok(HookDeliveries {
+            attempts,
+            truncated: !complete,
+        })
+    }
+    /// Asks GitHub to send delivery attempt `id` again. The new attempt
+    /// carries the same `X-GitHub-Delivery` guid and shows up in
+    /// [`App::hook_deliveries`] as its own entry once it has been made.
+    ///
+    /// The request is a write, paced by the client's write budget. A
+    /// rate-limit answer (a 403 or 429 the client reads as one) is
+    /// `Error::RateLimit`, as is a 422, GitHub's answer when redeliveries
+    /// come too fast; neither is retried, so the caller can stop.
+    pub async fn redeliver(&self, id: u64) -> Result<()> {
+        if !valid_id(id) {
+            return Err(Error::Configuration);
+        }
+        let url = self.url(&format!("app/hook/deliveries/{id}/attempts"))?;
+        let _content = self.governor.content().await?;
+        let _permit = self.governor.acquire("core").await?;
+        self.governor.request();
+        let response = self
+            .send_as(Method::POST, url, &self.jwt(Utc::now().timestamp())?, None)
+            .await?;
+        self.governor.observe("core", &response).await;
+        if self.governor.rate_limited("core", &response, 0).await?
+            || response.status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        {
+            return Err(Error::RateLimit);
+        }
+        if !response.status.is_success() {
+            return Err(Error::Status(response.status.as_u16()));
+        }
+        Ok(())
     }
     async fn token_at(&self, id: u64, now: i64) -> Result<String> {
         if !valid_id(id) {
@@ -566,7 +705,10 @@ mod tests {
                 1,
                 pem.as_bytes(),
                 Arc::new(CyclingReads),
-                Url::parse("https://api.github.com").unwrap(),
+                &crate::Options {
+                    api_url: Url::parse("https://api.github.com").unwrap(),
+                    ..Default::default()
+                },
             )
             .unwrap();
             let jwt = app.jwt(1_700_000_000).unwrap();
@@ -601,7 +743,10 @@ mod tests {
                 1,
                 b"not a key",
                 Arc::new(CyclingReads),
-                Url::parse("https://api.github.com").unwrap(),
+                &crate::Options {
+                    api_url: Url::parse("https://api.github.com").unwrap(),
+                    ..Default::default()
+                },
             ),
             Err(Error::Configuration)
         ));
@@ -616,7 +761,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com/").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = DateTime::parse_from_rfc3339("2026-10-15T00:00:00Z")
@@ -644,7 +792,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com/").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = DateTime::parse_from_rfc3339("2026-10-15T00:00:00Z")
@@ -747,7 +898,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(AppReads(AtomicUsize::new(0))),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(app.bot_login().await.unwrap(), "count-patchula[bot]");
@@ -814,7 +968,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();
@@ -843,7 +1000,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(
@@ -894,7 +1054,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();
@@ -936,7 +1099,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(Answer(serde_json::json!([{"id": 1_u64 << 63}]))),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(app.installations().await, Err(Error::Json)));
@@ -978,7 +1144,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(CyclingReads),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(app.installations().await, Err(Error::Pagination)));
@@ -1043,7 +1212,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let cache = patchula_cache::Cache::open(":memory:", Default::default())
@@ -1104,7 +1276,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();

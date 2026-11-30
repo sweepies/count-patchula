@@ -28,7 +28,10 @@ fn app(transport: Arc<dyn Transport>) -> Arc<App> {
         1,
         pem().as_bytes(),
         transport,
-        Url::parse("https://api.github.com").unwrap(),
+        &patchula_github::Options {
+            api_url: Url::parse("https://api.github.com").unwrap(),
+            ..Default::default()
+        },
     )
     .unwrap()
 }
@@ -213,7 +216,10 @@ async fn a_real_installation_mints_a_metadata_read_token_for_one_repository() {
         id.parse().unwrap(),
         &std::fs::read(&key_file).unwrap(),
         recorded.clone(),
-        Url::parse("https://api.github.com").unwrap(),
+        &patchula_github::Options {
+            api_url: Url::parse("https://api.github.com").unwrap(),
+            ..Default::default()
+        },
     )
     .unwrap();
     let token = app
