@@ -105,7 +105,10 @@ assembly, and `digest` is any remaining ref wave. `lookup` overlaps
 `extraction`, so phase times must not be summed.
 
 An unavailable upstream is a warning; API, config and extraction failures are
-errors. The CLI writes the report to stdout, as text or with `--json` as
+errors. Every warning carries a scope, chosen by its producer: `Repository`
+when nothing narrower can be named, `File`, `Source`, `Package`, or `Run`
+for the run's own writes and caches. There is no default and no conversion
+from a bare string. The CLI writes the report to stdout, as text or with `--json` as
 JSON, and `-v` adds the counters and phase timings on stderr. It exits 1 for a batch failure or any
 per-repository error, and 2 for invalid config or options; `lookup` exits 4 when
 a lookup failed, while `run` reports failed lookups and exits 0. A `run`
@@ -192,6 +195,43 @@ protections have had their say, since an error always outranks a race. A
 stale repository records no schedule turn, so the rerun still sees the
 window the raced run covered; on the server it is requeued, never retried
 with a backoff. Control and inventory reads use the same mapping.
+
+**Certainty.** Closing an obsolete PR, deleting a branch and merging a PR
+each take a `Certain` proof, and `Evidence::certain` is the only way to get
+one. The write path folds the report's scoped warnings, lookup failures and
+image comparisons that could not be read (an SBOM or OSV.dev failed, which
+makes that image's package uncertain) into one `Evidence` after lookup and
+before any write; closure, cleanup and
+auto-merge, on both the full and the receipts path, decide on that one
+snapshot, so warnings the write path adds later (lockfile tools, caches)
+change none of them. Each decision names what it `Depends` on:
+`Everything`, `Extraction` (lockfile maintenance), or a set of targets
+(file, source, package) and files. An open PR's targets come from its own
+`patchula-targets` or batch marker, so they are known when this run no
+longer finds the package; an unreadable marker is `Everything`. A plan
+depends on its targets and every file it publishes: the plan's file
+actions, which hold the edited manifests, every path a lockfile run changed
+or removed, and, for a plan a write receipt restored, the receipt's files.
+A grouped plan adds every declaration its group rule takes in this run's
+extraction, and depends on the whole extraction as well: a grouped PR also
+waits while any file the Count reads failed to read or parse, since a
+missing member can't be ruled out. Its targets set `whole_extraction`,
+which any `File` or `Source` warning makes uncertain. The group PR's body
+carries a `patchula-grouped` marker beside its targets, so closing it as
+obsolete waits the same way. A batch item records whether its source PR
+carried that marker, and the batch PR depends on the union of its items:
+their targets, and `whole_extraction` when any item is grouped. Closing,
+branch cleanup and auto-merge all read that union, from the items marker
+for an open or restored batch PR and from the plan's items for one this
+run builds. A group PR written before the marker existed has none and is
+treated as ungrouped until its body is rewritten.
+A target is uncertain under a `Repository` warning, a `Source` warning for
+its source, a `Package` warning or lookup failure for its source and
+package, or a `File` warning in its file's directory or an ancestor of it;
+`Extraction` only under `Repository` and `File`; targets with
+`whole_extraction` also under any `File` or `Source` warning; `Everything` under any
+scope but `Run`. Both enums are matched without a wildcard, so a new scope
+or dependency kind does not compile until someone decides what it blocks.
 
 **Lockfiles.** Lockfiles are regenerated with the real tools through mise, in
 disposable trees backed by a persistent partial clone; see

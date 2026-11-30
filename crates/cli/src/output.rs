@@ -687,7 +687,8 @@ fn details(out: &mut String, style: &Style, indent: usize, repo: &Repository) {
             }
         }
     }
-    warnings(out, style, indent, &repo.warnings);
+    let messages: Vec<String> = repo.warnings.iter().map(|w| w.message.clone()).collect();
+    warnings(out, style, indent, &messages);
 }
 
 pub fn failures(

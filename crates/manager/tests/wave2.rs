@@ -898,7 +898,7 @@ fn gradle_comments_are_found_by_the_one_lexer() {
         result
             .warnings
             .iter()
-            .any(|w| w.starts_with("build.gradle: skipped")),
+            .any(|w| w.message.starts_with("build.gradle: skipped")),
         "{:?}",
         result.warnings
     );
@@ -925,7 +925,7 @@ fn gradle_lexing_is_bounded_and_reads_keyword_slashies() {
     assert!(
         deep.warnings
             .iter()
-            .any(|w| w.starts_with("build.gradle: skipped"))
+            .any(|w| w.message.starts_with("build.gradle: skipped"))
     );
     for line in [
         "def f = { return /a'b/ }",

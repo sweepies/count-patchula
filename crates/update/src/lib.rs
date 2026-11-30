@@ -7,6 +7,7 @@ mod body;
 mod cleanup;
 pub mod dashboard;
 mod error;
+pub mod evidence;
 pub mod identity;
 pub mod maintenance;
 pub mod markers;
@@ -16,6 +17,7 @@ pub mod text;
 mod trailers;
 pub use cleanup::{cleanup, delete_owned, owned};
 pub use error::{Error, PlanError};
+pub use evidence::{Certain, Depends, Evidence};
 pub use receipts::{
     DefaultBranch, DefaultCommit, INVENTORY_LAST_QUERY, INVENTORY_NEXT_QUERY, INVENTORY_QUERY,
     Inventory, Issue, Page, RestoreOutcome, restore_inventory, save_receipts,

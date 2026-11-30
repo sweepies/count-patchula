@@ -13,6 +13,7 @@ use patchula_manager::{
     Files, MORE_ROUNDS, SHARED_NAME_LIMIT, Scanner, Skipped, Text, Unread, committed_credentials,
     credential_reason, linked_settings, registry_settings,
 };
+use patchula_report::{Scope, Warning};
 use patchula_update::tooling;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -71,7 +72,7 @@ pub struct View {
     pub blobs: BTreeMap<String, BaseFile>,
     /// The files among `paths` the Count does not maintain.
     pub unsupported: Vec<Skipped>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     /// Why the repository is refused for committed credentials, if it is.
     pub refusal: Option<String>,
 }
@@ -225,13 +226,22 @@ pub async fn view<S: Source>(
         });
     let unsupported = scanner.unsupported(paths.iter().map(String::as_str));
     let mut warnings = Vec::new();
+    // What an unread include chain steers cannot be told from here.
     for path in &deep {
-        warnings.push(Unread::TooDeep.reason(path));
+        warnings.push(Warning::new(
+            Scope::Repository,
+            Unread::TooDeep.reason(path),
+        ));
     }
+    // Explains why one tooling warning is quiet; says nothing about what
+    // extraction or lookup found.
     if delivery && manifests > tooling::MANIFEST_LIMIT {
-        warnings.push(format!(
-            "delivery unknown: more than {} YAML files",
-            tooling::MANIFEST_LIMIT
+        warnings.push(Warning::new(
+            Scope::Run,
+            format!(
+                "delivery unknown: more than {} YAML files",
+                tooling::MANIFEST_LIMIT
+            ),
         ));
     }
     Ok(View {
@@ -718,7 +728,7 @@ mod tests {
             assert!(
                 view.warnings
                     .iter()
-                    .any(|w| w.contains(path) && w.contains("include chain")),
+                    .any(|w| w.message.contains(path) && w.message.contains("include chain")),
                 "{path}: {:?}",
                 view.warnings
             );
@@ -743,8 +753,8 @@ mod tests {
         };
         let view = view(&mut source, listing, &scanner, &config).await.unwrap();
         assert!(
-            view.warnings.iter().any(|w| w
-                == &format!(
+            view.warnings.iter().any(|w| w.message
+                == format!(
                     "delivery unknown: more than {} YAML files",
                     tooling::MANIFEST_LIMIT
                 )),

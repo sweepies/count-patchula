@@ -178,10 +178,36 @@ recreate one.
 When an update is no longer needed (merged elsewhere, dependency removed,
 target superseded), its branch and PR are closed and deleted, with a lease on
 the branch head so nothing unfamiliar is lost. Cleanup waits for the next run
-if the default branch moved since it was read, and is skipped entirely in a run whose
-extraction or lookup reported warnings, so a file that failed to parse never
-makes its updates look obsolete. Closing obsolete PRs follows the same rule. A
-warning from lockfile generation comes too late to matter, so it skips neither.
+if the default branch moved since it was read. A PR, and its branch, stays
+open in a run where something it depends on is uncertain:
+
+- its package's lookup failed or warned, such as a private registry that
+  answered 401 or stale data after rate limiting;
+- a file in its file's directory or a directory above it failed to parse or
+  could not be read, so a file that failed to parse never makes its updates
+  look obsolete;
+- every lookup of its source is uncertain, such as npm behind an `.npmrc`
+  registry that needs an environment variable, or every Gradle dependency
+  whose version is a variable when a Gradle script or `gradle.properties`
+  could not be read, or a Gradle script could not be parsed, or every mise tool when a mise config that may include
+  task files could not be read or parsed;
+- its image's SBOM, or OSV.dev's advisories for the image, could not be
+  read, so the Count cannot tell what a rebuild fixes;
+- something repository-wide is uncertain, such as an advisory lookup on
+  OSV.dev that failed.
+
+What a PR depends on is read from the targets it records in its own body, so
+a PR whose dependency was removed, or whose file was deleted, still closes
+while an unrelated lookup fails. A group PR stays open while any member it
+lists is uncertain, and also while any file the Count reads failed to read or
+parse, or any source's lookups are all uncertain, since a missing member
+can't be ruled out. The batch PR depends on everything its items depend on,
+including that whole-extraction rule for an item that came from a group PR,
+and lockfile
+maintenance on extraction alone. A PR whose recorded targets cannot be read,
+and a branch with no open PR, wait for a run in which nothing is uncertain.
+A warning from lockfile generation, or about the run's own caches, is no
+evidence about the repository and holds nothing.
 A warm run reads only the branches under `prs.branch`. If a branch the
 receipts name is absent from that walk — GitHub's branch rename keeps its
 pull request open at the new name — the run takes the full write path,

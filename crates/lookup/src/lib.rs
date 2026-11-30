@@ -136,6 +136,19 @@ impl Evaluator {
         }
         Ok(shortest.unwrap_or(0))
     }
+    /// Every group an update of `dep` may join, under the rules or under
+    /// `security.apply`, whatever its lookup found: a grouped PR's
+    /// membership is read from it, failed lookups included.
+    pub fn groups(&self, dep: &Dependency) -> Result<std::collections::BTreeSet<String>> {
+        let mut groups = std::collections::BTreeSet::new();
+        for kind in Update::ALL.iter().copied() {
+            let effective = self.effective(dep, kind)?;
+            groups.extend(effective.policy.group.clone());
+            groups.extend(self.secured(effective).policy.group);
+        }
+        groups.retain(|group| !group.is_empty());
+        Ok(groups)
+    }
     /// Effective class exclusions, including digest policy, are report evidence.
     pub fn disabled_updates(&self, dep: &Dependency) -> Result<Vec<Update>> {
         let mut disabled = Vec::new();

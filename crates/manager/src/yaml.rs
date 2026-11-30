@@ -399,6 +399,17 @@ fn is_flux_version(dep: &Dependency) -> bool {
     dep.manager == Manager::Flux && dep.location.pointer == FLUX_VERSION
 }
 
+/// Whether `path`, which the family cannot read, may have held a Flux
+/// `HelmRepository` that a `HelmRelease` anywhere in the tree resolves its
+/// chart through (`releases`): without it the release's chart silently
+/// drops out of extraction, so every release is uncertain, not just the
+/// file's own.
+pub(crate) fn shares_repositories(scanner: &Scanner, path: &str, releases: bool) -> bool {
+    releases
+        && !LOCKFILES.contains(&crate::roles::leaf(path))
+        && scanner.selected(Manager::Flux, path)
+}
+
 /// YAML lockfiles, which Kubernetes and Flux select by extension but which
 /// are never manifests: often megabytes, and read by their own ecosystems.
 const LOCKFILES: &[&str] = &["pnpm-lock.yaml", "aube-lock.yaml"];
@@ -409,15 +420,20 @@ const LOCKFILES: &[&str] = &["pnpm-lock.yaml", "aube-lock.yaml"];
 pub(crate) struct Docs<'a> {
     pub documents: BTreeMap<&'a str, Vec<Value>>,
     pub repos: BTreeMap<(String, String), (String, bool)>,
+    /// Whether a parsed `HelmRelease` resolves its chart through a
+    /// `HelmRepository`, which any YAML file in the tree may hold.
+    pub releases: bool,
     /// Files whose scalar locations did not parse, already warned about.
     unlocated: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 /// Parse each file a YAML manager selects once, so the five managers share
 /// one parse. A file that does not parse (a template such as ERB-rendered
-/// YAML) is skipped with a warning. Warnings suppress branch cleanup, so the
-/// skipped file's open updates are never closed as obsolete. An unread file
-/// is warned about by the extraction loop, as every manager's is.
+/// YAML) is skipped with a warning scoped to it, so its open updates are
+/// never closed as obsolete; to the whole repository when it may have held
+/// the `HelmRepository` a release elsewhere resolves through (see
+/// [`shares_repositories`]). An unread file is warned about by the
+/// extraction loop, as every manager's is.
 ///
 /// Scalar locations, a second parse, are read only for a file the family
 /// takes something from (see [`Descriptor::prepare`]), and for one that
@@ -426,9 +442,10 @@ pub(crate) struct Docs<'a> {
 pub(crate) fn prepare<'a>(
     scanner: &Scanner,
     files: &'a Files,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Docs<'a> {
     let mut documents = BTreeMap::new();
+    let mut failed = Vec::new();
     for (path, text) in files.iter().filter(|(path, _)| {
         !LOCKFILES.contains(&crate::roles::leaf(path))
             && MANAGERS.iter().any(|m| scanner.selected(*m, path))
@@ -446,15 +463,40 @@ pub(crate) fn prepare<'a>(
             Ok(docs) => {
                 documents.insert(path.as_str(), docs);
             }
-            Err(e) => warnings.push(format!("{path}: skipped: {e}")),
+            Err(e) => failed.push(crate::skipped(path, e)),
         }
     }
     let repos = repositories(documents.values().flatten());
+    let releases = documents
+        .values()
+        .flatten()
+        .any(resolves_through_repository);
+    for mut warning in failed {
+        if let Scope::File { path } = &warning.scope
+            && shares_repositories(scanner, path, releases)
+        {
+            warning.scope = Scope::Repository;
+        }
+        warnings.push(warning);
+    }
     Docs {
         documents,
         repos,
+        releases,
         unlocated: Default::default(),
     }
+}
+
+/// Whether `doc` is a `HelmRelease` whose chart comes through a
+/// `sourceRef`, which [`repositories`] resolves.
+fn resolves_through_repository(doc: &Value) -> bool {
+    get(doc, "kind").as_deref() == Some("HelmRelease")
+        && doc
+            .get("spec")
+            .and_then(|v| v.get("chart"))
+            .and_then(|v| v.get("spec"))
+            .and_then(|v| v.get("sourceRef"))
+            .is_some()
 }
 
 /// One of the YAML family: compose files, Kubernetes manifests, kustomize,
@@ -544,7 +586,7 @@ impl crate::Ecosystem for Descriptor {
                     && let Err(e) = text.yaml_locations()
                 {
                     if yaml.unlocated.borrow_mut().insert(path.to_owned()) {
-                        out.warnings.push(format!("{path}: skipped: {e}"));
+                        out.warnings.push(crate::skipped(path, e));
                     }
                     return Ok(());
                 }

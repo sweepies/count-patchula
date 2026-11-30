@@ -66,7 +66,12 @@ async fn public_multi_repo_report_cold_and_warm() {
     for repo in &cold.repositories {
         assert_eq!(repo.status, Status::Complete, "{repo:?}");
         assert!(repo.commit.is_some() && repo.default_branch.is_some());
-        assert!(!repo.warnings.iter().any(|w| w.contains("not implemented")));
+        assert!(
+            !repo
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("not implemented"))
+        );
         assert!(
             repo.package_files
                 .iter()

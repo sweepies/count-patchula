@@ -61,7 +61,7 @@ struct Snapshot<'a> {
     ran_at: String,
     status: Status,
     reason: Option<&'a str>,
-    warnings: &'a [String],
+    warnings: &'a [patchula_report::Warning],
     lookup_failures: &'a [LookupFailure],
     default_branch: Option<&'a str>,
     commit: Option<&'a str>,
@@ -220,8 +220,11 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
         .filter(|dep| dep.metadata.as_ref().is_some_and(|meta| meta.credentialed))
         .flat_map(|dep| [dep.name.clone(), dep.package.clone()])
         .collect();
-    repo.warnings
-        .retain(|warning| !names.iter().any(|name| warning.contains(name.as_str())));
+    repo.warnings.retain(|warning| {
+        !names
+            .iter()
+            .any(|name| warning.message.contains(name.as_str()))
+    });
     repo.lookup_failures
         .retain(|failure| !names.contains(&failure.package) && !names.contains(&failure.name));
     for dep in repo

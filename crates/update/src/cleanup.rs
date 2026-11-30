@@ -59,7 +59,7 @@ pub(crate) struct NotOursScope {
 }
 impl State for NotOurs {
     const NAMESPACE: &'static str = "not-ours";
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
     const CODE_VERSIONED: bool = true;
     type Scope = NotOursScope;
 }
@@ -134,8 +134,10 @@ enum Probe {
 /// answers heads seen before. The rest are probed eight at a time, while
 /// deletions stay in list order, one at a time, and stop at the first failed
 /// probe, so an error leaves every later branch in place. `inventory.actor` is the
-/// run's one viewer login, read with the inventory. A dry run never gets
-/// here.
+/// run's one viewer login, read with the inventory. A branch is a candidate
+/// only when `certain` proves what deleting it depends on, the lifecycle's
+/// [`crate::Lifecycle::certain_branch`] in a run. A dry run never gets here.
+#[allow(clippy::too_many_arguments)]
 pub async fn cleanup(
     client: &Client,
     cache: &Cache,
@@ -144,6 +146,7 @@ pub async fn cleanup(
     default_branch: &str,
     plans: &[Plan],
     inventory: &Inventory,
+    certain: &(dyn Fn(&str) -> Option<crate::Certain> + Sync),
 ) -> Result<Vec<BranchAction>, Error> {
     let actor = inventory.actor.as_str();
     let refs = client
@@ -153,6 +156,7 @@ pub async fn cleanup(
     let candidates: Vec<_> = refs
         .iter()
         .filter(|r| r.name != default_branch && !desired.contains(r.name.as_str()))
+        .filter_map(|r| Some((r, certain(&r.name)?)))
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -185,7 +189,7 @@ pub async fn cleanup(
         })
         .collect();
     let mut work = Vec::new();
-    for r in candidates {
+    for (r, proof) in candidates {
         let head = r.commit.sha.as_str();
         match tips.get(r.name.as_str()) {
             Some(tip) if tip.oid == head => match recorded_base(&tip.message) {
@@ -193,7 +197,7 @@ pub async fn cleanup(
                 // recorded base: `owned`'s first step answers "not ours"
                 // with no request.
                 None => continue,
-                Some(base) => work.push((r, Probe::Compare(base.to_owned()))),
+                Some(base) => work.push((r, Probe::Compare(base.to_owned()), proof)),
             },
             _ => {
                 let scope = NotOursScope {
@@ -203,7 +207,7 @@ pub async fn cleanup(
                 if cache.state::<NotOurs>(&scope).await?.is_some() {
                     continue;
                 }
-                work.push((r, Probe::Full));
+                work.push((r, Probe::Full, proof));
             }
         }
     }
@@ -216,7 +220,7 @@ pub async fn cleanup(
     for chunk in work.chunks(8) {
         // Each result says whether the commit is the Count's, and whether a
         // negative answer came from the tip's message alone.
-        let results = join_all(chunk.iter().map(|(r, probe)| {
+        let results = join_all(chunk.iter().map(|(r, probe, _)| {
             let head = r.commit.sha.as_str();
             async move {
                 match probe {
@@ -238,7 +242,7 @@ pub async fn cleanup(
             }
         }))
         .await;
-        for ((r, _), (result, unrecorded)) in chunk.iter().zip(results) {
+        for ((r, _, proof), (result, unrecorded)) in chunk.iter().zip(results) {
             if !result? {
                 if unrecorded {
                     cache
@@ -255,7 +259,7 @@ pub async fn cleanup(
             }
             let name = &r.name;
             let head = &r.commit.sha;
-            delete_owned(client, node, default_branch, name, head).await?;
+            delete_owned(client, node, default_branch, name, head, proof).await?;
             actions.push(BranchAction {
                 repository: repo.into(),
                 branch: name.clone(),
@@ -274,12 +278,14 @@ pub async fn cleanup(
     Ok(actions)
 }
 
+/// Delete `branch` at `head`; `_proof` is what makes the deletion certain.
 pub async fn delete_owned(
     client: &Client,
     node: &str,
     default_branch: &str,
     branch: &str,
     head: &str,
+    _proof: &crate::Certain,
 ) -> Result<(), Error> {
     if branch == default_branch {
         return Err(Error::Refused("refusing to delete default branch".into()));

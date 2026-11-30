@@ -8,7 +8,7 @@ use patchula_words::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 /// The `actions` object's own version: 3 added `stale` pull request actions
 /// for publish races a rerun retries; 2 gave branches and pull requests
 /// their own statuses, with `stale` for branches.
@@ -146,7 +146,7 @@ pub struct Repository {
     pub reason: Option<String>,
     pub package_files: Vec<PackageFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     /// Declarations found but not read as versions, each with its reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
@@ -223,12 +223,44 @@ impl std::fmt::Display for LookupFailure {
     }
 }
 
-impl Repository {
-    /// Whether anything in this repository's report is uncertain: a warning
-    /// or a failed lookup.
-    pub fn degraded(&self) -> bool {
-        !self.warnings.is_empty() || !self.lookup_failures.is_empty()
+/// A report warning: what the Count could not do, and what it leaves
+/// uncertain. There is no default scope: each producer names the narrowest
+/// one it can, and `Repository` when it can name nothing narrower.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Warning {
+    pub scope: Scope,
+    pub message: String,
+}
+impl Warning {
+    pub fn new(scope: Scope, message: impl Into<String>) -> Self {
+        Self {
+            scope,
+            message: message.into(),
+        }
     }
+}
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// What a [`Warning`] leaves uncertain.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Scope {
+    /// Nothing narrower can be named: every decision is uncertain.
+    Repository,
+    /// The file's dependencies may be missing or wrong.
+    File { path: String },
+    /// Every lookup from this source is uncertain.
+    Source { source: Source },
+    /// One package's lookup or evaluation is uncertain.
+    Package { source: Source, package: String },
+    /// About this run's own writes; says nothing about what extraction or
+    /// lookup found.
+    Run,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

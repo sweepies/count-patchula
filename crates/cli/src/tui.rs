@@ -407,7 +407,10 @@ impl Model {
         let mut managers = BTreeMap::<String, usize>::new();
         for repo in &report.repositories {
             for warning in &repo.warnings {
-                warnings.push((repo.repository.clone(), Warning::Note(warning.clone())));
+                warnings.push((
+                    repo.repository.clone(),
+                    Warning::Note(warning.message.clone()),
+                ));
             }
             for notice in &repo.notices {
                 if notice.is_template() {
@@ -1739,7 +1742,7 @@ mod tests {
             })
             .collect();
         serde_json::from_value(serde_json::json!({
-            "schemaVersion": 9,
+            "schemaVersion": 10,
             "repositories": [{"repository": "local/app", "status": "complete",
                 "packageFiles": [{"path": "package.json", "dependencies": dependencies}]}]
         }))
@@ -2139,7 +2142,14 @@ mod tests {
             "lookup failed for a-very-long-package-name-that-keeps-going because the registry said no at {url} and then some more words until END-OF-WARNING"
         );
         let mut report = report(&[("zod", "3.22.0", "4.1.0", "major")]);
-        report.repositories[0].warnings = (0..12).map(|i| format!("warning {i}: {long}")).collect();
+        report.repositories[0].warnings = (0..12)
+            .map(|i| {
+                patchula_report::Warning::new(
+                    patchula_report::Scope::Repository,
+                    format!("warning {i}: {long}"),
+                )
+            })
+            .collect();
         for (width, height) in [(30, 12), (80, 24), (120, 40)] {
             let mut model = Model::new(&report, Origin::GitHub);
             press(&mut model, KeyCode::Char('5'));
@@ -2261,7 +2271,10 @@ mod tests {
     #[test]
     fn warnings_read_like_the_report_sections() {
         let mut report = report(&[("zod", "3.22.0", "4.1.0", "major")]);
-        report.repositories[0].warnings = vec!["advisory lookup on OSV.dev failed".into()];
+        report.repositories[0].warnings = vec![patchula_report::Warning::new(
+            patchula_report::Scope::Repository,
+            "advisory lookup on OSV.dev failed",
+        )];
         report.repositories[0].lookup_failures = serde_json::from_value(serde_json::json!([
             {"manager": "mise", "path": "mise.toml", "name": "pipx:acme/tidy", "package": "pipx:acme/tidy",
              "datasource": "mise", "kind": "not-found", "message": "mise lists no versions of pipx:acme/tidy"},

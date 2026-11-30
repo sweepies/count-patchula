@@ -574,6 +574,23 @@ fn ticked(text: &str) -> bool {
             .iter()
             .any(|line| line.ends_with(markers::RECHECK))
 }
+/// Close an obsolete PR with its closure body; `_proof` is what makes the
+/// closure certain.
+async fn close_obsolete(
+    client: &Client,
+    repo: &str,
+    number: u64,
+    text: &str,
+    _proof: &crate::Certain,
+) -> Result<(), Error> {
+    client
+        .patch::<serde::de::IgnoredAny>(
+            &format!("repos/{repo}/pulls/{number}"),
+            json!({"state":"closed","body":text}),
+        )
+        .await?;
+    Ok(())
+}
 pub struct Lifecycle {
     repo: String,
     actor: String,
@@ -615,11 +632,13 @@ pub struct Lifecycle {
     /// `PerHour` hold first decays an hour after this instant, or an hour
     /// after the run when every counted PR is the run's own.
     pub per_hour_oldest: Option<DateTime<Utc>>,
-    /// Whether extraction or lookup left the repository uncertain, read
-    /// once when the lifecycle is prepared, before lockfile generation adds
-    /// its own warnings. Obsolete-PR closure and branch cleanup both decide
-    /// on this one value, so they never disagree about what is obsolete.
-    degraded: bool,
+    /// The run's evidence, folded once after lookup and before any write.
+    /// Obsolete-PR closure and branch cleanup both decide on this one
+    /// snapshot, so they never disagree about what is obsolete.
+    evidence: crate::Evidence,
+    /// What each PR this run closed as obsolete depended on, by head
+    /// branch: cleanup decides its branch on the same answer.
+    closed_obsolete: BTreeMap<String, crate::Depends>,
     /// The open PRs of his showing a rebasing banner: those carrying one
     /// when the lifecycle was prepared — the server's acknowledgement, or a
     /// run that stopped — and those this run's announcement wrote. A PR
@@ -629,11 +648,51 @@ pub struct Lifecycle {
     bannered: BTreeSet<u64>,
 }
 impl Lifecycle {
-    /// Whether the evidence this lifecycle decided obsolescence on was
-    /// uncertain. Branch cleanup reads this, not the repository's warnings
-    /// at cleanup time.
-    pub fn degraded(&self) -> bool {
-        self.degraded
+    /// What deleting `branch` depends on: the open PR of his on it, or
+    /// the PR this run closed as obsolete there. A branch with neither is
+    /// known by nothing and depends on everything.
+    pub fn depends_of(&self, branch: &str) -> crate::Depends {
+        if let Some(depends) = self.closed_obsolete.get(branch) {
+            return depends.clone();
+        }
+        let owner = view::Owner {
+            actor: &self.actor,
+            repo: &self.repo,
+        };
+        let open: Vec<_> = self
+            .prs
+            .iter()
+            .filter(|t| t.pr.state == "open" && owned_pr(&t.pr, owner.actor, owner.repo))
+            .filter(|t| self::branch(&t.pr) == branch)
+            .collect();
+        match open.as_slice() {
+            [one] => crate::Depends::of_tracked(one),
+            _ => crate::Depends::Everything,
+        }
+    }
+    /// Whether any branch deletion could be certain this run: a branch
+    /// with no PR of his depends on everything, any other on its PR. When
+    /// none could, cleanup does not even list the branches.
+    pub fn may_clean_up(&self) -> bool {
+        self.evidence.certain(&crate::Depends::Everything).is_some()
+            || self
+                .closed_obsolete
+                .values()
+                .any(|depends| self.evidence.certain(depends).is_some())
+            || self
+                .prs
+                .iter()
+                .filter(|t| t.pr.state == "open" && owned_pr(&t.pr, &self.actor, &self.repo))
+                .any(|t| {
+                    self.evidence
+                        .certain(&crate::Depends::of_tracked(t))
+                        .is_some()
+                })
+    }
+    /// The proof that deleting `branch` is certain, from the evidence the
+    /// lifecycle decided obsolescence on.
+    pub fn certain_branch(&self, branch: &str) -> Option<crate::Certain> {
+        self.evidence.certain(&self.depends_of(branch))
     }
     pub fn set_advertised_server(&mut self, url: Option<String>) {
         self.server = url;
@@ -680,6 +739,7 @@ impl Lifecycle {
         recheck: Recheck,
         controls: &crate::dashboard::Controls,
         actor: &str,
+        evidence: &crate::Evidence,
     ) -> Result<Self, Error> {
         let repo = repository.repository.as_str();
         let base = repository
@@ -720,7 +780,8 @@ impl Lifecycle {
             batched: controls.batched.clone(),
             server: None,
             per_hour_oldest: None,
-            degraded: repository.degraded(),
+            evidence: evidence.clone(),
+            closed_obsolete: BTreeMap::new(),
             bannered: BTreeSet::new(),
         };
         // Every open PR of his showing a banner, read off the listing
@@ -760,8 +821,8 @@ impl Lifecycle {
             state.per_hour_oldest = view::recent_oldest(&recent_prs, owner, now);
         }
         // Which branches `admit` will ask closed PRs about, and which open
-        // owned PRs are obsolete, are decisions and live in the view; a
-        // degraded repository selects none.
+        // owned PRs are obsolete, are decisions and live in the view; an
+        // obsolete PR closes only when what it depends on is certain.
         let desired: BTreeSet<String> = plans.iter().map(|p| p.action().branch.clone()).collect();
         let (closed_branches, obsolete) = {
             let pulls = view::Pulls::from_open(state.prs.iter().collect(), recent, state.complete);
@@ -770,14 +831,15 @@ impl Lifecycle {
             } else {
                 Vec::new()
             };
-            let obsolete: BTreeSet<u64> = if state.degraded {
-                BTreeSet::new()
-            } else {
+            let obsolete: BTreeMap<u64, (crate::Depends, crate::Certain)> =
                 view::obsolete(&pulls, &desired, controls, owner)
                     .into_iter()
-                    .map(|tracked| tracked.pr.number)
-                    .collect()
-            };
+                    .filter_map(|tracked| {
+                        let depends = crate::Depends::of_tracked(tracked);
+                        let proof = state.evidence.certain(&depends)?;
+                        Some((tracked.pr.number, (depends, proof)))
+                    })
+                    .collect();
             (branches, obsolete)
         };
         // The closed read supplies only the branches `closed_reads` named;
@@ -795,9 +857,9 @@ impl Lifecycle {
         // fetched once for all obsolete PRs, on the first that needs it.
         let mut meta = None;
         for pr in &mut state.prs {
-            if !obsolete.contains(&pr.pr.number) {
+            let Some((depends, proof)) = obsolete.get(&pr.pr.number) else {
                 continue;
-            }
+            };
             let name = branch(&pr.pr).to_owned();
             let sha = pr.pr.head.sha.clone();
             if !crate::owned(client, repo, &sha, actor).await? {
@@ -854,12 +916,8 @@ impl Lifecycle {
                 return Err(Error::Raced("base moved before obsolete PR closure; rerun"));
             }
             let text = closure(body(&fresh), Closure::Obsolete);
-            client
-                .patch::<serde::de::IgnoredAny>(
-                    &format!("repos/{repo}/pulls/{number}"),
-                    json!({"state":"closed","body":text}),
-                )
-                .await?;
+            close_obsolete(client, repo, number, &text, proof).await?;
+            state.closed_obsolete.insert(name.clone(), depends.clone());
             pr.mark_closed(text);
             // The closure body carries no banner.
             state.bannered.remove(&number);

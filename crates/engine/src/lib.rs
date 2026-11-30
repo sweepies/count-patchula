@@ -21,7 +21,7 @@ use patchula_lookup::{Evaluation, Evaluator};
 use patchula_manager::{Dependency, Extraction, Scanner};
 use patchula_report::{
     Current, Dependency as ReportDependency, LookupFailure, PackageFile, Report, Repository,
-    SCHEMA_VERSION, Status,
+    SCHEMA_VERSION, Scope, Status, Warning,
 };
 use patchula_words::{
     DependencyKind, LookupErrorKind, Recheck, ResolutionKind, Source, Update as UpdateKind,
@@ -398,25 +398,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 29;
+    const VERSION: u32 = 30;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 32;
+    const VERSION: u32 = 33;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 32;
+    const VERSION: u32 = 33;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 29;
+    const VERSION: u32 = 30;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -1684,6 +1684,17 @@ fn local_name(dir: &std::path::Path) -> String {
         format!("local/{}", patchula_manager::hash(name.as_bytes()))
     }
 }
+/// A warning about one dependency's lookup or evaluation, named for it:
+/// it leaves only that package uncertain.
+fn package_warning(dep: &Dependency, message: impl std::fmt::Display) -> Warning {
+    Warning::new(
+        Scope::Package {
+            source: dep.source,
+            package: dep.package.clone(),
+        },
+        format!("{}: {message}", dep.name),
+    )
+}
 fn lookup_failure(dep: &Dependency, failure: &Failure, message: String) -> LookupFailure {
     LookupFailure {
         manager: dep.manager,
@@ -1931,7 +1942,7 @@ mod tests {
             .set_state(
                 &scope,
                 &FileExtraction(Extraction {
-                    warnings: vec!["current".into()],
+                    warnings: vec![Warning::new(Scope::Run, "current")],
                     ..Extraction::default()
                 }),
             )
@@ -1950,6 +1961,6 @@ mod tests {
             .await
             .unwrap()
             .expect("the current version's entry is read back");
-        assert_eq!(saved.0.warnings, ["current"]);
+        assert_eq!(saved.0.warnings, [Warning::new(Scope::Run, "current")]);
     }
 }

@@ -51,7 +51,7 @@ async fn a_symlinked_manifest_is_unreadable_on_github() {
     assert!(
         repo.warnings
             .iter()
-            .any(|w| w == "package.json: skipped: the Count could not read it"),
+            .any(|w| w.message == "package.json: skipped: the Count could not read it"),
         "{:?}",
         repo.warnings
     );

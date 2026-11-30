@@ -135,18 +135,34 @@ pub fn included_files<'a>(
         .collect()
 }
 
-/// The TOML task files configs include, each with the config that includes it.
-/// mise reads a task file as tasks only: a top-level `[tools]` there is a task
-/// named `tools`, not the tool section a config has.
+/// The TOML task files configs include, each with the config that includes it,
+/// and the warning for a config the Count cannot read or parse. mise reads a
+/// task file as tasks only: a top-level `[tools]` there is a task named
+/// `tools`, not the tool section a config has.
+///
+/// A config the Count cannot read or parse may include any other selected
+/// TOML file, in any folder, through `[task_config] includes`. Each such file
+/// then reads as a config, losing its task tools, so the warning covers every
+/// mise lookup rather than the broken file's folder.
 pub(super) fn task_files<'a>(
     files: impl Iterator<Item = (&'a String, &'a crate::Text)>,
     all: &Files,
-) -> BTreeMap<String, String> {
+) -> (BTreeMap<String, String>, Option<Warning>) {
     let mut found = BTreeMap::new();
+    let mut broken = Vec::new();
+    let mut tomls = 0;
     for (path, text) in files.filter(|(path, _)| !path.ends_with(".tool-versions")) {
-        // An unread config is skipped and its own lookups fail.
-        let Some(Ok(doc)) = text.read().ok().map(Document::parse) else {
-            continue;
+        tomls += 1;
+        let doc = match text.read() {
+            Ok(text) => Document::parse(text).map_err(|e| format!("{path}: {e}")),
+            Err(unread) => Err(unread.reason(path)),
+        };
+        let doc = match doc {
+            Ok(doc) => doc,
+            Err(why) => {
+                broken.push((path, why));
+                continue;
+            }
         };
         let includes = doc
             .get("task_config")
@@ -167,7 +183,25 @@ pub(super) fn task_files<'a>(
     // A task file's own `[task_config]` is a task, not an include.
     let tasks: BTreeSet<_> = found.keys().cloned().collect();
     found.retain(|_, config| !tasks.contains(config));
-    found
+    // A broken file a readable config includes is a task file, which
+    // includes nothing; one alone among the selected TOML files has nothing
+    // to include.
+    let warning = (tomls > 1)
+        .then(|| {
+            broken
+                .into_iter()
+                .find(|(path, _)| !found.contains_key(*path))
+        })
+        .flatten()
+        .map(|(_, why)| {
+            Warning::new(
+                Scope::Source {
+                    source: Source::Mise,
+                },
+                format!("{why}; the task files it may include are not known"),
+            )
+        });
+    (found, warning)
 }
 
 struct Reader<'a, 'b> {
@@ -1044,7 +1078,7 @@ impl crate::Ecosystem for Descriptor {
         files: &'a Files,
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        let task_files = task_files(
+        let (task_files, mut unknown_includes) = task_files(
             files
                 .iter()
                 .filter(|(path, _)| scanner.selected(Manager::Mise, path)),
@@ -1063,6 +1097,7 @@ impl crate::Ecosystem for Descriptor {
                 Ok(())
             })),
             finish: Some(Box::new(move |out| {
+                out.warnings.extend(unknown_includes.take());
                 let configs: Vec<&str> = files
                     .keys()
                     .filter(|path| config_file(path))

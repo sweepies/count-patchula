@@ -21,6 +21,10 @@ use std::{
 
 /// Report metadata for an extracted dependency: its source as the engine
 /// records it, and nothing else these tests read.
+/// A run with nothing uncertain: every branch's deletion is certain.
+fn certain(_branch: &str) -> Option<patchula_update::Certain> {
+    patchula_update::Evidence::default().certain(&patchula_update::Depends::Everything)
+}
 fn metadata(dep: &patchula_manager::Dependency) -> DependencyMetadata {
     DependencyMetadata {
         tag_digests: Default::default(),
@@ -1038,6 +1042,7 @@ async fn migration_deletes_owned_hash_branch_with_a_lease_and_preserves_human_wo
         "main",
         &[p],
         &inventory,
+        &certain,
     )
     .await
     .unwrap();
@@ -1323,6 +1328,7 @@ async fn merging_cycle(
         patchula_words::Recheck::NextRun,
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(repo),
     )
     .await
     .unwrap();
@@ -1417,6 +1423,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -1641,6 +1648,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -1690,6 +1698,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -1759,6 +1768,7 @@ async fn published_pr_heads_wait_for_our_old_head_but_reject_foreign_commits() {
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -1896,6 +1906,7 @@ async fn receipts_save_verified_branches_despite_unrelated_pr_errors_and_skips()
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -1977,6 +1988,7 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -2066,6 +2078,7 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -2423,6 +2436,7 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -2438,10 +2452,18 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
         );
         let cache = github.cache();
         let inventory = read_inventory(&github, &cache).await;
-        let cleanup =
-            patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-                .await
-                .unwrap();
+        let cleanup = patchula_update::cleanup(
+            &github,
+            &cache,
+            "demo/app",
+            "base",
+            "main",
+            &[],
+            &inventory,
+            &certain,
+        )
+        .await
+        .unwrap();
         assert_eq!(cleanup.len(), usize::from(!human));
         let s = server.state();
         assert_eq!(
@@ -2647,6 +2669,7 @@ async fn a_lockfile_rebuild_shows_the_banner_until_it_ends_either_way() {
             patchula_words::Recheck::NextRun,
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -2761,6 +2784,7 @@ async fn a_banner_comes_down_when_the_pr_closes_mid_rebuild_or_the_run_stops() {
             patchula_words::Recheck::NextRun,
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -2844,6 +2868,7 @@ async fn an_obsolete_bannered_pr_never_keeps_its_banner_however_it_closes() {
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -2928,6 +2953,7 @@ async fn a_ticked_recheck_shows_the_banner_and_a_plain_rebuild_never_does() {
             patchula_words::Recheck::NextRun,
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -3085,6 +3111,7 @@ async fn release_notes_are_bounded_deduplicated_cached_and_policy_controlled() {
         patchula_words::Recheck::Now,
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -3267,10 +3294,19 @@ async fn uncertain_pr_creation_is_reconciled_next_run_and_never_blindly_retried(
     check_transcript();
 }
 
-#[tokio::test(start_paused = true)]
-async fn lookup_warnings_defer_obsolete_pr_closure() {
+/// What a later run that no longer plans `make_plan`'s update does with
+/// the PR the update opened, and with its branch: whether the PR closed
+/// and the branch was deleted. `body` rewrites the open PR's body first,
+/// and `uncertain` edits the report, given the update's source and
+/// package. `keep` holds the fake until the test checks its transcript.
+async fn obsolete_under(
+    keep: &mut Vec<Arc<FakeGitHub>>,
+    body: impl FnOnce(&str) -> String,
+    uncertain: impl FnOnce(&mut Repository, patchula_words::Source, &str),
+) -> (bool, bool) {
     let (config, mut repo) = pr_config();
     let (mut p, snapshot) = make_plan("22.0.0");
+    let branch = p.action().branch.clone();
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
     pr_cycle(
@@ -3281,8 +3317,16 @@ async fn lookup_warnings_defer_obsolete_pr_closure() {
         &snapshot,
     )
     .await;
-    repo.warnings
-        .push("registry temporarily unavailable".into());
+    {
+        let mut state = server.state();
+        let pr = state.repo_mut().prs.get_mut(&1).unwrap();
+        let text = body(pr["body"].as_str().unwrap());
+        pr["body"] = json!(text);
+    }
+    let dependency = &repo.package_files[0].dependencies[0];
+    let source = dependency.metadata.as_ref().unwrap().source;
+    let package = dependency.package.clone();
+    uncertain(&mut repo, source, &package);
     let state = patchula_update::Lifecycle::prepare_with_controls(
         &github,
         &repo,
@@ -3292,48 +3336,451 @@ async fn lookup_warnings_defer_obsolete_pr_closure() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
-    assert!(state.actions.is_empty());
-    assert!(state.degraded());
-    assert_eq!(server.state().repo().prs[&1]["state"], "open");
+    let cache = github.cache();
+    let inventory = read_inventory(&github, &cache).await;
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &|name| state.certain_branch(name),
+    )
+    .await
+    .unwrap();
+    let closed = server.state().repo().prs[&1]["state"] == "closed";
+    keep.push(server);
+    (closed, actions.iter().any(|a| a.branch == branch))
+}
+/// The PR body unchanged.
+fn same(body: &str) -> String {
+    body.to_owned()
+}
+/// The span of the body's targets marker.
+fn targets_marker(body: &str) -> std::ops::Range<usize> {
+    let start = body.find("<!-- patchula-targets:").expect("targets marker");
+    let end = start + body[start..].find(" -->").unwrap() + " -->".len();
+    start..end
+}
+fn failure(source: patchula_words::Source, package: &str) -> patchula_report::LookupFailure {
+    patchula_report::LookupFailure {
+        manager: Manager::Compose,
+        path: "deploy/compose.yaml".into(),
+        name: package.into(),
+        package: package.into(),
+        datasource: source,
+        kind: patchula_words::LookupErrorKind::Auth,
+        message: "unauthorized".into(),
+    }
+}
+fn warning(scope: patchula_report::Scope) -> patchula_report::Warning {
+    patchula_report::Warning::new(scope, "uncertain")
+}
+
+/// A failed lookup for an unrelated package, or a warning about the run,
+/// no longer keeps an obsolete PR open: it closes and its branch goes,
+/// also when its dependency was removed from the manifest or its file
+/// deleted.
+#[tokio::test(start_paused = true)]
+async fn unrelated_uncertainty_closes_obsolete_prs_and_deletes_their_branches() {
+    let mut keep = Vec::new();
+    let private = |repo: &mut Repository, _, _: &str| {
+        repo.lookup_failures.push(failure(
+            patchula_words::Source::Docker,
+            "ghcr.io/acme/private",
+        ));
+    };
+    assert_eq!(obsolete_under(&mut keep, same, private).await, (true, true));
+    let removed = |repo: &mut Repository, source, package: &str| {
+        private(repo, source, package);
+        repo.package_files.clear();
+    };
+    assert_eq!(obsolete_under(&mut keep, same, removed).await, (true, true));
+    let run = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(patchula_report::Scope::Run));
+    };
+    assert_eq!(obsolete_under(&mut keep, same, run).await, (true, true));
     check_transcript();
 }
 
-/// The lifecycle reads the repository's degraded state once, when it is
-/// prepared: a warning added later (a lockfile tool's) changes neither the
-/// obsolete closure it already decided nor what branch cleanup reads.
+/// Uncertainty about what the PR updates keeps it open and its branch in
+/// place: its own package's failed lookup or warning, its source, a file
+/// warning in its directory or above, or anything repository-wide.
 #[tokio::test(start_paused = true)]
-async fn warnings_after_preparation_leave_the_lifecycle_undegraded() {
-    let (config, mut repo) = pr_config();
-    let (mut p, snapshot) = make_plan("22.0.0");
-    let server = fake(&snapshot);
-    let github = client(server.clone()).await;
-    pr_cycle(
-        &github,
-        &repo,
-        &config,
-        std::slice::from_mut(&mut p),
-        &snapshot,
-    )
-    .await;
-    let state = patchula_update::Lifecycle::prepare_with_controls(
-        &github,
-        &repo,
-        &mut [],
-        &config,
-        chrono::Utc::now(),
-        Default::default(),
-        &Default::default(),
-        "patchula[bot]",
-    )
-    .await
-    .unwrap();
-    repo.warnings
-        .push("Cargo.toml: rust 1.90.0 predates Cargo 1.100's publish-age support".into());
-    assert!(!state.degraded());
-    assert_eq!(server.state().repo().prs[&1]["state"], "closed");
+async fn uncertainty_about_what_a_pr_updates_keeps_it_open() {
+    let mut keep = Vec::new();
+    use patchula_report::Scope;
+    let own_failure = |repo: &mut Repository, source, package: &str| {
+        repo.lookup_failures.push(failure(source, package));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, same, own_failure).await,
+        (false, false)
+    );
+    let own_warning = |repo: &mut Repository, source, package: &str| {
+        repo.warnings.push(warning(Scope::Package {
+            source,
+            package: package.into(),
+        }));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, same, own_warning).await,
+        (false, false)
+    );
+    let own_source = |repo: &mut Repository, source, _: &str| {
+        repo.warnings.push(warning(Scope::Source { source }));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, same, own_source).await,
+        (false, false)
+    );
+    let own_file = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(Scope::File {
+            path: "mise.toml".into(),
+        }));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, same, own_file).await,
+        (false, false)
+    );
+    let repository = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(Scope::Repository));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, same, repository).await,
+        (false, false)
+    );
+    // A file warning in another directory says nothing about this PR.
+    let sibling = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(Scope::File {
+            path: "services/api/mise.toml".into(),
+        }));
+    };
+    assert_eq!(obsolete_under(&mut keep, same, sibling).await, (true, true));
+    check_transcript();
+}
+
+/// A PR whose targets marker does not read depends on everything: any
+/// uncertainty keeps it open, and with none it closes as before.
+#[tokio::test(start_paused = true)]
+async fn a_pr_whose_targets_do_not_read_waits_for_a_certain_run() {
+    let mut keep = Vec::new();
+    let unrelated = |repo: &mut Repository, _, _: &str| {
+        repo.lookup_failures.push(failure(
+            patchula_words::Source::Docker,
+            "ghcr.io/acme/private",
+        ));
+    };
+    let missing = |body: &str| {
+        let mut body = body.to_owned();
+        body.replace_range(targets_marker(&body), "");
+        body
+    };
+    let doubled = |body: &str| {
+        let marker = body[targets_marker(body)].to_owned();
+        let mut body = body.to_owned();
+        body.insert_str(targets_marker(&body).end, &format!("\n{marker}"));
+        body
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, missing, unrelated).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, doubled, unrelated).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, missing, |_, _, _| {}).await,
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A group PR stays open while any member its marker lists is uncertain,
+/// even one this run no longer finds.
+#[tokio::test(start_paused = true)]
+async fn a_group_pr_with_an_uncertain_member_stays_open() {
+    let mut keep = Vec::new();
+    let grouped = |body: &str| {
+        let range = targets_marker(body);
+        let marker = &body[range.clone()];
+        let json = &marker["<!-- patchula-targets:".len()..marker.len() - " -->".len()];
+        let mut targets: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+        let mut member = targets[0].clone();
+        member["package"] = json!("other");
+        targets.push(member);
+        let mut body = body.to_owned();
+        body.replace_range(
+            range,
+            &format!(
+                "<!-- patchula-targets:{} -->",
+                serde_json::to_string(&targets).unwrap()
+            ),
+        );
+        body
+    };
+    let member = |repo: &mut Repository, source, _: &str| {
+        repo.lookup_failures.push(failure(source, "other"));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, grouped, member).await,
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A group PR lists the members the extraction found when it was written,
+/// so closing it as obsolete waits while any file failed to read or parse:
+/// a member that file hid may still want the PR. A failed lookup outside
+/// the group does not hold it, and an ungrouped PR closes as before.
+#[tokio::test(start_paused = true)]
+async fn a_group_pr_stays_open_while_a_member_may_be_missing() {
+    let mut keep = Vec::new();
+    let grouped = |body: &str| {
+        let end = targets_marker(body).end;
+        let mut body = body.to_owned();
+        body.insert_str(end, "\n<!-- patchula-grouped -->");
+        body
+    };
+    let malformed = |repo: &mut Repository, _, _: &str| {
+        repo.warnings.push(warning(patchula_report::Scope::File {
+            path: "services/b/mise.toml".into(),
+        }));
+    };
+    let unrelated = |repo: &mut Repository, _, _: &str| {
+        repo.lookup_failures.push(failure(
+            patchula_words::Source::Docker,
+            "ghcr.io/acme/private",
+        ));
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, grouped, malformed).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, grouped, unrelated).await,
+        (true, true)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, same, malformed).await,
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// The PR body with its targets marker naming `package` from `source` in
+/// `file` instead of the update it was written for.
+fn retargeted(body: &str, file: &str, source: Source, package: &str) -> String {
+    let range = targets_marker(body);
+    let marker = &body[range.clone()];
+    let json = &marker["<!-- patchula-targets:".len()..marker.len() - " -->".len()];
+    let mut targets: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+    targets[0]["file"] = json!(file);
+    targets[0]["source"] = json!(source);
+    targets[0]["package"] = json!(package);
+    let mut body = body.to_owned();
+    body.replace_range(
+        range,
+        &format!(
+            "<!-- patchula-targets:{} -->",
+            serde_json::to_string(&targets).unwrap()
+        ),
+    );
+    body
+}
+
+/// An image security PR stays open while the image's SBOM or OSV.dev's
+/// advisories for it could not be read: the plan may have dropped the
+/// update only because the rebuild's fixes could not be told. Another
+/// image's unreadable comparison does not hold it.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_image_comparison_keeps_its_security_pr_open() {
+    let mut keep = Vec::new();
+    let image = |body: &str| retargeted(body, "Dockerfile", Source::Docker, "library/nginx");
+    let unreadable = |package: &'static str| {
+        move |repo: &mut Repository, _, _: &str| {
+            let mut dependency = repo.package_files[0].dependencies[0].clone();
+            dependency.package = package.into();
+            let metadata = dependency.metadata.as_mut().unwrap();
+            metadata.source = Source::Docker;
+            dependency.updates[0].image = Some(patchula_report::ImageCheck {
+                state: patchula_report::ImageState::Unreadable,
+                detail: Some("OSV.dev failed: 503".into()),
+                ..Default::default()
+            });
+            repo.package_files.push(PackageFile {
+                path: "Dockerfile".into(),
+                dependencies: vec![dependency],
+            });
+        }
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, image, unreadable("library/nginx")).await,
+        (false, false)
+    );
+    assert_eq!(
+        obsolete_under(&mut keep, image, unreadable("library/redis")).await,
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A Gradle script or `gradle.properties` that cannot be read may define
+/// any version variable, so variable resolution stops for the whole build.
+/// A PR updating a variable in the root `gradle.properties` stays open
+/// when a nested one cannot be read, though its declaration vanished.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_nested_gradle_properties_keeps_a_root_properties_pr_open() {
+    let mut keep = Vec::new();
+    let properties =
+        |body: &str| retargeted(body, "gradle.properties", Source::Maven, "com.example:lib");
+    let extracted = |nested: patchula_manager::Text| {
+        let (mut config, _) = pr_config();
+        config.managers = vec![Manager::Gradle];
+        let scanner = Scanner::new(&config).unwrap();
+        let mut files = Files::new();
+        files.insert("gradle.properties".into(), "libVersion=1.0.0\n".into());
+        files.insert(
+            "build.gradle".into(),
+            "dependencies {\n    implementation \"com.example:lib:$libVersion\"\n}\n".into(),
+        );
+        files.insert("sub/gradle.properties".into(), nested);
+        scanner.extract(&files).unwrap()
+    };
+    let read = extracted("other=1\n".into());
+    assert!(
+        read.dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties" && d.package == "com.example:lib"),
+        "{:?}",
+        read.dependencies
+    );
+    let unread = extracted(patchula_manager::Text::Unread(
+        patchula_manager::Unread::Failed,
+    ));
+    assert!(
+        !unread
+            .dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties"),
+        "the root declaration vanishes"
+    );
+    let warnings = unread.warnings;
+    let nested = move |repo: &mut Repository, _, _: &str| {
+        repo.warnings.extend(warnings);
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, properties, nested).await,
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A Gradle script the lexer cannot read may define any version variable,
+/// so variable resolution stops as it does for an unread file, and a root
+/// `gradle.properties` PR whose declaration vanished stays open.
+#[tokio::test(start_paused = true)]
+async fn an_unlexable_gradle_script_keeps_a_variable_backed_pr_open() {
+    let mut keep = Vec::new();
+    let properties =
+        |body: &str| retargeted(body, "gradle.properties", Source::Maven, "com.example:lib");
+    let (mut config, _) = pr_config();
+    config.managers = vec![Manager::Gradle];
+    let scanner = Scanner::new(&config).unwrap();
+    let mut files = Files::new();
+    files.insert("gradle.properties".into(), "libVersion=1.0.0\n".into());
+    files.insert(
+        "build.gradle".into(),
+        "dependencies {\n    implementation \"com.example:lib:$libVersion\"\n}\n".into(),
+    );
+    files.insert("sub/build.gradle".into(), "ext {\n    other = \"1\n".into());
+    let extraction = scanner.extract(&files).unwrap();
+    assert!(
+        !extraction
+            .dependencies
+            .iter()
+            .any(|d| d.file == "gradle.properties"),
+        "the root declaration vanishes"
+    );
+    assert!(
+        extraction.warnings.iter().any(|w| w.message
+            == format!(
+                "sub/build.gradle: {}; no Gradle version variable is extracted",
+                "a comment, string or template does not end, or braces do not balance"
+            )),
+        "{:?}",
+        extraction.warnings
+    );
+    let warnings = extraction.warnings;
+    let unlexable = move |repo: &mut Repository, _, _: &str| {
+        repo.warnings.extend(warnings);
+    };
+    assert_eq!(
+        obsolete_under(&mut keep, properties, unlexable).await,
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A mise config that cannot be read or parsed may include task files from
+/// any folder, which then read as configs and lose their task tools. A PR
+/// updating a task tool in `shared/tasks/build.toml` stays open while
+/// `sub/mise.toml`, which includes it, is broken, though its declaration
+/// vanished.
+#[tokio::test(start_paused = true)]
+async fn a_broken_including_mise_config_keeps_an_included_task_file_pr_open() {
+    let mut keep = Vec::new();
+    let task = |body: &str| retargeted(body, "shared/tasks/build.toml", Source::Mise, "node");
+    let extracted = |including: patchula_manager::Text| {
+        let (mut config, _) = pr_config();
+        config.managers = vec![Manager::Mise];
+        config.files = vec![patchula_config::FileSet {
+            manager: Manager::Mise,
+            paths: patchula_config::Patterns::compile(&[
+                "sub/mise.toml".to_owned(),
+                "shared/tasks/*.toml".to_owned(),
+            ])
+            .unwrap(),
+        }];
+        let scanner = Scanner::new(&config).unwrap();
+        let mut files = Files::new();
+        files.insert("sub/mise.toml".into(), including);
+        files.insert(
+            "shared/tasks/build.toml".into(),
+            "[build]\nrun = \"make\"\ntools = { node = \"22.0.0\" }\n".into(),
+        );
+        scanner.extract(&files).unwrap()
+    };
+    let task_tool = |extraction: &patchula_manager::Extraction| {
+        extraction
+            .dependencies
+            .iter()
+            .any(|d| d.file == "shared/tasks/build.toml" && d.package == "node")
+    };
+    let read = extracted("[task_config]\nincludes = [\"../shared/tasks\"]\n".into());
+    assert!(task_tool(&read), "{:?}", read.dependencies);
+    for broken in [
+        "[task_config\nincludes = [\"../shared/tasks\"]\n".into(),
+        patchula_manager::Text::Unread(patchula_manager::Unread::Failed),
+    ] {
+        let broken = extracted(broken);
+        assert!(!task_tool(&broken), "the task tool vanishes");
+        let warnings = broken.warnings;
+        let including = move |repo: &mut Repository, _, _: &str| {
+            repo.warnings.extend(warnings);
+        };
+        assert_eq!(
+            obsolete_under(&mut keep, task, including).await,
+            (false, false)
+        );
+    }
     check_transcript();
 }
 
@@ -3715,10 +4162,18 @@ async fn no_ref_update_names_the_default_branch() {
     }
     let cache = github.cache();
     let inventory = read_inventory(&github, &cache).await;
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     assert!(actions.iter().any(|a| a.status == BranchStatus::Deleted));
     let names = ref_update_names(&server);
     assert!(names.len() > before);
@@ -3758,10 +4213,18 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
     );
     let before = ref_update_names(&server).len();
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     assert!(actions.is_empty());
     assert_eq!(ref_update_names(&server).len(), before);
     // A recorded base GitHub cannot compare marks a branch that is not the
@@ -3782,10 +4245,18 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         .refs
         .insert("refs/heads/main".into(), "base".into());
     let inventory = read_inventory(&github, &cache).await;
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     assert!(actions.is_empty());
     assert_eq!(ref_update_names(&server).len(), before);
     retag(
@@ -3799,10 +4270,18 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         .refs
         .insert("refs/heads/main".into(), "base".into());
     let inventory = read_inventory(&github, &cache).await;
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     assert!(actions.iter().any(|a| a.status == BranchStatus::Deleted));
     check_transcript();
 }
@@ -3855,8 +4334,15 @@ async fn cleanup_as_before(
         if !patchula_update::owned(github, repo, head, actor).await? {
             continue;
         }
-        patchula_update::delete_owned(github, &metadata.node_id, default_branch, name, head)
-            .await?;
+        patchula_update::delete_owned(
+            github,
+            &metadata.node_id,
+            default_branch,
+            name,
+            head,
+            &certain(name).expect("certain"),
+        )
+        .await?;
         actions.push(patchula_report::BranchAction {
             repository: repo.into(),
             branch: name.clone(),
@@ -3966,19 +4452,35 @@ async fn cleanup_deletes_the_same_branches_probing_only_heads_the_inventory_miss
         .repo_mut()
         .refs
         .insert("refs/heads/patchula/moved".into(), "m-moved".into());
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     // The deleted set is the sequential probes': the two owned branches.
     assert_eq!(actions, before);
     // Only the moved head still needed its tip read.
     assert_eq!(tip_reads(&server), 1);
     // Its negative answer is kept: a second run skips it without probing.
-    let actions =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap();
+    let actions = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap();
     assert!(actions.is_empty());
     assert_eq!(tip_reads(&server), 1);
     check_transcript();
@@ -4049,11 +4551,19 @@ async fn a_probe_error_stops_cleanup_after_the_deletions_before_it() {
         .repo_mut()
         .refs
         .insert("refs/heads/patchula/m-moved".into(), "m-new".into());
-    let failure =
-        patchula_update::cleanup(&github, &cache, "demo/app", "base", "main", &[], &inventory)
-            .await
-            .unwrap_err()
-            .to_string();
+    let failure = patchula_update::cleanup(
+        &github,
+        &cache,
+        "demo/app",
+        "base",
+        "main",
+        &[],
+        &inventory,
+        &certain,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert_eq!(failure, before);
     let refs = || server.state().repo().refs.clone();
     assert!(refs().contains_key("refs/heads/patchula/z-owned"));
@@ -4437,6 +4947,7 @@ async fn obsolete_prs_fetch_repository_metadata_once() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -4485,6 +4996,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             Default::default(),
             &Default::default(),
             "patchula[bot]",
+            &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
@@ -4850,6 +5362,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
             number: Some(7),
             title: "batched".into(),
             targets,
+            grouped: false,
             green: None,
         }])
         .build();
@@ -4865,6 +5378,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
             ..Default::default()
         },
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -4887,6 +5401,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
         &inventory,
         std::slice::from_mut(&mut p),
         Some(&mut lifecycle),
+        &patchula_update::Evidence::default(),
         patchula_words::Recheck::NextRun,
         None,
         chrono::Utc::now(),
@@ -5090,6 +5605,7 @@ async fn an_overfull_tail_drops_the_controls_but_keeps_ownership() {
             ..Default::default()
         },
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5242,6 +5758,7 @@ async fn a_hundred_pulls_of_history_narrow_to_open_and_planned_reads() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5295,6 +5812,7 @@ async fn a_closed_pull_on_a_deleted_head_repository_does_not_suppress() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5349,6 +5867,7 @@ async fn a_branchs_closed_pulls_page_on_their_own() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5398,6 +5917,7 @@ async fn a_null_closed_pull_node_protects_the_plan() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5435,6 +5955,7 @@ async fn a_pull_merged_within_the_hour_counts_against_per_hour() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5490,6 +6011,7 @@ async fn an_unreadable_closed_branch_protects_its_plan_only() {
         Default::default(),
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
@@ -5590,10 +6112,13 @@ async fn banners_on_several_prs_come_down_together() {
         own
     };
     reads.most.store(0, std::sync::atomic::Ordering::SeqCst);
-    // A run with a scan warning closes no PR as obsolete, so with no plans
-    // the four PRs are left for the withdrawal alone.
+    // A run with a repository-wide warning closes no PR as obsolete, so
+    // with no plans the four PRs are left for the withdrawal alone.
     let mut warned = repo.clone();
-    warned.warnings.push("fixture: degraded scan".into());
+    warned.warnings.push(patchula_report::Warning::new(
+        patchula_report::Scope::Repository,
+        "fixture: degraded scan",
+    ));
     let mut state = patchula_update::Lifecycle::prepare_with_controls(
         &github,
         &warned,
@@ -5603,6 +6128,7 @@ async fn banners_on_several_prs_come_down_together() {
         patchula_words::Recheck::NextRun,
         &Default::default(),
         "patchula[bot]",
+        &patchula_update::Evidence::of(&warned),
     )
     .await
     .unwrap();

@@ -170,16 +170,21 @@ impl Settings {
         }
     }
 }
-fn policy_allows(repo: &Repository, plan: &Plan, now: DateTime<Utc>) -> bool {
-    if repo.degraded() {
-        return false;
-    }
+/// The proof that `plan` may merge: what it depends on is certain, and
+/// its policy allows it.
+fn policy_allows(
+    repo: &Repository,
+    plan: &Plan,
+    evidence: &crate::Evidence,
+    now: DateTime<Utc>,
+) -> Option<crate::Certain> {
+    let proof = evidence.certain(&plan.depends())?;
     // Windows decide when updates are proposed, not when they merge: a PR whose
     // checks pass after its window still merges.
     if plan.is_maintenance() {
-        return true;
+        return Some(proof);
     }
-    plan.changes().iter().all(|c| {
+    let allowed = plan.changes().iter().all(|c| {
         let mut updates = repo
             .package_files
             .iter()
@@ -206,7 +211,8 @@ fn policy_allows(repo: &Repository, plan: &Plan, now: DateTime<Utc>) -> bool {
                         })
                 })
             })
-    })
+    });
+    allowed.then_some(proof)
 }
 pub(crate) async fn green(client: &Client, repo: &str, head: &str) -> Result<bool, Error> {
     let (owner, name) = repo
@@ -379,6 +385,7 @@ async fn one(
     inventory: &Inventory,
     repo: &Repository,
     pr: &mut Tracked,
+    proof: &crate::Certain,
 ) -> Result<(PullRequestStatus, MergeNote), Error> {
     let head_oid = json!(pr.pr.head.sha);
     if pr.pr.base.branch != repo.default_branch.as_deref().unwrap_or_default() {
@@ -466,6 +473,7 @@ async fn one(
                     .ok_or(Error::Refused("missing default branch".into()))?,
                 &pr.pr.head.branch,
                 &head,
+                proof,
             )
             .await
         }
@@ -481,6 +489,7 @@ async fn one(
 
 /// Only `cached_pr` restored from a prior verified receipt is eligible. A newly
 /// written head must wait for another run, even if checks finish immediately.
+#[allow(clippy::too_many_arguments)]
 pub async fn reconcile(
     client: &Client,
     cache: &Cache,
@@ -488,6 +497,7 @@ pub async fn reconcile(
     config: &Config,
     inventory: &Inventory,
     plans: &mut [Plan],
+    evidence: &crate::Evidence,
     now: DateTime<Utc>,
 ) -> Vec<PullRequestAction> {
     let mut actions = Vec::new();
@@ -502,17 +512,19 @@ pub async fn reconcile(
         };
         let (number, url) = (pr.pr.number, pr.pr.html_url.clone());
         // Check policy independently of manual create/schedule/age permits.
-        let allowed = policy_allows(repo, plan, now);
+        let allowed = policy_allows(repo, plan, evidence, now);
         let pr = plan.restored_pr_mut().expect("restored receipt");
-        let (status, note) = if !allowed {
-            (PullRequestStatus::Skipped, MergeNote::Reason("auto-merge waiting: release age, schedule or lookup evidence does not permit merging".into()))
+        let (status, note) = if let Some(proof) = allowed {
+            one(client, inventory, repo, pr, &proof)
+                .await
+                .unwrap_or_else(|e| {
+                    (
+                        crate::pull_requests::failure_status(&e),
+                        MergeNote::Reason(format!("auto-merge: {e}")),
+                    )
+                })
         } else {
-            one(client, inventory, repo, pr).await.unwrap_or_else(|e| {
-                (
-                    crate::pull_requests::failure_status(&e),
-                    MergeNote::Reason(format!("auto-merge: {e}")),
-                )
-            })
+            (PullRequestStatus::Skipped, MergeNote::Reason("auto-merge waiting: release age, schedule or lookup evidence does not permit merging".into()))
         };
         let reason = note.text().to_owned();
         pr.set_merge_note(Some(note));
@@ -606,6 +618,279 @@ mod tests {
     }
     fn pull_request(number: u64) -> model::PullRequest {
         serde_json::from_value(pull_request_json(number)).expect("a complete REST pull request")
+    }
+
+    /// A report where npm `a` in `package.json` has a 1.1.0 update its
+    /// policy merges, beside `warnings` and lookup `failures`.
+    fn merging_report(
+        warnings: Vec<patchula_report::Warning>,
+        failures: Vec<patchula_report::LookupFailure>,
+    ) -> Repository {
+        let mut repo: Repository = serde_json::from_value(json!({
+            "repository": "o/r", "status": "complete", "reason": null,
+            "packageFiles": [{"path": "package.json", "dependencies": [{
+                "manager": "npm", "name": "a", "package": "a",
+                "current": {"value": "1.0.0", "version": "1.0.0", "digest": null},
+                "updates": [{"newValue": "1.1.0", "newVersion": "1.1.0", "newDigest": null,
+                    "updateType": "minor", "group": null,
+                    "policy": {"waitHours": 0, "windows": [], "merge": true, "labels": [],
+                        "commitPrefix": "chore(deps):", "releaseNotes": false, "bodyNotes": []}}],
+                "metadata": {"source": "npm", "kinds": [], "locations": []}}]}]
+        }))
+        .unwrap();
+        repo.warnings = warnings;
+        repo.lookup_failures = failures;
+        repo
+    }
+    fn failure(package: &str) -> patchula_report::LookupFailure {
+        patchula_report::LookupFailure {
+            manager: patchula_words::Manager::Compose,
+            path: "deploy/compose.yaml".into(),
+            name: package.into(),
+            package: package.into(),
+            datasource: patchula_words::Source::Docker,
+            kind: patchula_words::LookupErrorKind::Auth,
+            message: "401".into(),
+        }
+    }
+    fn merging_plan() -> crate::plan::testing::Draft {
+        crate::plan::testing::Draft::new(crate::plan::testing::action("patchula/a")).change(
+            crate::Change {
+                merge: true,
+                ..crate::plan::testing::change("a")
+            },
+        )
+    }
+    fn allows(repo: &Repository, plan: &Plan) -> bool {
+        policy_allows(repo, plan, &crate::Evidence::of(repo), Utc::now()).is_some()
+    }
+
+    /// Auto-merge waits only on what the plan depends on: an unrelated
+    /// failed lookup does not hold it, one on its own package does, and a
+    /// repository-wide warning such as an advisory outage holds everything.
+    #[test]
+    fn auto_merge_waits_only_on_what_the_plan_depends_on() {
+        use patchula_report::{Scope, Warning};
+        let plan = merging_plan().build();
+        assert!(allows(&merging_report(vec![], vec![]), &plan));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("private/image")]),
+            &plan
+        ));
+        // A lockfile tool's warning is about the run, not the repository.
+        assert!(allows(
+            &merging_report(vec![Warning::new(Scope::Run, "cargo too old")], vec![]),
+            &plan
+        ));
+        let own = Warning::new(
+            Scope::Package {
+                source: patchula_words::Source::Npm,
+                package: "a".into(),
+            },
+            "a: stale cached registry lookup after rate limiting (catalog)",
+        );
+        assert!(!allows(&merging_report(vec![own], vec![]), &plan));
+        let osv = Warning::new(Scope::Repository, "advisory lookup on OSV.dev failed: 503");
+        assert!(!allows(&merging_report(vec![osv], vec![]), &plan));
+        let file = Warning::new(
+            Scope::File {
+                path: "package-lock.json".into(),
+            },
+            "package-lock.json: skipped: unreadable",
+        );
+        assert!(!allows(&merging_report(vec![file], vec![]), &plan));
+    }
+
+    /// A grouped plan waits while any package its group rule takes is
+    /// uncertain, a member planned out after its lookup failed included,
+    /// but not for failures outside the group.
+    #[test]
+    fn a_grouped_plan_waits_on_its_whole_membership() {
+        let members = |packages: &[&str]| crate::Depends::Targets {
+            targets: packages
+                .iter()
+                .map(|package| crate::evidence::Target {
+                    file: "deploy/compose.yaml".into(),
+                    source: patchula_words::Source::Docker,
+                    package: (*package).into(),
+                })
+                .collect(),
+            files: Default::default(),
+            whole_extraction: true,
+        };
+        let grouped = merging_plan()
+            .members(members(&["private/image", "public/image"]))
+            .build();
+        assert!(!allows(
+            &merging_report(vec![], vec![failure("private/image")]),
+            &grouped
+        ));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &grouped
+        ));
+        // Membership that cannot be told waits on anything uncertain.
+        let unknown = merging_plan().members(crate::Depends::Everything).build();
+        assert!(!allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &unknown
+        ));
+        assert!(allows(&merging_report(vec![], vec![]), &unknown));
+    }
+
+    /// A grouped plan made while another member's manifest failed to parse
+    /// lists only the members the extraction found, so it waits on every
+    /// file and source warning anywhere; a failed lookup outside the group
+    /// still holds nothing.
+    #[test]
+    fn a_grouped_plan_waits_while_a_member_may_be_missing() {
+        use patchula_report::{Scope, Warning};
+        let grouped = merging_plan()
+            .members(crate::Depends::changes(&[crate::plan::testing::change("a")]).grouped())
+            .build();
+        let malformed = Warning::new(
+            Scope::File {
+                path: "services/b/package.json".into(),
+            },
+            "services/b/package.json: skipped: expected value",
+        );
+        assert!(!allows(
+            &merging_report(vec![malformed.clone()], vec![]),
+            &grouped
+        ));
+        let source = Warning::new(
+            Scope::Source {
+                source: patchula_words::Source::Maven,
+            },
+            "gradle.properties, which the Count cannot read",
+        );
+        assert!(!allows(
+            &merging_report(vec![source.clone()], vec![]),
+            &grouped
+        ));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &grouped
+        ));
+        // An ungrouped plan is not held by a file in another directory.
+        let plan = merging_plan().build();
+        assert!(allows(
+            &merging_report(vec![malformed, source], vec![]),
+            &plan
+        ));
+    }
+
+    /// A batch PR holding a group PR's update waits, as the group PR would,
+    /// while a file elsewhere failed to parse: a member it hid may be
+    /// missing from the batched targets. An unrelated failed lookup still
+    /// holds nothing, and an ungrouped item is not held by that file.
+    #[test]
+    fn a_batch_with_a_grouped_item_waits_while_a_member_may_be_missing() {
+        use patchula_report::{Scope, Warning};
+        let item = |grouped| crate::batch::Item {
+            origin: "o".repeat(64),
+            number: Some(2),
+            title: "group".into(),
+            targets: vec![crate::plan::testing::change("a")],
+            grouped,
+            green: None,
+        };
+        let batch = |grouped| merging_plan().batch(vec![item(grouped)]).build();
+        let malformed = Warning::new(
+            Scope::File {
+                path: "services/b/package.json".into(),
+            },
+            "services/b/package.json: skipped: expected value",
+        );
+        assert!(!allows(
+            &merging_report(vec![malformed.clone()], vec![]),
+            &batch(true)
+        ));
+        assert!(allows(
+            &merging_report(vec![], vec![failure("elsewhere/image")]),
+            &batch(true)
+        ));
+        assert!(allows(
+            &merging_report(vec![malformed], vec![]),
+            &batch(false)
+        ));
+    }
+
+    /// A plan a write receipt restored depends on every file the receipt
+    /// says it publishes, not only the manifests it edits: a lockfile it
+    /// regenerated in another directory that no longer reads holds it.
+    #[test]
+    fn a_restored_plan_waits_on_every_file_its_receipt_writes() {
+        use patchula_report::{FileAction, Scope, Warning};
+        let file = |path: &str| FileAction {
+            path: path.into(),
+            blob_sha: "s".into(),
+            diff: String::new(),
+        };
+        let mut plan = merging_plan()
+            .edit("package.json", "{}", file("package.json"))
+            .build();
+        let mut pr = pull_request_json(1);
+        let marker = pr["body"].as_str().unwrap().to_owned();
+        pr["body"] = json!(format!(
+            "{}\n{marker}",
+            crate::markers::hidden(crate::markers::TARGETS, &plan.changes())
+        ));
+        let pr: model::PullRequest = serde_json::from_value(pr).unwrap();
+        plan.restored(
+            "c",
+            "t",
+            "fingerprint",
+            vec![file("package.json"), file("app/package-lock.json")],
+            pr.into(),
+        );
+        assert!(allows(&merging_report(vec![], vec![]), &plan));
+        let lock = Warning::new(
+            Scope::File {
+                path: "app/package-lock.json".into(),
+            },
+            "app/package-lock.json: skipped: the Count could not read it",
+        );
+        assert!(!allows(&merging_report(vec![lock], vec![]), &plan));
+    }
+
+    /// An update whose image comparison could not be read, because an SBOM
+    /// or OSV.dev failed, waits: what the rebuild fixes or brings in is
+    /// unknown.
+    #[test]
+    fn an_unreadable_image_comparison_holds_the_update() {
+        let plan = merging_plan().build();
+        let mut repo = merging_report(vec![], vec![]);
+        repo.package_files[0].dependencies[0].updates[0].image =
+            Some(patchula_report::ImageCheck {
+                state: patchula_report::ImageState::Unreadable,
+                detail: Some("OSV.dev failed: 503".into()),
+                ..Default::default()
+            });
+        assert!(!allows(&repo, &plan));
+    }
+
+    /// Lockfile maintenance depends on extraction alone: a failed lookup
+    /// does not hold it, a file that did not parse does.
+    #[test]
+    fn maintenance_waits_only_on_extraction() {
+        use patchula_report::{Scope, Warning};
+        let plan = crate::plan::testing::Draft::new(crate::plan::testing::action(
+            "patchula/lock-file-maintenance",
+        ))
+        .maintenance()
+        .build();
+        assert!(allows(
+            &merging_report(vec![], vec![failure("private/image")]),
+            &plan
+        ));
+        let file = Warning::new(
+            Scope::File {
+                path: "deploy/compose.yaml".into(),
+            },
+            "deploy/compose.yaml: skipped: bad",
+        );
+        assert!(!allows(&merging_report(vec![file], vec![]), &plan));
     }
 
     /// A row stored as a whole REST pull object with a `patchula_merge` key

@@ -491,7 +491,7 @@ pub fn render(
     }
     let mut vulnerabilities = BTreeMap::<(String, String, String), Vulnerable>::new();
     let mut lookups = BTreeMap::<(String, String, String), Lookup>::new();
-    let mut attributed = BTreeSet::<&String>::new();
+    let mut attributed = BTreeSet::<&str>::new();
     for file in &repo.package_files {
         for dep in &file.dependencies {
             if let Some(metadata) = &dep.metadata {
@@ -613,6 +613,7 @@ pub fn render(
                 let warnings: Vec<_> = repo
                     .warnings
                     .iter()
+                    .map(|w| w.message.as_str())
                     .filter(|w| {
                         w.starts_with(&format!("{}:", dep.name))
                             || w.starts_with(&format!("{} (", dep.name))
@@ -645,9 +646,7 @@ pub fn render(
                         *newest = (*newest).max(*fetched);
                     }
                     attributed.extend(warnings.iter().copied());
-                    lookup
-                        .warnings
-                        .extend(warnings.into_iter().map(String::as_str));
+                    lookup.warnings.extend(warnings);
                     lookup.failures.extend(failures.into_iter().map(|f| {
                         (
                             f.datasource.to_string(),
@@ -794,7 +793,12 @@ pub fn render(
             .insert((None, row.1));
     }
     // A warning about one dependency is already under its lookup.
-    for warning in repo.warnings.iter().filter(|w| !attributed.contains(w)) {
+    for warning in repo
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .filter(|w| !attributed.contains(w))
+    {
         sections
             .entry("Report warnings".into())
             .or_default()
@@ -1733,6 +1737,7 @@ mod tests {
                 number: None,
                 title: "batched".into(),
                 targets: vec![change()],
+                grouped: false,
                 green: None,
             }])
             .build();

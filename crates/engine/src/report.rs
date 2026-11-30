@@ -139,7 +139,7 @@ impl Engine {
                 match result {
                     Ok(digest) => match eval.digest_proposal(&dep.dependency, digest) {
                         Ok(Some(p)) => proposals.push(p),
-                        Err(e) => report.warnings.push(format!("{}: {e}", dep.name)),
+                        Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
                         Ok(None) => {}
                     },
                     Err(e) => report.lookup_failures.push(lookup_failure(
@@ -187,7 +187,7 @@ impl Engine {
                     Ok(sha) => {
                         match eval.digest_proposal_with_catalog(&dep.dependency, sha, catalog) {
                             Ok(Some(proposal)) => proposals.push(proposal),
-                            Err(e) => report.warnings.push(format!("{}: {e}", dep.name)),
+                            Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
                             Ok(None) => {}
                         }
                     }
@@ -257,7 +257,7 @@ impl Engine {
                     let secured = match eval.secure(&dep.dependency, proposal) {
                         Ok(secured) => secured,
                         Err(e) => {
-                            report.warnings.push(format!("{}: {e}", dep.name));
+                            report.warnings.push(package_warning(&dep.dependency, e));
                             false
                         }
                     };
@@ -291,7 +291,7 @@ impl Engine {
                     proposals.append(&mut fix.updates);
                     dep.evaluation.held_back.append(&mut fix.held_back);
                 }
-                Err(e) => report.warnings.push(format!("{}: {e}", dep.name)),
+                Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
             }
         }
         if let Some((query, found)) = &advisory {
@@ -387,16 +387,18 @@ impl Engine {
             BTreeMap::new()
         };
         if !stale.is_empty() {
-            report.warnings.push(format!(
-                "{}: stale cached registry lookup after rate limiting ({})",
-                dep.name,
-                stale.keys().cloned().collect::<Vec<_>>().join(", ")
+            report.warnings.push(package_warning(
+                &dep.dependency,
+                format!(
+                    "stale cached registry lookup after rate limiting ({})",
+                    stale.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
             ));
         }
         if dep.proposing().pin.commit && catalog.is_some_and(|c| c.versions.is_empty()) {
-            report.warnings.push(format!(
-                "{}: registry returned an empty tag catalog; version lookup is unavailable",
-                dep.name
+            report.warnings.push(package_warning(
+                &dep.dependency,
+                "registry returned an empty tag catalog; version lookup is unavailable",
             ));
         }
         // Evaluation already resolved the current version against this
@@ -501,7 +503,7 @@ impl Engine {
                             Some(evidence)
                         }
                         Err(e) => {
-                            report.warnings.push(format!("{}: {e}", dep.name));
+                            report.warnings.push(package_warning(&dep.dependency, e));
                             None
                         }
                     }
@@ -581,7 +583,7 @@ impl Engine {
                             .0
                     }
                     Err(e) => {
-                        report.warnings.push(format!("{}: {e}", dep.name));
+                        report.warnings.push(package_warning(&dep.dependency, e));
                         continue;
                     }
                 };
@@ -614,7 +616,7 @@ impl Engine {
                     })
                     .collect(),
                 Err(e) => {
-                    report.warnings.push(format!("{}: {e}", dep.name));
+                    report.warnings.push(package_warning(&dep.dependency, e));
                     continue;
                 }
             };
@@ -635,9 +637,9 @@ impl Engine {
                 {
                     Ok(texts) => texts,
                     Err(e) => {
-                        report.warnings.push(format!(
-                            "{}: cannot read which controllers Flux {release} ships: {e}",
-                            dep.name
+                        report.warnings.push(package_warning(
+                            &dep.dependency,
+                            format!("cannot read which controllers Flux {release} ships: {e}"),
                         ));
                         continue;
                     }
@@ -678,7 +680,7 @@ impl Engine {
             ) {
                 Ok(evaluation) => evaluation,
                 Err(e) => {
-                    report.warnings.push(format!("{}: {e}", dep.name));
+                    report.warnings.push(package_warning(&dep.dependency, e));
                     continue;
                 }
             };

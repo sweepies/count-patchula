@@ -42,12 +42,14 @@ pub async fn settle(
     inventory: &Inventory,
     plans: &mut [Plan],
     mut lifecycle: Option<&mut Lifecycle>,
+    evidence: &crate::Evidence,
     recheck: Recheck,
     server: Option<&str>,
     now: DateTime<Utc>,
 ) -> Settlement {
     let merge_actions =
-        crate::automerge::reconcile(client, cache, repo, config, inventory, plans, now).await;
+        crate::automerge::reconcile(client, cache, repo, config, inventory, plans, evidence, now)
+            .await;
     let mut warnings = Vec::new();
     let mut acknowledged = Ok(());
     if let Some(state) = lifecycle.as_deref_mut() {

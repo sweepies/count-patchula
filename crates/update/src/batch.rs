@@ -47,6 +47,11 @@ pub struct Item {
     pub number: Option<u64>,
     pub title: String,
     pub targets: Vec<Change>,
+    /// Whether the item's source PR was a group PR, whose membership was
+    /// read from the extraction: the batch PR then depends on the whole
+    /// extraction too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
     /// Proof that this item's source PR was clean and green on a specific base
     /// commit, along with the exact blob changes it tested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +129,7 @@ pub fn items(
             number: Some(t.pr.number),
             title: t.pr.title.clone(),
             targets,
+            grouped: markers::grouped(body),
             green: None,
         });
     }
@@ -579,6 +585,39 @@ mod tests {
         )
     }
 
+    /// A ticked group PR's item stays grouped through the batch PR's items
+    /// marker, so closing, cleaning up after or merging the batch PR waits on
+    /// the whole extraction as the group PR's would.
+    #[test]
+    fn a_grouped_item_keeps_the_batch_pr_on_the_whole_extraction() {
+        let key = "1".repeat(64);
+        let grouped = update_body(&key, &[change("a", "1.2.0")], true).replacen(
+            "\n- [x]",
+            &format!("\n{}\n- [x]", markers::GROUPED),
+            1,
+        );
+        let items = items(
+            &[pr(1, "patchula/a-1.x", grouped)],
+            &BTreeSet::new(),
+            "bot",
+            "o/r",
+            "patchula/batch",
+        );
+        assert!(items[0].grouped, "{items:?}");
+        let body = format!(
+            "{}\n<!-- patchula:{{\"version\":1,\"identity\":\"{}\",\"update\":\"{}\"}} -->",
+            render(&items),
+            "b".repeat(64),
+            "c".repeat(64)
+        );
+        let whole = crate::Depends::changes(&[change("a", "1.2.0")]).grouped();
+        assert_eq!(crate::Depends::of_pr(&body), whole);
+        let plan = crate::plan::testing::Draft::new(crate::plan::testing::action("patchula/batch"))
+            .batch(items)
+            .build();
+        assert_eq!(plan.depends(), whole);
+    }
+
     #[test]
     fn ticked_updates_join_and_newer_targets_replace_items() {
         let (k1, k2, k3) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
@@ -771,6 +810,7 @@ mod tests {
                 number: None,
                 title: "forged".into(),
                 targets: vec![change("forged", "9.9.9")],
+                grouped: false,
                 green: None,
             }],
         );
@@ -910,6 +950,7 @@ mod tests {
             number: Some(1),
             title: origin.into(),
             targets: vec![change(origin, "2.0.0")],
+            grouped: false,
             green: Some(GreenProof {
                 base: base.clone(),
                 files,
@@ -1092,6 +1133,7 @@ mod tests {
             number: Some(n as u64),
             title: format!("item {n}"),
             targets: vec![change("pkg", "2.0.0")],
+            grouped: false,
             green: Some(GreenProof {
                 base: "b".repeat(40),
                 files: (0..files)

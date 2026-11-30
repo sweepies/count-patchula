@@ -139,6 +139,12 @@ pub struct Plan {
     /// by every transition: the report reads the reason, the dashboard
     /// this typed form, so the two cannot disagree.
     failure: Option<crate::text::Failure>,
+    /// For a plan a group rule names, every declaration the rule takes in
+    /// this run's extraction, members whose lookup failed and that were
+    /// therefore planned out included; `Everything` when that cannot be
+    /// told. Auto-merge waits on all of them, so half a group never merges
+    /// on its own.
+    members: Option<crate::Depends>,
 }
 
 /// What a plan's pull request carries, fixed at construction: one update, a
@@ -239,6 +245,7 @@ impl Plan {
             moved_refs: Vec::new(),
             tooling: Vec::new(),
             hold: None,
+            members: None,
         }
     }
     /// The lockfile-maintenance plan: the refresh `jobs` its run owes and
@@ -250,7 +257,7 @@ impl Plan {
     ) -> Self {
         Self {
             kind: Kind::Maintenance,
-            identity: hash(b"lock-file-maintenance"),
+            identity: maintenance_identity(),
             fingerprint: fingerprint.clone(),
             // The tools always run for maintenance, even with no jobs.
             stage: Stage::Built { jobs },
@@ -316,6 +323,34 @@ impl Plan {
             Stage::Generated { deleted } => deleted,
             _ => &NONE,
         }
+    }
+    /// What merging the plan's PR depends on: lockfile maintenance on
+    /// extraction alone; any other plan on the declarations it updates and
+    /// every file it publishes, its group's whole membership, and what its
+    /// restored PR's own markers name. The published files are the plan's
+    /// file actions, which every stage sets: the edited manifests when
+    /// built, every path the lockfile run changed or removed when
+    /// generated, and the receipt's files when restored.
+    pub fn depends(&self) -> crate::Depends {
+        if self.is_maintenance() {
+            return crate::Depends::Extraction;
+        }
+        let mut depends = crate::Depends::changes(&self.changes)
+            .with_files(self.action.files.iter().map(|file| &file.path));
+        if let Some(members) = &self.members {
+            depends = depends.and(members.clone());
+        }
+        if let Some(items) = self.batch_items() {
+            depends = depends.and(crate::Depends::batch(items));
+        }
+        if let Some(pr) = self.restored_pr() {
+            depends = depends.and(crate::Depends::of_tracked(pr));
+        }
+        depends
+    }
+    /// Whether a group rule names the plan.
+    pub fn is_grouped(&self) -> bool {
+        self.members.is_some()
     }
     /// A lockfile-maintenance plan refreshes locks rather than declarations.
     pub fn is_maintenance(&self) -> bool {
@@ -678,6 +713,11 @@ const _: () = assert!(
     MAINTENANCE_LABEL.len() >= crate::batch::LABEL.len()
         && MAINTENANCE_LABEL.len() + 1 + COLLISION_HASH_LEN <= patchula_config::BRANCH_LABEL_ROOM
 );
+/// The lockfile-maintenance branch's identity hash, as its ownership marker
+/// names it.
+pub(crate) fn maintenance_identity() -> String {
+    hash(MAINTENANCE_LABEL.as_bytes())
+}
 /// Readable branch labels; repository planning resolves manager collisions.
 pub fn branch_name(prefix: &str, label: &str) -> Result<String, PlanError> {
     let name = format!("{prefix}{}", label.to_ascii_lowercase());
@@ -809,7 +849,7 @@ pub fn plan(
         if !names.insert(branch.clone()) {
             return Err(PlanError::BranchCollision);
         }
-        plans.push(build(
+        let mut plan = build(
             repo,
             config,
             &evaluator,
@@ -821,9 +861,50 @@ pub fn plan(
             branch,
             &items,
             Kind::Update,
-        )?);
+        )?;
+        if let Some(group) = group_of(&identity) {
+            plan.members = Some(group_members(&evaluator, dependencies, &group));
+        }
+        plans.push(plan);
     }
     Ok(plans)
+}
+
+/// The group a plan identity names, when it is a group's.
+fn group_of(identity: &str) -> Option<String> {
+    serde_json::from_str::<(String, String, bool)>(identity)
+        .ok()
+        .filter(|(kind, _, _)| kind == "group")
+        .map(|(_, group, _)| group)
+}
+
+/// Every declaration in `dependencies` that `group`'s rule takes, whatever
+/// its lookup found, and the whole extraction, since a member a broken file
+/// hid is not among them; `Everything` when a rule cannot be evaluated.
+fn group_members(
+    evaluator: &patchula_lookup::Evaluator,
+    dependencies: &[Dependency],
+    group: &str,
+) -> crate::Depends {
+    let mut targets = BTreeSet::new();
+    for dep in dependencies {
+        match evaluator.groups(dep) {
+            Ok(groups) if groups.contains(group) => {
+                targets.insert(crate::evidence::Target {
+                    file: dep.file.clone(),
+                    source: dep.source,
+                    package: dep.package.clone(),
+                });
+            }
+            Ok(_) => {}
+            Err(_) => return crate::Depends::Everything,
+        }
+    }
+    crate::Depends::Targets {
+        targets,
+        files: BTreeSet::new(),
+        whole_extraction: true,
+    }
 }
 
 /// Whether the update writes no manifest edit: a package recorded only in a

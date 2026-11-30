@@ -213,6 +213,12 @@ impl Draft {
         self.plan.action.lockfile_pending = pending;
         self
     }
+    /// What the plan's group rule takes, as planning records it for a
+    /// grouped plan.
+    pub fn members(mut self, members: crate::Depends) -> Self {
+        self.plan.members = Some(members);
+        self
+    }
     /// The plan as drafted.
     pub fn build(self) -> Plan {
         self.plan

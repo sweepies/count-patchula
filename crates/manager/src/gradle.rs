@@ -227,7 +227,8 @@ fn script(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
 }
 
 /// Why a build script the lexer cannot read is skipped.
-const UNLEXED: &str = "a comment, string or template does not end, or braces do not balance";
+pub(crate) const UNLEXED: &str =
+    "a comment, string or template does not end, or braces do not balance";
 
 /// The wrapper's distribution version. A recorded `distributionSha256Sum`
 /// is refreshed by the lockfile runner from Gradle's published checksum.
@@ -1266,13 +1267,22 @@ impl crate::Ecosystem for Descriptor {
                 Ok(())
             })),
             finish: Some(Box::new(move |out| {
-                out.dependencies.extend(gradle_vars::extract(files, |path| {
-                    scanner.selected(Manager::Gradle, path)
-                }));
+                match gradle_vars::extract(files, |path| scanner.selected(Manager::Gradle, path)) {
+                    Ok(dependencies) => out.dependencies.extend(dependencies),
+                    Err(warning) => out.warnings.push(warning),
+                }
                 let Some(repositories) = private_repositories(files) else {
                     return Ok(());
                 };
-                out.warnings.extend(repositories.warnings.iter().cloned());
+                out.warnings
+                    .extend(repositories.warnings.iter().map(|message| {
+                        Warning::new(
+                            Scope::Source {
+                                source: Source::Maven,
+                            },
+                            message.clone(),
+                        )
+                    }));
                 let Some(reason) = repositories.closed else {
                     return Ok(());
                 };

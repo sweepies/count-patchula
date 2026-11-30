@@ -48,6 +48,20 @@ holds:
 - Policy still says merge, and every update on the branch is past its release
   age. Creating an update early from the dashboard does not waive that.
   Schedule windows do not apply to merging.
+- Nothing the PR depends on is uncertain in this run, as for
+  [closing a PR](/guide/pull-requests/#closing-a-pr): its packages' lookups
+  and image security data, every file it writes (lockfiles included) and the
+  directories above them, its sources, and
+  anything repository-wide such as an advisory lookup that failed. A group
+  PR also waits while any package its group rule takes is uncertain,
+  including a member whose lookup failed and that therefore dropped out of
+  the PR, so half a group never merges on its own. A grouped PR also waits
+  while any file the Count reads failed to read or parse, or any source's
+  lookups are all uncertain, since a missing member can't be ruled out. The
+  batch PR waits on everything its items depend on, so one holding a group
+  PR's update waits as that group PR would. Lockfile maintenance
+  waits only on files that failed to parse. An unrelated private registry
+  failing elsewhere holds nothing.
 - The PR is open, not a draft, and GitHub reports it mergeable with state
   `clean`. Conflicts, required reviews, a behind base or an unknown state wait.
 - The head has at least one check run or commit status, every check run is

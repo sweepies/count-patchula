@@ -3667,7 +3667,7 @@ async fn a_policy_that_cannot_evaluate_warns_the_dependency() {
     let repo = &report.repositories[0];
     assert_eq!(repo.status, Status::Complete, "{repo:?}");
     assert!(
-        repo.warnings.iter().any(|w| w.contains("fixture:")),
+        repo.warnings.iter().any(|w| w.message.contains("fixture:")),
         "{:?}",
         repo.warnings
     );

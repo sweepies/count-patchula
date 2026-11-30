@@ -493,7 +493,7 @@ impl Npmrc {
 /// A warning for each `.npmrc` or `.yarnrc.yml` registry that names an
 /// environment variable the Count does not have: its packages' lookups
 /// still fail, but the file's name is said once.
-pub(super) fn env_registry_warnings(files: &crate::Files) -> Vec<String> {
+pub(super) fn env_registry_warnings(files: &crate::Files) -> Vec<Warning> {
     let mut out = Vec::new();
     for (path, text) in files {
         let leaf = crate::roles::leaf(path);
@@ -509,8 +509,15 @@ pub(super) fn env_registry_warnings(files: &crate::Files) -> Vec<String> {
             if let Named::Unusable(value) = value
                 && value.contains('$')
             {
-                out.push(format!(
-                    "{path}: registry {value} depends on an environment variable the Count does not have"
+                // Every npm lookup the file steers is uncertain; which
+                // ones it steers is the lookup's business, not this one's.
+                out.push(Warning::new(
+                    Scope::Source {
+                        source: Source::Npm,
+                    },
+                    format!(
+                        "{path}: registry {value} depends on an environment variable the Count does not have"
+                    ),
                 ));
             }
         }
