@@ -171,7 +171,9 @@ things for each configured repository:
 
 A difference is attributed to a dependency (by package), a PR branch (by
 the package it names) or the rest of the row, and each event covers the
-differences its package can explain; a push covers everything. A
+differences its package can explain. A push with its webhook covers
+everything; one without covers the rest of the row (its commit) and the
+package it moved, if it moved one. A
 difference's deadline is the latest among the events that could explain
 it, each counted from the event's own instant, or one sweep after it was
 first seen when no event can. It fails the run when an observation finds
@@ -198,33 +200,15 @@ Today's bounds, from the code and the default settings:
 hour by default; slack is five minutes, for the minute rounding of event
 times. The simulation prints the table with its values.
 
-Two faults of today's server have their own entries. Inside the limits
-below they are reported as known in the summary rather than failing the
-run:
-
-- **`tagDigests` after a tag move.** After an action's version tag moves,
-  the next sweep proposes the new digest, but the dependency's
-  `metadata.tagDigests` keeps the old commit until the repository's tag
-  catalog is read again. A difference in `tagDigests` alone that a moved
-  tag explains is known past sweep + slack and fails past
-  `reuse_hours(waitHours)` + sweep + slack. A `tagDigests` difference no
-  tag move (or push) explains gets the ordinary one-sweep bound and fails
-  past it.
-- **Rejected releases of a report-only dependency.** A dependency with
-  major, minor and patch updates disabled loads no catalog of its own, so
-  its `metadata.lookup.rejected` comes from a catalog another dependency in
-  the same run loaded under the same key, or is empty when none did. The
-  row depends on which repositories share the run, not on time, so a
-  difference in that field alone is known once past its bound and never
-  fails.
-
 ### Running it
 
-`a_small_fleet_stays_within_todays_bounds` is an ordinary test: 12
-repositories, 40 packages, one day. It asserts the oracle, loose sanity
-checks on the counters, and its transcript. The benchmark is an ignored
-test; its transcript would be huge, so it discards it as it goes and
-reports counters instead:
+The simulation is excluded from the normal suite and from CI; the rest of
+the suite runs there as usual, the oracle's pure unit tests included. The
+simulation runs on demand, as an ignored test, and a PR
+that changes the scheduler, the cache or how catalogs are read runs it and
+reports the numbers. It discards its transcript as it goes and reports
+counters instead, and it fails when the oracle finds any difference past
+its bound:
 
 ```sh
 mise run benchmarks:fleet

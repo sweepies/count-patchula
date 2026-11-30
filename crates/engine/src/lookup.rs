@@ -181,18 +181,10 @@ pub(crate) fn catalog_candidates(work: &[Work]) -> CatalogCandidates {
             continue;
         };
         for dep in &repo.dependencies {
+            // Only a dependency that reads its catalog has a key.
             let Some(key) = &dep.needs.catalog_key else {
                 continue;
             };
-            // Only these evaluate the catalog's releases; any other
-            // dependency reads no date or flag from it.
-            if dep.needs.ignored
-                || !(dep.needs.versions
-                    || dep.needs.forge
-                    || dep.kind == patchula_words::DependencyKind::Transitive)
-            {
-                continue;
-            }
             let wanted = eval.candidates(&dep.dependency);
             match candidates.get_mut(key) {
                 Some(described) => described.widen(&wanted),
@@ -610,13 +602,12 @@ impl Engine {
     /// evaluator exists. `retried` marks a manual retry this run.
     pub(super) fn needs(&self, repo: &Work, dep: &Dependency, retried: bool) -> Needs {
         let config = repo.config.as_ref();
-        // The key and query are kept even without an evaluator: another
-        // repository's dependency may have fetched what they share.
-        let catalog_key = Some(self.catalog_key(repo, dep));
+        // The query is kept even without an evaluator: another repository's
+        // dependency may have fetched what they share. A catalog is not: a
+        // dependency without an evaluator reads none.
         let advisory = patchula_lookup::advisory_query(dep);
         let Some(eval) = &repo.evaluator else {
             return Needs {
-                catalog_key,
                 advisory,
                 revalidate: retried,
                 ..Needs::default()
@@ -638,6 +629,10 @@ impl Engine {
                 )
             });
         let image = matches!(dep.source, Source::Docker | Source::Oci);
+        // Only a dependency that reads its catalog has a key, so one that
+        // needs no lookup never borrows a catalog a batch-mate loaded. A
+        // vulnerable dependency gets its key once its fix is sought.
+        let catalog_key = (!ignored && (versions || forge)).then(|| self.catalog_key(repo, dep));
         Needs {
             // A rule error reuses no catalog (a wait of 0 fetches fresh),
             // and the dependency's evaluation reports the error as its
@@ -728,16 +723,11 @@ impl Engine {
         // digest hints are speculative, so a warm cache hit sends no list read.
         for repo in work.iter() {
             for dep in &repo.dependencies {
-                // A retry re-reads the catalog even when this dependency
-                // shares the key without initiating the fetch itself.
-                if dep.needs.revalidate
-                    && let Some(key) = &dep.needs.catalog_key
-                {
-                    plan.forced.insert(key.clone());
-                }
-                if (dep.needs.versions || dep.needs.forge)
-                    && let Some(key) = &dep.needs.catalog_key
-                {
+                if let Some(key) = &dep.needs.catalog_key {
+                    // A retry re-reads the dependency's catalog.
+                    if dep.needs.revalidate {
+                        plan.forced.insert(key.clone());
+                    }
                     plan.keys.insert(key.clone());
                     let hours = dep.needs.wait_hours;
                     plan.waits
@@ -775,7 +765,6 @@ impl Engine {
                 let catalogs = repo
                     .dependencies
                     .iter()
-                    .filter(|dep| dep.needs.versions || dep.needs.forge)
                     .filter_map(|dep| dep.needs.catalog_key.clone())
                     .collect();
                 let digests = plan
@@ -958,25 +947,39 @@ impl Engine {
         // A vulnerable dependency's fix may be newer than a catalog reused
         // under its release-age wait, so those catalogs are read again. So is a
         // forge action's: its tags may have moved, and their commits are its pins.
-        // A vulnerable lockfile-only package earns a first read: its transitive
+        // A vulnerable dependency that read no catalog earns a first read
+        // when its fix may be proposed: a lockfile-only package's transitive
         // fix's publish date, which marks it inside or past the cooldown, only
-        // lives in its catalog.
+        // lives in its catalog, and so does a direct fix.
         let mut vulnerable = BTreeSet::new();
-        for repo in work.iter() {
-            for dep in &repo.dependencies {
-                let Some(key) = &dep.needs.catalog_key else {
-                    continue;
-                };
+        for repo in work.iter_mut() {
+            for i in 0..repo.dependencies.len() {
+                let dep = &repo.dependencies[i];
                 let advisory_found = dep
                     .needs
                     .advisory
                     .as_ref()
                     .and_then(|q| lookups.advisories.get(q))
                     .is_some_and(|found| !found.is_empty());
-                if advisory_found && dep.proposing().lock.transitive_movable {
-                    vulnerable.insert(key.clone());
+                // Its fix reads the catalog, so a dependency that read none
+                // so far (a lockfile package, or one whose rules turn every
+                // version update off while `security.apply` turns one on)
+                // gets its own key and a first read.
+                if dep.needs.catalog_key.is_none()
+                    && advisory_found
+                    && repo
+                        .evaluator
+                        .as_ref()
+                        .is_some_and(|eval| eval.security_fix_reads_catalog(&dep.dependency))
+                {
+                    let key = self.catalog_key(repo, &dep.dependency);
+                    repo.dependencies[i].needs.catalog_key = Some(key.clone());
+                    vulnerable.insert(key);
                     continue;
                 }
+                let Some(key) = &dep.needs.catalog_key else {
+                    continue;
+                };
                 if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
                     continue;
                 }

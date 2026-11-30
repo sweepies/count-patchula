@@ -442,9 +442,16 @@ impl Engine {
         // Evaluation gathers the lookup evidence in its own pass over the
         // catalog when it can; otherwise it is read below.
         let evaluated_evidence = dep.evaluation.lookup_evidence.take();
-        let proposals_refs: BTreeSet<_> = proposals
+        // Each proposed tag and the reference its digest is read under, the
+        // same key the proposal's pin above was read with: a tag at a
+        // shorter precision (`v5`) is read under its full version.
+        let proposals_refs: BTreeMap<String, String> = proposals
             .iter()
-            .filter_map(|p| p.new_value.clone())
+            .filter_map(|p| {
+                let tag = p.new_value.clone()?;
+                let reference = p.new_version.clone().unwrap_or_else(|| tag.clone());
+                Some((tag, reference))
+            })
             .collect();
         let row = ReportDependency {
             manager: dep.manager,
@@ -472,11 +479,21 @@ impl Engine {
                     catalog
                         .into_iter()
                         .flat_map(|c| &c.versions)
-                        .filter(|v| proposals_refs.contains(&v.version))
+                        // A tag whose commit this run read again holds
+                        // that commit, the one its proposal pins; a tag the
+                        // run asked about without an answer holds none. Only
+                        // a tag no read touched keeps the catalog's commit.
                         .filter_map(|v| {
-                            v.digest
-                                .as_ref()
-                                .map(|digest| (v.version.clone(), digest.clone()))
+                            let reference = proposals_refs.get(&v.version)?;
+                            match lookups
+                                .digests
+                                .get(&(dep.package.clone(), reference.clone()))
+                            {
+                                Some(Ok(digest)) => Some(digest),
+                                Some(Err(_)) => None,
+                                None => v.digest.as_ref(),
+                            }
+                            .map(|digest| (v.version.clone(), digest.clone()))
                         })
                         .collect()
                 } else {

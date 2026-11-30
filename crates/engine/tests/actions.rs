@@ -363,6 +363,109 @@ async fn a_warm_run_resolves_mutable_tags_in_one_graphql_read() {
     check_transcript();
 }
 
+/// After a proposed tag moves inside the catalog's reuse window, the run
+/// reads the tag's new commit for the proposal, and `tagDigests` reports
+/// that same commit rather than the reused catalog's.
+#[tokio::test]
+async fn tag_digests_follow_a_moved_tag_inside_the_catalog_reuse_window() {
+    let pin = "d".repeat(40);
+    let fake = sandbox(files(&format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pin} # v4.2.1\n"
+    )));
+    tag(&fake.github, "actions/checkout", "v4.2.1", &pin);
+    tag(&fake.github, "actions/checkout", "v4.3.0", &"e".repeat(40));
+    commit(&fake.github, "actions/checkout", "v4.2.1", &pin);
+    commit(&fake.github, "actions/checkout", "v4.3.0", &"e".repeat(40));
+    let engine = engine(fake.clone()).await;
+    let options = || Options {
+        repositories: vec!["demo/app".into()],
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    engine.lookup_at(options(), now).await.unwrap();
+    let moved = "f".repeat(40);
+    {
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut("actions/checkout").unwrap();
+        repo.refs.insert("refs/tags/v4.3.0".into(), moved.clone());
+        repo.refs.insert("refs/heads/v4.3.0".into(), moved.clone());
+        repo.commits.insert(moved.clone(), json!({"sha":moved}));
+    }
+    let report = engine
+        .lookup_at(options(), now + chrono::Duration::minutes(30))
+        .await
+        .unwrap();
+    let repo = lookup(&report);
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    let proposed: Vec<_> = dep
+        .updates
+        .iter()
+        .filter(|u| u.new_value.as_deref() == Some("v4.3.0"))
+        .map(|u| u.new_digest.clone())
+        .collect();
+    assert_eq!(proposed, vec![Some(moved.clone())], "{dep:?}");
+    let digests = &dep.metadata.as_ref().unwrap().tag_digests;
+    assert_eq!(digests.get("v4.3.0"), Some(&moved), "{dep:?}");
+    check_transcript();
+}
+
+/// A major tag (`v4` → `v5`) is pinned through its full release's commit;
+/// after both tags move inside the catalog's reuse window, `tagDigests`
+/// reports the commit the proposal pins, not the reused catalog's.
+#[tokio::test]
+async fn tag_digests_follow_a_moved_major_tag_inside_the_catalog_reuse_window() {
+    let pin = "d".repeat(40);
+    let fake = sandbox(files(&format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pin} # v4\n"
+    )));
+    let next = "e".repeat(40);
+    for (name, sha) in [
+        ("v4", &pin),
+        ("v4.2.1", &pin),
+        ("v5", &next),
+        ("v5.0.0", &next),
+    ] {
+        tag(&fake.github, "actions/checkout", name, sha);
+        commit(&fake.github, "actions/checkout", name, sha);
+    }
+    let engine = engine(fake.clone()).await;
+    let options = || Options {
+        repositories: vec!["demo/app".into()],
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    engine.lookup_at(options(), now).await.unwrap();
+    let moved = "f".repeat(40);
+    {
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut("actions/checkout").unwrap();
+        for name in ["v5", "v5.0.0"] {
+            repo.refs.insert(format!("refs/tags/{name}"), moved.clone());
+            repo.refs
+                .insert(format!("refs/heads/{name}"), moved.clone());
+        }
+        repo.commits.insert(moved.clone(), json!({"sha":moved}));
+    }
+    let report = engine
+        .lookup_at(options(), now + chrono::Duration::minutes(30))
+        .await
+        .unwrap();
+    let repo = lookup(&report);
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    let proposed: Vec<_> = dep
+        .updates
+        .iter()
+        .filter(|u| u.new_value.as_deref() == Some("v5"))
+        .map(|u| u.new_digest.clone())
+        .collect();
+    assert_eq!(proposed, vec![Some(moved.clone())], "{dep:?}");
+    let digests = &dep.metadata.as_ref().unwrap().tag_digests;
+    assert_eq!(digests.get("v5"), Some(&moved), "{dep:?}");
+    check_transcript();
+}
+
 /// A forge ref absent from its tag catalog is "not found" without ever being
 /// sent to GitHub: forge refs resolve only through the forge's own tags.
 #[tokio::test]

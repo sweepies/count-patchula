@@ -244,6 +244,25 @@ impl Evaluator {
         (!config.ignore.is_empty() && config.ignore.matches_any(&dep.name, &dep.package))
             || (!config.exclude.is_empty() && config.exclude.matches(&dep.file))
     }
+    /// Whether a vulnerable `dep`'s fix reads its catalog: it is not ignored,
+    /// `security.apply` leaves some version update class active (it may turn
+    /// on one the rules turned off), and its fix is evaluated at all. A
+    /// lockfile-only package's fix is evaluated only when its lock can move.
+    pub fn security_fix_reads_catalog(&self, dep: &Dependency) -> bool {
+        if self.ignored(dep)
+            || (dep.kind == DependencyKind::Runner && dep.current == "latest")
+            || (dep.kind == DependencyKind::Transitive && !dep.proposing().lock.transitive_movable)
+        {
+            return false;
+        }
+        [Update::Major, Update::Minor, Update::Patch, Update::Pin]
+            .into_iter()
+            .any(|kind| {
+                self.effective(dep, kind)
+                    .map(|effective| self.secured(effective).policy.active)
+                    .unwrap_or(true)
+            })
+    }
     pub fn needs_lookup(&self, dep: &Dependency) -> bool {
         if (dep.kind == DependencyKind::Runner && dep.current == "latest")
             || dep.kind == DependencyKind::Transitive
