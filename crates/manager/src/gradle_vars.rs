@@ -241,18 +241,36 @@ fn references(path: &str, text: &str, out: &mut Vec<Reference>) {
     }
 }
 
-/// Every dependency whose version is a variable, located at its definition.
-pub(super) fn extract(files: &Files, selected: impl Fn(&str) -> bool) -> Vec<Dependency> {
+/// Every dependency whose version is a variable, located at its definition,
+/// or a warning that none is extracted.
+///
+/// An unread script or properties file may define or redefine any name,
+/// so no definition can be trusted to be the only one, and resolution stops.
+/// The warning is scoped to Maven: every dependency resolution produces is
+/// a Maven one, and any of them, in any directory, may be among those it
+/// drops.
+pub(super) fn extract(
+    files: &Files,
+    selected: impl Fn(&str) -> bool,
+) -> Result<Vec<Dependency>, Warning> {
     let mut definitions = Vec::new();
     let mut uses = Vec::new();
     let mut masked = BTreeMap::new();
-    // An unread script or properties file may define or redefine any name,
-    // so no definition can be trusted to be the only one.
     let mut read = Vec::new();
     for (path, text) in files.iter().filter(|(p, _)| selected(p)) {
         match text.read() {
             Ok(text) => read.push((path, text)),
-            Err(_) => return Vec::new(),
+            Err(unread) => {
+                return Err(Warning::new(
+                    Scope::Source {
+                        source: Source::Maven,
+                    },
+                    format!(
+                        "{}; no Gradle version variable is extracted",
+                        unread.reason(path)
+                    ),
+                ));
+            }
         }
     }
     for (path, text) in read {
@@ -323,5 +341,5 @@ pub(super) fn extract(files: &Files, selected: impl Fn(&str) -> bool) -> Vec<Dep
             format!("/{}", reference.name),
         ));
     }
-    out
+    Ok(out)
 }

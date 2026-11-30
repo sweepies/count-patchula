@@ -1266,9 +1266,10 @@ impl crate::Ecosystem for Descriptor {
                 Ok(())
             })),
             finish: Some(Box::new(move |out| {
-                out.dependencies.extend(gradle_vars::extract(files, |path| {
-                    scanner.selected(Manager::Gradle, path)
-                }));
+                match gradle_vars::extract(files, |path| scanner.selected(Manager::Gradle, path)) {
+                    Ok(dependencies) => out.dependencies.extend(dependencies),
+                    Err(warning) => out.warnings.push(warning),
+                }
                 let Some(repositories) = private_repositories(files) else {
                     return Ok(());
                 };
