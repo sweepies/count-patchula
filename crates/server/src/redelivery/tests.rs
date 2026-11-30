@@ -9,7 +9,10 @@ fn app(github: &Arc<FakeGitHub>) -> Arc<App> {
         1,
         pem.as_bytes(),
         github.clone(),
-        reqwest::Url::parse("https://api.github.com/").unwrap(),
+        &patchula_github::Options {
+            api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+            ..Default::default()
+        },
     )
     .unwrap()
 }

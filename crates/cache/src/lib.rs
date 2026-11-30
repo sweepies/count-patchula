@@ -785,10 +785,15 @@ mod tests {
     }
 
     /// Make a current cache look like one at schema `version`, so opening
-    /// it replays the later migrations: 018's indexes, 017's table, 016's
-    /// counter and triggers and 015's column and index go first, since
-    /// adding them again would fail.
+    /// it replays the later migrations: 019's column, 018's indexes, 017's
+    /// table, 016's counter and triggers and 015's column and index go
+    /// first, since adding them again would fail.
     fn rewind(store: &Store, version: i64) -> Result<()> {
+        if version < 19 {
+            store
+                .conn
+                .execute_batch("ALTER TABLE server_repositories DROP COLUMN private_at;")?;
+        }
         if version < 18 {
             store.conn.execute_batch(
                 "DROP INDEX server_deliveries_received_at; \
@@ -811,6 +816,41 @@ mod tests {
         }
         store.conn.pragma_update(None, "user_version", version)?;
         Ok(())
+    }
+
+    /// Migration 019 counts a repository stored private as private from the
+    /// migration on, and a public one as having no private evidence.
+    #[tokio::test]
+    async fn migration_019_dates_private_repositories() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite");
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        cache
+            .call(|store| {
+                rewind(store, 18)?;
+                store.conn.execute_batch(
+                    "INSERT INTO server_repositories (repo,installation,private) \
+                     VALUES ('acme/hidden',1,1),('acme/shown',1,0);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(cache);
+        let before = repositories::now_ms();
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        let dates = cache
+            .read(|store| {
+                let mut statement = store
+                    .conn
+                    .prepare("SELECT private_at FROM server_repositories ORDER BY repo")?;
+                let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+                Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert!(dates[0] >= before / 1000 * 1000, "{dates:?}");
+        assert_eq!(dates[1], 0);
     }
 
     /// Migration 014 drops state rows keyed under the retired per-build

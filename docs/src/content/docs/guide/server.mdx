@@ -374,6 +374,14 @@ Discovery and installation events decide which repositories are listed:
 - a run can hide a repository but never show it, since a webhook may have
   changed it during the run.
 
+These sources can disagree, so the server keeps, for each repository, when it
+last had evidence that the repository is private. Evidence of private always
+applies. Anything saying public (a sweep, or the read after a webhook) applies
+only if it started after that evidence: a sweep that began before a repository
+was made private, or a read sent before a "private" delivery arrived, leaves it
+hidden. A repository made private and public again within the same
+millisecond stays hidden until the next sweep or webhook.
+
 A private repository is never shown, and neither is one whose visibility the
 server could not read.
 

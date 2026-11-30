@@ -5,7 +5,6 @@ use crate::{
     governor::Governor,
     join_api,
     pagination::{walk, walk_capped},
-    valid_api_url,
 };
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -157,31 +156,32 @@ pub struct App {
     governor: Governor,
 }
 impl App {
+    /// An App reaching `options.api_url`, pacing its own requests by the
+    /// same `options` its installation clients use (`github.writeBurst`
+    /// among them).
     pub fn new(
         id: u64,
         pem: &[u8],
         transport: Arc<dyn Transport>,
-        api_url: Url,
+        options: &crate::Options,
     ) -> Result<Arc<Self>> {
-        if id == 0 || !valid_api_url(&api_url) {
+        if id == 0 {
             return Err(Error::Configuration);
         }
+        crate::Client::check_options(options)?;
         let key = EncodingKey::from_rsa_pem(pem).map_err(|_| Error::Configuration)?;
         Ok(Arc::new(Self {
             id,
             key,
-            api_url: crate::api_root(&api_url),
+            api_url: crate::api_root(&options.api_url),
             transport,
             tokens: Default::default(),
             repository_ids: Default::default(),
-            governor: {
-                let options = crate::Options::default();
-                Governor::new(
-                    options.concurrency,
-                    options.max_rate_wait,
-                    options.write_burst,
-                )
-            },
+            governor: Governor::new(
+                options.concurrency,
+                options.max_rate_wait,
+                options.write_burst,
+            ),
         }))
     }
     pub fn installation(self: &Arc<Self>, id: u64) -> Arc<dyn Credentials> {
@@ -705,7 +705,10 @@ mod tests {
                 1,
                 pem.as_bytes(),
                 Arc::new(CyclingReads),
-                Url::parse("https://api.github.com").unwrap(),
+                &crate::Options {
+                    api_url: Url::parse("https://api.github.com").unwrap(),
+                    ..Default::default()
+                },
             )
             .unwrap();
             let jwt = app.jwt(1_700_000_000).unwrap();
@@ -740,7 +743,10 @@ mod tests {
                 1,
                 b"not a key",
                 Arc::new(CyclingReads),
-                Url::parse("https://api.github.com").unwrap(),
+                &crate::Options {
+                    api_url: Url::parse("https://api.github.com").unwrap(),
+                    ..Default::default()
+                },
             ),
             Err(Error::Configuration)
         ));
@@ -755,7 +761,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com/").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = DateTime::parse_from_rfc3339("2026-10-15T00:00:00Z")
@@ -783,7 +792,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com/").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = DateTime::parse_from_rfc3339("2026-10-15T00:00:00Z")
@@ -886,7 +898,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(AppReads(AtomicUsize::new(0))),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(app.bot_login().await.unwrap(), "count-patchula[bot]");
@@ -953,7 +968,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();
@@ -982,7 +1000,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(
@@ -1033,7 +1054,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();
@@ -1075,7 +1099,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(Answer(serde_json::json!([{"id": 1_u64 << 63}]))),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(app.installations().await, Err(Error::Json)));
@@ -1117,7 +1144,10 @@ mod tests {
             1,
             pem.as_bytes(),
             Arc::new(CyclingReads),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(matches!(app.installations().await, Err(Error::Pagination)));
@@ -1182,7 +1212,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let cache = patchula_cache::Cache::open(":memory:", Default::default())
@@ -1243,7 +1276,10 @@ mod tests {
             1,
             pem.as_bytes(),
             transport.clone(),
-            Url::parse("https://api.github.com").unwrap(),
+            &crate::Options {
+                api_url: Url::parse("https://api.github.com").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let now = Utc::now().timestamp();

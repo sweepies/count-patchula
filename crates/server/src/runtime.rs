@@ -132,7 +132,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         options.app_id,
         &options.private_key,
         transport.clone(),
-        patchula_engine::settings::github_options(&settings.current()).api_url,
+        &patchula_engine::settings::github_options(&settings.current()),
     )
     .map_err(Error::cause("invalid GitHub App credentials"))?;
     // The image has no mise of its own: the first start installs the pinned
@@ -534,6 +534,9 @@ impl Batch for Engines {
             if work.iter().any(|w| w.repo.is_empty()) {
                 let mut repos = Vec::new();
                 let mut listed = Vec::new();
+                // Public entries apply only over private evidence older
+                // than the walk.
+                let observed_at = patchula_cache::repositories::now_ms();
                 let entries = patchula_engine::installation_repositories(&client)
                     .await
                     .map_err(Error::cause("installation discovery failed"))?;
@@ -558,7 +561,7 @@ impl Batch for Engines {
                     .await
                     .map_err(Error::cause("cannot persist discovered repositories"))?;
                 self.cache
-                    .repositories_listed(id, listed)
+                    .repositories_listed(id, listed, observed_at)
                     .await
                     .map_err(Error::cause("cannot record discovered repositories"))?;
                 tracing::info!(target: "patchula_server", installation = id,

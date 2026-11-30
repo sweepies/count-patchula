@@ -307,7 +307,10 @@ fn lookup_app(transport: Arc<dyn Transport>, id: u64) -> Arc<App> {
         id,
         pem.as_bytes(),
         transport,
-        reqwest::Url::parse("https://api.github.com/").unwrap(),
+        &patchula_github::Options {
+            api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+            ..Default::default()
+        },
     )
     .unwrap()
 }
@@ -569,7 +572,10 @@ async fn discovery_skip_is_explicit_and_each_repository_report_gets_a_file() {
             1,
             pem.as_bytes(),
             transport.clone(),
-            reqwest::Url::parse("https://api.github.com/").unwrap(),
+            &patchula_github::Options {
+                api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap(),
         transport,
@@ -660,7 +666,10 @@ async fn an_unreadable_installation_listing_fails_the_batch() {
             1,
             pem.as_bytes(),
             transport.clone(),
-            reqwest::Url::parse("https://api.github.com/").unwrap(),
+            &patchula_github::Options {
+                api_url: reqwest::Url::parse("https://api.github.com/").unwrap(),
+                ..Default::default()
+            },
         )
         .unwrap(),
         transport,
@@ -1890,6 +1899,14 @@ impl crate::webhook::ReadVisibility for Public {
         Box::pin(async { Ok(false) })
     }
 }
+/// Waits until the server clock is past every write so far, so a live
+/// read started next is newer than the private evidence before it.
+async fn tick() {
+    let start = patchula_cache::repositories::now_ms();
+    while patchula_cache::repositories::now_ms() <= start {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
 #[tokio::test]
 async fn webhooks_keep_the_public_repositories_current() {
     let _capture = LOG_TEST_LOCK.lock().await;
@@ -1935,6 +1952,7 @@ async fn webhooks_keep_the_public_repositories_current() {
     privatized["repository"]["private"] = json!(true);
     send("repository", "privatized", privatized).await;
     assert_eq!(names().await[1], ("owner/repo".into(), true));
+    tick().await;
     let mut push = payload();
     push["repository"]["private"] = json!(false);
     send("push", "push", push).await;
@@ -2068,6 +2086,7 @@ async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
     assert_eq!(reads(), 2);
     // A real publicize becomes public through the live read.
     github.state().repo_mut().private = false;
+    tick().await;
     send("repository", "publicized", &publicized).await;
     assert!(!private().await);
     assert_eq!(reads(), 3);
@@ -2089,6 +2108,94 @@ async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
     assert!(private().await);
     assert_eq!(reads(), 4);
     patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Answers a live visibility read with public once released, signalling
+/// when the read has started.
+struct Gated {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+impl crate::webhook::ReadVisibility for Gated {
+    fn private<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a Settings,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(false)
+        })
+    }
+}
+/// A live read that started before a "private" delivery answers public
+/// after it: the one write the read makes is rejected, so the repository is
+/// never public in between, and stopping the read at shutdown leaves it
+/// private too. A read that starts after the delivery applies.
+#[tokio::test]
+async fn a_live_read_older_than_a_private_delivery_never_publishes() {
+    let _capture = LOG_TEST_LOCK.lock().await;
+    let gate = Arc::new(Gated {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let state = state().await.with_visibility(gate.clone());
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let send = |id: &'static str, private: bool| {
+        let router = router.clone();
+        let mut payload = payload();
+        payload["action"] = json!(if private { "privatized" } else { "publicized" });
+        payload["repository"]["private"] = json!(private);
+        async move {
+            let body = serde_json::to_vec(&payload).unwrap();
+            let response = router
+                .oneshot(request(body, "repository", id))
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{id}");
+        }
+    };
+    let private = || async {
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private
+    };
+    state
+        .cache
+        .repositories_added(1, vec![("owner/repo".into(), true)], 0)
+        .await
+        .unwrap();
+    // The read starts, the "private" delivery lands, then the read answers
+    // public.
+    tick().await;
+    send("publicized", false).await;
+    gate.started.notified().await;
+    tick().await;
+    send("privatized", true).await;
+    assert!(private().await);
+    gate.release.notify_one();
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
+    assert!(private().await, "the stale read's single write is rejected");
+    // Shutdown stops a read in flight: nothing was written, so it stays
+    // private.
+    tick().await;
+    send("shutdown-publicized", false).await;
+    gate.started.notified().await;
+    state.acknowledgements.drain(Duration::ZERO).await;
+    assert!(private().await);
+    // A read started after the private evidence applies.
+    tick().await;
+    send("publicized-again", false).await;
+    gate.started.notified().await;
+    gate.release.notify_one();
+    state.acknowledgements.drain(Duration::from_secs(5)).await;
+    assert!(!private().await);
 }
 
 /// Hangs on every request, so a run can only end when its future is
@@ -2379,7 +2486,7 @@ async fn a_batch_releases_its_claim_before_recording() {
     let transport: Arc<dyn Transport> = gate.clone();
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
     cache
-        .repositories_added(1, vec![("owner/repo".into(), true)])
+        .repositories_added(1, vec![("owner/repo".into(), true)], 0)
         .await
         .unwrap();
     cache

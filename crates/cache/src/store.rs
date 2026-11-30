@@ -2,7 +2,7 @@ use crate::{Error, HttpEntry, Opened, Options, Origin, Release, ReleaseList, Res
 
 /// Each migration sets `user_version` to its own number; a cache at version
 /// N runs the ones after it.
-pub(crate) const MIGRATIONS: [&str; 18] = [
+pub(crate) const MIGRATIONS: [&str; 19] = [
     include_str!("migrations/001.sql"),
     include_str!("migrations/002.sql"),
     include_str!("migrations/003.sql"),
@@ -21,6 +21,7 @@ pub(crate) const MIGRATIONS: [&str; 18] = [
     include_str!("migrations/016.sql"),
     include_str!("migrations/017.sql"),
     include_str!("migrations/018.sql"),
+    include_str!("migrations/019.sql"),
 ];
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 

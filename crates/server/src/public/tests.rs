@@ -105,7 +105,7 @@ async fn recorded(github: &Arc<FakeGitHub>) -> Cache {
     let known = ["acme/app", "acme/secret", "acme/broken", "acme/fresh"]
         .map(|repo| (repo.to_owned(), false))
         .to_vec();
-    cache.repositories_added(1, known).await.unwrap();
+    cache.repositories_added(1, known, 0).await.unwrap();
     let client = Client::with_transport(
         "offline-test-token",
         cache.clone(),
@@ -448,7 +448,7 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
     let known = ["acme/app", "acme/secret"]
         .map(|repo| (repo.to_owned(), false))
         .to_vec();
-    cache.repositories_added(1, known).await.unwrap();
+    cache.repositories_added(1, known, 0).await.unwrap();
     let github = github();
     let client = Client::with_transport(
         "offline-test-token",
