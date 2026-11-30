@@ -47,7 +47,10 @@ evaluation or scanning. The path inventory and unsupported-file list always
 come from the current tree. Warm scans revalidate the repository
 metadata and the hinted branch in parallel, and always check the current
 default branch. Catalog, digest and ref requests are deduplicated across the
-batch. Persisted lookup hints let warm source reads — current refs, the
+batch. The catalog fan-out starts forge tag catalogs (GitHub tags and
+releases, forge tags) before registry keys: each is a tag listing followed by
+serial date pages, the longest chain of a cold lookup, and the hosts' own
+concurrency limits keep it from slowing the registry reads behind it. Persisted lookup hints let warm source reads — current refs, the
 mutable tags of GitHub tag catalogs the next run may reuse, and the image
 tags the last run resolved — overlap revalidation, so the first warm run
 after a cold one already prefetches them. Hints only schedule work: the

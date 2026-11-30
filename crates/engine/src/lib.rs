@@ -398,25 +398,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 28;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 28;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -454,6 +454,21 @@ type MiseVias = BTreeMap<LookupKey, MiseRepository>;
 /// describes every version.
 type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
 type Catalogs = BTreeMap<LookupKey, std::result::Result<patchula_datasource::Catalog, Failure>>;
+/// `keys` in the order the lookup fan-out starts them: forge tag catalogs
+/// first, each a tag listing followed by serial date pages, so the longest
+/// chains begin with the stage instead of queueing behind hundreds of
+/// single-request registry reads on other hosts. The sort is stable, so key
+/// order holds within each group; results are keyed, so order changes only
+/// timing.
+fn dispatch_order(mut keys: Vec<LookupKey>) -> Vec<LookupKey> {
+    keys.sort_by_key(|(_, id, _)| {
+        !matches!(
+            id.source,
+            Source::GithubTags | Source::GithubReleases | Source::ForgeTags
+        )
+    });
+    keys
+}
 #[allow(dead_code)]
 mod repository_head {
     use graphql_client::GraphQLQuery;
@@ -1071,6 +1086,7 @@ impl Engine {
         let (releases, others): (Vec<_>, Vec<_>) = keys
             .into_iter()
             .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
+        let others = dispatch_order(others);
         let mut groups = Vec::new();
         for enabled in [true, false] {
             let packages: Vec<_> = releases
@@ -1704,6 +1720,36 @@ fn skipped(skipped: &[patchula_manager::Skipped]) -> Vec<patchula_report::Skippe
 mod tests {
     use super::*;
     use patchula_http::{Exchange, Transport};
+
+    /// Forge tag keys start before registry keys, which keep their order.
+    #[test]
+    fn dispatch_order_starts_forge_tags_first() {
+        let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
+        let keys: BTreeSet<LookupKey> = [
+            key(Source::Npm, "a"),
+            key(Source::GithubTags, "actions/checkout"),
+            key(Source::Crates, "serde"),
+            key(Source::ForgeTags, "codeberg.org/o/r"),
+            key(Source::Npm, "z"),
+            key(Source::GithubTags, "actions/cache"),
+        ]
+        .into();
+        let names: Vec<_> = dispatch_order(keys.into_iter().collect())
+            .into_iter()
+            .map(|(_, id, _)| id.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "actions/cache",
+                "actions/checkout",
+                "codeberg.org/o/r",
+                "a",
+                "z",
+                "serde",
+            ]
+        );
+    }
 
     struct Never;
     impl Transport for Never {
