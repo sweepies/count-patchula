@@ -26,3 +26,4 @@ quiet-run	the run's head, report hash and next-due instant — a stale hash fail
 receipts-prefix	names the prefix the receipts were saved under — a fact
 release-dates	a registry's answer about one immutable release (its date, or that it cannot be served) — a fact
 verified-write-receipts	receipts of what a write proved, not derived bytes
+webhook-delivery-cursor	how far the last redelivery pass read GitHub's delivery listing — a fact; a stale one only rereads deliveries

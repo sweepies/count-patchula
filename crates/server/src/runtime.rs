@@ -51,7 +51,7 @@ impl Error {
         }
     }
     /// A `map_err` adapter: `message`, caused by the error it maps.
-    fn cause<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
+    pub(crate) fn cause<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
         message: &'static str,
     ) -> impl FnOnce(E) -> Self {
         move |cause| Self {
@@ -230,6 +230,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
             tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = reload_stop.changed() => {} }
         }
     });
+    let redelivery = tokio::spawn(crate::redelivery::run(
+        crate::redelivery::Redelivery::new(app.clone(), cache.clone()),
+        stopped.clone(),
+    ));
     let maintenance = tokio::spawn(maintenance(
         app,
         cache,
@@ -249,8 +253,10 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
     )
     .await;
     maintenance.abort();
+    redelivery.abort();
     reload.abort();
     let _ = maintenance.await;
+    let _ = redelivery.await;
     let _ = reload.await;
     // Closing the file would release it too; this says so.
     let _ = lock.unlock();

@@ -2723,3 +2723,115 @@ async fn serve_rejects_settings_the_engine_rules_refuse() {
         "the settings rule's field must name the error: {error}"
     );
 }
+
+#[tokio::test]
+async fn a_delivery_answered_503_is_processed_when_redelivered_and_only_once() {
+    let state = state().await;
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let body = serde_json::to_vec(&payload()).unwrap();
+    // Draining: the answer is 503 and nothing records the delivery as seen.
+    state.accepting.store(false, Ordering::Release);
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(body.clone(), "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+    state.accepting.store(true, Ordering::Release);
+    // GitHub's redelivery carries the same delivery id and is processed.
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(body.clone(), "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let claims = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    // A second redelivery of the same delivery is a duplicate.
+    assert_eq!(
+        router
+            .oneshot(request(body, "push", "redelivered"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    state
+        .cache
+        .finish_work(Finish::Done.all(claims), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_redelivery_pass_leaves_webhooks_handled_and_retries() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    github
+        .on(Matcher::Route {
+            method: reqwest::Method::GET,
+            path: "/app/hook/deliveries".into(),
+        })
+        .times(1)
+        .respond(500, json!({"message":"Server Error"}));
+    let lost = github.deliver("lost", 503, chrono::Duration::minutes(1));
+    let state = state().await;
+    let posts = || {
+        github
+            .requests()
+            .into_iter()
+            .filter(|(method, _)| method == "POST")
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>()
+    };
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(crate::redelivery::run(
+        crate::redelivery::Redelivery::new(lookup_app(github.clone(), 1), state.cache.clone()),
+        stopped,
+    ));
+    while github.requests().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // The failed pass stops neither the loop nor webhook handling.
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    assert_eq!(
+        router
+            .oneshot(request(
+                serde_json::to_vec(&payload()).unwrap(),
+                "push",
+                "during-failure"
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(state.cache.queue_len().await.unwrap(), 1);
+    assert!(!task.is_finished());
+    // The next pass, one interval on, reads the listing and redelivers.
+    while posts().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert_eq!(
+        posts(),
+        vec![format!("/app/hook/deliveries/{lost}/attempts")]
+    );
+    assert_eq!(
+        github
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "GET")
+            .count(),
+        2
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}

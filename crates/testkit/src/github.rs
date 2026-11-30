@@ -383,6 +383,31 @@ pub struct Traffic {
     pub bytes: usize,
 }
 
+/// One webhook delivery attempt the App's `app/hook/deliveries` lists.
+#[derive(Clone, Debug)]
+pub struct Delivery {
+    /// The attempt's id; ids grow with each attempt.
+    pub id: u64,
+    /// The `X-GitHub-Delivery` value every attempt of a delivery shares.
+    pub guid: String,
+    /// When the attempt was made.
+    pub delivered_at: chrono::DateTime<chrono::Utc>,
+    /// Whether the attempt is a redelivery.
+    pub redelivery: bool,
+    /// The status the receiver answered; 0 when it gave none.
+    pub status_code: u16,
+}
+impl Delivery {
+    fn json(&self) -> Value {
+        json!({"id":self.id,"guid":self.guid,
+            "delivered_at":self.delivered_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "redelivery":self.redelivery,"duration":0.1,
+            "status":if self.status_code == 200 { "OK".to_owned() } else { format!("Invalid HTTP Response: {}", self.status_code) },
+            "status_code":self.status_code,"event":"push","action":null,
+            "installation_id":10,"repository_id":1,"throttled_at":null})
+    }
+}
+
 /// The server's state: REST-shaped JSON in GitHub's terms — an independent
 /// oracle, never the client's typed model.
 pub struct State {
@@ -397,6 +422,13 @@ pub struct State {
     pub installations: Vec<u64>,
     /// Minted installation-token counter for `access_tokens`.
     minted: usize,
+    /// The App's webhook delivery attempts, oldest first, which
+    /// `app/hook/deliveries` lists newest first.
+    pub deliveries: Vec<Delivery>,
+    /// The `status_code` each redelivery `app/hook/deliveries/{id}/attempts`
+    /// asks for records, in order; once it runs out, a redelivery
+    /// succeeds with 200.
+    pub redelivery_statuses: std::collections::VecDeque<u16>,
     /// Per route — `"GET /repos/{repo}/pulls?state=all"` — how many
     /// requests the server answered and how many body bytes it served,
     /// since the state was made or the map last cleared.
@@ -475,6 +507,8 @@ impl State {
             actor: "patchula[bot]".into(),
             installations: vec![10],
             minted: 0,
+            deliveries: Vec::new(),
+            redelivery_statuses: Default::default(),
             traffic: BTreeMap::new(),
             settings: Settings::default(),
             log: Vec::new(),
@@ -1106,6 +1140,20 @@ impl FakeGitHub {
         };
         transcripts::watch(&this.transcript_checked);
         this
+    }
+    /// Record a webhook delivery attempt `age` ago that the receiver
+    /// answered with `status_code`, and return its id.
+    pub fn deliver(&self, guid: &str, status_code: u16, age: chrono::Duration) -> u64 {
+        let mut state = self.state();
+        let id = state.deliveries.last().map_or(1, |last| last.id + 1);
+        state.deliveries.push(Delivery {
+            id,
+            guid: guid.into(),
+            delivered_at: chrono::Utc::now() - age,
+            redelivery: false,
+            status_code,
+        });
+        id
     }
     /// Add a repository GitHub holds — an upstream the datasources read
     /// or, with `installed`, one the token sees.
@@ -2222,6 +2270,76 @@ impl FakeGitHub {
         }
         None
     }
+    /// The App's webhook deliveries: `app/hook/deliveries`, newest first
+    /// and paged by `cursor` (the id after which a page starts, as an
+    /// opaque string), and `app/hook/deliveries/{id}/attempts`, which
+    /// records a redelivery of attempt `id` with the next of
+    /// `redelivery_statuses`.
+    fn hook_deliveries(
+        &self,
+        request: &Request,
+        path: &str,
+        state: &mut State,
+    ) -> Option<Response> {
+        if path == "/app/hook/deliveries" && request.method() == Method::GET {
+            let mut per_page = 30;
+            let mut cursor = None;
+            for (key, value) in request.url().query_pairs() {
+                match &*key {
+                    "per_page" => per_page = value.parse::<usize>().unwrap().min(100),
+                    "cursor" => {
+                        cursor = Some(value.strip_prefix("v1_").unwrap().parse::<u64>().unwrap())
+                    }
+                    other => panic!("app/hook/deliveries: unmodelled parameter {other}"),
+                }
+            }
+            let older: Vec<_> = state
+                .deliveries
+                .iter()
+                .rev()
+                .filter(|delivery| cursor.is_none_or(|cursor| delivery.id < cursor))
+                .collect();
+            let page: Vec<_> = older
+                .iter()
+                .take(per_page)
+                .map(|delivery| delivery.json())
+                .collect();
+            let mut reply = json(200, json!(page));
+            if older.len() > per_page {
+                let last = older[per_page - 1].id;
+                let link = format!(
+                    "<https://api.github.com/app/hook/deliveries?per_page={per_page}&cursor=v1_{last}>; rel=\"next\""
+                );
+                reply
+                    .headers
+                    .insert(reqwest::header::LINK, link.parse().unwrap());
+            }
+            return Some(reply);
+        }
+        let id = path
+            .strip_prefix("/app/hook/deliveries/")?
+            .strip_suffix("/attempts")?;
+        assert_eq!(request.method(), Method::POST, "redeliveries are POSTs");
+        let id: u64 = id.parse().unwrap();
+        let Some(guid) = state
+            .deliveries
+            .iter()
+            .find(|delivery| delivery.id == id)
+            .map(|delivery| delivery.guid.clone())
+        else {
+            return Some(json(404, json!({"message":"Not Found"})));
+        };
+        let status_code = state.redelivery_statuses.pop_front().unwrap_or(200);
+        let next = state.deliveries.last().map_or(1, |last| last.id + 1);
+        state.deliveries.push(Delivery {
+            id: next,
+            guid,
+            delivered_at: chrono::Utc::now(),
+            redelivery: true,
+            status_code,
+        });
+        Some(json(202, json!({})))
+    }
     /// The repository discovery listings: `user/repos` for token callers
     /// and `installation/repositories` for installations.
     fn discovery(&self, path: &str, state: &State) -> Option<Response> {
@@ -2253,6 +2371,9 @@ impl FakeGitHub {
         let path = ctx.path.as_str();
         if path == "/graphql" {
             return self.graphql(ctx, body, state);
+        }
+        if let Some(reply) = self.hook_deliveries(request, path, state) {
+            return reply;
         }
         if let Some(reply) = self.app_routes(path, &ctx.method, body, state) {
             return reply;

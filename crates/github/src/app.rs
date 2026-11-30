@@ -79,6 +79,38 @@ impl MintScope {
     }
 }
 
+/// One attempt at a webhook delivery, as `GET /app/hook/deliveries` lists
+/// it.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HookDelivery {
+    /// The attempt's id, which a redelivery request names.
+    pub id: u64,
+    /// The delivery's `X-GitHub-Delivery` value, shared by every attempt.
+    pub guid: String,
+    /// When the attempt was made, in Unix seconds.
+    #[serde(deserialize_with = "unix_seconds")]
+    pub delivered_at: i64,
+    /// Whether the attempt is a redelivery.
+    pub redelivery: bool,
+    /// The HTTP status the receiver answered; 0 when it gave none.
+    pub status_code: u16,
+}
+impl HookDelivery {
+    /// Whether the receiver answered this attempt with a 2xx.
+    pub fn succeeded(&self) -> bool {
+        (200..300).contains(&self.status_code)
+    }
+}
+/// An RFC 3339 timestamp as Unix seconds.
+fn unix_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<i64, D::Error> {
+    let text = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+    DateTime::parse_from_rfc3339(&text)
+        .map(|at| at.timestamp())
+        .map_err(serde::de::Error::custom)
+}
+
 /// One mint's cached token, locked while it is minted.
 type MintSlot = Arc<Mutex<Option<CachedToken>>>;
 /// One repository's cached id, locked while it is read.
@@ -287,6 +319,51 @@ impl App {
         )
         .await?;
         Ok(ids)
+    }
+    /// The App's webhook deliveries, newest first: one entry per attempt,
+    /// the original and every redelivery, sharing the delivery's `guid`.
+    /// Pages are read until one reaches back past `since` (Unix seconds),
+    /// and entries older than it are left out; `None` reads all GitHub
+    /// keeps.
+    pub async fn hook_deliveries(&self, since: Option<i64>) -> Result<Vec<HookDelivery>> {
+        let mut deliveries = Vec::new();
+        walk(
+            self.url("app/hook/deliveries?per_page=100")?,
+            1000,
+            |target| self.url(target),
+            |url| self.request(Method::GET, url, Utc::now().timestamp()),
+            |response| {
+                let page: Vec<HookDelivery> =
+                    serde_json::from_slice(&response.body).map_err(|_| Error::Json)?;
+                let reached = since.is_some_and(|since| {
+                    page.last()
+                        .is_some_and(|oldest| oldest.delivered_at < since)
+                });
+                deliveries.extend(
+                    page.into_iter().filter(|delivery| {
+                        since.is_none_or(|since| delivery.delivered_at >= since)
+                    }),
+                );
+                Ok(reached)
+            },
+        )
+        .await?;
+        Ok(deliveries)
+    }
+    /// Asks GitHub to send delivery attempt `id` again. The new attempt
+    /// carries the same `X-GitHub-Delivery` guid and shows up in
+    /// [`App::hook_deliveries`] as its own entry once it has been made.
+    pub async fn redeliver(&self, id: u64) -> Result<()> {
+        if !valid_id(id) {
+            return Err(Error::Configuration);
+        }
+        self.request(
+            Method::POST,
+            self.url(&format!("app/hook/deliveries/{id}/attempts"))?,
+            Utc::now().timestamp(),
+        )
+        .await?;
+        Ok(())
     }
     async fn token_at(&self, id: u64, now: i64) -> Result<String> {
         if !valid_id(id) {

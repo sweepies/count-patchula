@@ -133,9 +133,24 @@ aborted.
 Signatures (`X-Hub-Signature-256`) are verified over the raw bytes before any
 JSON is parsed. A bad signature gets 401, a body over 2 MiB 413, a signed but
 malformed delivery 400, and a durably queued one 202. If SQLite is busy or
-the server is draining, the answer is 503 so GitHub redelivers. Delivery IDs are
-deduplicated for seven days. Every rejection carries a JSON `error_kind`, such as
-`bad-signature` or `draining`.
+the server is draining, the answer is 503. Delivery IDs are deduplicated for
+seven days, counted from the delivery that was queued: one answered 503 is not
+recorded, so its redelivery is processed. Every rejection carries a JSON
+`error_kind`, such as `bad-signature` or `draining`.
+
+GitHub [does not redeliver failed
+deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+on its own, so the server asks it to. At start, and then every ten minutes, it
+reads the App's recent deliveries with the App JWT and asks GitHub to
+redeliver each one none of whose attempts, original or redelivered, got a
+2xx: one answered 503, or sent while the server was down or restarting. A
+delivery with any successful attempt is left alone, and one already asked for
+is asked again only once that redelivery has failed too. The server keeps how
+far it read in its cache, so each pass reads only newer deliveries, with five
+minutes of overlap; the first start reads all GitHub keeps, a few days. A
+failed pass is logged and the next one tries again; it never holds up
+webhooks. This covers the App's own webhook, not a repository or
+organisation webhook pointed at the server.
 
 Repository and organisation webhooks can omit the installation; the server
 looks it up with the App JWT and caches the answer for five minutes.
