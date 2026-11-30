@@ -65,12 +65,17 @@ pub(super) type Prefetch<'a> = std::pin::Pin<
 >;
 
 /// `work`'s output, with `prefetch` polled beside it so its requests keep
-/// moving; the prefetch is not waited for.
+/// moving; the prefetch is not waited for. `work` is the critical path, so
+/// it is polled first on every wakeup: its cache reads and governor waits
+/// queue ahead of the prefetch's.
 async fn beside<F: std::future::Future>(prefetch: &mut Prefetch<'_>, work: F) -> F::Output {
     tokio::pin!(work);
     std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(output) = work.as_mut().poll(cx) {
+            return std::task::Poll::Ready(output);
+        }
         let _ = prefetch.as_mut().poll(cx);
-        work.as_mut().poll(cx)
+        std::task::Poll::Pending
     })
     .await
 }
