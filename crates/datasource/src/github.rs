@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 14, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 15, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -497,7 +497,7 @@ impl Client {
             .await;
         chunks.into_iter().flatten().collect()
     }
-    /// One GraphQL query for up to eight repositories' refs. Each ref is
+    /// One GraphQL query for one `tag_groups` document. Each ref is
     /// asked for as a tag and as a bare expression, which also resolves
     /// branches and commit SHAs; a tag wins over a branch of the same name.
     /// A ref the returned repository answers neither way does not exist. Any
@@ -657,16 +657,19 @@ fn peel(value: &Value) -> Option<&Value> {
     None
 }
 
-/// The most repositories one tag-digest document asks about.
-const REPOSITORIES_PER_QUERY: usize = 8;
-/// The most refs one tag-digest document asks about. Each ref emits two
-/// `object(expression:)` fields (tag and bare expression), keeping the query
-/// at most 64 object lookups.
-const TAGS_PER_QUERY: usize = 32;
+/// The most repositories one tag-digest document asks about. GitHub's
+/// latency for a document grows with the refs in it, and the prefetch wave
+/// waits for its slowest document, so many small documents sent side by side
+/// finish sooner than a few large ones (measured in profile 10).
+const REPOSITORIES_PER_QUERY: usize = 2;
+/// The most refs one tag-digest document asks about, small for the same
+/// reason. Each ref emits two `object(expression:)` fields (tag and bare
+/// expression).
+const TAGS_PER_QUERY: usize = 8;
 
-/// Tag keys grouped into documents. A query's cost grows with the
-/// repositories in it, so a document asks about at most eight repositories
-/// and 32 refs; a repository with more refs is split across documents.
+/// Tag keys grouped into documents of at most `REPOSITORIES_PER_QUERY`
+/// repositories and `TAGS_PER_QUERY` refs; a repository with more refs is
+/// split across documents.
 /// Owned groups: a closure over borrowed slices is not general enough for
 /// the server's boxed Send futures.
 fn tag_groups(keys: &BTreeSet<(String, String)>) -> Vec<Vec<(String, String)>> {
@@ -1312,15 +1315,18 @@ mod tests {
     /// same digest map for every key: ten repositories of tags spread one
     /// query into several without changing what each key resolves to.
     #[test]
-    fn tag_documents_hold_at_most_eight_repositories_and_64_tags() {
+    fn tag_documents_stay_within_the_repository_and_tag_limits() {
         let key = |r: usize, t: usize| (format!("o/r{r}"), format!("v{t}"));
-        // One repository with 100 tags splits; ten small ones fill by eight.
+        // One repository with 100 tags splits; ten small ones share documents.
         let mut keys: BTreeSet<_> = (0..100).map(|t| key(0, t)).collect();
         keys.extend((1..=10).flat_map(|r| (0..2).map(move |t| key(r, t))));
         let groups = tag_groups(&keys);
         for group in &groups {
             let repositories: BTreeSet<_> = group.iter().map(|(r, _)| r).collect();
-            assert!(repositories.len() <= 8 && group.len() <= 64, "{group:?}");
+            assert!(
+                repositories.len() <= REPOSITORIES_PER_QUERY && group.len() <= TAGS_PER_QUERY,
+                "{group:?}"
+            );
         }
         let all: Vec<_> = groups.into_iter().flatten().collect();
         assert_eq!(all.len(), keys.len(), "no key in two documents");
@@ -1385,8 +1391,8 @@ mod tests {
             })
             .count();
         assert_eq!(
-            queries, 3,
-            "one flat document plus the same tags split across two"
+            queries, 6,
+            "one flat document plus the same tags split across five"
         );
         patchula_testkit::transcripts::check(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv"),
