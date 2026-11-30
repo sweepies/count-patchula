@@ -224,3 +224,27 @@ async fn the_cursor_advances_and_survives_a_restart() {
     assert!(cursor.delivered_at > newest);
     patchula_testkit::transcripts::check(&transcripts());
 }
+
+#[tokio::test]
+async fn a_refused_delivery_is_not_redelivered() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    github.deliver("bad-signature", 401, minutes(50));
+    github.deliver("too-big", 413, minutes(40));
+    let unanswered = github.deliver("unanswered", 0, minutes(30));
+    // Refused once, then a redelivery got no answer: worth another try.
+    github.deliver("flaky", 400, minutes(20));
+    let flaky = github.deliver("flaky", 0, minutes(10));
+    let mut redelivery = Redelivery::new(app(&github), memory().await);
+    assert_eq!(
+        redelivery.pass().await.unwrap(),
+        Pass {
+            read: 5,
+            redelivered: 2,
+            refused: 0
+        }
+    );
+    let mut asked = redelivered(&github);
+    asked.sort();
+    assert_eq!(asked, vec![unanswered, flaky]);
+    patchula_testkit::transcripts::check(&transcripts());
+}

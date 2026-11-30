@@ -100,6 +100,13 @@ impl HookDelivery {
     pub fn succeeded(&self) -> bool {
         (200..300).contains(&self.status_code)
     }
+    /// Whether a redelivery could succeed where this attempt failed: the
+    /// receiver gave no answer or a 5xx. A 4xx is the receiver refusing
+    /// the delivery itself (a bad signature, an oversized body), which a
+    /// redelivery would only repeat.
+    pub fn retryable(&self) -> bool {
+        self.status_code == 0 || self.status_code >= 500
+    }
 }
 /// An RFC 3339 timestamp as Unix seconds.
 fn unix_seconds<'de, D: serde::Deserializer<'de>>(

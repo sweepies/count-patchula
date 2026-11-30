@@ -1,4 +1,5 @@
-//! Asks GitHub to redeliver webhook deliveries that never got a 2xx.
+//! Asks GitHub to redeliver webhook deliveries that never got a 2xx and
+//! whose newest attempt got no answer or a 5xx.
 //!
 //! GitHub does not redeliver a failed delivery on its own, so a delivery
 //! the server answered 503, or one sent while it was down, would otherwise
@@ -66,7 +67,7 @@ impl Redelivery {
     }
 
     /// Reads the deliveries since the cursor and asks GitHub to redeliver
-    /// each whose attempts all failed.
+    /// each whose attempts all failed, the newest with no answer or a 5xx.
     pub(crate) async fn pass(&mut self) -> Result<Pass, crate::runtime::Error> {
         use crate::runtime::Error;
         let scope = CursorScope { app: self.app.id() };
@@ -103,6 +104,10 @@ impl Redelivery {
                 .iter()
                 .max_by_key(|attempt| attempt.id)
                 .expect("a delivery has an attempt");
+            if !newest.retryable() {
+                self.asked.remove(guid);
+                continue;
+            }
             if self
                 .asked
                 .get(guid)

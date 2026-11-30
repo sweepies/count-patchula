@@ -143,8 +143,11 @@ deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-w
 on its own, so the server asks it to. At start, and then every ten minutes, it
 reads the App's recent deliveries with the App JWT and asks GitHub to
 redeliver each one none of whose attempts, original or redelivered, got a
-2xx: one answered 503, or sent while the server was down or restarting. A
-delivery with any successful attempt is left alone, and one already asked for
+2xx and whose newest attempt got no answer or a 5xx: one answered 503, or sent
+while the server was down or restarting. A delivery the server refused
+outright, such as a bad signature (401) or a body over 2 MiB (413), is not
+redelivered, since it would be refused again. A delivery with any successful
+attempt is left alone, and one already asked for
 is asked again only once that redelivery has failed too. The server keeps how
 far it read in its cache, so each pass reads only newer deliveries, with five
 minutes of overlap; the first start reads all GitHub keeps, a few days. A
