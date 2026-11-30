@@ -165,8 +165,8 @@ when this list is not empty.
 | `locations` | Byte offsets, line, column and a pointer into the file |
 | `resolution` | How `current.version` was found: `declared`, `lockfile`, `pinned-commit`, `floating-ref`, `release-line` (an installed pin, such as a `.tool-versions` or `.nvmrc` version) or `supported-range` (a runtime constraint such as `engines.node`). `lockfile` covers every manager whose lockfile recorded the resolved version — npm, Bun, Cargo, Bundler, Composer, Pyproject, Go (a `require` version in `go.mod` is the version Go's resolution recorded) and Terraform providers |
 | `heldBack` | Updates waiting on release age, per update type, with when they become eligible. An entry's optional `cooldown` (`hours`, `file`) names a committed Cargo cooldown holding the release, in which case `eligibleAt` follows it and the dashboard offers no early-create box |
-| `lookup` | When the lookup ran, whether a stored catalog view was reused (`catalog` with `fetchedAt` and `reused`), disabled update types, and versions rejected as deprecated or yanked |
-| `tagDigests` | For GitHub Actions, the commit each proposed tag points at |
+| `lookup` | When the lookup ran, whether a stored catalog view was reused (`catalog` with `fetchedAt` and `reused`), disabled update types, and versions rejected as deprecated or yanked. A dependency whose version updates are all off or ignored reads no catalog, so it has no `catalog` and no rejected versions |
+| `tagDigests` | For GitHub Actions, the commit each proposed tag points at: the commit the run read for the tag, the same one its update pins |
 | `image` | Optional. For a pinned image, the current digest's warning state, in the same shape as an update's `image` |
 | `advisories` | Optional. OSV advisories affecting the current version: `id`, `aliases` (CVE IDs among them), `severity`, `summary`, `url` and `fixedIn`, the lowest fixed release above the current one |
 | `stale` | Registry data used past its freshness because the registry was rate-limited, with the time it was fetched |

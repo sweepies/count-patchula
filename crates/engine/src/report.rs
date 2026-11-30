@@ -473,10 +473,20 @@ impl Engine {
                         .into_iter()
                         .flat_map(|c| &c.versions)
                         .filter(|v| proposals_refs.contains(&v.version))
+                        // A tag whose commit this run read again holds
+                        // that commit, the one its proposal pins; a tag the
+                        // run asked about without an answer holds none. Only
+                        // a tag no read touched keeps the catalog's commit.
                         .filter_map(|v| {
-                            v.digest
-                                .as_ref()
-                                .map(|digest| (v.version.clone(), digest.clone()))
+                            match lookups
+                                .digests
+                                .get(&(dep.package.clone(), v.version.clone()))
+                            {
+                                Some(Ok(digest)) => Some(digest),
+                                Some(Err(_)) => None,
+                                None => v.digest.as_ref(),
+                            }
+                            .map(|digest| (v.version.clone(), digest.clone()))
                         })
                         .collect()
                 } else {
