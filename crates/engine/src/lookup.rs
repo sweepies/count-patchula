@@ -631,7 +631,7 @@ impl Engine {
         let image = matches!(dep.source, Source::Docker | Source::Oci);
         // Only a dependency that reads its catalog has a key, so one that
         // needs no lookup never borrows a catalog a batch-mate loaded. A
-        // vulnerable lockfile package gets its key once its fix is sought.
+        // vulnerable dependency gets its key once its fix is sought.
         let catalog_key = (!ignored && (versions || forge)).then(|| self.catalog_key(repo, dep));
         Needs {
             // A rule error reuses no catalog (a wait of 0 fetches fresh),
@@ -947,9 +947,10 @@ impl Engine {
         // A vulnerable dependency's fix may be newer than a catalog reused
         // under its release-age wait, so those catalogs are read again. So is a
         // forge action's: its tags may have moved, and their commits are its pins.
-        // A vulnerable lockfile-only package earns a first read: its transitive
+        // A vulnerable dependency that read no catalog earns a first read
+        // when its fix may be proposed: a lockfile-only package's transitive
         // fix's publish date, which marks it inside or past the cooldown, only
-        // lives in its catalog.
+        // lives in its catalog, and so does a direct fix.
         let mut vulnerable = BTreeSet::new();
         for repo in work.iter_mut() {
             for i in 0..repo.dependencies.len() {
@@ -960,11 +961,16 @@ impl Engine {
                     .as_ref()
                     .and_then(|q| lookups.advisories.get(q))
                     .is_some_and(|found| !found.is_empty());
-                // Its transitive fix reads the catalog, so the key is its own.
-                if advisory_found
-                    && dep.proposing().lock.transitive_movable
-                    && !dep.needs.ignored
-                    && repo.evaluator.is_some()
+                // Its fix reads the catalog, so a dependency that read none
+                // so far (a lockfile package, or one whose rules turn every
+                // version update off while `security.apply` turns one on)
+                // gets its own key and a first read.
+                if dep.needs.catalog_key.is_none()
+                    && advisory_found
+                    && repo
+                        .evaluator
+                        .as_ref()
+                        .is_some_and(|eval| eval.security_fix_reads_catalog(&dep.dependency))
                 {
                     let key = self.catalog_key(repo, &dep.dependency);
                     repo.dependencies[i].needs.catalog_key = Some(key.clone());

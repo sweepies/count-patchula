@@ -1,6 +1,7 @@
-//! Which dependencies read a catalog in a shared batch: one that needs no
-//! lookup reads none, even when another repository's dependency loaded the
-//! catalog it would name.
+//! Which dependencies read a catalog: one that needs no lookup reads none,
+//! even when another repository's dependency in its batch loaded the catalog
+//! it would name, and a vulnerable one reads its own when its fix may be
+//! proposed.
 use patchula_cache::Cache;
 use patchula_engine::{Engine, Options};
 use patchula_http::{Exchange, Response, Transport};
@@ -121,6 +122,92 @@ async fn a_report_only_dependency_never_borrows_a_batch_mates_catalog() {
         .unwrap();
     assert_eq!(rejected(&report, "demo/lib"), Some(vec![]));
     assert_eq!(rejected(&alone, "demo/lib"), Some(vec![]));
+    patchula_testkit::transcripts::check(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv"),
+    );
+}
+
+/// A direct dependency whose rules turn every update off still has its fix
+/// read and proposed when `security.apply` turns updates on for it.
+#[tokio::test]
+async fn a_security_fix_is_proposed_when_only_security_apply_activates_it() {
+    let github = Arc::new(FakeGitHub::new("demo/app"));
+    let config = "amends \"PatchulaConfig.pkl\"\ndefaults {\n  waitHours = 0\n  active = false\n}\nsecurity { apply { active = true } }\nmanagers = new Listing { \"npm\" }\n";
+    github.seed_files(
+        "main",
+        "head",
+        &BTreeMap::from([
+            ("patchula.pkl".to_owned(), config.to_owned()),
+            (
+                "package.json".to_owned(),
+                "{\"dependencies\":{\"lodash\":\"4.17.11\"}}\n".to_owned(),
+            ),
+        ]),
+        vec![],
+    );
+    let hosts = Arc::new(Hosts::new(github.clone()));
+    let ok = |body: serde_json::Value| Response {
+        status: reqwest::StatusCode::OK,
+        headers: Default::default(),
+        body: serde_json::to_vec(&body).unwrap(),
+        stale: None,
+    };
+    hosts.script("registry.npmjs.org", move |request, _| {
+        assert_eq!(request.url().path(), "/lodash");
+        ok(json!({
+            "name": "lodash",
+            "dist-tags": {"latest": "4.17.12"},
+            "versions": {"4.17.11": {}, "4.17.12": {}},
+            "time": {
+                "4.17.11": "2026-01-01T00:00:00Z",
+                "4.17.12": "2026-02-01T00:00:00Z",
+            },
+        }))
+    });
+    hosts.script("api.osv.dev", move |request, _| {
+        if request.url().path() == "/v1/querybatch" {
+            ok(json!({"results":[{"vulns":[
+                {"id":"GHSA-jf85-cpcp-j695","modified":"2026-09-10T03:47:55Z"}
+            ]}]}))
+        } else {
+            ok(json!({
+                "id":"GHSA-jf85-cpcp-j695","modified":"2026-09-10T03:47:55Z",
+                "summary":"Prototype Pollution in lodash",
+                "database_specific":{"severity":"CRITICAL"},
+                "affected":[{"package":{"ecosystem":"npm","name":"lodash"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.12"}]}]}]
+            }))
+        }
+    });
+    let fake = Arc::new(Sandbox {
+        hosts,
+        _github: github,
+    });
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake)
+        .unwrap()
+        .with_versions_host(false)
+        .with_advisories();
+    let report = engine
+        .lookup(Options {
+            repositories: vec!["demo/app".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let row = &report.repositories[0];
+    assert_eq!(row.status, patchula_report::Status::Complete, "{row:?}");
+    let dep = &row.package_files[0].dependencies[0];
+    let fixes: Vec<_> = dep
+        .updates
+        .iter()
+        .map(|u| (u.new_version.as_deref(), u.fixes.clone()))
+        .collect();
+    assert_eq!(
+        fixes,
+        vec![(Some("4.17.12"), vec!["GHSA-jf85-cpcp-j695".to_owned()])],
+        "{dep:?}"
+    );
     patchula_testkit::transcripts::check(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv"),
     );
