@@ -398,25 +398,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 28;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 28;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -454,6 +454,17 @@ type MiseVias = BTreeMap<LookupKey, MiseRepository>;
 /// describes every version.
 type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
 type Catalogs = BTreeMap<LookupKey, std::result::Result<patchula_datasource::Catalog, Failure>>;
+/// Whether `key` is a forge tag catalog: a tag listing followed by serial
+/// date pages, the longest chain in the lookup stage. These run in their own
+/// fan-out beside the registry reads, so they start with the stage instead
+/// of queueing behind hundreds of single-request reads on other hosts, and
+/// a batch with many of them never holds registry reads back either.
+fn chained((_, id, _): &LookupKey) -> bool {
+    matches!(
+        id.source,
+        Source::GithubTags | Source::GithubReleases | Source::ForgeTags
+    )
+}
 #[allow(dead_code)]
 mod repository_head {
     use graphql_client::GraphQLQuery;
@@ -1068,9 +1079,14 @@ impl Engine {
         const FALLBACK_FAN_OUT: usize = 16;
         /// Independent catalog lookups run this many at once.
         const LOOKUP_FAN_OUT: usize = 100;
+        /// Forge tag catalogs run this many at once, beside the others:
+        /// enough to keep a forge's request slots busy while chains wait on
+        /// their date pages.
+        const CHAIN_FAN_OUT: usize = 32;
         let (releases, others): (Vec<_>, Vec<_>) = keys
             .into_iter()
             .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
+        let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
         let mut groups = Vec::new();
         for enabled in [true, false] {
             let packages: Vec<_> = releases
@@ -1127,18 +1143,27 @@ impl Engine {
             })
             .buffer_unordered(RELEASES_FAN_OUT)
             .collect::<Vec<_>>();
+        let lookup = |key: LookupKey| async move {
+            let result = Self::lookup_key(sources, &key, vias, candidates).await;
+            self.progress.advance(1);
+            (key, result)
+        };
+        let chains = stream::iter(chains)
+            .map(lookup)
+            .buffer_unordered(CHAIN_FAN_OUT)
+            .collect::<Vec<_>>();
         let others = stream::iter(others)
-            .map(|key| async move {
-                let result = Self::lookup_key(sources, &key, vias, candidates).await;
-                self.progress.advance(1);
-                (key, result)
-            })
+            .map(lookup)
             .buffer_unordered(LOOKUP_FAN_OUT)
             .collect::<Vec<_>>();
-        let (groups, others) = tokio::join!(batched, others);
+        let (groups, chains, others) = tokio::join!(batched, chains, others);
         let mut results = Catalogs::new();
         let mut credentialed = BTreeSet::new();
-        for (key, (result, sent)) in others.into_iter().chain(groups.into_iter().flatten()) {
+        for (key, (result, sent)) in chains
+            .into_iter()
+            .chain(others)
+            .chain(groups.into_iter().flatten())
+        {
             if sent {
                 credentialed.insert(key.clone());
             }
@@ -1704,6 +1729,17 @@ fn skipped(skipped: &[patchula_manager::Skipped]) -> Vec<patchula_report::Skippe
 mod tests {
     use super::*;
     use patchula_http::{Exchange, Transport};
+
+    /// Forge tag catalogs run in their own fan-out; registry keys don't.
+    #[test]
+    fn forge_tag_catalogs_are_chained() {
+        let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
+        assert!(chained(&key(Source::GithubTags, "actions/checkout")));
+        assert!(chained(&key(Source::GithubReleases, "cli/cli")));
+        assert!(chained(&key(Source::ForgeTags, "codeberg.org/o/r")));
+        assert!(!chained(&key(Source::Npm, "a")));
+        assert!(!chained(&key(Source::Crates, "serde")));
+    }
 
     struct Never;
     impl Transport for Never {
