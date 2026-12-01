@@ -117,7 +117,7 @@ impl Cache {
     /// Sets an installation's repositories to a discovery listing of
     /// `(repo, private)` whose walk began at `observed_at`: new ones are
     /// added, visibility is refreshed under the module's rule, and ones no
-    /// longer listed are removed with their runs.
+    /// longer listed are removed with their runs and input rows.
     pub async fn repositories_listed(
         &self,
         installation: u64,
@@ -138,6 +138,7 @@ impl Cache {
             for repo in known.iter().filter(|repo| !names.contains(repo.as_str())) {
                 tx.execute("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
             }
+            crate::watch::retain_listed(&tx, installation, &names)?;
             for (repo, private) in &listed {
                 observe(&tx, installation, repo, *private, observed_at)?;
             }
@@ -232,11 +233,12 @@ impl Cache {
         .await
     }
 
-    /// Removes repositories with their runs.
+    /// Removes repositories with their runs and input rows.
     pub async fn repositories_removed(&self, removed: Vec<String>) -> Result<()> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             for repo in &removed {
+                tx.execute(crate::watch::DELETE_REPO_INPUTS, [repo])?;
                 tx.execute("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
             }
             tx.commit()?;
@@ -297,7 +299,8 @@ impl Cache {
         .await
     }
 
-    /// Removes the repositories of installations not in `installations`.
+    /// Removes the repositories, and their input rows, of installations not
+    /// in `installations`.
     pub async fn repositories_retain(&self, installations: Vec<u64>) -> Result<()> {
         self.call(move |store| {
             let ids = installations
@@ -305,10 +308,16 @@ impl Cache {
                 .map(|id| id.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            store.conn.execute(
+            let tx = store.conn.transaction()?;
+            tx.execute(
                 &format!("DELETE FROM server_repositories WHERE installation NOT IN ({ids})"),
                 [],
             )?;
+            tx.execute(
+                &format!("DELETE FROM fleet_inputs WHERE installation NOT IN ({ids})"),
+                [],
+            )?;
+            tx.commit()?;
             Ok(())
         })
         .await

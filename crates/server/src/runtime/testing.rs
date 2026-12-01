@@ -24,6 +24,7 @@ pub struct BatchRun {
 struct Recording {
     inner: Arc<Engines>,
     batches: std::sync::Mutex<Vec<BatchRun>>,
+    settled: std::sync::Mutex<Vec<patchula_cache::watch::Settled>>,
 }
 impl Batch for Recording {
     fn run<'a>(
@@ -50,6 +51,12 @@ impl Batch for Recording {
     }
     fn drain_records(&self) -> BoxFuture<'_, ()> {
         self.inner.drain_records()
+    }
+    fn settled(&self, settled: &[patchula_cache::watch::Settled]) {
+        self.settled
+            .lock()
+            .expect("settle log")
+            .extend_from_slice(settled);
     }
 }
 
@@ -101,6 +108,7 @@ impl Server {
             runner: Arc::new(Recording {
                 inner: engines,
                 batches: Default::default(),
+                settled: Default::default(),
             }),
             router: router(webhook, Arc::new(AtomicBool::new(true))),
             cache,
@@ -111,6 +119,11 @@ impl Server {
     /// The server's cache.
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    /// What every claim finished so far settled, oldest first, taken.
+    pub fn take_settled(&self) -> Vec<patchula_cache::watch::Settled> {
+        std::mem::take(&mut *self.runner.settled.lock().expect("settle log"))
     }
 
     /// Queues the sweep the way the maintenance task does when `sweepCron`

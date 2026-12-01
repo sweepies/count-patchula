@@ -62,7 +62,9 @@ as soon as the scan ends and the plan names its queries, beside a prefetch
 that may still be in flight; the catalog and current-ref reads wait for the
 prefetch, whose answers they reuse. The second pass, which promotes a
 vulnerable lockfile package and re-reads a vulnerable dependency's
-catalog, still runs after the advisories.
+catalog, still runs after the advisories. On the server, a run also builds
+each complete repository's inputs from the record its hint is saved from,
+for the [watch and input rows](/internals/cache/#watch-and-input-rows).
 A run that will write reads its control and write inventory beside the
 head check as well: that read anchors its per-page checks on its own
 first page and is kept only when its default branch, head commit and

@@ -327,6 +327,9 @@ struct BatchOutcome {
     /// The batch's public record, spawned by the worker once the claims
     /// finish so a record can never hold one.
     record: Option<RecordJob>,
+    /// What each repository whose run completed read, by repository,
+    /// lowercased; settled with its claim.
+    settled: patchula_engine::Settled,
 }
 
 /// A batch's public record as a task not yet spawned: the report clone,
@@ -427,6 +430,8 @@ trait Batch: Send + Sync + 'static {
     fn drain_records(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
+    /// Told what the batch's finished claims settled.
+    fn settled(&self, _settled: &[patchula_cache::watch::Settled]) {}
 }
 /// What an installation engine was built from: the `http` settings and its
 /// registry credentials.
@@ -628,7 +633,7 @@ impl Batch for Engines {
                 let mut slot = self.engine(id, settings).await?;
                 let result = slot
                     .engine()
-                    .run_at(
+                    .run_settled_at(
                         patchula_engine::Options {
                             repositories: repositories.clone(),
                             ..patchula_engine::Options::default()
@@ -640,6 +645,10 @@ impl Batch for Engines {
                     .await;
                 slot.finish();
                 result
+            };
+            let (result, settled) = match result {
+                Ok((report, settled)) => (Ok(report), settled),
+                Err(error) => (Err(error), Default::default()),
             };
             // The record runs past the batch's end so its reads never hold
             // the batch's claims; the worker spawns it after the claims
@@ -673,6 +682,10 @@ impl Batch for Engines {
             output_report(&report, &settings.server).await?;
             let mut outcome = BatchOutcome::report(&report);
             outcome.record = record;
+            outcome.settled = settled
+                .into_iter()
+                .map(|(repo, inputs)| (repo.to_ascii_lowercase(), inputs))
+                .collect();
             if result.is_err() {
                 outcome.error_kinds.insert("engine-error", 1);
             }
@@ -714,7 +727,7 @@ impl Engines {
         let slot = self.engines.lock().await.entry(id).or_default().clone();
         let mut slot = slot.lock_owned().await;
         if slot.as_ref().is_none_or(|(built, _)| *built != key) {
-            let engine = Engine::from_settings(
+            let mut engine = Engine::from_settings(
                 settings,
                 key.1.clone(),
                 patchula_engine::Auth::Credentials(self.app.installation(id)),
@@ -725,6 +738,9 @@ impl Engines {
             )
             .await
             .map_err(Error::cause("cannot create batch engine"))?;
+            // A complete run settles what it read as the repository's
+            // input rows.
+            engine.set_record_inputs(true);
             *slot = Some((key, engine));
         }
         let (_, engine) = slot.as_mut().expect("the engine was built above");
@@ -1303,14 +1319,37 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
     }
     tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(),
         success = !outcome.failed(), retried = retried.len(), requeued = requeued.len(), "batch finished");
-    cache
+    // Only a claim that finishes done settles what its run read.
+    let settle = finished
+        .iter()
+        .filter(|(_, finish)| *finish == Finish::Done)
+        .filter_map(|(claim, _)| {
+            let inputs = outcome
+                .settled
+                .remove(&claim.work.repo.to_ascii_lowercase())?;
+            Some((claim.work.repo.clone(), inputs))
+        })
+        .collect();
+    let settled = cache
         .finish_work(
             finished,
+            settle,
             now().timestamp_millis(),
             settings.server.coalescing_ms as i64,
         )
         .await
         .map_err(Error::cause("queue completion failed"))?;
+    for settle in &settled {
+        let kinds: BTreeMap<&str, usize> = settle
+            .inputs
+            .iter()
+            .map(|(kind, count)| (kind.name(), *count))
+            .collect();
+        tracing::debug!(target: "patchula_server", installation = settle.installation,
+            repository = %settle.repo, inputs = ?kinds, written = settle.written,
+            micros = settle.micros, "inputs settled");
+    }
+    runner.settled(&settled);
     // The batch's public record spawns only now that its claims are
     // finished: waiting for a record slot can never hold queue rows.
     if let Some(job) = outcome.record {
@@ -1424,6 +1463,7 @@ async fn maintenance(
     mut stop: watch::Receiver<bool>,
 ) {
     let mut probe_at = tokio::time::Instant::now();
+    let mut watch_at = tokio::time::Instant::now() + WATCH_PASS;
     // The first sweep is the next one the schedule names, never one at startup:
     // queued work survives restarts, and the readiness probe below checks the
     // installations straight away.
@@ -1499,7 +1539,42 @@ async fn maintenance(
                 };
             }
         }
+        if tokio::time::Instant::now() >= watch_at {
+            watch_at = tokio::time::Instant::now() + WATCH_PASS;
+            watch_pass(&cache).await;
+        }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = stop.changed() => {} }
+    }
+}
+/// How often the maintenance task prunes watch rows without dependents and
+/// logs the watch and input tables' size.
+const WATCH_PASS: Duration = Duration::from_secs(3600);
+/// Prunes the watch rows that have had no dependents for a week, then logs
+/// the unique watch rows by kind, the input rows and the dependents per
+/// watch row.
+async fn watch_pass(cache: &Cache) {
+    match cache.prune_watch(now().timestamp_millis()).await {
+        Ok(pruned) => {
+            tracing::debug!(target: "patchula_server", pruned, "watch rows without dependents pruned");
+        }
+        Err(error) => {
+            tracing::warn!(target: "patchula_server", error_kind = error.kind(), "cannot prune watch rows");
+        }
+    }
+    match cache.watch_summary().await {
+        Ok(summary) => {
+            let watched: BTreeMap<&str, u64> = summary
+                .watched
+                .iter()
+                .map(|(kind, count)| (kind.name(), *count))
+                .collect();
+            tracing::info!(target: "patchula_server", watched = ?watched, inputs = summary.inputs,
+                dependents_max = summary.dependents_max, dependents_p50 = summary.dependents_p50,
+                dependents_p90 = summary.dependents_p90, "watch and input rows");
+        }
+        Err(error) => {
+            tracing::warn!(target: "patchula_server", error_kind = error.kind(), "cannot summarize watch rows");
+        }
     }
 }
 /// Queues the sweep: one discovery row per installation in `ids`.

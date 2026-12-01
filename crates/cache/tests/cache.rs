@@ -640,7 +640,7 @@ async fn migration_counts_requeues_on_new_and_eleven_schema_queues() {
     let claims = fresh.claim_batch(0, 1).await.unwrap();
     assert_eq!(claims[0].requeues, 0);
     fresh
-        .finish_work(Finish::Requeue.all(claims), 0, 0)
+        .finish_work(Finish::Requeue.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     assert_eq!(fresh.claim_batch(RETRY_MS, 1).await.unwrap()[0].requeues, 1);
@@ -674,7 +674,7 @@ async fn migration_counts_requeues_on_new_and_eleven_schema_queues() {
     let claims = migrated.claim_batch(0, 1).await.unwrap();
     assert_eq!(claims[0].requeues, 0);
     migrated
-        .finish_work(Finish::Requeue.all(claims), 0, 0)
+        .finish_work(Finish::Requeue.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     assert_eq!(

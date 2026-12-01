@@ -363,7 +363,7 @@ async fn repository_and_org_webhooks_resolve_installations_and_ping_does_no_work
     assert_eq!(claims[0].work, Work::person(1, "owner/repo"));
     state
         .cache
-        .finish_work(Finish::Done.all(claims), 0, 0)
+        .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     // Apply installation and repository allowlists after resolution, including cache hits.
@@ -416,7 +416,7 @@ async fn repository_and_org_webhooks_resolve_installations_and_ping_does_no_work
     assert_eq!(claims[0].work, Work::repository(1, "owner/repo"));
     state
         .cache
-        .finish_work(Finish::Done.all(claims), 0, 0)
+        .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     // A new resolver with an empty cache gets a 404: accept/ignore, no org fallback.
@@ -945,7 +945,7 @@ async fn database_busy_has_a_stable_error_kind_and_does_not_consume_the_delivery
     let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
     assert_eq!(claims.len(), 1);
     cache
-        .finish_work(Finish::Done.all(claims), 0, 0)
+        .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     let response = router
@@ -1052,7 +1052,7 @@ async fn signature_precedes_json_parse_and_duplicate_delivery_never_enqueues_twi
     );
     state
         .cache
-        .finish_work(Finish::Done.all(claims), 0, 0)
+        .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     assert_eq!(state.cache.queue_len().await.unwrap(), 0);
@@ -1535,7 +1535,7 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
         }
         state
             .cache
-            .finish_work(finish.all(claims), now, 0)
+            .finish_work(finish.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         now += RETRY_MS;
@@ -1592,6 +1592,78 @@ async fn only_the_failing_repository_of_a_batch_is_retried() {
     let repos: Vec<_> = retry.iter().map(|c| c.work.repo.as_str()).collect();
     assert_eq!(repos, ["owner/broken"]);
 }
+/// A batch whose report fails `Owner/Broken` and completes `owner/fine`,
+/// each with one input read, and which notes what the claims settled.
+struct SettlingBatch {
+    settled: std::sync::Mutex<Vec<patchula_cache::watch::Settled>>,
+}
+impl Batch for SettlingBatch {
+    fn run<'a>(
+        &'a self,
+        _: &'a [Work],
+        _: &'a Settings,
+        _: &'a Attribution,
+    ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
+        Box::pin(async move {
+            let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
+                "repositories":[
+                    {"repository":"Owner/Broken", "status":"error", "packageFiles":[]},
+                    {"repository":"Owner/Fine", "status":"complete", "packageFiles":[]}
+                ]
+            }))
+            .unwrap();
+            let mut outcome = BatchOutcome::report(&report);
+            for repo in ["owner/broken", "owner/fine"] {
+                outcome.settled.insert(
+                    repo.into(),
+                    vec![patchula_cache::watch::Input {
+                        kind: patchula_cache::watch::Kind::Catalog,
+                        scope: None,
+                        key: format!("[false,\"{repo}\"]"),
+                        source: "npm".into(),
+                        name: repo.into(),
+                        content: Some("hash".into()),
+                    }],
+                );
+            }
+            Ok(outcome)
+        })
+    }
+    fn settled(&self, settled: &[patchula_cache::watch::Settled]) {
+        self.settled.lock().unwrap().extend_from_slice(settled);
+    }
+}
+
+#[tokio::test]
+async fn only_a_claim_that_finishes_done_settles_its_inputs() {
+    let state = state().await;
+    state
+        .cache
+        .enqueue(
+            None,
+            vec![
+                Work::repository(1, "owner/broken"),
+                Work::repository(1, "owner/fine"),
+            ],
+            0,
+            0,
+        )
+        .await
+        .unwrap();
+    let batch = SettlingBatch {
+        settled: Default::default(),
+    };
+    assert!(
+        work_once(&state.cache, &state.settings.current(), &batch)
+            .await
+            .unwrap()
+    );
+    let settled = batch.settled.lock().unwrap().clone();
+    let repos: Vec<_> = settled.iter().map(|s| s.repo.as_str()).collect();
+    assert_eq!(repos, ["owner/fine"]);
+    assert_eq!(state.cache.watch_summary().await.unwrap().inputs, 1);
+}
+
 impl Batch for BlockingBatch {
     fn run<'a>(
         &'a self,
@@ -3013,7 +3085,7 @@ async fn a_delivery_answered_503_is_processed_when_redelivered_and_only_once() {
     );
     state
         .cache
-        .finish_work(Finish::Done.all(claims), 0, 0)
+        .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
         .await
         .unwrap();
     assert_eq!(state.cache.queue_len().await.unwrap(), 0);

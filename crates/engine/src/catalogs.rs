@@ -55,7 +55,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -114,10 +114,10 @@ impl Engine {
     fn operator_covers(&self, urls: &BTreeSet<String>) -> bool {
         urls.iter().any(|url| self.http.operator_covers(url))
     }
-    /// `key`'s stored view, if any: the public one when this run's lookup
-    /// would send no credential to the URLs it was read from, else the
-    /// scoped one.
-    async fn saved(&self, key: &LookupKey) -> Result<Option<Saved<'static>>> {
+    /// `key`'s stored view, if any, and whether it is the public one: the
+    /// public one when this run's lookup would send no credential to the
+    /// URLs it was read from, else the scoped one.
+    async fn saved(&self, key: &LookupKey) -> Result<Option<(Saved<'static>, bool)>> {
         if public_source(key)
             && let Some(saved) = self
                 .cache
@@ -125,10 +125,14 @@ impl Engine {
                 .await?
             && !self.operator_covers(&saved.urls)
         {
-            return Ok(Some(saved));
+            return Ok(Some((saved, true)));
         }
         match self.scoped(key).await {
-            Some(scope) => Ok(self.cache.state::<Saved<'static>>(&scope).await?),
+            Some(scope) => Ok(self
+                .cache
+                .state::<Saved<'static>>(&scope)
+                .await?
+                .map(|saved| (saved, false))),
             None => Ok(None),
         }
     }
@@ -152,6 +156,10 @@ impl Engine {
         }
         self.scoped(key).await
     }
+    /// The catalogs for `keys`: a stored view inside its key's reuse
+    /// window, else a fresh lookup. Also returns each key's evidence, the
+    /// keys whose catalog was read with credentials and the keys whose
+    /// catalog is a public view.
     pub(super) async fn age_catalogs(
         &self,
         keys: BTreeSet<LookupKey>,
@@ -160,10 +168,11 @@ impl Engine {
         vias: &MiseVias,
         candidates: &CatalogCandidates,
         now: DateTime<Utc>,
-    ) -> Result<(Catalogs, Evidence, BTreeSet<LookupKey>)> {
+    ) -> Result<(Catalogs, Evidence, BTreeSet<LookupKey>, BTreeSet<LookupKey>)> {
         let mut results = Catalogs::new();
         let mut evidence = Evidence::new();
         let mut credentialed = BTreeSet::new();
+        let mut public = BTreeSet::new();
         let mut ordinary = BTreeSet::new();
         let mut forced = BTreeSet::new();
         let cached = stream::iter(keys)
@@ -182,10 +191,13 @@ impl Engine {
         for cached in cached {
             let (key, hours, saved) = cached?;
             let wanted = candidates.get(&key).cloned().unwrap_or_default();
-            if let Some(saved) = saved.filter(|saved| {
+            if let Some((saved, shared)) = saved.filter(|(saved, _)| {
                 hours.is_some_and(|hours| eligible(saved.fetched_at, now.timestamp_millis(), hours))
                     && saved.candidates.covers(&wanted)
             }) {
+                if shared {
+                    public.insert(key.clone());
+                }
                 let fetched_at = DateTime::from_timestamp_millis(saved.fetched_at)
                     .ok_or_else(|| Error::Invalid("invalid catalog timestamp".into()))?;
                 self.progress.advance(1);
@@ -206,6 +218,11 @@ impl Engine {
                 ordinary.insert(key);
             }
         }
+        crate::inputs::read(|reads| {
+            reads
+                .catalogs
+                .extend(ordinary.iter().chain(&forced).cloned());
+        });
         let fresh = self.sources.revalidating();
         let ((mut fetched, mut sends), (forced, sends_forced)) = tokio::join!(
             self.catalogs(ordinary, &self.sources, vias, candidates),
@@ -250,6 +267,9 @@ impl Engine {
                 let Some(scope) = scope else {
                     continue;
                 };
+                if matches!(scope, CatalogScope::Public { .. }) {
+                    public.insert(key.clone());
+                }
                 views.push((
                     scope,
                     Saved {
@@ -265,7 +285,7 @@ impl Engine {
         self.cache.set_states(&views).await?;
         drop(views);
         results.extend(fetched);
-        Ok((results, evidence, credentialed))
+        Ok((results, evidence, credentialed, public))
     }
 }
 
@@ -276,7 +296,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.

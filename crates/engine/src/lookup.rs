@@ -92,9 +92,12 @@ pub(super) struct Scanned<'a> {
 /// hint.
 pub(super) struct Wanted {
     /// Mutable GitHub tags, resolved through the batched tag read.
-    tags: BTreeSet<DigestKey>,
+    pub(super) tags: BTreeSet<DigestKey>,
     /// Image tags, resolved through the registry.
-    images: BTreeSet<DigestKey>,
+    pub(super) images: BTreeSet<DigestKey>,
+    /// Every git ref evaluation wanted resolved, however it was answered,
+    /// except the forge refs only their tag catalog answers.
+    refs: BTreeSet<DigestKey>,
 }
 
 /// What the post-scan stages produced: the finished work, the lookups they
@@ -117,19 +120,55 @@ pub(super) struct Plan {
     /// Mutable action refs whose current commit is read up front, and
     /// whether a manual retry revalidates each.
     current_refs: BTreeMap<DigestKey, bool>,
-    /// Each scanned repository's replacement lookup hint, the packages it
-    /// may name and the hint stored before the run, written once the run's
-    /// mutable tags are known.
-    hints: Vec<(
-        LookupHintScope,
-        LookupHint,
-        BTreeSet<String>,
-        Option<LookupHint>,
-    )>,
+    /// Each scanned repository's replacement lookup hint, written once
+    /// the run's mutable tags are known.
+    hints: Vec<RepoHint>,
     /// OSV queries to ask, and whether a manual retry revalidates each.
     advisories: BTreeMap<patchula_datasource::AdvisoryQuery, bool>,
     /// The versions each catalog's lookup describes.
     candidates: CatalogCandidates,
+}
+
+/// One complete repository's lookup hint as the plan computed it: the
+/// single record of what the repository's run reads, from which both the
+/// next run's prefetch hint and the server's input rows are built.
+pub(super) struct RepoHint {
+    pub(super) repository: String,
+    scope: LookupHintScope,
+    /// The catalogs and current refs the plan named.
+    hint: LookupHint,
+    /// The packages the repository names, which own its digest keys.
+    pub(super) packages: BTreeSet<String>,
+    /// The hint stored before the run.
+    known: Option<LookupHint>,
+    /// The OSV queries the repository's dependencies and lockfile packages
+    /// asked.
+    pub(super) advisories: BTreeSet<patchula_datasource::AdvisoryQuery>,
+}
+impl RepoHint {
+    /// The hint saved for the next run: the plan's catalogs and current
+    /// refs, with the mutable tag and image keys this run's resolution
+    /// wanted for the repository's packages.
+    pub(super) fn resolved(&self, wanted: &Wanted) -> LookupHint {
+        let mut hint = self.hint.clone();
+        hint.tags = self.own(&wanted.tags);
+        hint.images = self.own(&wanted.images);
+        hint
+    }
+    /// The keys of `keys` whose package the repository names.
+    pub(super) fn own(&self, keys: &BTreeSet<DigestKey>) -> BTreeSet<DigestKey> {
+        keys.iter()
+            .filter(|(package, _)| self.packages.contains(package))
+            .cloned()
+            .collect()
+    }
+    /// Every git ref the repository's run read: its current refs and the
+    /// refs evaluation wanted for its packages.
+    pub(super) fn refs(&self, wanted: &Wanted) -> BTreeSet<DigestKey> {
+        let mut refs = self.own(&wanted.refs);
+        refs.extend(self.hint.digests.iter().cloned());
+        refs
+    }
 }
 
 /// The digest keys policy evaluation wants resolved, and whether a manual
@@ -578,6 +617,13 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
+        if self.record_inputs || cfg!(feature = "testing") {
+            let sent = sent.lock().expect("sent packages").clone();
+            let mut inputs = self.run_inputs(&plan.hints, &work, &wanted, &lookups, &sent);
+            for work in &mut work {
+                work.inputs = inputs.remove(&work.report.repository);
+            }
+        }
         let started = Instant::now();
         let _phase = PhaseTrace::new("policy.report");
         self.assemble_reports(&mut work, &lookups, sent, now).await;
@@ -721,7 +767,9 @@ impl Engine {
         }
         // Catalog reads wait for authoritative policy and checkbox state. Only
         // digest hints are speculative, so a warm cache hit sends no list read.
+        let mut asked = Vec::with_capacity(work.len());
         for repo in work.iter() {
+            let mut queries = BTreeSet::new();
             for dep in &repo.dependencies {
                 if let Some(key) = &dep.needs.catalog_key {
                     // A retry re-reads the dependency's catalog.
@@ -737,6 +785,7 @@ impl Engine {
                 }
                 if let Some(query) = self.advisory_fetch(repo, &dep.needs) {
                     flagged(&mut plan.advisories, query.clone(), dep.needs.revalidate);
+                    queries.insert(query.clone());
                 }
                 if let Some(reference) = &dep.needs.current_ref {
                     flagged(
@@ -746,21 +795,22 @@ impl Engine {
                     );
                 }
             }
-            if repo.evaluator.is_none() {
-                continue;
-            }
-            for locked in &repo.locked {
-                let dep = locked.dependency();
-                let needs = self.needs(repo, &dep, false);
-                if let Some(query) = self.advisory_fetch(repo, &needs) {
-                    flagged(&mut plan.advisories, query.clone(), false);
+            if repo.evaluator.is_some() {
+                for locked in &repo.locked {
+                    let dep = locked.dependency();
+                    let needs = self.needs(repo, &dep, false);
+                    if let Some(query) = self.advisory_fetch(repo, &needs) {
+                        flagged(&mut plan.advisories, query.clone(), false);
+                        queries.insert(query.clone());
+                    }
                 }
             }
+            asked.push(queries);
         }
         plan.candidates = catalog_candidates(work);
         // Replace per-repository hints only after successful extraction; the
         // mutable tags join them after digest resolution names the set.
-        for repo in work.iter() {
+        for (repo, advisories) in work.iter().zip(asked) {
             if repo.evaluator.is_some() && repo.report.status == Status::Complete {
                 let catalogs = repo
                     .dependencies
@@ -781,17 +831,19 @@ impl Engine {
                     .iter()
                     .map(|dep| dep.package.clone())
                     .collect();
-                plan.hints.push((
+                plan.hints.push(RepoHint {
+                    repository: repo.report.repository.clone(),
                     scope,
-                    LookupHint {
+                    hint: LookupHint {
                         catalogs,
                         digests,
                         tags: BTreeSet::new(),
                         images: BTreeSet::new(),
                     },
                     packages,
-                    discovery.known.get(&repo.report.repository).cloned(),
-                ));
+                    known: discovery.known.get(&repo.report.repository).cloned(),
+                    advisories,
+                });
             }
         }
         Ok(plan)
@@ -802,20 +854,12 @@ impl Engine {
     /// successful run's resolution, so a hint that outlives its run names
     /// only what a later run still wants.
     pub(super) async fn save_lookup_hints(&self, plan: &Plan, wanted: &Wanted) -> Result<()> {
-        let own = |keys: &BTreeSet<DigestKey>, packages: &BTreeSet<String>| -> BTreeSet<_> {
-            keys.iter()
-                .filter(|(package, _)| packages.contains(package))
-                .cloned()
-                .collect()
-        };
-        for (scope, hint, packages, known) in &plan.hints {
-            let mut hint = hint.clone();
-            hint.tags = own(&wanted.tags, packages);
-            hint.images = own(&wanted.images, packages);
+        for repo in &plan.hints {
+            let hint = repo.resolved(wanted);
             // An unchanged hint is not rewritten: each write is a writer
             // round trip and flushes the access-touch set.
-            if known.as_ref() != Some(&hint) {
-                self.cache.set_state(scope, &hint).await?;
+            if repo.known.as_ref() != Some(&hint) {
+                self.cache.set_state(&repo.scope, &hint).await?;
             }
         }
         Ok(())
@@ -843,6 +887,9 @@ impl Engine {
                 plain_queries.insert(query.clone());
             }
         }
+        crate::inputs::read(|reads| {
+            reads.advisories.extend(plan.advisories.keys().cloned());
+        });
         let advisories = async {
             if plan.advisories.is_empty() {
                 return self.sources.advisories(&BTreeSet::new()).await;
@@ -895,6 +942,7 @@ impl Engine {
         lookups.digests = std::mem::take(&mut prefetched.digests);
         lookups.image_digests = std::mem::take(&mut prefetched.image_digests);
         lookups.advisories = advisories.unwrap_or_else(|error| {
+            lookups.advisories_failed = true;
             for repo in work.iter_mut() {
                 if repo.evaluator.is_some()
                     && repo.dependencies.iter().any(|dep| {
@@ -915,10 +963,11 @@ impl Engine {
             }
             BTreeMap::new()
         });
-        let (remaining, evidence, credentialed) = remaining?;
+        let (remaining, evidence, credentialed, public) = remaining?;
         lookups.catalogs.extend(remaining);
         lookups.evidence.extend(evidence);
         lookups.credentialed.extend(credentialed);
+        lookups.public.extend(public);
         lookups.digests.extend(refs);
         // A lockfile-only package joins the dependencies once it is vulnerable.
         for repo in work.iter_mut() {
@@ -989,11 +1038,12 @@ impl Engine {
             }
         }
         if !vulnerable.is_empty() {
+            let fresh_keys = vulnerable.clone();
             self.progress.stage(Stage::Lookup, vulnerable.len());
             // Promoted lockfile packages may name keys the first pass had not.
             let vias = mise_vias(work);
             let candidates = catalog_candidates(work);
-            let (fresh, evidence, credentialed) = self
+            let (fresh, evidence, credentialed, public) = self
                 .age_catalogs(
                     vulnerable,
                     &BTreeMap::new(),
@@ -1007,6 +1057,10 @@ impl Engine {
             lookups.catalogs.extend(fresh);
             lookups.evidence.extend(evidence);
             lookups.credentialed.extend(credentialed);
+            for key in fresh_keys {
+                lookups.public.remove(&key);
+            }
+            lookups.public.extend(public);
         }
         Ok(prefetched)
     }
@@ -1264,6 +1318,7 @@ impl Engine {
             .filter(|(package, _)| github_tags(package))
             .cloned()
             .collect();
+        let wanted_refs: Vec<DigestKey> = keys.digests.keys().cloned().collect();
         // Every image key is next run's prefetch hint. A prefetched answer
         // stands unless a manual retry revalidates it; one this run no longer
         // wants is dropped, so the stage answers exactly the keys asked.
@@ -1280,6 +1335,12 @@ impl Engine {
         });
         // Forge refs resolve only through their tag catalog. A ref missing
         // from it is not sent to GitHub.
+        let forge =
+            |package: &str| catalogs(package).any(|(key, _)| key.1.source == Source::ForgeTags);
+        let wanted_git: BTreeSet<DigestKey> = wanted_refs
+            .into_iter()
+            .filter(|(package, _)| !forge(package))
+            .collect();
         keys.digests.retain(|(package, reference), _| {
             let Some(result) = catalogs(package)
                 .find_map(|(key, result)| (key.1.source == Source::ForgeTags).then_some(result))
@@ -1307,6 +1368,7 @@ impl Engine {
             .partition(|((package, _), _)| reused_tags(package));
         let mutable_tags: BTreeSet<DigestKey> = mutable.into_iter().map(|(key, _)| key).collect();
         let digest_keys: BTreeMap<DigestKey, bool> = rest.into_iter().collect();
+        crate::inputs::read(|reads| reads.git.extend(mutable_tags.iter().cloned()));
         let tags = async {
             let found = self.sources.fresh_tag_digests(&mutable_tags).await;
             self.progress.advance(mutable_tags.len());
@@ -1322,6 +1384,7 @@ impl Engine {
         Ok(Wanted {
             tags: hinted_tags,
             images: hinted_images,
+            refs: wanted_git,
         })
     }
 
@@ -1469,11 +1532,20 @@ impl Engine {
             } else {
                 &mut image_queries
             };
-            target.extend(sbom.queries());
+            let queries = sbom.queries();
+            lookups
+                .image_queries
+                .entry(package.clone())
+                .or_default()
+                .extend(queries.iter().cloned());
+            target.extend(queries);
         }
         image_queries.retain(|query| !retried_queries.contains(query));
         let image_queries_all: BTreeSet<_> =
             image_queries.union(&retried_queries).cloned().collect();
+        crate::inputs::read(|reads| {
+            reads.advisories.extend(image_queries_all.iter().cloned());
+        });
         // Only an advisory one side of a replacement has and the other lacks
         // can be fixed or brought in, so only those records are read.
         // Each replacement is judged on its own repository's platforms.
@@ -1583,6 +1655,11 @@ impl Engine {
         counted: bool,
         sent: &Mutex<BTreeSet<Sent>>,
     ) -> BTreeMap<DigestKey, std::result::Result<String, Failure>> {
+        // An uncounted read is the speculative prefetch, which reads what
+        // the last run's hint named before this run knows what it needs.
+        if counted {
+            crate::inputs::read(|reads| reads.git.extend(keys.keys().cloned()));
+        }
         self.read_each(
             keys,
             fresh,
@@ -1608,6 +1685,9 @@ impl Engine {
         counted: bool,
         sent: &Mutex<BTreeSet<Sent>>,
     ) -> Digests {
+        if counted {
+            crate::inputs::read(|reads| reads.images.extend(keys.keys().cloned()));
+        }
         self.read_each(
             keys,
             fresh,

@@ -192,6 +192,14 @@ off; a repository that both raced and errored is a failure, as before. A
 repository requeued three times in a row fails the next one instead, backing
 off like any other failure; a success or a failure resets the count.
 
+When a repository's run completes, the server also records what its answer
+was computed from — each catalog, advisory query, git ref, mutable tag and
+image tag it read — in the same transaction that finishes its queue row, and
+drops the record when the repository or its installation goes. Nothing
+reads it yet; every hour the server logs how many things the fleet watches
+and how many repositories read each (see the
+[cache internals](/internals/cache/#watch-and-input-rows)).
+
 Queue rows survive restarts. SIGTERM stops new work, drains the running batches
 within `--shutdown-timeout-secs` (60 by default), and requeues the rest. A lock
 beside the cache allows one server per cache; give CLI jobs a separate cache.
