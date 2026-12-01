@@ -66,9 +66,11 @@ catalog, still runs after the advisories, and reads that catalog live. On
 the server, a run also builds each complete repository's inputs from the
 record its hint is saved from, for the [watch and input
 rows](/internals/cache/#watch-and-input-rows), and a queued batch's run
-serves each catalog whose watch row the [poller](/internals/scheduler/)
-confirmed within its bound from the stored view, whatever the key's wait;
-past the bound it reads through as the CLI does. A writing run reads the
+serves a catalog from its stored view, whatever the key's wait, when the
+[poller](/internals/scheduler/#runs-read-the-store) confirmed the view's
+watch row, under the scope it was read from, within its bound, and the view
+covers the versions the run needs; otherwise it reads through as the CLI
+does. A writing run reads the
 catalog of each proposal it is about to write live first, where the lookup
 served it from a stored view, and holds a version that has since been
 yanked, deprecated or removed.

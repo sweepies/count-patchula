@@ -88,7 +88,7 @@ source.
 | `batchSize` | `Int` | `32` | queue entries per batch, 1 to 1000 |
 | `coalescingMs` | `Int` | `1000` | how long the first event waits for related events, 0 to 60000 |
 | `workers` | `Int` | `4` | installations whose batches run at once, 1 to 64, each one batch at a time; read at start. Each runs its own lockfile tools, so lower it on a small host |
-| `pollSecs` | `Int` | `3600` | how stale a catalog with no release-age wait may be, 60 to 86400: the [poller](/internals/scheduler/) re-reads each such catalog once for every repository within this many seconds |
+| `pollSecs` | `Int` | `3600` | how stale a catalog with no release-age wait may be, 60 to 86400: the [poller](/internals/scheduler/) re-reads each such catalog, once for all the repositories that read it, within this many seconds; a change it finds is acted on at the next `sweepCron` run |
 | `reportDirectory` | `String?` | `null` | write each report to a file here instead of logging it |
 | `reportsKept` | `Int` | `200` | reports `reportDirectory` keeps, 1 to 100000; the oldest are deleted after each new one |
 | `allowedInstallations` | `Listing<Int>` | any | installation IDs to serve |

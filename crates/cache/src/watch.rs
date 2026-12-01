@@ -134,7 +134,7 @@ pub(crate) const INPUT_REPOS: &str = "SELECT DISTINCT repo FROM fleet_inputs WHE
 /// before its `server_repositories` row goes. Rows a transfer left under
 /// another installation go with that installation's next listing.
 pub(crate) const DELETE_REPO_INPUTS: &str = "DELETE FROM fleet_inputs WHERE repo=?1 \
-     AND installation=(SELECT installation FROM server_repositories WHERE repo=?1)";
+     AND installation=(SELECT installation FROM server_repositories WHERE repo=?1) RETURNING watch";
 /// Whether a repository is still one of its installation's, as a settle
 /// checks before writing its input rows.
 pub(crate) const LISTED: &str =
@@ -272,7 +272,9 @@ pub(crate) fn settle(
                         } else {
                             (row.content.as_deref(), row.observed_at, row.failures)
                         };
-                        let poll_at = if failures > 0 {
+                        // A row backing off keeps its retry; one the orphan
+                        // pass stopped polling is scheduled again.
+                        let poll_at = if failures > 0 && row.poll_at != NEVER {
                             row.poll_at
                         } else {
                             next_poll(&input.key, observed_at, row.max_age_ms)
@@ -365,9 +367,12 @@ pub(crate) fn settle(
 }
 
 /// Brings each of `watches`' bound to the shortest among its dependents,
-/// and its next poll with it. A row left with no dependents keeps its
-/// bound until the orphan pass stops polling it.
-fn rebound(tx: &Transaction<'_>, watches: &[i64]) -> Result<()> {
+/// and its next poll with it, after any change to their input rows: a
+/// settle, a removal or a listing. A row left with no dependents keeps its
+/// bound until the orphan pass stops polling it; one that has dependents
+/// but nothing schedules is scheduled again.
+pub(crate) fn rebound(tx: &Transaction<'_>, watches: &[i64]) -> Result<()> {
+    let watches: std::collections::BTreeSet<i64> = watches.iter().copied().collect();
     let mut shortest = tx.prepare_cached(SHORTEST_BOUND)?;
     let mut read = tx.prepare_cached(
         "SELECT key,observed_at,max_age_ms,poll_at,failures FROM fleet_watch WHERE id=?1",
@@ -387,13 +392,13 @@ fn rebound(tx: &Transaction<'_>, watches: &[i64]) -> Result<()> {
                 r.get::<_, i64>(4)?,
             ))
         })?;
-        if bound == max_age_ms {
+        if bound == max_age_ms && (poll_at != NEVER || bound <= 0) {
             continue;
         }
         let scheduled = next_poll(&key, observed_at, bound);
         // A row backing off after failures keeps its retry unless the new
         // bound comes first.
-        let poll_at = if failures > 0 {
+        let poll_at = if failures > 0 && poll_at != NEVER {
             poll_at.min(scheduled)
         } else {
             scheduled
@@ -415,12 +420,17 @@ pub(crate) fn retain_listed(
             .query_map([installation as i64], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?
     };
-    let mut delete =
-        tx.prepare_cached("DELETE FROM fleet_inputs WHERE installation=?1 AND repo=?2")?;
+    let mut delete = tx.prepare_cached(
+        "DELETE FROM fleet_inputs WHERE installation=?1 AND repo=?2 RETURNING watch",
+    )?;
+    let mut watches = Vec::new();
     for repo in repos.iter().filter(|repo| !listed.contains(repo.as_str())) {
-        delete.execute(params![installation as i64, repo])?;
+        for watch in delete.query_map(params![installation as i64, repo], |r| r.get(0))? {
+            watches.push(watch?);
+        }
     }
-    Ok(())
+    drop(delete);
+    rebound(tx, &watches)
 }
 
 /// The index of the `share` percentile in `len` sorted values, by nearest
@@ -522,7 +532,8 @@ impl Cache {
         .await
     }
 
-    /// Writes what polls at `now` found: an observation replaces the
+    /// Writes what polls started at `now` found, except on a row a run
+    /// observed at `now` or later meanwhile: an observation replaces the
     /// content, confirms it and schedules the next poll inside the bound; a
     /// failure keeps the content and backs off from [`RETRY_MS`] up to the
     /// bound; a deferred row is polled again after its bound.
@@ -532,7 +543,7 @@ impl Cache {
             let mut polled = Polled::default();
             {
                 let mut read = tx.prepare_cached(
-                    "SELECT key,content,max_age_ms,failures FROM fleet_watch WHERE id=?1",
+                    "SELECT key,content,max_age_ms,failures,observed_at FROM fleet_watch WHERE id=?1",
                 )?;
                 let mut observed = tx.prepare_cached(
                     "UPDATE fleet_watch SET content=?2,\
@@ -543,19 +554,26 @@ impl Cache {
                     tx.prepare_cached("UPDATE fleet_watch SET poll_at=?2,failures=?3 WHERE id=?1")?;
                 for (id, poll) in std::mem::take(&mut polls) {
                     // A row pruned or re-scoped since it was read is gone.
-                    let Some((key, content, max_age_ms, failures)) = read
+                    let Some((key, content, max_age_ms, failures, observed_at)) = read
                         .query_row([id], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
                                 r.get::<_, Option<String>>(1)?,
                                 r.get::<_, i64>(2)?,
                                 r.get::<_, i64>(3)?,
+                                r.get::<_, Option<i64>>(4)?,
                             ))
                         })
                         .optional()?
                     else {
                         continue;
                     };
+                    // A run settled an observation at least as new while
+                    // the poll was in flight: it stands, whatever the poll
+                    // found.
+                    if observed_at.is_some_and(|seen| seen >= now) {
+                        continue;
+                    }
                     match poll {
                         Poll::Observed { content: found } => {
                             if content.as_deref() != Some(found.as_str()) {
@@ -1104,6 +1122,109 @@ mod tests {
         run(&cache, "o/a", Finish::Done, Some(vec![])).await;
         cache.prune_watch(2 * HOUR).await.unwrap();
         assert!(cache.due_watches(2 * HOUR, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_the_fastest_dependent_relaxes_the_bound() {
+        let cache = cache().await;
+        let day = 23 * HOUR;
+        for (repo, bound) in [("o/a", day), ("o/b", HOUR)] {
+            cache
+                .repositories_listed(1, vec![("o/a".into(), false), ("o/b".into(), false)], 0)
+                .await
+                .unwrap();
+            run(
+                &cache,
+                repo,
+                Finish::Done,
+                Some(vec![bounded("pad", bound, 0)]),
+            )
+            .await;
+        }
+        assert_eq!(schedule(&cache, "pad").await.0, HOUR);
+        cache
+            .repositories_removed(vec!["o/b".into()])
+            .await
+            .unwrap();
+        assert_eq!(schedule(&cache, "pad").await.0, day);
+        // So does a listing that drops it, and an installation that goes.
+        run(
+            &cache,
+            "o/c",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        assert_eq!(schedule(&cache, "pad").await.0, HOUR);
+        cache
+            .repositories_listed(1, vec![("o/a".into(), false)], 0)
+            .await
+            .unwrap();
+        assert_eq!(schedule(&cache, "pad").await.0, day);
+    }
+
+    #[tokio::test]
+    async fn a_row_orphaned_while_backing_off_is_polled_again_once_listed() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        cache.polled(vec![(1, Poll::Failed)], 10).await.unwrap();
+        run(&cache, "o/a", Finish::Done, Some(vec![])).await;
+        cache.prune_watch(20).await.unwrap();
+        assert_eq!(schedule(&cache, "pad").await.1, NEVER);
+        // Listed again by a run that read the store: no newer observation.
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        let (_, poll_at, _) = schedule(&cache, "pad").await;
+        assert!(poll_at <= HOUR, "{poll_at}");
+    }
+
+    #[tokio::test]
+    async fn a_poll_never_overwrites_a_newer_settled_observation() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        // A run observes at 5000 while a poll that started at 4000 is in
+        // flight.
+        let newer = Input {
+            content: Some("run".into()),
+            ..bounded("pad", HOUR, 5000)
+        };
+        run(&cache, "o/a", Finish::Done, Some(vec![newer])).await;
+        let polled = cache
+            .polled(
+                vec![(
+                    1,
+                    Poll::Observed {
+                        content: "poll".into(),
+                    },
+                )],
+                4000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(polled.changed, 0);
+        let freshness = cache
+            .freshness(Kind::Catalog, String::new(), vec!["pad".into()])
+            .await
+            .unwrap();
+        assert_eq!(freshness["pad"].content.as_deref(), Some("run"));
+        assert_eq!(freshness["pad"].observed_at, Some(5000));
     }
 
     #[tokio::test]

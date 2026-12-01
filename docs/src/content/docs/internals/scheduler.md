@@ -7,8 +7,9 @@ answer was computed from (the [watch and input
 rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each row
 once for the whole fleet, at the freshness the Count already promises, and
 writes what it read to the same `catalog` and `osv-listing` state a run
-would. Runs and quiet checks then serve those inputs from the store and send
-no lookup request of their own for them. The sweep still runs on
+would. Runs and quiet checks then serve fresh inputs from the store, and read
+through when a row is past its bound or its view lacks the versions a run
+needs. The sweep still runs on
 `sweepCron`; a change the poller finds only updates its row, and nothing is
 woken by it yet.
 
@@ -31,9 +32,8 @@ input row carries the bound its own repository's run promises (for a
 catalog, from the shortest wait among the repository's dependencies on it),
 and every settle that adds, drops or changes one recomputes the row's. A
 repository that stops reading a key, or starts waiting longer for it,
-relaxes the bound at its next complete run. Removing a repository leaves
-the bound as it was until another settle touches the row, which can only
-poll it more often than needed.
+relaxes the bound at its next complete run, and removing a repository or
+its installation relaxes it at once.
 
 mise listings and flake inputs run tools under a repository's token; they
 stay unwatched (a bound of 0), as do digests, which every run reads live.
@@ -68,7 +68,8 @@ bound: `now + max_age_ms`, less up to a tenth of it, spread by the row so
 rows observed together are not all due in one tick. Polling slightly early
 is what lets a run at any moment find the row fresh while the poller keeps
 up. A failure keeps the content, counts the failure and retries after a
-minute, doubling each time up to the row's bound. A row the poller cannot
+minute, doubling each time up to the row's bound (or a minute, for a bound
+shorter than that). A row the poller cannot
 read (its installation is no longer served, its scope no longer matches the
 installation's entries, or it has no stored view) is polled again after its
 bound, and the runs that list it read it themselves meanwhile. A row with no
@@ -118,6 +119,10 @@ vulnerable-dependency second pass and remote runs still read live.
 
 A settle moves a watch row only on a newer observation than the row holds:
 a run that read the store, or an older view, leaves what the poller wrote.
+Likewise a poll's result is dropped for a row a run observed after the poll
+started. A row the orphan pass stopped polling is scheduled again when a run
+lists it, and removing a repository or an installation recomputes the bound
+of every row it read.
 
 ## The live read before a write
 

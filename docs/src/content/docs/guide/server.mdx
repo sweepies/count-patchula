@@ -203,12 +203,12 @@ week. Every hour the server logs how many things the fleet watches and how
 many repositories read them (maximum, median and 90th percentile; see the
 [cache internals](/internals/cache/#watch-and-input-rows)).
 
-A poller re-reads each watched catalog and advisory query once for every
-repository that reads it, as often as the freshness the Count promises
+A poller re-reads each watched catalog and advisory query once for all the
+repositories that read it, as often as the freshness the Count promises
 needs: within the release-age wait's reuse window for a catalog every
 reader waits on, within `pollSecs` (an hour by default) for one with no
-wait, and within `http.advisoryFreshnessSecs` for an advisory query. Runs
-the queue starts then read those from the store instead of asking the
+wait, and within `http.advisoryFreshnessSecs` for an advisory query. Queued
+runs then read those from the store instead of asking the
 registry or OSV.dev themselves; a row the poller has not confirmed within
 its bound is read by the run directly, as before. Since a change the poller
 finds still waits for the next sweep, a new release of a package with no

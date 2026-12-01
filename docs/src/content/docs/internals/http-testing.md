@@ -205,7 +205,7 @@ The bounds, from the code and the default settings:
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
 | Moved action tag, moved image tag | sweep + slack |
 
-`reuse_hours(w)` is `w - 1` clamped to 1–24 hours
+`reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
 hour by default; `pollSecs` is an hour by default; slack is five minutes,
 for the minute rounding of event times. The simulation prints the table

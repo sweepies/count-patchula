@@ -32,6 +32,8 @@ fn knob(name: &str, default: u64) -> u64 {
 #[tokio::test(start_paused = true)]
 #[ignore = "a benchmark; run it with `mise run benchmarks:fleet`"]
 async fn fleet_benchmark() {
+    // The scenarios freeze the same clock.
+    let _turn = scenarios::TURN.lock().await;
     let outcome = sim::run(sim::Config {
         size: fleet::Size {
             repos: knob("FLEET_REPOS", 100) as usize,

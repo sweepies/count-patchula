@@ -1454,7 +1454,10 @@ async fn run_until(
     worker.abort();
     server.abort();
     polling.abort();
-    let _ = polling.await;
+    // The `select!` above may already have taken a failed poller's result.
+    if !polling.is_finished() {
+        let _ = (&mut polling).await;
+    }
     // Whatever the deadline cut short, no acknowledgement outlives the
     // work it could race.
     acknowledgements.drain(Duration::ZERO).await;

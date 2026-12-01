@@ -457,7 +457,8 @@ impl Write<'_> {
     /// way. Only planned writes are checked: an unchanged PR settled
     /// from its receipt, or a held plan, sends nothing. The fresh views are
     /// stored, so the next run evaluates against them. A catalog that cannot
-    /// be read again leaves its plan as it was.
+    /// be read again, or only from a registry's quota fallback, leaves its
+    /// plan as it was.
     async fn recheck(
         &self,
         plans: &mut [Plan],
@@ -513,15 +514,21 @@ impl Write<'_> {
                 &candidates,
             )
             .await;
-        if let Err(error) = self
+        // Only a catalog read fresh counts: a registry quota fallback is an
+        // older snapshot, which says nothing about what changed since.
+        let read = match self
             .engine
             .store_views(&fetched, sends, &candidates, self.now, false)
             .await
         {
-            tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
-        }
+            Ok(stored) => stored.read,
+            Err(error) => {
+                tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
+                return;
+            }
+        };
         for (index, key, version) in targets {
-            let Some(Ok(fresh)) = fetched.get(&key) else {
+            let Some(Ok(fresh)) = fetched.get(&key).filter(|_| read.contains(&key)) else {
                 continue;
             };
             if let Some(change) = since(fresh, &version) {

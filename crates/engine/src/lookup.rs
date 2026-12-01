@@ -1731,13 +1731,22 @@ impl Engine {
         lookups.image_sboms = image_sboms;
         lookups.image_listing = image_listing;
         lookups.image_found = image_found;
-        // An SBOM query a direct dependency asked too was answered by the
-        // same OSV listing; either answer serves its input.
+        // An SBOM query a direct dependency asked too may have been
+        // answered twice, from state and revalidated: its input records the
+        // newer answer.
         for (query, listed) in raw_listing {
-            lookups.advisory_listing.entry(query).or_insert(listed);
-        }
-        for (query, at) in image_observed {
-            lookups.advisory_observed.entry(query).or_insert(at);
+            let at = image_observed.get(&query).copied();
+            let newer = match (lookups.advisory_observed.get(&query), at) {
+                (Some(known), Some(at)) => at > *known,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if newer || !lookups.advisory_listing.contains_key(&query) {
+                if let Some(at) = at {
+                    lookups.advisory_observed.insert(query.clone(), at);
+                }
+                lookups.advisory_listing.insert(query, listed);
+            }
         }
         lookups.osv_failure = osv_failure;
         Ok(())

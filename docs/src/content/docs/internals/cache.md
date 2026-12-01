@@ -521,7 +521,8 @@ row, and recomputes the bound and next poll of each row whose dependents
 changed. Removing a repository (a webhook, a rename's old name, a
 discovery listing that no longer names it or no longer allows it) or an
 installation deletes its input rows in the transaction that updates
-`server_repositories`. Every hour the server marks the watch rows with no
+`server_repositories`, and recomputes the bound of every watch row they
+listed. Every hour the server marks the watch rows with no
 dependents, which stops polling them, and deletes those that have had none
 for a week, then logs the
 watch rows by kind, the input rows and the dependents per watch row that

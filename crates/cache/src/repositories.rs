@@ -237,10 +237,16 @@ impl Cache {
     pub async fn repositories_removed(&self, removed: Vec<String>) -> Result<()> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
+            let mut watches = Vec::new();
             for repo in &removed {
-                tx.execute(crate::watch::DELETE_REPO_INPUTS, [repo])?;
+                let mut delete = tx.prepare_cached(crate::watch::DELETE_REPO_INPUTS)?;
+                for watch in delete.query_map([repo], |r| r.get(0))? {
+                    watches.push(watch?);
+                }
+                drop(delete);
                 tx.execute("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
             }
+            crate::watch::rebound(&tx, &watches)?;
             tx.commit()?;
             Ok(())
         })
@@ -313,10 +319,15 @@ impl Cache {
                 &format!("DELETE FROM server_repositories WHERE installation NOT IN ({ids})"),
                 [],
             )?;
-            tx.execute(
-                &format!("DELETE FROM fleet_inputs WHERE installation NOT IN ({ids})"),
-                [],
-            )?;
+            let watches = {
+                let mut delete = tx.prepare(&format!(
+                    "DELETE FROM fleet_inputs WHERE installation NOT IN ({ids}) RETURNING watch"
+                ))?;
+                delete
+                    .query_map([], |r| r.get(0))?
+                    .collect::<std::result::Result<Vec<i64>, _>>()?
+            };
+            crate::watch::rebound(&tx, &watches)?;
             tx.commit()?;
             Ok(())
         })

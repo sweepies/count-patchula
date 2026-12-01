@@ -17,7 +17,7 @@ const BOT: &str = "patchula[bot]";
 /// The scenarios start here, a Monday at midnight UTC.
 const START: &str = "2027-01-04T00:00:00Z";
 /// One scenario at a time: each freezes the process-wide clock.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One request a scenario's server sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
