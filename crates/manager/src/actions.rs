@@ -35,6 +35,7 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
         locations: text.yaml_locations()?,
         out: Vec::new(),
         inputs: Vec::new(),
+        matrix_seen: std::collections::BTreeSet::new(),
     };
     let mut used = std::collections::BTreeSet::new();
     // The file's lines with their offsets, split once for every job's
@@ -64,10 +65,10 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
                     &format!("{at}/uses"),
                     DependencyKind::ReusableWorkflow,
                 )?;
-                file.version_inputs(reference, value, &at);
+                file.version_inputs(reference, value, &at, Some((value, &at)));
             }
             if let Some(steps) = value.get("steps").and_then(Value::as_sequence) {
-                file.steps(steps, &format!("{at}/steps"))?;
+                file.steps(steps, &format!("{at}/steps"), Some((value, &at)))?;
             }
             if let Some(container) = value.get("container")
                 && let Some(image) = container
@@ -104,7 +105,7 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
         .and_then(|runs| runs.get("steps"))
         .and_then(Value::as_sequence)
     {
-        file.steps(steps, "/runs/steps")?;
+        file.steps(steps, "/runs/steps", None)?;
     }
     Ok((file.out, file.inputs))
 }
@@ -119,25 +120,60 @@ struct Workflow<'a, 'b> {
     out: Vec<Dependency>,
     /// Version inputs written into steps, which the Count does not track.
     inputs: Vec<Skipped>,
+    /// The matrix entries already recorded, by pointer.
+    matrix_seen: std::collections::BTreeSet<String>,
 }
 
 impl Workflow<'_, '_> {
-    fn steps(&mut self, steps: &[Value], pointer: &str) -> Result<(), String> {
+    /// `job` is the job holding the steps and its pointer, for the build
+    /// matrix their inputs may read; a composite action has none.
+    fn steps(
+        &mut self,
+        steps: &[Value],
+        pointer: &str,
+        job: Option<(&Value, &str)>,
+    ) -> Result<(), String> {
         for (i, step) in steps.iter().enumerate() {
             if let Some(reference) = step.get("uses").and_then(Value::as_str) {
                 let uses = format!("{pointer}/{i}/uses");
                 self.add(reference, &uses, &uses, DependencyKind::Action)?;
-                self.version_inputs(reference, step, &format!("{pointer}/{i}"));
+                self.version_inputs(reference, step, &format!("{pointer}/{i}"), job);
             }
         }
         Ok(())
     }
 
+    /// The scalar at `pointer` (without the document's `/0`) as written:
+    /// YAML would read `3.10` as the number 3.1. Only strings and numbers
+    /// name versions.
+    fn written(&self, pointer: &str, value: &Value) -> Option<(String, Option<usize>)> {
+        if !matches!(value, Value::String(_) | Value::Number(_)) {
+            return None;
+        }
+        let location = self.locations.get(&format!("/0{pointer}"));
+        let text: &str = self.text;
+        let written = location
+            .and_then(|l| text.get(l.start..l.end))
+            .map(|raw| raw.trim_matches(['\'', '"']).to_owned())
+            .or_else(|| match value {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })?;
+        (!written.is_empty()).then(|| (written, location.map(|l| l.line)))
+    }
+
     /// Records each literal version a step or reusable workflow call passes
-    /// in `with:`. The Count
-    /// reads no action's inputs: what an input means is the action's own
-    /// business, so a tool version kept there is never updated.
-    fn version_inputs(&mut self, reference: &str, step: &Value, pointer: &str) {
+    /// in `with:`, and each build matrix entry such an input reads. The
+    /// Count reads no action's inputs: what an input means is the action's
+    /// own business, so a tool version kept there is never updated.
+    fn version_inputs(
+        &mut self,
+        reference: &str,
+        step: &Value,
+        pointer: &str,
+        job: Option<(&Value, &str)>,
+    ) {
         let Some(with) = step.get("with").and_then(Value::as_mapping) else {
             return;
         };
@@ -146,35 +182,91 @@ impl Workflow<'_, '_> {
             let Some(key) = key.as_str().filter(|key| version_input(key)) else {
                 continue;
             };
-            if !matches!(value, Value::String(_) | Value::Number(_)) {
-                continue;
-            }
-            let location = self
-                .locations
-                .get(&format!("/0{pointer}/with/{}", pointer_token(key)));
-            // The text as written: YAML would read `3.10` as the number 3.1.
-            let text: &str = self.text;
-            let written = location
-                .and_then(|l| text.get(l.start..l.end))
-                .map(|raw| raw.trim_matches(['\'', '"']).to_owned())
-                .or_else(|| match value {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                });
-            let Some(written) = written.filter(|w| !w.is_empty() && !w.contains("${{")) else {
+            let Some((written, line)) =
+                self.written(&format!("{pointer}/with/{}", pointer_token(key)), value)
+            else {
                 continue;
             };
             let file_input = format!("{key}{}file", if key.contains('_') { '_' } else { '-' });
+            if written.contains("${{") {
+                if let Some(job) = job {
+                    self.matrix_versions(action, key, &file_input, &written, job);
+                }
+                continue;
+            }
             self.inputs.push(Skipped {
                 manager: Manager::GithubActions,
                 file: self.path.into(),
-                line: location.map(|l| l.line),
+                line,
                 value: format!("{action} {key}: {written}"),
                 reason: format!(
                     "the Count does not track versions in action inputs. Keep the version in `.tool-versions` (or the tool's own version file) and pass that file to the action's `{file_input}` input, if it has one, so the Count updates the file. If the action cannot read a version file, ask its maintainers to support `.tool-versions`"
                 ),
             });
+        }
+    }
+
+    /// Records the literal entries of each `strategy.matrix` key that
+    /// `expression`, a version input's value, reads as `matrix.<key>`: the
+    /// key's own list and the `include` entries that set it. A matrix built
+    /// by an expression has no literal entries. Each entry is recorded once,
+    /// however many inputs read it.
+    fn matrix_versions(
+        &mut self,
+        action: &str,
+        input: &str,
+        file_input: &str,
+        expression: &str,
+        (job, at): (&Value, &str),
+    ) {
+        static MATRIX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}").expect("matrix expression")
+        });
+        let Some(matrix) = job
+            .get("strategy")
+            .and_then(|s| s.get("matrix"))
+            .filter(|m| m.is_mapping())
+        else {
+            return;
+        };
+        for name in MATRIX.captures_iter(expression).map(|c| c[1].to_owned()) {
+            let token = pointer_token(&name);
+            let base = format!("{at}/strategy/matrix");
+            let mut entries = Vec::new();
+            match matrix.get(name.as_str()) {
+                Some(Value::Sequence(items)) => entries.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| (format!("{base}/{token}/{i}"), item)),
+                ),
+                Some(value) => entries.push((format!("{base}/{token}"), value)),
+                None => {}
+            }
+            if let Some(include) = matrix.get("include").and_then(Value::as_sequence) {
+                entries.extend(include.iter().enumerate().filter_map(|(i, entry)| {
+                    entry
+                        .get(name.as_str())
+                        .map(|value| (format!("{base}/include/{i}/{token}"), value))
+                }));
+            }
+            for (pointer, value) in entries {
+                let Some((written, line)) = self.written(&pointer, value) else {
+                    continue;
+                };
+                if written.contains("${{") || !self.matrix_seen.insert(pointer) {
+                    continue;
+                }
+                self.inputs.push(Skipped {
+                    manager: Manager::GithubActions,
+                    file: self.path.into(),
+                    line,
+                    value: format!("{action} {input}: {written}"),
+                    reason: format!(
+                        "the Count does not track versions in a build matrix; this entry reaches the action's `{input}` input through `matrix.{name}`. A custom extractor can track the matrix entries. If the matrix holds only one version, keep it in `.tool-versions` (or the tool's own version file) and pass that file to the action's `{file_input}` input instead"
+                    ),
+                });
+            }
         }
     }
 

@@ -114,8 +114,14 @@ with `-file` added (`node-version-file`, `go-version-file`, `version-file`). An
 action with none needs support for `.tool-versions` from its maintainers, or a
 [custom extractor](/guide/configuration/#custom-extractors) for the input; an
 input an extractor reads is not listed as skipped. Better still, install the
-tools with mise, so `mise.lock` pins each one by checksum too. An expression
-such as `${{ matrix.node }}` is not listed.
+tools with mise, so `mise.lock` pins each one by checksum too.
+
+An input whose value reads the job's build matrix, such as
+`node-version: ${{ matrix.node }}`, is listed through the matrix: each literal
+entry of `strategy.matrix.node`, and each `include` entry that sets `node`, is
+skipped at its own line. A custom extractor can track them; a matrix of one
+version is better kept in a version file. Any other expression, and a matrix
+built by one (`${{ fromJSON(...) }}`), is not listed.
 
 ### actions.lock {#actions-lock}
 

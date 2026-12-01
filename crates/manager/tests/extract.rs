@@ -5329,3 +5329,85 @@ fn version_inputs_in_reusable_workflow_calls_are_skipped() {
         )]
     );
 }
+
+/// A version input that reads the job's build matrix is listed through the
+/// matrix: each literal entry of the key it reads, and each `include` entry
+/// that sets that key, once however many inputs read it. Keys no version
+/// input reads, and a matrix built by an expression, are not listed.
+#[test]
+fn matrix_entries_a_version_input_reads_are_skipped() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = r#"jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        node:
+          - "20.11.0"
+          - 22.1
+        python: ["3.10"]
+        include:
+          - node: 24.0.0
+            experimental: true
+          - os: windows-2025
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{matrix.node}}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.os }}
+  dynamic:
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+  shared:
+    strategy:
+      matrix:
+        go: ["1.24.1"]
+    uses: octo/shared/.github/workflows/go.yml@v1
+    with:
+      go-version: ${{ matrix.go }}
+"#;
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap();
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some(7), "actions/setup-node node-version: 20.11.0"),
+            (Some(8), "actions/setup-node node-version: 22.1"),
+            (Some(11), "actions/setup-node node-version: 24.0.0"),
+            (Some(9), "actions/setup-python python-version: 3.10"),
+            (
+                Some(37),
+                "octo/shared/.github/workflows/go.yml go-version: 1.24.1"
+            ),
+        ]
+    );
+    assert!(
+        extraction.skipped[0].reason.contains("`matrix.node`"),
+        "{}",
+        extraction.skipped[0].reason
+    );
+}
