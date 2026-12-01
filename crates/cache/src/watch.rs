@@ -3,7 +3,10 @@
 //! tag) and each repository's input rows (`fleet_inputs`, repository → watch
 //! row, with the content hash the run read).
 //!
-//! Only the server writes them, and nothing reads them back yet. A complete
+//! Only the server writes them. The poller re-reads the catalog and OSV
+//! rows that are due ([`Cache::due_watches`], [`Cache::polled`]), and runs
+//! read a row's freshness before serving a catalog from the store
+//! ([`Cache::freshness`]). A complete
 //! run replaces its repository's input rows in the transaction that finishes
 //! its queue claim ([`Cache::finish_work`]); a run that does not complete
 //! leaves the old rows. Removing a repository or an installation deletes its
@@ -485,14 +488,19 @@ pub struct Freshness {
     pub content: Option<String>,
 }
 impl Freshness {
-    /// Whether a run at `now` may serve the row from the store: it holds an
-    /// answer upstream confirmed within its bound.
-    pub fn fresh(&self, now: i64) -> bool {
+    /// Whether a run at `now` whose own bound for the row is `bound` may
+    /// serve it from the store: it holds an answer upstream confirmed
+    /// within the shorter of the row's bound and the run's. The run's own
+    /// counts because the row's covers only dependents already settled: a
+    /// repository that starts reading a key, or waits less for it, must
+    /// not be served by a bound a slower reader set.
+    pub fn fresh(&self, now: i64, bound: i64) -> bool {
+        let bound = self.max_age_ms.min(bound);
         self.content.is_some()
-            && self.max_age_ms > 0
+            && bound > 0
             && self
                 .observed_at
-                .is_some_and(|at| at <= now && now - at < self.max_age_ms)
+                .is_some_and(|at| at <= now && now - at < bound)
     }
 }
 
@@ -1103,8 +1111,10 @@ mod tests {
             .unwrap();
         assert_eq!(freshness["pad"].content.as_deref(), Some("polled"));
         assert_eq!(freshness["pad"].observed_at, Some(5000));
-        assert!(freshness["pad"].fresh(5000 + HOUR - 1));
-        assert!(!freshness["pad"].fresh(5000 + HOUR));
+        assert!(freshness["pad"].fresh(5000 + HOUR - 1, i64::MAX));
+        assert!(!freshness["pad"].fresh(5000 + HOUR, i64::MAX));
+        // A run whose own bound is shorter is held to it.
+        assert!(!freshness["pad"].fresh(5000 + HOUR / 2, HOUR / 2));
     }
 
     #[tokio::test]

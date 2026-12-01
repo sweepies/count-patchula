@@ -579,3 +579,42 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let batched = h.open_pulls("a").contains("patchula/batch");
     (batched, h)
 }
+
+/// A repository that starts reading a catalog a slower reader keeps is held
+/// to its own bound: the row's covers only dependents already settled.
+/// A 24-hour-wait repository settles `left-pad` first; a zero-wait one in
+/// another installation, served nothing before, reads it through once the
+/// row is older than `pollSecs`, and proposes the release.
+#[tokio::test(start_paused = true)]
+async fn a_new_reader_is_held_to_its_own_bound() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0"]));
+    let repos = [
+        repo("slow", 1, 24, &[(pad, "1.0.0")]),
+        repo("fast", 2, 0, &[(pad, "1.0.0")]),
+    ];
+    let mut h = Harness::new(world, &repos, "").await;
+    // Only the slow repository's installation runs at first.
+    h.settings.server.allowed_installations = vec![1];
+    h.sweep().await;
+    h.settings.server.allowed_installations = Vec::new();
+    h.at(start() + HOUR_MS);
+    {
+        let mut world = h.world.lock().unwrap();
+        let mut release = npm("x", &["1.1.0"]).versions.remove(0);
+        release.published = h.now;
+        world.packages[pad].versions.push(release);
+    }
+    h.at(start() + 2 * HOUR_MS);
+    h.sent();
+    h.sweep().await;
+    let sent = h.sent();
+    assert!(count(&sent, "registry.npmjs.org") >= 1, "{sent:?}");
+    let pulls = h.open_pulls("fast");
+    assert!(
+        pulls.iter().any(|branch| branch.contains("left-pad")),
+        "{pulls:?}"
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}

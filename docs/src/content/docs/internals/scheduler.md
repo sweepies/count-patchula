@@ -100,8 +100,12 @@ model](/internals/threat-model/):
 
 On the server, a queued batch's run (full or quiet) serves a catalog from
 its stored view when the view's watch row, under the same scope the view
-was read from, holds content upstream confirmed within the row's bound and
-the view's candidates cover what the run needs. Otherwise the run reads
+was read from, holds content upstream confirmed within the shorter of the
+row's bound and the run's own bound for the key (by the same rule its
+settle records), and the view's candidates cover what the run needs. The
+run's own bound counts because the row's covers only dependents already
+settled: a repository that starts reading a catalog, or waits less for it,
+is never served by a bound a slower reader set. Otherwise the run reads
 through exactly as before (the stored view inside its reuse window, else a
 lookup), stores the view, and its settle records the observation, so a late
 or stopped poller costs requests, never freshness. When it reads a key

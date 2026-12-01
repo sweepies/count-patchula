@@ -55,7 +55,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -204,9 +204,13 @@ impl Engine {
             .collect::<Result<Vec<_>>>()?;
         let fresh = if watched {
             self.fresh_views(
-                cached
-                    .iter()
-                    .filter_map(|(key, _, saved)| Some((key, saved.as_ref()?.1))),
+                cached.iter().filter_map(|(key, _, saved)| {
+                    // The bound this batch's own dependents promise for the
+                    // key, by the rule their settle records: the row's may
+                    // not cover them yet.
+                    let bound = self.catalog_bound(key, *waits.get(key).unwrap_or(&0));
+                    Some((key, saved.as_ref()?.1, bound))
+                }),
                 now.timestamp_millis(),
             )
             .await?
@@ -299,19 +303,20 @@ impl Engine {
     }
 
     /// The keys of `views` (each with whether its stored view is the
-    /// public one) whose watch row the poller confirmed within its bound at
+    /// public one, and the run's own bound for it) whose watch row upstream
+    /// confirmed within the shorter of the row's bound and the run's at
     /// `now`.
     async fn fresh_views<'a>(
         &self,
-        views: impl Iterator<Item = (&'a LookupKey, bool)>,
+        views: impl Iterator<Item = (&'a LookupKey, bool, i64)>,
         now: i64,
     ) -> Result<BTreeSet<LookupKey>> {
         let Some(watch) = &self.watch else {
             return Ok(BTreeSet::new());
         };
-        let mut by_scope: BTreeMap<String, BTreeMap<String, &LookupKey>> = BTreeMap::new();
+        let mut by_scope: BTreeMap<String, BTreeMap<String, (&LookupKey, i64)>> = BTreeMap::new();
         let scoped = self.input_scope();
-        for (key, public) in views {
+        for (key, public, bound) in views {
             let scope = patchula_cache::watch::scope_column(
                 watch.installation,
                 (!public).then_some(scoped.as_str()),
@@ -319,7 +324,7 @@ impl Engine {
             by_scope
                 .entry(scope)
                 .or_default()
-                .insert(crate::inputs::catalog_key(key), key);
+                .insert(crate::inputs::catalog_key(key), (key, bound));
         }
         let mut fresh = BTreeSet::new();
         for (scope, keys) in by_scope {
@@ -331,11 +336,10 @@ impl Engine {
                     keys.keys().cloned().collect(),
                 )
                 .await?;
-            fresh.extend(
-                rows.iter()
-                    .filter(|(_, row)| row.fresh(now))
-                    .filter_map(|(json, _)| keys.get(json).map(|key| (*key).clone())),
-            );
+            fresh.extend(rows.iter().filter_map(|(json, row)| {
+                let (key, bound) = keys.get(json)?;
+                row.fresh(now, *bound).then(|| (*key).clone())
+            }));
         }
         Ok(fresh)
     }
@@ -467,7 +471,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.
