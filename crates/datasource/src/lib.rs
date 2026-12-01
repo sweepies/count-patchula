@@ -1,7 +1,9 @@
 //! Shared registry lookups with conditional GETs and incremental GitHub history.
 #![forbid(unsafe_code)]
 mod advisories;
-pub use advisories::{Advisory, AdvisoryListing, AdvisoryQuery, Affected, Event, Range};
+pub use advisories::{
+    Advisory, AdvisoryListing, AdvisoryQuery, Affected, Event, Range, advisory_urls,
+};
 mod candidates;
 pub use candidates::Candidates;
 mod catalog;

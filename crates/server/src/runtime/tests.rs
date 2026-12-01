@@ -1639,6 +1639,15 @@ async fn only_a_claim_that_finishes_done_settles_its_inputs() {
     let state = state().await;
     state
         .cache
+        .repositories_added(
+            1,
+            vec![("owner/broken".into(), false), ("owner/fine".into(), false)],
+            0,
+        )
+        .await
+        .unwrap();
+    state
+        .cache
         .enqueue(
             None,
             vec![

@@ -227,7 +227,9 @@ impl Engine {
             extraction: 0,
             prefetch: self.prefetch(&discovery, &sent),
         };
-        let tail = self.lookup_tail(&discovery, scanned, now, &sent).await?;
+        let tail = self
+            .lookup_tail(&discovery, scanned, now, &sent, false)
+            .await?;
         let mut quiet = BTreeSet::new();
         for work in tail.work {
             let name = &work.report.repository;

@@ -120,8 +120,8 @@ pub(super) struct Plan {
     /// Mutable action refs whose current commit is read up front, and
     /// whether a manual retry revalidates each.
     current_refs: BTreeMap<DigestKey, bool>,
-    /// Each scanned repository's replacement lookup hint, written once
-    /// the run's mutable tags are known.
+    /// The lookup hint of each repository with an evaluator; a complete
+    /// one's replaces its stored hint once the run's mutable tags are known.
     hints: Vec<RepoHint>,
     /// OSV queries to ask, and whether a manual retry revalidates each.
     advisories: BTreeMap<patchula_datasource::AdvisoryQuery, bool>,
@@ -129,11 +129,16 @@ pub(super) struct Plan {
     candidates: CatalogCandidates,
 }
 
-/// One complete repository's lookup hint as the plan computed it: the
-/// single record of what the repository's run reads, from which both the
-/// next run's prefetch hint and the server's input rows are built.
+/// One repository's lookup hint as the plan computed it: the single record
+/// of what the repository's run reads, from which both the next run's
+/// prefetch hint and the server's input rows are built. Every repository
+/// with an evaluator has one, so every read a run sends is some
+/// repository's; only a complete one's is saved or settled.
 pub(super) struct RepoHint {
     pub(super) repository: String,
+    /// The repository was complete when the plan was made; only then is
+    /// its hint saved.
+    complete: bool,
     scope: LookupHintScope,
     /// The catalogs and current refs the plan named.
     hint: LookupHint,
@@ -562,13 +567,15 @@ impl Engine {
 
     /// The stages after a scan — plan, fetch, evaluate, resolve digests,
     /// read images and assemble the report — shared by a run's scanned work
-    /// and a quiet sweep's cached work.
+    /// and a quiet sweep's cached work. `record` builds each repository's
+    /// inputs, which only a server run settles.
     pub(super) async fn lookup_tail(
         &self,
         discovery: &Discovery,
         scanned: Scanned<'_>,
         now: DateTime<Utc>,
         sent: &Mutex<BTreeSet<Sent>>,
+        record: bool,
     ) -> Result<LookupTail> {
         let mut work = scanned.work;
         let mut prefetch = scanned.prefetch;
@@ -617,7 +624,8 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
-        if self.record_inputs || cfg!(feature = "testing") {
+        // Test builds always build them, for the completeness guard.
+        if record || cfg!(feature = "testing") {
             let sent = sent.lock().expect("sent packages").clone();
             let mut inputs = self.run_inputs(&plan.hints, &work, &wanted, &lookups, &sent);
             for work in &mut work {
@@ -811,7 +819,7 @@ impl Engine {
         // Replace per-repository hints only after successful extraction; the
         // mutable tags join them after digest resolution names the set.
         for (repo, advisories) in work.iter().zip(asked) {
-            if repo.evaluator.is_some() && repo.report.status == Status::Complete {
+            if repo.evaluator.is_some() {
                 let catalogs = repo
                     .dependencies
                     .iter()
@@ -833,6 +841,7 @@ impl Engine {
                     .collect();
                 plan.hints.push(RepoHint {
                     repository: repo.report.repository.clone(),
+                    complete: repo.report.status == Status::Complete,
                     scope,
                     hint: LookupHint {
                         catalogs,
@@ -854,7 +863,7 @@ impl Engine {
     /// successful run's resolution, so a hint that outlives its run names
     /// only what a later run still wants.
     pub(super) async fn save_lookup_hints(&self, plan: &Plan, wanted: &Wanted) -> Result<()> {
-        for repo in &plan.hints {
+        for repo in plan.hints.iter().filter(|repo| repo.complete) {
             let hint = repo.resolved(wanted);
             // An unchanged hint is not rewritten: each write is a writer
             // round trip and flushes the access-touch set.
@@ -890,7 +899,9 @@ impl Engine {
         crate::inputs::read(|reads| {
             reads.advisories.extend(plan.advisories.keys().cloned());
         });
-        let advisories = async {
+        // Boxed: the batch's future is large, and tracking it would
+        // otherwise sit inline in every caller's future.
+        let advisories = Box::pin(patchula_http::tracked(async {
             if plan.advisories.is_empty() {
                 return self.sources.advisories(&BTreeSet::new()).await;
             }
@@ -902,7 +913,7 @@ impl Engine {
             let mut merged = plain?;
             merged.extend(fresh?);
             Ok(merged)
-        };
+        }));
         let fresh_sources = &self.sources.revalidating();
         let vias = mise_vias(work);
         // The OSV batch needs only the plan, so it goes out beside the
@@ -938,7 +949,11 @@ impl Engine {
             );
             (prefetched, remaining, refs)
         };
-        let ((mut prefetched, remaining, refs), advisories) = tokio::join!(reads, advisories);
+        let ((mut prefetched, remaining, refs), (advisories, mut asked)) =
+            tokio::join!(reads, advisories);
+        // A listing answered from state was still read from OSV's URLs.
+        asked.urls.extend(patchula_datasource::advisory_urls());
+        lookups.advisories_public = self.public_read(&asked);
         lookups.digests = std::mem::take(&mut prefetched.digests);
         lookups.image_digests = std::mem::take(&mut prefetched.image_digests);
         lookups.advisories = advisories.unwrap_or_else(|error| {
@@ -1428,7 +1443,6 @@ impl Engine {
         // Every pinned image's current digest is read, so the dashboard shows a
         // gap before the first rebuild; OSV is asked only about replacements.
         let mut image_reads = BTreeMap::new();
-        let mut image_pairs = BTreeSet::new();
         let mut image_deps = Vec::new();
         for repo in work {
             let (Some(eval), Some(config)) = (&repo.evaluator, &repo.config) else {
@@ -1459,8 +1473,6 @@ impl Engine {
                     .filter_map(|r| r.as_ref().ok());
                 let mut digests = vec![old.clone()];
                 for new in current.into_iter().chain(tagged).filter(|new| *new != old) {
-                    image_pairs.insert((dep.package.clone(), old.clone()));
-                    image_pairs.insert((dep.package.clone(), new.clone()));
                     digests.push(new.clone());
                 }
                 for digest in &digests {
@@ -1473,6 +1485,7 @@ impl Engine {
                     }
                 }
                 image_deps.push((
+                    repo.report.repository.as_str(),
                     dep.package.clone(),
                     digests,
                     &config.security.image_platforms,
@@ -1491,7 +1504,7 @@ impl Engine {
         // An image with none of the configured platforms is read for the first
         // platform its index lists, on every digest of the dependency.
         let mut fallback_reads = BTreeMap::new();
-        for (package, digests, configured, listed, revalidate) in &mut image_deps {
+        for (_, package, digests, configured, listed, revalidate) in &mut image_deps {
             for digest in digests.iter() {
                 let side = image_side(
                     &image_sboms,
@@ -1517,28 +1530,35 @@ impl Engine {
         let retried_images: BTreeSet<&str> = image_deps
             .iter()
             .filter(|(.., revalidate)| *revalidate)
-            .map(|(package, ..)| package.as_str())
+            .map(|(_, package, ..)| package.as_str())
             .collect();
+        // OSV is asked about exactly what the comparisons read: both sides
+        // of each repository's replacements, on its own platforms. Each
+        // repository's queries are kept apart, so its inputs list only what
+        // its own comparisons asked.
         let (mut image_queries, mut retried_queries) = (BTreeSet::new(), BTreeSet::new());
-        for ((package, digest, _), result) in &image_sboms {
-            if !image_pairs.contains(&(package.clone(), digest.clone())) {
+        for (repo, package, digests, configured, listed, _) in &image_deps {
+            if digests.len() < 2 {
                 continue;
             }
-            let Ok(patchula_datasource::ImageSbom::Found(sbom)) = result else {
-                continue;
-            };
             let target = if retried_images.contains(package.as_str()) {
                 &mut retried_queries
             } else {
                 &mut image_queries
             };
-            let queries = sbom.queries();
-            lookups
-                .image_queries
-                .entry(package.clone())
-                .or_default()
-                .extend(queries.iter().cloned());
-            target.extend(queries);
+            let asked = lookups.image_queries.entry((*repo).to_owned()).or_default();
+            for digest in digests {
+                for platform in configured.iter().chain(listed.iter()) {
+                    let key = (package.clone(), digest.clone(), platform.clone());
+                    if let Some(Ok(patchula_datasource::ImageSbom::Found(sbom))) =
+                        image_sboms.get(&key)
+                    {
+                        let queries = sbom.queries();
+                        asked.extend(queries.iter().cloned());
+                        target.extend(queries);
+                    }
+                }
+            }
         }
         image_queries.retain(|query| !retried_queries.contains(query));
         let image_queries_all: BTreeSet<_> =
@@ -1551,7 +1571,7 @@ impl Engine {
         // Each replacement is judged on its own repository's platforms.
         let replacements: Vec<(String, String, String, BTreeSet<String>)> = image_deps
             .iter()
-            .flat_map(|(package, digests, configured, listed, _)| {
+            .flat_map(|(_, package, digests, configured, listed, _)| {
                 let (old, news) = digests.split_first().expect("a dependency's own digest");
                 let platforms: BTreeSet<String> =
                     configured.iter().chain(listed).cloned().collect();
@@ -1568,7 +1588,7 @@ impl Engine {
             (Default::default(), None)
         } else {
             let fresh_sources = &self.sources.revalidating();
-            let read = async {
+            let read = Box::pin(patchula_http::tracked(async {
                 let (plain, retried) = tokio::join!(
                     self.sources.advisory_listing(&image_queries),
                     fresh_sources.advisory_listing(&retried_queries),
@@ -1632,8 +1652,11 @@ impl Engine {
                     ids.retain(|(id, _)| !fetched.contains(id) || verified.contains(id));
                 }
                 Ok::<_, patchula_datasource::Error>((listing, found))
-            };
-            match read.await {
+            }));
+            let (read, mut asked) = read.await;
+            asked.urls.extend(patchula_datasource::advisory_urls());
+            lookups.image_listing_public = self.public_read(&asked);
+            match read {
                 Ok(read) => (read, None),
                 Err(error) => (Default::default(), Some(format!("OSV.dev failed: {error}"))),
             }

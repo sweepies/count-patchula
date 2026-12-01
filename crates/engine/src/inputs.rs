@@ -89,6 +89,14 @@ pub(crate) fn uncovered<'a>(reads: &Reads, inputs: impl Iterator<Item = &'a Inpu
     missing
 }
 
+/// The completeness guard's finding: the reads `reads` logged that no
+/// repository in `work` lists. Every repository that reads anything has
+/// inputs whatever its status, so a failed repository exempts nothing.
+#[cfg(feature = "testing")]
+pub(crate) fn unlisted(reads: &Reads, work: &[Work]) -> Vec<String> {
+    uncovered(reads, work.iter().flat_map(|w| w.inputs.iter().flatten()))
+}
+
 /// A digest read's content: the digest, or nothing for a failed read.
 fn digest_content(found: Option<&std::result::Result<String, Failure>>) -> Option<String> {
     found.and_then(|result| result.as_ref().ok()).cloned()
@@ -108,8 +116,9 @@ impl Engine {
         )
     }
 
-    /// Each complete repository's inputs, by repository, from its plan
-    /// record, what resolution wanted and what the lookup read.
+    /// Each repository's inputs, by repository, from its plan record, what
+    /// resolution wanted and what the lookup read. An input is public (no
+    /// scope) only where [`Engine::public_read`] says what it read is.
     pub(super) fn run_inputs(
         &self,
         hints: &[RepoHint],
@@ -154,9 +163,9 @@ impl Engine {
                     content,
                 });
             }
-            let advisory = |query: &AdvisoryQuery, content: Option<String>| Input {
+            let advisory = |query: &AdvisoryQuery, public: bool, content: Option<String>| Input {
                 kind: Kind::Advisory,
-                scope: None,
+                scope: (!public).then(|| scope.clone()),
                 key: advisory_key(query),
                 source: query.ecosystem.clone(),
                 name: query.package.clone(),
@@ -173,22 +182,20 @@ impl Engine {
                         .collect();
                     patchula_manager::hash_json(&found).expect("advisory IDs serialize")
                 });
-                rows.push(advisory(query, content));
+                rows.push(advisory(query, lookups.advisories_public, content));
             }
-            let sbom_queries: BTreeSet<&AdvisoryQuery> = repo
-                .dependencies
-                .iter()
-                .filter(|dep| dep.needs.sboms)
-                .filter_map(|dep| lookups.image_queries.get(&dep.package))
+            let sbom_queries = lookups
+                .image_queries
+                .get(&hint.repository)
+                .into_iter()
                 .flatten()
-                .filter(|query| !hint.advisories.contains(*query))
-                .collect();
+                .filter(|query| !hint.advisories.contains(*query));
             for query in sbom_queries {
                 let content = lookups.osv_failure.is_none().then(|| {
                     patchula_manager::hash_json(&lookups.image_listing.get(query))
                         .expect("advisory IDs serialize")
                 });
-                rows.push(advisory(query, content));
+                rows.push(advisory(query, lookups.image_listing_public, content));
             }
             let tags = hint.own(&wanted.tags);
             for key in hint.refs(wanted) {
@@ -275,6 +282,39 @@ mod tests {
         // The same key under another kind does not cover it.
         inputs.push(input(Kind::Ref, unlisted.key.clone()));
         assert_eq!(uncovered(&reads, inputs.iter()).len(), 1);
+    }
+
+    /// A batch with a failed repository is still checked: its reads are
+    /// covered by its own inputs, and a read no repository lists fails.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_failed_repository_does_not_exempt_the_batch() {
+        let key = |package: &str| -> LookupKey {
+            (
+                false,
+                PackageId::public(Source::Npm, package),
+                MiseAccess::Run,
+            )
+        };
+        let repository = |name: &str, status: Status, package: &str| {
+            let mut work = Work::empty(repo_report(name, status, None), None);
+            work.inputs = Some(vec![input(Kind::Catalog, catalog_key(&key(package)))]);
+            work
+        };
+        let work = [
+            repository("demo/failed", Status::Error, "left-pad"),
+            repository("demo/complete", Status::Complete, "right-pad"),
+        ];
+        let mut reads = Reads {
+            catalogs: BTreeSet::from([key("left-pad"), key("right-pad")]),
+            ..Reads::default()
+        };
+        assert!(unlisted(&reads, &work).is_empty());
+        reads.catalogs.insert(key("centre-pad"));
+        assert_eq!(
+            unlisted(&reads, &work),
+            vec![format!("catalog {}", catalog_key(&key("centre-pad")))]
+        );
     }
 
     #[cfg(feature = "testing")]

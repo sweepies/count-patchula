@@ -114,6 +114,14 @@ impl Engine {
     fn operator_covers(&self, urls: &BTreeSet<String>) -> bool {
         urls.iter().any(|url| self.http.operator_covers(url))
     }
+    /// Whether what a read found is public, the same for every
+    /// installation: it sent no credential, and no operator entry of this
+    /// run's, with or without credentials, or a mirror covers a URL it
+    /// asked for. The one rule for every catalog view and input row shared
+    /// across installations.
+    pub(crate) fn public_read(&self, sent: &patchula_http::Sent) -> bool {
+        !sent.credentials && !self.operator_covers(&sent.urls)
+    }
     /// `key`'s stored view, if any, and whether it is the public one: the
     /// public one when this run's lookup would send no credential to the
     /// URLs it was read from, else the scoped one.
@@ -146,13 +154,15 @@ impl Engine {
         key: &LookupKey,
         sent: &patchula_http::Sent,
     ) -> Option<CatalogScope> {
-        if public_source(key) && !self.operator_covers(&sent.urls) {
-            if !sent.credentials {
+        if public_source(key) {
+            if self.public_read(sent) {
                 return Some(public_scope(key));
             }
-            tracing::warn!(target: "patchula_engine", package = %key.1.name,
+            if !self.operator_covers(&sent.urls) {
+                tracing::warn!(target: "patchula_engine", package = %key.1.name,
                 source = ?key.1.source,
                 "a lookup predicted public sent a credential; its view is stored scoped");
+            }
         }
         self.scoped(key).await
     }

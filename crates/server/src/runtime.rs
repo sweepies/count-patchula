@@ -727,7 +727,7 @@ impl Engines {
         let slot = self.engines.lock().await.entry(id).or_default().clone();
         let mut slot = slot.lock_owned().await;
         if slot.as_ref().is_none_or(|(built, _)| *built != key) {
-            let mut engine = Engine::from_settings(
+            let engine = Engine::from_settings(
                 settings,
                 key.1.clone(),
                 patchula_engine::Auth::Credentials(self.app.installation(id)),
@@ -738,9 +738,6 @@ impl Engines {
             )
             .await
             .map_err(Error::cause("cannot create batch engine"))?;
-            // A complete run settles what it read as the repository's
-            // input rows.
-            engine.set_record_inputs(true);
             *slot = Some((key, engine));
         }
         let (_, engine) = slot.as_mut().expect("the engine was built above");

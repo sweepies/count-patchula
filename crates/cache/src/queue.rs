@@ -333,7 +333,8 @@ impl Cache {
     }
     /// Finishes each claim as its run ended. A claim that finished done and
     /// has an entry in `settle`, keyed by its repository, has its input rows
-    /// replaced with what the run read in the same transaction; the
+    /// replaced with what the run read in the same transaction, unless its
+    /// repository is no longer one of its installation's; the
     /// returned [`Settled`](crate::watch::Settled) say what each wrote.
     pub async fn finish_work(
         &self,
@@ -360,7 +361,19 @@ impl Cache {
                     Finish::Done => {
                         tx.execute(DELETE_CAUSES, key)?;
                         tx.execute(DELETE_WORK, key)?;
-                        if let Some(inputs) = settle.get(&claim.work.repo) {
+                        // A repository removed while its run went on
+                        // keeps no input rows: removal deleted them, and
+                        // nothing would delete them again.
+                        if let Some(inputs) = settle.get(&claim.work.repo)
+                            && tx
+                                .query_row(
+                                    crate::watch::LISTED,
+                                    params![installation, claim.work.repo],
+                                    |_| Ok(()),
+                                )
+                                .optional()?
+                                .is_some()
+                        {
                             settled.push(crate::watch::settle(
                                 &tx,
                                 claim.work.installation,

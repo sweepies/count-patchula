@@ -120,6 +120,10 @@ pub(crate) const INPUT_REPOS: &str = "SELECT DISTINCT repo FROM fleet_inputs WHE
 /// another installation go with that installation's next listing.
 pub(crate) const DELETE_REPO_INPUTS: &str = "DELETE FROM fleet_inputs WHERE repo=?1 \
      AND installation=(SELECT installation FROM server_repositories WHERE repo=?1)";
+/// Whether a repository is still one of its installation's, as a settle
+/// checks before writing its input rows.
+pub(crate) const LISTED: &str =
+    "SELECT 1 FROM server_repositories WHERE installation=?1 AND repo=?2";
 /// The repositories reading one watch row: the reverse lookup a poller
 /// takes from a changed row to the repositories to wake.
 pub const DEPENDENTS: &str = "SELECT installation,repo FROM fleet_inputs WHERE watch=?1";
@@ -253,6 +257,12 @@ pub(crate) fn retain_listed(
     Ok(())
 }
 
+/// The index of the `share` percentile in `len` sorted values, by nearest
+/// rank: the smallest value at least `share` percent of them do not exceed.
+pub fn nearest_rank(len: usize, share: usize) -> usize {
+    (len * share).div_ceil(100).clamp(1, len.max(1)) - 1
+}
+
 impl Cache {
     /// Marks the watch rows that have no dependents as of `now` and deletes
     /// those that have had none for [`ORPHAN_MS`]. Returns how many it
@@ -294,11 +304,10 @@ impl Cache {
             let counts: Vec<u64> = query
                 .query_map([], |r| r.get::<_, i64>(0).map(|n| n as u64))?
                 .collect::<std::result::Result<_, _>>()?;
-            let at = |share: usize| counts[(counts.len() - 1) * share / 100];
             if !counts.is_empty() {
                 summary.dependents_max = counts[counts.len() - 1];
-                summary.dependents_p50 = at(50);
-                summary.dependents_p90 = at(90);
+                summary.dependents_p50 = counts[nearest_rank(counts.len(), 50)];
+                summary.dependents_p90 = counts[nearest_rank(counts.len(), 90)];
             }
             Ok(summary)
         })
@@ -334,6 +343,10 @@ mod tests {
         finish: Finish,
         inputs: Option<Vec<Input>>,
     ) -> Vec<Settled> {
+        cache
+            .repositories_added(1, vec![(repo.into(), false)], 0)
+            .await
+            .unwrap();
         cache
             .enqueue(None, vec![Work::repository(1, repo)], 0, 0)
             .await
@@ -513,6 +526,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_repository_removed_during_its_run_settles_nothing() {
+        let cache = cache().await;
+        cache
+            .repositories_added(1, vec![("o/a".into(), false)], 0)
+            .await
+            .unwrap();
+        cache
+            .enqueue(None, vec![Work::repository(1, "o/a")], 0, 0)
+            .await
+            .unwrap();
+        let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
+        // The webhook lands while the claim runs.
+        cache
+            .repositories_removed(vec!["o/a".into()])
+            .await
+            .unwrap();
+        let settle = BTreeMap::from([(
+            "o/a".to_owned(),
+            vec![input(Kind::Catalog, "left-pad", "c1")],
+        )]);
+        let settled = cache
+            .finish_work(Finish::Done.all(claims), settle, 0, 0)
+            .await
+            .unwrap();
+        assert!(settled.is_empty());
+        assert!(rows(&cache, "o/a").await.is_empty());
+        // The watch row it would have read is never created.
+        assert_eq!(watch_rows(&cache).await, 0);
+    }
+
+    #[test]
+    fn percentiles_are_by_nearest_rank() {
+        assert_eq!(nearest_rank(1, 50), 0);
+        assert_eq!(nearest_rank(1, 99), 0);
+        // Two values: the median is the lower, the 99th percentile the
+        // higher.
+        assert_eq!(nearest_rank(2, 50), 0);
+        assert_eq!(nearest_rank(2, 99), 1);
+        assert_eq!(nearest_rank(10, 90), 8);
+        assert_eq!(nearest_rank(100, 99), 98);
+    }
+
+    #[tokio::test]
     async fn a_watch_row_without_dependents_is_pruned_after_a_week() {
         let cache = cache().await;
         run(
@@ -575,7 +631,9 @@ mod tests {
                     INPUT_REPOS,
                     DELETE_REPO_INPUTS,
                     DEPENDENTS,
+                    MARK_ORPHANS,
                     PRUNE_ORPHANS,
+                    LISTED,
                 ] {
                     let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
                     let count = statement.parameter_count();

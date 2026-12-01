@@ -1304,9 +1304,10 @@ pub fn summary(outcome: &Outcome) -> String {
     ));
     let mut settles = outcome.settle_micros.clone();
     settles.sort_unstable();
+    // By nearest rank, as the watch summary's dependents are.
     let at = |share: usize| {
         settles
-            .get((settles.len().saturating_sub(1)) * share / 100)
+            .get(patchula_cache::watch::nearest_rank(settles.len(), share))
             .copied()
             .unwrap_or(0)
     };

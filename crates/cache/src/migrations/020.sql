@@ -18,7 +18,7 @@ CREATE TABLE fleet_watch (
   orphaned_at INTEGER,
   UNIQUE (kind, scope, key)
 );
-CREATE INDEX fleet_watch_orphaned ON fleet_watch(orphaned_at) WHERE orphaned_at IS NOT NULL;
+CREATE INDEX fleet_watch_orphaned ON fleet_watch(orphaned_at);
 CREATE TABLE fleet_inputs (
   installation INTEGER NOT NULL,
   repo TEXT NOT NULL,
