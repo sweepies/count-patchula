@@ -191,9 +191,9 @@ struct Work {
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
     /// The catalog keys the lookup served from a stored view rather than
-    /// reading them this run; the write reads a proposal's again before
-    /// writing it.
-    reused: BTreeSet<LookupKey>,
+    /// reading them this run, each with the proposed versions that view
+    /// listed; the write reads a proposal's catalog again before writing.
+    reused: BTreeMap<LookupKey, BTreeSet<String>>,
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with
@@ -213,7 +213,7 @@ impl Work {
             private: None,
             inputs: None,
             local: false,
-            reused: BTreeSet::new(),
+            reused: BTreeMap::new(),
         }
     }
     /// A repository's work from its extraction: the report carries the

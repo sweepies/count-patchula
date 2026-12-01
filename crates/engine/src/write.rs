@@ -129,12 +129,14 @@ impl Write<'_> {
             .iter()
             .filter_map(|dep| {
                 let key = dep.needs.catalog_key.as_ref()?;
-                work.reused.contains(key).then(|| Reused {
+                let listed = work.reused.get(key)?;
+                Some(Reused {
                     file: dep.file.clone(),
                     source: dep.source,
                     package: dep.package.clone(),
                     registry: dep.registry.as_ref().map(|r| r.recorded().to_owned()),
                     key: key.clone(),
+                    listed: listed.clone(),
                 })
             })
             .collect();
@@ -450,7 +452,9 @@ impl Write<'_> {
     /// Reads live the catalog of each version a plan about to be written
     /// proposes, where the lookup served that catalog from a stored view,
     /// and holds a plan whose version has since been yanked, deprecated or
-    /// removed. Only planned writes are checked: an unchanged PR settled
+    /// removed. The comparison is with the catalog the run evaluated, which
+    /// listed the version and, as policy proposed it, flagged it neither
+    /// way. Only planned writes are checked: an unchanged PR settled
     /// from its receipt, or a held plan, sends nothing. The fresh views are
     /// stored, so the next run evaluates against them. A catalog that cannot
     /// be read again leaves its plan as it was.
@@ -470,12 +474,13 @@ impl Write<'_> {
                     continue;
                 };
                 for entry in reused.iter().filter(|entry| {
-                    change.touches(
-                        &entry.file,
-                        entry.source,
-                        &entry.package,
-                        entry.registry.as_deref(),
-                    )
+                    entry.listed.contains(version)
+                        && change.touches(
+                            &entry.file,
+                            entry.source,
+                            &entry.package,
+                            entry.registry.as_deref(),
+                        )
                 }) {
                     targets.push((index, entry.key.clone(), version.clone()));
                 }
@@ -486,12 +491,10 @@ impl Write<'_> {
         }
         let keys: std::collections::BTreeSet<super::LookupKey> =
             targets.iter().map(|(_, key, _)| key.clone()).collect();
-        let mut stored = std::collections::BTreeMap::new();
         let mut candidates = super::CatalogCandidates::new();
         for key in &keys {
             if let Ok(Some(view)) = self.engine.stored_view(key).await {
                 candidates.insert(key.clone(), view.candidates().clone());
-                stored.insert(key.clone(), view);
             }
         }
         let vias: super::MiseVias = keys
@@ -521,8 +524,7 @@ impl Write<'_> {
             let Some(Ok(fresh)) = fetched.get(&key) else {
                 continue;
             };
-            let before = stored.get(&key).map(|view| view.catalog());
-            if let Some(change) = since(before, fresh, &version) {
+            if let Some(change) = since(fresh, &version) {
                 plans[index].hold(Hold::Blocked(format!(
                     "{} {version} was {change} after its catalog was last read",
                     key.1.name
@@ -906,6 +908,8 @@ struct Reused {
     package: String,
     registry: Option<String>,
     key: super::LookupKey,
+    /// The proposed versions the run's catalog listed.
+    listed: std::collections::BTreeSet<String>,
 }
 
 /// Catalogs read again before a write, counted for the fleet simulation.
@@ -918,28 +922,15 @@ pub fn rechecked() -> u64 {
     RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What happened to `version` between the stored catalog `before` and the
-/// live one `after`: newly yanked, newly deprecated, or gone from a catalog
-/// that listed it. `None` when nothing changed that holds a write.
-fn since(
-    before: Option<&patchula_datasource::Catalog>,
-    after: &patchula_datasource::Catalog,
-    version: &str,
-) -> Option<&'static str> {
-    let listed = |catalog: &patchula_datasource::Catalog| {
-        catalog
-            .versions
-            .iter()
-            .find(|candidate| candidate.version == version)
-            .cloned()
-    };
-    let was = before.and_then(listed);
-    match listed(after) {
-        None => was.is_some().then_some("removed"),
-        Some(now) if now.yanked && !was.as_ref().is_some_and(|was| was.yanked) => Some("yanked"),
-        Some(now) if now.deprecated && !was.as_ref().is_some_and(|was| was.deprecated) => {
-            Some("deprecated")
-        }
+/// What happened since the lookup to `version`, which the catalog the run
+/// evaluated listed and policy proposed, so neither yanked nor deprecated:
+/// yanked or deprecated in the live catalog `after`, or gone from it.
+/// `None` when nothing holds a write.
+fn since(after: &patchula_datasource::Catalog, version: &str) -> Option<&'static str> {
+    match after.versions.iter().find(|v| v.version == version) {
+        None => Some("removed"),
+        Some(now) if now.yanked => Some("yanked"),
+        Some(now) if now.deprecated => Some("deprecated"),
         Some(_) => None,
     }
 }

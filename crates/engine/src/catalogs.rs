@@ -449,10 +449,6 @@ pub(super) struct StoredViews {
 }
 
 impl Saved<'_> {
-    /// The catalog the view holds.
-    pub(super) fn catalog(&self) -> &Catalog {
-        &self.catalog
-    }
     /// The versions the view's lookup described.
     pub(super) fn candidates(&self) -> &patchula_datasource::Candidates {
         &self.candidates

@@ -624,14 +624,34 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
+        // The proposals whose catalog came from a stored view, with the
+        // versions that view listed as proposed, for the write's live read.
         for repo in &mut work {
-            repo.reused = repo
-                .dependencies
-                .iter()
-                .filter_map(|dep| dep.needs.catalog_key.as_ref())
-                .filter(|key| lookups.evidence.get(*key).is_some_and(|e| e.reused))
-                .cloned()
-                .collect();
+            let mut reused: BTreeMap<LookupKey, BTreeSet<String>> = BTreeMap::new();
+            for dep in &repo.dependencies {
+                let Some(key) = dep.needs.catalog_key.as_ref() else {
+                    continue;
+                };
+                if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
+                    continue;
+                }
+                let Some(Ok(catalog)) = lookups.catalogs.get(key) else {
+                    continue;
+                };
+                for version in dep
+                    .evaluation
+                    .updates
+                    .iter()
+                    .filter_map(|update| update.new_version.as_ref())
+                    .filter(|version| catalog.versions.iter().any(|v| &v.version == *version))
+                {
+                    reused
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(version.clone());
+                }
+            }
+            repo.reused = reused;
         }
         // Test builds always build them, for the completeness guard.
         if record || cfg!(feature = "testing") {
