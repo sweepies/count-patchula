@@ -149,7 +149,10 @@ with today's.
   the crate's `testing` feature builds: the same engines, queue, webhook
   router, sweep enqueue and worker turn `serve` runs. The simulation
   decides when the sweep fires (from `sweepCron`), posts signed webhook
-  deliveries through the router, and drains the queue.
+  deliveries through the router, and drains the queue. Before each sweep
+  and each event it runs the [poller](/internals/scheduler/) over every
+  watch row due at that instant, as the poller's task would have between
+  the walk's steps; its requests count with the rest.
 - **Clock.** Every wall-clock read on the server's path, the cache's, the
   HTTP freshness rules' and the datasources' goes through
   `patchula_cache::clock`; the GitHub client keeps the system clock, so
@@ -191,26 +194,38 @@ so one that heals between two observations still counts. An event that
 arrives after that last sighting is not used for it. An event is absorbed, and its staleness from its own instant
 recorded, once no difference it could explain remains.
 
-Today's bounds, from the code and the default settings:
+The bounds, from the code and the default settings:
 
 | Event | Bound |
 | --- | --- |
-| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack |
+| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack; `pollSecs` + sweep + slack with no wait |
 | Release reaching `waitHours` | sweep + slack (`next_due`) |
 | Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
 | Moved action tag, moved image tag | sweep + slack |
 
-`reuse_hours(w)` is 0 for `w = 0`, else `w - 1` clamped to 1–24 hours
+`reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
-hour by default; slack is five minutes, for the minute rounding of event
-times. The simulation prints the table with its values.
+hour by default; `pollSecs` is an hour by default; slack is five minutes,
+for the minute rounding of event times. The simulation prints the table
+with its values.
+
+The no-wait catalog bound is interim. A run serves a catalog the poller
+confirmed within `pollSecs`, so a release published just after the last
+poll is seen by the next poll and acted on at the sweep after it: up to
+two hours at the defaults, where a run reading the catalog every sweep
+took one. Once a changed row wakes the repositories that read it, the
+bound returns to about one poll interval plus the wake delay
+([poller](/internals/scheduler/#bounds)).
 
 ### Running it
 
 The simulation is excluded from the normal suite and from CI; the rest of
-the suite runs there as usual, the oracle's pure unit tests included. The
+the suite runs there as usual, the oracle's pure unit tests included, and
+so do the poller's scenarios (`crates/server/tests/fleet/scenarios.rs`):
+small hand-made worlds on the same upstreams, each pinning the requests a
+poll or a sweep sends, which take turns since each freezes the clock. The
 simulation runs on demand, as an ignored test, and a PR
 that changes the scheduler, the cache or how catalogs are read runs it and
 reports the numbers. It discards its transcript as it goes and reports
@@ -225,7 +240,9 @@ mise run benchmarks:fleet --installations 2 --mirrors 1
 
 It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
-by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV);
+by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
+the poller's polls by kind and how many found a change, and the catalogs
+read live again before a write;
 per event kind, how many were absorbed and their median and maximum
 staleness in minutes; the bound table; the `catalog` state rows the
 server's cache holds at the end; the watch rows by kind, the input rows and

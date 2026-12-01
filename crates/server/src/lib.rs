@@ -1,6 +1,7 @@
 //! API-only long-lived frontend over the shared batch engine.
 #![forbid(unsafe_code)]
 mod installations;
+mod poller;
 mod public;
 mod redelivery;
 mod reload;

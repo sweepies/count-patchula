@@ -256,6 +256,8 @@ pub struct Server {
     pub coalescing_ms: u64,
     /// Installations whose batches run at once, each one batch at a time.
     pub workers: usize,
+    /// How stale a catalog with no release-age wait may be, in seconds.
+    pub poll_secs: u64,
     pub report_directory: Option<PathBuf>,
     /// Batch reports `report_directory` keeps; older ones are deleted.
     pub reports_kept: usize,
@@ -366,6 +368,9 @@ impl Settings {
         }
         if !(1..=64).contains(&server.workers) {
             return Err(issue("server.workers", "must be 1..64"));
+        }
+        if !(60..=86_400).contains(&server.poll_secs) {
+            return Err(issue("server.pollSecs", "must be 60..86400"));
         }
         if let Some(cron) = &server.sweep_cron {
             crate::schedule(cron, true)
@@ -750,6 +755,25 @@ mod tests {
         let error = Secret::File(missing.clone()).read_bytes().unwrap_err();
         let io = std::fs::read(&missing).unwrap_err();
         assert_eq!(error, format!("cannot read {}: {io}", missing.display()));
+    }
+    #[test]
+    fn poll_secs_is_read_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.pkl");
+        let load = |body: &str| load_body(&path, body);
+        assert_eq!(load("").unwrap().server.poll_secs, 3600);
+        for secs in [60, 86_400] {
+            assert_eq!(
+                load(&format!("server {{ pollSecs = {secs} }}"))
+                    .unwrap()
+                    .server
+                    .poll_secs,
+                secs
+            );
+        }
+        for secs in [0, 59, 86_401] {
+            assert!(load(&format!("server {{ pollSecs = {secs} }}")).is_err());
+        }
     }
     #[test]
     fn reports_kept_is_read_and_bounded() {

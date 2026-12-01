@@ -6,9 +6,11 @@
 //!
 //! The simulation freezes the process-wide clock, so it lives in its own
 //! test binary. It runs only on demand, through `mise run benchmarks:fleet`;
-//! the normal suite runs the oracle's own unit tests alone.
+//! the normal suite runs the oracle's own unit tests and the poller's
+//! scenarios, which take turns with the clock.
 mod fleet;
 mod rng;
+mod scenarios;
 mod sim;
 mod world;
 
@@ -30,6 +32,8 @@ fn knob(name: &str, default: u64) -> u64 {
 #[tokio::test(start_paused = true)]
 #[ignore = "a benchmark; run it with `mise run benchmarks:fleet`"]
 async fn fleet_benchmark() {
+    // The scenarios freeze the same clock.
+    let _turn = scenarios::TURN.lock().await;
     let outcome = sim::run(sim::Config {
         size: fleet::Size {
             repos: knob("FLEET_REPOS", 100) as usize,

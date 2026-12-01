@@ -9,6 +9,7 @@
 //! one fails (see [`uncovered`]).
 use super::lookup::{RepoHint, Wanted};
 use super::*;
+use chrono::{DateTime, Utc};
 use patchula_cache::watch::{Input, Kind};
 use patchula_datasource::AdvisoryQuery;
 
@@ -105,7 +106,7 @@ fn digest_content(found: Option<&std::result::Result<String, Failure>>) -> Optio
 impl Engine {
     /// The scope digest a scoped input or OSV row is kept under: the
     /// credential scope and the operator registry entries it was read with.
-    pub(crate) fn input_scope(&self) -> String {
+    pub fn input_scope(&self) -> String {
         patchula_manager::hash(
             format!(
                 "{}\n{}",
@@ -113,6 +114,23 @@ impl Engine {
                 self.registry_scope
             )
             .as_bytes(),
+        )
+    }
+
+    /// The bound of a catalog input read by a repository whose shortest
+    /// wait for it is `wait` hours: its reuse window, or the poll interval
+    /// with no wait. 0 for a key the poller does not watch: a mise listing
+    /// or flake input, which run tools.
+    pub(crate) fn catalog_bound(&self, key: &LookupKey, wait: u32) -> i64 {
+        if key.2 != MiseAccess::Run || matches!(key.1.source, Source::Mise | Source::Nix) {
+            return 0;
+        }
+        crate::catalogs::reuse_hours(wait).map_or_else(
+            || {
+                self.watch
+                    .map_or(crate::DEFAULT_POLL_MS, |watch| watch.poll_ms)
+            },
+            |hours| i64::from(hours) * 3_600_000,
         )
     }
 
@@ -126,8 +144,11 @@ impl Engine {
         wanted: &Wanted,
         lookups: &Lookups,
         sent: &BTreeSet<Sent>,
+        now: DateTime<Utc>,
     ) -> BTreeMap<String, Vec<Input>> {
         let scope = self.input_scope();
+        let now = now.timestamp_millis();
+        let advisory_bound = self.http.advisory_freshness().as_millis() as i64;
         let mut catalog_contents: BTreeMap<&LookupKey, Option<String>> = BTreeMap::new();
         let mut inputs = BTreeMap::new();
         for hint in hints {
@@ -140,13 +161,18 @@ impl Engine {
             let mut rows = Vec::new();
             // The plan's catalogs, the lockfile packages a vulnerability
             // promoted and the second pass's vulnerable catalogs: every key a
-            // dependency holds once the fetch stage ends.
-            let catalogs: BTreeSet<&LookupKey> = repo
-                .dependencies
-                .iter()
-                .filter_map(|dep| dep.needs.catalog_key.as_ref())
-                .collect();
-            for key in catalogs {
+            // dependency holds once the fetch stage ends, with the shortest
+            // wait among the repository's dependencies on it.
+            let mut catalogs: BTreeMap<&LookupKey, u32> = BTreeMap::new();
+            for dep in &repo.dependencies {
+                if let Some(key) = dep.needs.catalog_key.as_ref() {
+                    catalogs
+                        .entry(key)
+                        .and_modify(|wait| *wait = (*wait).min(dep.needs.wait_hours))
+                        .or_insert(dep.needs.wait_hours);
+                }
+            }
+            for (key, wait) in catalogs {
                 let content = catalog_contents
                     .entry(key)
                     .or_insert_with(|| match lookups.catalogs.get(key) {
@@ -160,28 +186,33 @@ impl Engine {
                     key: catalog_key(key),
                     source: key.1.source.as_str().to_owned(),
                     name: key.1.name.clone(),
+                    observed_at: content
+                        .as_ref()
+                        .and_then(|_| lookups.observed.get(key).copied()),
                     content,
+                    max_age_ms: self.catalog_bound(key, wait),
                 });
             }
+            // An advisory input hashes the listing as OSV gave it, the same
+            // answer the poller reads.
+            let listed = |query: &AdvisoryQuery| {
+                patchula_manager::hash_json(&lookups.advisory_listing.get(query))
+                    .expect("advisory IDs serialize")
+            };
             let advisory = |query: &AdvisoryQuery, public: bool, content: Option<String>| Input {
                 kind: Kind::Advisory,
                 scope: (!public).then(|| scope.clone()),
                 key: advisory_key(query),
                 source: query.ecosystem.clone(),
                 name: query.package.clone(),
+                observed_at: content
+                    .as_ref()
+                    .and_then(|_| lookups.advisory_observed.get(query).copied()),
                 content,
+                max_age_ms: advisory_bound,
             };
             for query in &hint.advisories {
-                let content = (!lookups.advisories_failed).then(|| {
-                    let found: Vec<(&str, &str)> = lookups
-                        .advisories
-                        .get(query)
-                        .into_iter()
-                        .flatten()
-                        .map(|a| (a.id.as_str(), a.modified.as_str()))
-                        .collect();
-                    patchula_manager::hash_json(&found).expect("advisory IDs serialize")
-                });
+                let content = (!lookups.advisories_failed).then(|| listed(query));
                 rows.push(advisory(query, lookups.advisories_public, content));
             }
             let sbom_queries = lookups
@@ -191,38 +222,51 @@ impl Engine {
                 .flatten()
                 .filter(|query| !hint.advisories.contains(*query));
             for query in sbom_queries {
-                let content = lookups.osv_failure.is_none().then(|| {
-                    patchula_manager::hash_json(&lookups.image_listing.get(query))
-                        .expect("advisory IDs serialize")
-                });
+                let content = lookups.osv_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.image_listing_public, content));
             }
+            // Digests are read live every run; the poller does not watch
+            // them yet.
+            let digest =
+                |kind: Kind, scope: Option<String>, key: &DigestKey, source: &str, found| {
+                    let content = digest_content(found);
+                    Input {
+                        kind,
+                        scope,
+                        key: digest_key(key),
+                        source: source.into(),
+                        name: key.0.clone(),
+                        observed_at: content.as_ref().map(|_| now),
+                        content,
+                        max_age_ms: 0,
+                    }
+                };
             let tags = hint.own(&wanted.tags);
             for key in hint.refs(wanted) {
-                rows.push(Input {
-                    kind: if tags.contains(&key) {
-                        Kind::Tag
-                    } else {
-                        Kind::Ref
-                    },
-                    scope: Some(scope.clone()),
-                    key: digest_key(&key),
-                    source: "github".into(),
-                    name: key.0.clone(),
-                    content: digest_content(lookups.digests.get(&key)),
-                });
+                let kind = if tags.contains(&key) {
+                    Kind::Tag
+                } else {
+                    Kind::Ref
+                };
+                rows.push(digest(
+                    kind,
+                    Some(scope.clone()),
+                    &key,
+                    "github",
+                    lookups.digests.get(&key),
+                ));
             }
             for key in hint.own(&wanted.images) {
-                rows.push(Input {
-                    kind: Kind::Image,
-                    scope: sent
-                        .contains(&Sent::Image(key.0.clone()))
-                        .then(|| scope.clone()),
-                    key: digest_key(&key),
-                    source: "image".into(),
-                    name: key.0.clone(),
-                    content: digest_content(lookups.image_digests.get(&key)),
-                });
+                let scope = sent
+                    .contains(&Sent::Image(key.0.clone()))
+                    .then(|| scope.clone());
+                rows.push(digest(
+                    Kind::Image,
+                    scope,
+                    &key,
+                    "image",
+                    lookups.image_digests.get(&key),
+                ));
             }
             inputs.insert(hint.repository.clone(), rows);
         }
@@ -242,6 +286,8 @@ mod tests {
             source: String::new(),
             name: String::new(),
             content: None,
+            observed_at: None,
+            max_age_ms: 0,
         }
     }
 

@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 mod advisories;
 pub use advisories::{
-    Advisory, AdvisoryListing, AdvisoryQuery, Affected, Event, OsvAccess, Range, advisory_urls,
+    Advisory, AdvisoryListing, AdvisoryQuery, Affected, Event, Observed, OsvAccess, Range,
+    advisory_urls,
 };
 mod candidates;
 pub use candidates::Candidates;

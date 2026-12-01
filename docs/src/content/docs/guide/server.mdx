@@ -49,6 +49,7 @@ server {
   allowedInstallations { 123456 }
   allowedRepositories { "acme/my-app" }
   sweepCron = "0 0 * * * *"   // hourly; six fields, seconds first
+  pollSecs = 3600             // catalogs with no wait are re-read hourly
   reportDirectory = "/var/lib/patchula/reports"
 }
 ```
@@ -198,10 +199,27 @@ advisory query, git ref, mutable tag and image tag it read — in the same
 transaction. A failed or requeued run keeps the previous record. When the
 repository or its installation goes, the server drops the repository's
 input rows; a watched thing no repository reads any more is deleted after a
-week. Nothing acts on the record yet; every hour the server logs how many
-things the fleet watches and how many repositories read them (maximum,
-median and 90th percentile; see the
+week. Every hour the server logs how many things the fleet watches and how
+many repositories read them (maximum, median and 90th percentile; see the
 [cache internals](/internals/cache/#watch-and-input-rows)).
+
+A poller re-reads each watched catalog and advisory query once for all the
+repositories that read it, as often as the freshness the Count promises
+needs: within the release-age wait's reuse window for a catalog every
+reader waits on, within `pollSecs` (an hour by default) for one with no
+wait, and within `http.advisoryFreshnessSecs` for an advisory query. Queued
+runs then read those from the store instead of asking the
+registry or OSV.dev themselves; a row the poller has not confirmed within
+its bound is read by the run directly, as before. Since a change the poller
+finds still waits for the next sweep, a new release of a package with no
+release-age wait can take up to `pollSecs` plus one sweep to show up (two
+hours at the defaults, one before the poller); a fix for a known advisory
+is still read on every sweep. Before a PR is opened or
+updated, the catalog of each version it proposes is read live once more,
+and an update to a version yanked, deprecated or removed since is held.
+Remote runs and manual retries always read live. A poller that stops
+stops the server. How it works is in the [poller
+internals](/internals/scheduler/).
 
 Queue rows survive restarts. SIGTERM stops new work, drains the running batches
 within `--shutdown-timeout-secs` (60 by default), and requeues the rest. A lock

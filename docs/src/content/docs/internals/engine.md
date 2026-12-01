@@ -62,9 +62,18 @@ as soon as the scan ends and the plan names its queries, beside a prefetch
 that may still be in flight; the catalog and current-ref reads wait for the
 prefetch, whose answers they reuse. The second pass, which promotes a
 vulnerable lockfile package and re-reads a vulnerable dependency's
-catalog, still runs after the advisories. On the server, a run also builds
-each complete repository's inputs from the record its hint is saved from,
-for the [watch and input rows](/internals/cache/#watch-and-input-rows).
+catalog, still runs after the advisories, and reads that catalog live. On
+the server, a run also builds each complete repository's inputs from the
+record its hint is saved from, for the [watch and input
+rows](/internals/cache/#watch-and-input-rows), and a queued batch's run
+serves a catalog from its stored view, whatever the key's wait, when the
+[poller](/internals/scheduler/#runs-read-the-store) confirmed the view's
+watch row, under the scope it was read from, within its bound, and the view
+covers the versions the run needs; otherwise it reads through as the CLI
+does. A writing run reads the
+catalog of each proposal it is about to write live first, where the lookup
+served it from a stored view, and holds a version that has since been
+yanked, deprecated or removed.
 A run that will write reads its control and write inventory beside the
 head check as well: that read anchors its per-page checks on its own
 first page and is kept only when its default branch, head commit and
@@ -90,8 +99,9 @@ the sweep to skip over. The server's
 quiet sweep check runs only
 for batches the sweep alone claimed: candidates are rebuilt from the cached
 config and extraction without a head check, the hinted digests are
-prefetched — the only requests a quiet repository makes — and the report
-is re-evaluated off the same catalogs. A
+prefetched — the only requests a quiet repository makes while the poller
+keeps its catalogs and OSV listings fresh — and the report is re-evaluated
+off the same catalogs. A
 repository stays in the quiet set when its rebuilt report hashes the same,
 its `next_due` has not passed and its last full run is under six hours old;
 any missing state, failed reconstruction, passed due or hash mismatch runs

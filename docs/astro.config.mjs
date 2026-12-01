@@ -136,6 +136,7 @@ const sidebar = [
       { label: "Design", slug: "internals/design" },
       { label: "Engine", slug: "internals/engine" },
       { label: "SQLite cache", slug: "internals/cache" },
+      { label: "Poller", slug: "internals/scheduler" },
       { label: "GitHub client", slug: "internals/github-client" },
       { label: "Threat model", slug: "internals/threat-model" },
       { label: "Image SBOM advisories", slug: "internals/image-sboms" },

@@ -624,10 +624,34 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
+        // The catalogs that came from a stored view, with the versions each
+        // listed, for the write's live read; shared across the batch.
+        let mut listed: BTreeMap<&LookupKey, Arc<crate::Listed>> = BTreeMap::new();
+        for repo in &mut work {
+            let mut reused = BTreeMap::new();
+            for key in repo
+                .dependencies
+                .iter()
+                .filter_map(|dep| dep.needs.catalog_key.as_ref())
+            {
+                if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
+                    continue;
+                }
+                let Some(Ok(catalog)) = lookups.catalogs.get(key) else {
+                    continue;
+                };
+                let versions = listed
+                    .entry(lookups.catalogs.get_key_value(key).expect("present").0)
+                    .or_insert_with(|| Arc::new(crate::Listed::of(catalog)))
+                    .clone();
+                reused.insert(key.clone(), versions);
+            }
+            repo.reused = reused;
+        }
         // Test builds always build them, for the completeness guard.
         if record || cfg!(feature = "testing") {
             let sent = sent.lock().expect("sent packages").clone();
-            let mut inputs = self.run_inputs(&plan.hints, &work, &wanted, &lookups, &sent);
+            let mut inputs = self.run_inputs(&plan.hints, &work, &wanted, &lookups, &sent, now);
             for work in &mut work {
                 work.inputs = inputs.remove(&work.report.repository);
             }
@@ -906,19 +930,25 @@ impl Engine {
             scope: &osv_scope,
         };
         // Boxed: the batch's future is large, and tracking it would
-        // otherwise sit inline in every caller's future.
+        // otherwise sit inline in every caller's future. The listing is
+        // kept beside the records: a run's advisory inputs hash it, as the
+        // poller's reads do.
         let advisories = Box::pin(patchula_http::tracked(async {
-            if plan.advisories.is_empty() {
-                return self.sources.advisories(&BTreeSet::new(), osv).await;
-            }
             let fresh = self.sources.revalidating();
-            let (plain, fresh) = tokio::join!(
-                self.sources.advisories(&plain_queries, osv),
-                fresh.advisories(&fresh_queries, osv),
+            let (plain, revalidated) = tokio::join!(
+                self.sources.advisory_listing(&plain_queries, osv),
+                fresh.advisory_listing(&fresh_queries, osv),
             );
-            let mut merged = plain?;
-            merged.extend(fresh?);
-            Ok(merged)
+            let ((plain, mut observed), (revalidated, revalidated_at)) = (plain?, revalidated?);
+            let (mut records, revalidated_records) = tokio::try_join!(
+                self.sources.advisory_records(&plain, osv, |_| true),
+                fresh.advisory_records(&revalidated, osv, |_| true),
+            )?;
+            records.extend(revalidated_records);
+            let mut listing = plain;
+            listing.extend(revalidated);
+            observed.extend(revalidated_at);
+            Ok::<_, patchula_datasource::Error>((records, listing, observed))
         }));
         let fresh_sources = &self.sources.revalidating();
         let vias = mise_vias(work);
@@ -949,7 +979,8 @@ impl Engine {
                     &plan.forced,
                     &vias,
                     &plan.candidates,
-                    now
+                    now,
+                    true,
                 ),
                 self.digests(current_refs, fresh_sources, true, sent),
             );
@@ -964,7 +995,15 @@ impl Engine {
         lookups.advisories_public = self.public_read(&asked);
         lookups.digests = std::mem::take(&mut prefetched.digests);
         lookups.image_digests = std::mem::take(&mut prefetched.image_digests);
-        lookups.advisories = advisories.unwrap_or_else(|error| {
+        lookups.advisories = match advisories {
+            Ok((records, listing, observed)) => {
+                lookups.advisory_listing = listing;
+                lookups.advisory_observed = observed;
+                Ok(records)
+            }
+            Err(error) => Err(error),
+        }
+        .unwrap_or_else(|error| {
             lookups.advisories_failed = true;
             for repo in work.iter_mut() {
                 if repo.evaluator.is_some()
@@ -986,11 +1025,12 @@ impl Engine {
             }
             BTreeMap::new()
         });
-        let (remaining, evidence, credentialed, public) = remaining?;
-        lookups.catalogs.extend(remaining);
-        lookups.evidence.extend(evidence);
-        lookups.credentialed.extend(credentialed);
-        lookups.public.extend(public);
+        let aged = remaining?;
+        lookups.catalogs.extend(aged.catalogs);
+        lookups.evidence.extend(aged.evidence);
+        lookups.credentialed.extend(aged.credentialed);
+        lookups.public.extend(aged.public);
+        lookups.observed.extend(aged.observed);
         lookups.digests.extend(refs);
         // A lockfile-only package joins the dependencies once it is vulnerable.
         for repo in work.iter_mut() {
@@ -1066,7 +1106,7 @@ impl Engine {
             // Promoted lockfile packages may name keys the first pass had not.
             let vias = mise_vias(work);
             let candidates = catalog_candidates(work);
-            let (fresh, evidence, credentialed, public) = self
+            let aged = self
                 .age_catalogs(
                     vulnerable,
                     &BTreeMap::new(),
@@ -1074,16 +1114,18 @@ impl Engine {
                     &vias,
                     &candidates,
                     now,
+                    false,
                 )
                 .await?;
             // The fresh reads win over the aged ones they replace.
-            lookups.catalogs.extend(fresh);
-            lookups.evidence.extend(evidence);
-            lookups.credentialed.extend(credentialed);
+            lookups.catalogs.extend(aged.catalogs);
+            lookups.evidence.extend(aged.evidence);
+            lookups.credentialed.extend(aged.credentialed);
             for key in fresh_keys {
                 lookups.public.remove(&key);
             }
-            lookups.public.extend(public);
+            lookups.public.extend(aged.public);
+            lookups.observed.extend(aged.observed);
         }
         Ok(prefetched)
     }
@@ -1592,92 +1634,115 @@ impl Engine {
         // only a record read in full marks it a security fix. The most severe
         // few it fixes or brings in are read; when every fix read is
         // withdrawn, the next ones are read in rank order until one isn't.
-        let ((image_listing, image_found), osv_failure) = if image_queries_all.is_empty() {
-            (Default::default(), None)
-        } else {
-            let fresh_sources = &self.sources.revalidating();
-            let osv_scope = self.input_scope();
-            let osv_public = |sent: &patchula_http::Sent| self.public_read(sent);
-            let osv = &patchula_datasource::OsvAccess {
-                public: &osv_public,
-                scope: &osv_scope,
-            };
-            let read = Box::pin(patchula_http::tracked(async {
-                let (plain, retried) = tokio::join!(
-                    self.sources.advisory_listing(&image_queries, osv),
-                    fresh_sources.advisory_listing(&retried_queries, osv),
-                );
-                let mut listing = plain?;
-                listing.extend(retried?);
-                let mut fixes = Vec::new();
-                let mut wanted = BTreeSet::new();
-                for (package, old, new, platforms) in &replacements {
-                    let (mut fixed, mut introduced) = (BTreeSet::new(), BTreeSet::new());
-                    for platform in platforms {
-                        let before = listed_ids(&image_sboms, &listing, package, old, platform);
-                        let after = listed_ids(&image_sboms, &listing, package, new, platform);
-                        fixed.extend(before.difference(&after).cloned());
-                        introduced.extend(after.difference(&before).cloned());
-                    }
-                    let ranked = |ids: &BTreeSet<String>| -> Vec<String> {
-                        patchula_lookup::images::most_severe(ids.iter().map(String::as_str))
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect()
-                    };
-                    wanted.extend(
-                        ranked(&introduced)
-                            .into_iter()
-                            .take(patchula_lookup::images::SHOWN),
+        let ((image_listing, image_found, raw_listing, image_observed), osv_failure) =
+            if image_queries_all.is_empty() {
+                (Default::default(), None)
+            } else {
+                let fresh_sources = &self.sources.revalidating();
+                let osv_scope = self.input_scope();
+                let osv_public = |sent: &patchula_http::Sent| self.public_read(sent);
+                let osv = &patchula_datasource::OsvAccess {
+                    public: &osv_public,
+                    scope: &osv_scope,
+                };
+                let read = Box::pin(patchula_http::tracked(async {
+                    let (plain, retried) = tokio::join!(
+                        self.sources.advisory_listing(&image_queries, osv),
+                        fresh_sources.advisory_listing(&retried_queries, osv),
                     );
-                    fixes.push(ranked(&fixed));
-                }
-                let mut found = patchula_lookup::images::Found::new();
-                let mut fetched = BTreeSet::<String>::new();
-                let mut verified = BTreeSet::<String>::new();
-                loop {
-                    for ranked in &fixes {
-                        if ranked.iter().any(|id| verified.contains(id)) {
-                            continue;
+                    let ((mut listing, mut observed), (retried, retried_at)) = (plain?, retried?);
+                    listing.extend(retried);
+                    observed.extend(retried_at);
+                    // As OSV listed it, before withdrawn records are dropped:
+                    // what the advisory inputs hash, as the poller's reads do.
+                    let raw = listing.clone();
+                    let mut fixes = Vec::new();
+                    let mut wanted = BTreeSet::new();
+                    for (package, old, new, platforms) in &replacements {
+                        let (mut fixed, mut introduced) = (BTreeSet::new(), BTreeSet::new());
+                        for platform in platforms {
+                            let before = listed_ids(&image_sboms, &listing, package, old, platform);
+                            let after = listed_ids(&image_sboms, &listing, package, new, platform);
+                            fixed.extend(before.difference(&after).cloned());
+                            introduced.extend(after.difference(&before).cloned());
                         }
+                        let ranked = |ids: &BTreeSet<String>| -> Vec<String> {
+                            patchula_lookup::images::most_severe(ids.iter().map(String::as_str))
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect()
+                        };
                         wanted.extend(
-                            ranked
-                                .iter()
-                                .filter(|id| !fetched.contains(*id))
-                                .take(patchula_lookup::images::SHOWN)
-                                .cloned(),
+                            ranked(&introduced)
+                                .into_iter()
+                                .take(patchula_lookup::images::SHOWN),
                         );
+                        fixes.push(ranked(&fixed));
                     }
-                    let batch: BTreeSet<String> = wanted.difference(&fetched).cloned().collect();
-                    if batch.is_empty() {
-                        break;
+                    let mut found = patchula_lookup::images::Found::new();
+                    let mut fetched = BTreeSet::<String>::new();
+                    let mut verified = BTreeSet::<String>::new();
+                    loop {
+                        for ranked in &fixes {
+                            if ranked.iter().any(|id| verified.contains(id)) {
+                                continue;
+                            }
+                            wanted.extend(
+                                ranked
+                                    .iter()
+                                    .filter(|id| !fetched.contains(*id))
+                                    .take(patchula_lookup::images::SHOWN)
+                                    .cloned(),
+                            );
+                        }
+                        let batch: BTreeSet<String> =
+                            wanted.difference(&fetched).cloned().collect();
+                        if batch.is_empty() {
+                            break;
+                        }
+                        let records = self
+                            .sources
+                            .advisory_records(&listing, osv, |id| batch.contains(id))
+                            .await?;
+                        for (query, advisories) in records {
+                            verified.extend(advisories.iter().map(|a| a.id.clone()));
+                            found.entry(query).or_default().extend(advisories);
+                        }
+                        fetched.extend(batch);
                     }
-                    let records = self
-                        .sources
-                        .advisory_records(&listing, osv, |id| batch.contains(id))
-                        .await?;
-                    for (query, advisories) in records {
-                        verified.extend(advisories.iter().map(|a| a.id.clone()));
-                        found.entry(query).or_default().extend(advisories);
+                    for ids in listing.values_mut() {
+                        ids.retain(|(id, _)| !fetched.contains(id) || verified.contains(id));
                     }
-                    fetched.extend(batch);
+                    Ok::<_, patchula_datasource::Error>((listing, found, raw, observed))
+                }));
+                let (read, mut asked) = read.await;
+                asked.urls.extend(patchula_datasource::advisory_urls());
+                lookups.image_listing_public = self.public_read(&asked);
+                match read {
+                    Ok(read) => (read, None),
+                    Err(error) => (Default::default(), Some(format!("OSV.dev failed: {error}"))),
                 }
-                for ids in listing.values_mut() {
-                    ids.retain(|(id, _)| !fetched.contains(id) || verified.contains(id));
-                }
-                Ok::<_, patchula_datasource::Error>((listing, found))
-            }));
-            let (read, mut asked) = read.await;
-            asked.urls.extend(patchula_datasource::advisory_urls());
-            lookups.image_listing_public = self.public_read(&asked);
-            match read {
-                Ok(read) => (read, None),
-                Err(error) => (Default::default(), Some(format!("OSV.dev failed: {error}"))),
-            }
-        };
+            };
         lookups.image_sboms = image_sboms;
         lookups.image_listing = image_listing;
         lookups.image_found = image_found;
+        // An SBOM query a direct dependency asked too may have been
+        // answered twice, from state and revalidated: its input records the
+        // newer answer.
+        for (query, listed) in raw_listing {
+            let at = image_observed.get(&query).copied();
+            let newer = match (lookups.advisory_observed.get(&query), at) {
+                (Some(known), Some(at)) => at > *known,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if newer || !lookups.advisory_listing.contains_key(&query) {
+                if let Some(at) = at {
+                    lookups.advisory_observed.insert(query.clone(), at);
+                }
+                lookups.advisory_listing.insert(query, listed);
+            }
+        }
         lookups.osv_failure = osv_failure;
         Ok(())
     }

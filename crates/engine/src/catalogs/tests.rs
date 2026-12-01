@@ -76,9 +76,10 @@ async fn read(engine: &Engine, wait: u32, now: DateTime<Utc>, force: bool) -> (C
             &MiseVias::new(),
             &CatalogCandidates::new(),
             now,
+            true,
         )
         .await
-        .map(|(catalogs, evidence, _, _)| (catalogs, evidence))
+        .map(|aged| (aged.catalogs, aged.evidence))
         .unwrap()
 }
 async fn memory() -> Cache {
@@ -225,7 +226,9 @@ async fn read_key(
     key: &LookupKey,
 ) -> (bool, Vec<(String, bool)>) {
     let before = upstream.count();
-    let (catalogs, evidence, _, _) = engine
+    let crate::catalogs::Aged {
+        catalogs, evidence, ..
+    } = engine
         .age_catalogs(
             BTreeSet::from([key.clone()]),
             &BTreeMap::from([(key.clone(), 24)]),
@@ -233,6 +236,7 @@ async fn read_key(
             &MiseVias::new(),
             &CatalogCandidates::new(),
             now(),
+            true,
         )
         .await
         .unwrap();
@@ -774,7 +778,9 @@ async fn views_are_kept_per_access_and_a_repository_view_by_its_id() {
     let read = |key: LookupKey| {
         let engine = &engine;
         async move {
-            let (catalogs, evidence, _, _) = engine
+            let crate::catalogs::Aged {
+                catalogs, evidence, ..
+            } = engine
                 .age_catalogs(
                     BTreeSet::from([key.clone()]),
                     &BTreeMap::from([(key.clone(), 24)]),
@@ -782,6 +788,7 @@ async fn views_are_kept_per_access_and_a_repository_view_by_its_id() {
                     &MiseVias::new(),
                     &CatalogCandidates::new(),
                     now(),
+                    true,
                 )
                 .await
                 .unwrap();
@@ -921,7 +928,7 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
         (after("0.1.0"), true),
     ] {
         let before = registry.requests.load(Ordering::SeqCst);
-        let (_, evidence, _, _) = engine
+        let crate::catalogs::Aged { evidence, .. } = engine
             .age_catalogs(
                 BTreeSet::from([key.clone()]),
                 &BTreeMap::from([(key.clone(), 24)]),
@@ -929,6 +936,7 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
                 &MiseVias::new(),
                 &CatalogCandidates::from([(key.clone(), candidates)]),
                 now(),
+                true,
             )
             .await
             .unwrap();

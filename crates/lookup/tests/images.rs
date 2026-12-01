@@ -59,7 +59,7 @@ async fn an_alpine_rebuild_fixes_what_osv_lists_for_the_older_digest() {
         public: &|sent| !sent.credentials,
         scope: "offline",
     };
-    let listing = client.advisory_listing(&queries, &access).await.unwrap();
+    let (listing, _) = client.advisory_listing(&queries, &access).await.unwrap();
     let check = compare((OLD, &sides[0]), (NEW, &sides[1]), &listing).unwrap();
     assert_eq!(check.state, patchula_report::ImageState::Checked);
     assert_eq!(check.platforms, ["linux/amd64"]);

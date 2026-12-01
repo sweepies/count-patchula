@@ -203,7 +203,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         app: app.clone(),
         client_id,
         bot: bot.clone(),
-        transport,
+        transport: transport.clone(),
         cache: cache.clone(),
         settings: settings.clone(),
         accepting: webhook.accepting.clone(),
@@ -213,6 +213,11 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         .with_api(api)
         .with_acknowledger(runner.clone())
         .with_visibility(runner.clone());
+    let poller = Arc::new(crate::poller::Poller::new(
+        app.clone(),
+        transport.clone(),
+        cache.clone(),
+    ));
     let ready = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind(options.listen)
         .await
@@ -249,6 +254,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         webhook,
         ready,
         runner,
+        poller,
         signal(),
         options.shutdown_timeout,
         stop,
@@ -435,7 +441,7 @@ trait Batch: Send + Sync + 'static {
 }
 /// What an installation engine was built from: the `http` settings and its
 /// registry credentials.
-type EngineKey = (
+pub(crate) type EngineKey = (
     patchula_config::settings::Http,
     Vec<patchula_http::Credential>,
 );
@@ -606,6 +612,7 @@ impl Batch for Engines {
             if quiet_sweep {
                 let quiet = {
                     let mut slot = self.engine(id, settings).await?;
+                    slot.engine().set_watch(Some(watch(id, settings)));
                     let quiet = slot.engine().sweep_quiet(&repositories, now()).await;
                     slot.finish();
                     quiet
@@ -631,6 +638,7 @@ impl Batch for Engines {
                 // on the slot while holding a repository a run wants.
                 let _held = self.hold(id, &repositories).await;
                 let mut slot = self.engine(id, settings).await?;
+                slot.engine().set_watch(Some(watch(id, settings)));
                 let result = slot
                     .engine()
                     .run_settled_at(
@@ -841,9 +849,16 @@ impl Engines {
         result
     }
 }
+/// How installation `id`'s queued batches read the poller's watch rows.
+fn watch(id: u64, settings: &Settings) -> patchula_engine::Watch {
+    patchula_engine::Watch {
+        installation: id,
+        poll_ms: settings.server.poll_secs as i64 * 1000,
+    }
+}
 /// The engine key for installation `id` under `settings`: the `http`
 /// settings and the registry credentials read now.
-fn engine_key(id: u64, settings: &Settings) -> EngineKey {
+pub(crate) fn engine_key(id: u64, settings: &Settings) -> EngineKey {
     let (credentials, failed) = patchula_engine::settings::credentials(settings, Some(id));
     for (prefix, reason) in &failed {
         tracing::error!(target: "patchula_server", installation = id, registry = %prefix, reason = %reason,
@@ -976,6 +991,8 @@ impl crate::remote::Runner for Engines {
                     repositories,
                     ..patchula_engine::Options::default()
                 };
+                // A remote run reads as the CLI does, never from the store.
+                slot.engine().set_watch(None);
                 let result = match mode {
                     Mode::Lookup => slot.engine().lookup_at(options, now()).await,
                     Mode::DryRun => slot.engine().run_at(options, true, false, now()).await,
@@ -1361,12 +1378,18 @@ async fn run_until(
     webhook: Webhook,
     ready: Arc<AtomicBool>,
     runner: Arc<dyn Batch>,
+    poller: Arc<crate::poller::Poller>,
     shutdown: impl Future<Output = ()>,
     timeout: Duration,
     stop: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
 ) -> Result<(), Error> {
     let cache = webhook.cache.clone();
+    // Supervised like the workers: a poller that fails or panics stops the
+    // server, so no run is left reading a store nothing keeps fresh. Runs
+    // read through past a row's bound meanwhile, so a late poller costs
+    // requests, never freshness.
+    let mut polling = tokio::spawn(poller.run(webhook.settings.clone(), stopped.clone()));
     let mut worker = tokio::spawn(workers(
         cache.clone(),
         webhook.settings.clone(),
@@ -1388,6 +1411,7 @@ async fn run_until(
     tokio::select! {
         _ = shutdown => {},
         result = &mut worker => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("queue worker stopped unexpectedly"))); },
+        result = &mut polling => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("poller stopped unexpectedly"))); },
         _ = &mut server => { failure = Some(Error::new("HTTP server stopped unexpectedly")); },
     }
     accepting.store(false, Ordering::Release);
@@ -1429,6 +1453,11 @@ async fn run_until(
     .is_ok();
     worker.abort();
     server.abort();
+    polling.abort();
+    // The `select!` above may already have taken a failed poller's result.
+    if !polling.is_finished() {
+        let _ = (&mut polling).await;
+    }
     // Whatever the deadline cut short, no acknowledgement outlives the
     // work it could race.
     acknowledgements.drain(Duration::ZERO).await;

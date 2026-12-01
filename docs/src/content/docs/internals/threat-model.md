@@ -199,6 +199,18 @@ a repository names stays in the package's key,
 so reading a host anonymously gives nothing another repository could not
 get by naming the same host. GitHub releases and tags stay scoped.
 
+The server's [poller](/internals/scheduler/) reads with two kinds of
+identity, both writing the same shared cache the runs read. Public rows are
+read by an engine with no operator entries and GitHub credentials that never
+yield a token, so nothing it reads can carry a credential; a view or listing
+it reads is stored public only when no request sent one, and otherwise
+nothing is stored. A scoped row is read only by its own installation's
+polling engine, built from the same operator entries and installation
+credentials as that installation's batch engine, and only while its scope
+digest matches the row's; no installation's engine ever reads another's
+rows. A repository can add rows the shared poller reads, but only rows it
+could already make its own runs read.
+
 Permissions are not part of the scope. The endpoints the cache answers
 without asking GitHub are listed in one place,
 `patchula_github::unrevalidated::ENDPOINTS`: Git blobs, trees and commits by

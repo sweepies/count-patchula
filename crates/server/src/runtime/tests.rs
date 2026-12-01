@@ -956,6 +956,15 @@ async fn database_busy_has_a_stable_error_kind_and_does_not_consume_the_delivery
     assert_eq!(cache.queue_len().await.unwrap(), 0);
 }
 
+/// A poller over `cache` with nothing to poll: the watch tables are empty.
+fn idle_poller(cache: &Cache) -> Arc<crate::poller::Poller> {
+    let transport: Arc<dyn Transport> = Arc::new(FakeGitHub::new("owner/repo"));
+    Arc::new(crate::poller::Poller::new(
+        lookup_app(transport.clone(), 1),
+        transport,
+        cache.clone(),
+    ))
+}
 fn settings() -> Settings {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.pkl");
@@ -1623,6 +1632,8 @@ impl Batch for SettlingBatch {
                         source: "npm".into(),
                         name: repo.into(),
                         content: Some("hash".into()),
+                        observed_at: Some(0),
+                        max_age_ms: 3_600_000,
                     }],
                 );
             }
@@ -1709,6 +1720,7 @@ async fn shutdown_finishes_batch_or_requeues_at_deadline() {
             state.clone(),
             Arc::new(AtomicBool::new(true)),
             runner.clone(),
+            idle_poller(&state.cache),
             async {
                 let _ = shutdown_rx.await;
             },
@@ -1752,6 +1764,7 @@ async fn sigterm_during_batch_retains_unfinished_work() {
         state.clone(),
         Arc::new(AtomicBool::new(true)),
         runner.clone(),
+        idle_poller(&state.cache),
         async move {
             term.recv().await;
         },
