@@ -61,7 +61,12 @@ In order:
 8. lookup warnings and sources served from stale cache: one box per failing
    package and source, listing every file that declares it. Ticking it
    retries the lookup for all of them;
-9. every detected dependency, collapsed by manager and file.
+9. report warnings: what extraction or lookup could not read, one line each;
+10. skipped declarations ("Skipped"): versions a manager found but does not
+    keep current, such as a tool version in a workflow step's `with:`
+    ([version inputs](/guide/managers/#version-inputs)), each with its file and
+    line and why, so you can move it somewhere the Count tracks;
+11. every detected dependency, collapsed by manager and file.
 
 Package names are code. Text that comes from outside the Count (tool output,
 registry errors, advisory summaries, PR titles) is written so that GitHub

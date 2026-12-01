@@ -25,7 +25,6 @@ mod mise;
 pub use mise::{MiseAccess, MiseRepository, mise_scope_rule};
 mod nix;
 pub use nix::Flakes;
-mod node;
 mod nuget;
 mod packagist;
 mod pkl;

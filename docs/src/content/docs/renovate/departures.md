@@ -207,6 +207,12 @@ For an opt-in LTS rule, see [lookup policy](/guide/lookup-policy/#release-channe
 
 See [tooling warnings](/guide/auto-merge/#tooling-warnings).
 
+### Tool versions in action inputs are not updated {#version-inputs}
+
+- **Renovate:** Reads the version inputs of a built-in list of about 85 actions, such as `node-version` on `actions/setup-node` and `version` on `jdx/mise-action`, and updates them
+- **The Count:** Reads no action's inputs. Each literal `version`, `*-version` or `*_version` input is [listed as skipped](/guide/managers/#version-inputs) with what to do instead: keep the version in `.tool-versions` or the tool's own version file and pass that file to the action's version-file input
+- **Why:** What an input means is up to each action, and a hard-coded list covers some actions and silently misses the rest. A version file is one place the Count already keeps current, shared with local development
+
 ### No new step-level SHA pins in locked workflows {#actions-lock-pinning}
 
 - **Renovate:** `pinDigests` pins every action reference to a commit SHA

@@ -148,6 +148,35 @@ fn dashboard_orders_pr_numbers_numerically_and_dependency_summaries_last() {
     );
 }
 
+/// Every skipped declaration is listed once on the dashboard, with its file
+/// and line, between the report warnings and the dependency list; a reason
+/// holding a pipe stays in its own cell.
+#[test]
+fn skipped_declarations_are_listed_with_their_line_and_whole_reason() {
+    let mut repo = repository();
+    repo.skipped = serde_json::from_value(json!([{
+        "manager":"github-actions","path":".github/workflows/ci.yml","line":12,
+        "value":"actions/setup-node node-version: 20",
+        "reason":"not tracked | keep it in .tool-versions"
+    }]))
+    .unwrap();
+    let text = dashboard::render(&repo, &[], &[], &[], Recheck::NextRun, None);
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("setup-node node-version: 20"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert!(rows[0].contains(".github/workflows/ci.yml:12"), "{text}");
+    assert!(rows[0].contains("keep it in .tool-versions"), "{text}");
+    assert_eq!(rows[0].replace("\\|", "").matches('|').count(), 4, "{text}");
+    let report = text.find("## Report warnings").unwrap();
+    let row = text.find(rows[0]).unwrap();
+    let detected = text
+        .find("<summary><strong>Every dependency found</strong>")
+        .unwrap();
+    assert!(report < row && row < detected, "{text}");
+}
+
 #[test]
 fn issue_discovery_checks_marker_author_and_ambiguity_never_title() {
     let issue = |number: i64, title: &str, login: &str, typename: &str| {

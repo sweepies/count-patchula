@@ -470,8 +470,9 @@ fn the_concurrent_pr_limit_can_be_lifted_with_null() {
 /// The Count keeps his own repository on the schema's policy: the dashboard, 10
 /// open PRs and preserved Cargo ranges all come from the schema. His config only
 /// adds the lockfile jobs' default tools to the mise manager's files, a rule
-/// for them after the built-in rules, and a group that moves hk's tool and its
-/// Pkl package together.
+/// for them after the built-in rules, an extractor for the mise release its
+/// workflows install, and a group that moves hk's tool and its Pkl package
+/// together.
 #[test]
 fn the_repositorys_own_config_keeps_the_schema_policy() {
     let (_directory, path) = fixture("");
@@ -488,6 +489,11 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         "{files}"
     );
     defaults["files"].take();
+    // One extractor moves the mise release jdx/mise-action installs.
+    let extractors = own["extractors"].take();
+    assert_eq!(extractors.as_array().map(Vec::len), Some(1), "{extractors}");
+    assert_eq!(extractors[0]["dependency"], "jdx/mise", "{extractors}");
+    defaults["extractors"].take();
     let rules = own["rules"].take();
     let built_in = defaults["rules"].take();
     let built_in = built_in.as_array().unwrap();

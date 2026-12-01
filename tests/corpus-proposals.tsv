@@ -935,7 +935,6 @@ github-actions	.gitea/workflows/release-nightly.yml	docker/build-push-action	v7	
 github-actions	.gitea/workflows/release-nightly.yml	docker/login-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-nightly.yml	docker/setup-buildx-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-nightly.yml	docker/setup-qemu-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
-github-actions	.gitea/workflows/release-nightly.yml	goreleaser/goreleaser	~> v2	~> v2	t	f	t	-	-	-	-	-	-	-	pin:~> v2→~> v2@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-nightly.yml	goreleaser/goreleaser-action	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-tag.yml	actions/checkout	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-tag.yml	actions/checkout	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
@@ -945,7 +944,6 @@ github-actions	.gitea/workflows/release-tag.yml	docker/build-push-action	v7	v7	t
 github-actions	.gitea/workflows/release-tag.yml	docker/login-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-tag.yml	docker/setup-buildx-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-tag.yml	docker/setup-qemu-action	v4	v4	t	f	t	-	-	v4.1.0	major:v5→v5.0.0@f5d1b6241d868e0b[needs-digest]	-	-	-	digest:v4→v4@41d67d0aa2b8997c	-
-github-actions	.gitea/workflows/release-tag.yml	goreleaser/goreleaser	~> v2	~> v2	t	f	t	-	-	-	-	-	-	-	pin:~> v2→~> v2@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/release-tag.yml	goreleaser/goreleaser-action	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/test-pr.yml	actions/checkout	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
 github-actions	.gitea/workflows/test-pr.yml	actions/checkout	v7	v7	t	f	t	-	-	v7.1.0	major:v8→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7→v7@41d67d0aa2b8997c	-
@@ -1153,7 +1151,6 @@ github-actions	.github/workflows/e2e-tests.yml	actions/checkout	v7.0.1	v7.0.1	t	
 github-actions	.github/workflows/e2e-tests.yml	actions/setup-node	v7.1.0	v7.1.0	t	f	t	-	GitHub Actions	v7.1.0	patch:v7.1.1→v7.1.1@beb5180595dd1b61[needs-digest],minor:v7.2.0→v7.2.0@13d0e141aa6ba696[needs-digest],major:v8.0.0→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7.1.0→v7.1.0@41d67d0aa2b8997c	-,-,-
 github-actions	.github/workflows/e2e-tests.yml	actions/upload-artifact	v7.0.2	v7.0.2	t	f	t	-	GitHub Actions	v7.0.2	patch:v7.0.3→v7.0.3@a75a3d688f438921[needs-digest],minor:v7.1.0→v7.1.0@713500aa041421c1[needs-digest],major:v8.0.0→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7.0.2→v7.0.2@41d67d0aa2b8997c	-,-,-
 github-actions	.github/workflows/e2e-tests.yml	actions/upload-artifact	v7.0.2	v7.0.2	t	f	t	-	GitHub Actions	v7.0.2	patch:v7.0.3→v7.0.3@a75a3d688f438921[needs-digest],minor:v7.1.0→v7.1.0@713500aa041421c1[needs-digest],major:v8.0.0→v8.0.0@bb5e41fd631a6374[needs-digest]	-	-	-	digest:v7.0.2→v7.0.2@41d67d0aa2b8997c	-,-,-
-github-actions	.github/workflows/e2e-tests.yml	node	24	24	t	f	t	-	-	24.1.0	major:26→26.0.0@0a88a2f4b1d3008e	-	-	-	pin:24→24@41d67d0aa2b8997c	-
 github-actions	.github/workflows/e2e-tests.yml	pnpm/action-setup	v6.1.0	v6.1.0	t	f	t	-	GitHub Actions	v6.1.0	patch:v6.1.1→v6.1.1@470919df54148894[needs-digest],minor:v6.2.0→v6.2.0@0c4baa888c0a7686[needs-digest],major:v7.0.0→v7.0.0@d7ef2dcbc937b70c[needs-digest]	-	-	-	digest:v6.1.0→v6.1.0@41d67d0aa2b8997c	-,-,-
 gitlabci	ci/cli/.gitlab-ci.yml	docker	28-dind	28-dind	t	f	t	-	-	-	major:29-dind→29-dind[needs-digest]	-	-	-	pin:28-dind→28-dind@41d67d0aa2b8997c	-
 gitlabci	ci/cli/.gitlab-ci.yml	ghcr.io/canonical/snapcraft	8_core24	8_core24	t	f	t	-	-	-	-	-	-	-	pin:8_core24→8_core24@41d67d0aa2b8997c	-

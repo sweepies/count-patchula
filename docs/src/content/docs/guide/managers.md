@@ -54,8 +54,8 @@ that does not parse at all, such as an ERB-templated YAML file, is skipped with
 a warning and the rest of the repository carries on.
 
 Declarations a manager cannot read as versions are *skipped*: each is listed
-with its line and reason in the run summary and under `skipped` in the
-[JSON report](/reference/report/). Unlike a warning, a skip doesn't hold back
+with its line and reason in the run summary, in the dashboard's "Skipped"
+section and under `skipped` in the [JSON report](/reference/report/). Unlike a warning, a skip doesn't hold back
 branch cleanup or auto-merge.
 
 ## JavaScript
@@ -87,12 +87,34 @@ Actions and images are pinned to digests by default, keeping the version in a
 comment. A SHA pin with a version comment (`@8e5e7e5... # v4.2.2`) upgrades
 both; one without a comment cannot safely pick a replacement tag, so it stays
 put with a warning. Branch refs keep the branch and only refresh the digest.
-Setup actions' version inputs (`node-version`, `go-version`,
-`bun-version`, golangci-lint and goreleaser versions) are tools in their own
-right. Hosted runner labels in `runs-on`, such as `ubuntu-24.04`, upgrade within
+Hosted runner labels in `runs-on`, such as `ubuntu-24.04`, upgrade within
 their OS and architecture family; `ubuntu-latest` floats and is left alone.
 Flow-style YAML and YAML aliases at a version location are not editable yet
 and report an error.
+
+### Tool versions in action inputs {#version-inputs}
+
+The Count reads no action's inputs: what an input means is up to each action,
+so a tool version written into a step's `with:` is never updated. Each one he
+finds, any `version` input or one ending in `-version` or `_version` with a
+literal value, is listed as skipped with what to do instead. Keep the version
+in `.tool-versions` (or the tool's own file, such as `.nvmrc` or `go.mod`) and
+point the action's version-file input at it; the `mise` and other managers keep
+that file current:
+
+```yaml
+- uses: actions/setup-node@v6
+  with:
+    node-version-file: .tool-versions
+```
+
+Most setup actions take such an input, usually named after the version input
+with `-file` added (`node-version-file`, `go-version-file`, `version-file`). An
+action with none needs support for `.tool-versions` from its maintainers, or a
+[custom extractor](/guide/configuration/#custom-extractors) for the input; an
+input an extractor reads is not listed as skipped. Better still, install the
+tools with mise, so `mise.lock` pins each one by checksum too. An expression
+such as `${{ matrix.node }}` is not listed.
 
 ### actions.lock {#actions-lock}
 

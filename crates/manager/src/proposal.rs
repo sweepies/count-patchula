@@ -251,9 +251,9 @@ mod tests {
 
     /// An action tag pins to a commit, floats along its release line,
     /// writes at the declared precision and takes GitHub Actions'
-    /// advisories; a setup tool resolves a selector against its listing.
+    /// advisories.
     #[test]
-    fn actions_pin_float_and_resolve_setup_tools() {
+    fn actions_pin_float_and_write_at_the_declared_precision() {
         let action = facts(
             Manager::GithubActions,
             DependencyKind::Action,
@@ -264,16 +264,6 @@ mod tests {
         assert_eq!(action.written, Written::TagAtPrecision);
         assert!(action.unversioned.looked_up && action.unversioned.opaque);
         assert_eq!(action.advisories, Advisories::GithubAction);
-        let tool = facts(
-            Manager::GithubActions,
-            DependencyKind::Tool,
-            Source::GithubReleases,
-        );
-        assert_eq!(tool.written, Written::VersionAtPrecision);
-        assert!(tool.selector_resolved);
-        assert!(!tool.pin.commit && !tool.pin.needs_digest);
-        assert_eq!(tool.short_tags, ShortTags::Fixed);
-        assert_eq!(tool.advisories, Advisories::BySource);
         let image = facts(
             Manager::GithubActions,
             DependencyKind::ContainerImage,
