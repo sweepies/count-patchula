@@ -281,6 +281,16 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   state. Inside the window the listing answers locally and only stale or
   missing queries are posted; a failed batch stores nothing, and a
   revalidation (an explicit recheck, dashboard tick or retry) always asks OSV.
+  Listings and the advisory records kept until OSV reports them modified
+  (`osv-advisory`) are each public or scoped, by the catalog views' rule
+  (`Engine::public_read`) over OSV's batch and record URLs, which are fixed.
+  A run with no operator entry or mirror covering those URLs reads only the
+  public row; a run with one reads only the row scoped to its credential
+  scope and operator entries. A row is written public only when the run has
+  no such entry and its requests sent no credential; otherwise it is written
+  scoped. A read predicted public that sent a credential is logged. The engine hands the datasource
+  the rule and the scope digest as an `OsvAccess`, so a public advisory
+  input always stands for public rows.
 
 Zero restores upstream freshness at once, also on an existing cache. Floors
 count from the original fetch time and are never extended by reads. `no-cache`

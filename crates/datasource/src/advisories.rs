@@ -265,6 +265,63 @@ struct Listed {
     #[serde(default)]
     modified: String,
 }
+/// Whose stored OSV listings and records a run reads and writes. The
+/// caller supplies its one rule for what is public across installations;
+/// the datasource applies it to the URLs advisories are read from and to
+/// what each request sent.
+#[derive(Clone, Copy)]
+pub struct OsvAccess<'a> {
+    /// Whether a read that sent what [`patchula_http::Sent`] holds is
+    /// public: no credential, and no operator entry or mirror covers a URL
+    /// it asked for.
+    pub public: &'a (dyn Fn(&patchula_http::Sent) -> bool + Sync),
+    /// The digest a row that isn't public is kept under: the run's
+    /// credential scope and operator entries.
+    pub scope: &'a str,
+}
+impl OsvAccess<'_> {
+    /// Whether this run reads public rows: a read of OSV's URLs that sends
+    /// no credential would be public. Otherwise it reads only its own.
+    fn reads_public(&self) -> bool {
+        (self.public)(&patchula_http::Sent {
+            credentials: false,
+            urls: advisory_urls().into(),
+        })
+    }
+    fn reading(&self) -> Share {
+        if self.reads_public() {
+            Share::Public
+        } else {
+            Share::Scoped(self.scope.to_owned())
+        }
+    }
+    /// Whom a row is stored for, given what the requests that read it
+    /// sent. Public only when this run reads public rows and the requests
+    /// were public too; a read predicted public that sent a credential is
+    /// stored scoped, and logged.
+    fn writing(&self, mut sent: patchula_http::Sent) -> Share {
+        if self.reads_public() {
+            sent.urls.extend(advisory_urls());
+            if (self.public)(&sent) {
+                return Share::Public;
+            }
+            tracing::warn!(target: "patchula_datasource",
+                "an OSV read predicted public sent a credential; its rows are stored scoped");
+        }
+        Share::Scoped(self.scope.to_owned())
+    }
+}
+/// Whom a stored OSV row serves.
+#[derive(Clone, Serialize)]
+enum Share {
+    /// Every run whose operator entries and mirrors cover none of OSV's
+    /// URLs, in every installation: read with no credential, through no
+    /// operator entry.
+    Public,
+    /// The runs of one credential scope and set of operator entries.
+    Scoped(String),
+}
+
 /// A cached record; withdrawn advisories are remembered as `None`.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Stored {
@@ -274,10 +331,11 @@ pub(crate) struct Stored {
 #[derive(Serialize)]
 pub(crate) struct AdvisoryScope {
     id: String,
+    share: Share,
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -295,13 +353,15 @@ struct ListingScope {
     ecosystem: String,
     package: String,
     version: String,
+    share: Share,
 }
 impl ListingScope {
-    fn of(query: &AdvisoryQuery) -> Self {
+    fn of(query: &AdvisoryQuery, share: Share) -> Self {
         Self {
             ecosystem: query.ecosystem.clone(),
             package: query.package.clone(),
             version: query.version.clone(),
+            share,
         }
     }
 }
@@ -312,7 +372,7 @@ impl FetchedAt for StoredListing {
 }
 impl State for StoredListing {
     const NAMESPACE: &'static str = "osv-listing";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Scope = ListingScope;
 }
 
@@ -321,20 +381,24 @@ impl Client {
     pub async fn advisories(
         &self,
         queries: &BTreeSet<AdvisoryQuery>,
+        access: &OsvAccess<'_>,
     ) -> Result<BTreeMap<AdvisoryQuery, Vec<Arc<Advisory>>>> {
-        let listing = self.advisory_listing(queries).await?;
-        self.advisory_records(&listing, |_| true).await
+        let listing = self.advisory_listing(queries, access).await?;
+        self.advisory_records(&listing, access, |_| true).await
     }
 
     /// The IDs and modification times of the advisories OSV lists for each
     /// queried version. A listing still inside the advisory freshness window
     /// is answered from `osv-listing` state; the rest go in the batch, and a
     /// failed batch stores nothing. A revalidating client asks OSV again.
+    /// Listings are read and stored public or scoped as `access` says.
     pub async fn advisory_listing(
         &self,
         queries: &BTreeSet<AdvisoryQuery>,
+        access: &OsvAccess<'_>,
     ) -> Result<AdvisoryListing> {
         let window = self.http.advisory_freshness();
+        let reading = &access.reading();
         let mut answered = AdvisoryListing::new();
         let mut pending: Vec<(&AdvisoryQuery, Option<String>)> = Vec::new();
         // The stored listings are read across the cache's readers at once.
@@ -346,7 +410,10 @@ impl Client {
                 let query = listed[at];
                 async move {
                     let saved = self
-                        .fresh_state_within::<StoredListing>(&ListingScope::of(query), window)
+                        .fresh_state_within::<StoredListing>(
+                            &ListingScope::of(query, reading.clone()),
+                            window,
+                        )
                         .await?;
                     Ok::<_, Error>((query, saved))
                 }
@@ -369,6 +436,8 @@ impl Client {
         let mut listed = BTreeMap::<&AdvisoryQuery, Vec<Listed>>::new();
         // Every page token a query has been given.
         let mut tokens = BTreeMap::<&AdvisoryQuery, Pages>::new();
+        // What every batch sent: one credential anywhere scopes them all.
+        let mut sent = patchula_http::Sent::default();
         while !pending.is_empty() {
             let mut next = Vec::new();
             for chunk in pending.chunks(BATCH) {
@@ -385,14 +454,15 @@ impl Client {
                         query
                     })
                     .collect();
-                let response = self
-                    .http
-                    .json(
-                        Method::POST,
-                        &format!("{OSV}/querybatch"),
-                        Some(serde_json::to_vec(&json!({ "queries": queries }))?),
-                    )
-                    .await?;
+                let (response, batch_sent) = patchula_http::tracked(self.http.json(
+                    Method::POST,
+                    &format!("{OSV}/querybatch"),
+                    Some(serde_json::to_vec(&json!({ "queries": queries }))?),
+                ))
+                .await;
+                sent.credentials |= batch_sent.credentials;
+                sent.urls.extend(batch_sent.urls);
+                let response = response?;
                 let batch: Batch = serde_json::from_slice(&response.body)?;
                 if batch.results.len() != chunk.len() {
                     return Err(Error::Invalid);
@@ -411,12 +481,16 @@ impl Client {
             pending = next;
         }
         let fetched_at = patchula_cache::clock::unix_ms();
+        let writing = access.writing(sent);
         let mut stored = Vec::with_capacity(listed.len());
         for (query, vulns) in listed {
             let vulns: Vec<(String, String)> =
                 vulns.into_iter().map(|l| (l.id, l.modified)).collect();
             answered.insert(query.clone(), vulns.clone());
-            stored.push((ListingScope::of(query), StoredListing { fetched_at, vulns }));
+            stored.push((
+                ListingScope::of(query, writing.clone()),
+                StoredListing { fetched_at, vulns },
+            ));
         }
         // One writer transaction for every listing the batch learned.
         self.cache.set_states(&stored).await?;
@@ -425,9 +499,11 @@ impl Client {
 
     /// The records of a listing's advisories that `wanted` selects, read from
     /// the cache unless OSV says they changed. Withdrawn ones are left out.
+    /// Records are read and stored public or scoped as `access` says.
     pub async fn advisory_records(
         &self,
         listing: &AdvisoryListing,
+        access: &OsvAccess<'_>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<BTreeMap<AdvisoryQuery, Vec<Arc<Advisory>>>> {
         // A listing reused inside its window and one fetched this run can
@@ -446,7 +522,7 @@ impl Client {
         }
         let records: BTreeMap<String, Option<Arc<Advisory>>> = stream::iter(latest)
             .map(|(id, modified)| async move {
-                let advisory = self.advisory(&id, &modified).await?;
+                let advisory = self.advisory(&id, &modified, access).await?;
                 Ok::<_, Error>((id, advisory))
             })
             .buffer_unordered(ADVISORY_FAN_OUT)
@@ -468,7 +544,12 @@ impl Client {
             .collect())
     }
 
-    async fn advisory(&self, id: &str, modified: &str) -> Result<Option<Arc<Advisory>>> {
+    async fn advisory(
+        &self,
+        id: &str,
+        modified: &str,
+        access: &OsvAccess<'_>,
+    ) -> Result<Option<Arc<Advisory>>> {
         if id.is_empty()
             || !id
                 .bytes()
@@ -476,17 +557,26 @@ impl Client {
         {
             return Err(Error::Invalid);
         }
-        let scope = AdvisoryScope { id: id.into() };
+        let scope = AdvisoryScope {
+            id: id.into(),
+            share: access.reading(),
+        };
         if let Some(stored) = self.cache.state::<Stored>(&scope).await?
             && stored.modified == modified
         {
             return Ok(stored.advisory.map(Arc::new));
         }
-        let response = self
-            .http
-            .json(Method::GET, &format!("{OSV}/vulns/{id}"), None)
-            .await?;
-        let record: Record = serde_json::from_slice(&response.body)?;
+        let (response, sent) = patchula_http::tracked(self.http.json(
+            Method::GET,
+            &format!("{OSV}/vulns/{id}"),
+            None,
+        ))
+        .await;
+        let record: Record = serde_json::from_slice(&response?.body)?;
+        let scope = AdvisoryScope {
+            id: scope.id,
+            share: access.writing(sent),
+        };
         let stored = Stored {
             modified: modified.into(),
             advisory: record.withdrawn.is_none().then(|| Advisory::from(record)),
@@ -526,6 +616,11 @@ mod tests {
             version: version.into(),
         }
     }
+    /// A run no operator entry covers OSV for.
+    const PUBLIC: OsvAccess<'static> = OsvAccess {
+        public: &|sent| !sent.credentials,
+        scope: "offline",
+    };
     fn now() -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
@@ -596,7 +691,7 @@ mod tests {
     async fn seed(cache: &Cache, query: &AdvisoryQuery, fetched_at: i64, vulns: &[(&str, &str)]) {
         cache
             .set_state(
-                &ListingScope::of(query),
+                &ListingScope::of(query, Share::Public),
                 &StoredListing {
                     fetched_at,
                     vulns: vulns
@@ -894,13 +989,13 @@ mod tests {
         let q = query("npm", "lodash", "4.17.11");
         assert!(
             client
-                .advisory_listing(&BTreeSet::from([q.clone()]))
+                .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
                 .await
                 .is_err()
         );
         assert!(
             cache
-                .state::<StoredListing>(&ListingScope::of(&q))
+                .state::<StoredListing>(&ListingScope::of(&q, Share::Public))
                 .await
                 .unwrap()
                 .is_none()
@@ -918,7 +1013,7 @@ mod tests {
         let q = query("npm", "lodash", "4.17.11");
         seed(&cache, &q, now(), &[("GHSA-old", "2026-01-01T00:00:00Z")]).await;
         let listing = client
-            .advisory_listing(&BTreeSet::from([q.clone()]))
+            .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
         assert_eq!(
@@ -939,7 +1034,7 @@ mod tests {
         let (client, _) = client(osv.clone(), 3600).await;
         let q = query("npm", "lodash", "4.17.11");
         let queries = || BTreeSet::from([q.clone()]);
-        let listing = client.advisory_listing(&queries()).await.unwrap();
+        let listing = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
         assert_eq!(
             listing[&q],
             [("GHSA-new".to_owned(), "2026-01-02T00:00:00Z".to_owned())]
@@ -952,7 +1047,7 @@ mod tests {
                 "4.17.11".to_owned()
             )]]
         );
-        let listing = client.advisory_listing(&queries()).await.unwrap();
+        let listing = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
         assert_eq!(listing[&q][0].0, "GHSA-new");
         assert_eq!(osv.asked().len(), 1, "the second run must not post");
     }
@@ -976,7 +1071,7 @@ mod tests {
         )
         .await;
         let listing = client
-            .advisory_listing(&BTreeSet::from([fresh.clone(), stale.clone()]))
+            .advisory_listing(&BTreeSet::from([fresh.clone(), stale.clone()]), &PUBLIC)
             .await
             .unwrap();
         assert_eq!(
@@ -1008,7 +1103,7 @@ mod tests {
         )
         .await;
         let listing = client
-            .advisory_listing(&BTreeSet::from([q.clone()]))
+            .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
         assert_eq!(listing[&q][0].0, "GHSA-new");
@@ -1027,7 +1122,7 @@ mod tests {
         seed(&cache, &q, now(), &[("GHSA-old", "2026-01-01T00:00:00Z")]).await;
         let listing = client
             .revalidating()
-            .advisory_listing(&BTreeSet::from([q.clone()]))
+            .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
         assert_eq!(listing[&q][0].0, "GHSA-new");
@@ -1045,10 +1140,199 @@ mod tests {
         let q = query("npm", "lodash", "4.17.11");
         seed(&cache, &q, now(), &[]).await;
         client
-            .advisory_listing(&BTreeSet::from([q.clone()]))
+            .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
-        client.advisory_listing(&BTreeSet::from([q])).await.unwrap();
+        client
+            .advisory_listing(&BTreeSet::from([q]), &PUBLIC)
+            .await
+            .unwrap();
         assert_eq!(osv.asked().len(), 2);
+    }
+
+    const LISTED: (&str, &str) = ("GHSA-aaaa-bbbb-cccc", "2026-01-01T00:00:00Z");
+    /// OSV answering every batch query with one advisory, and its record.
+    /// Records each request's path and whether it carried credentials.
+    #[derive(Default)]
+    struct Recorded {
+        requests: Mutex<Vec<(String, bool)>>,
+    }
+    impl Recorded {
+        fn since(&self, at: usize) -> Vec<(String, bool)> {
+            self.requests.lock().unwrap()[at..].to_vec()
+        }
+        fn count(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+    }
+    impl Transport for Recorded {
+        fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+            let path = request.url().path().to_owned();
+            self.requests.lock().unwrap().push((
+                path.clone(),
+                request.headers().contains_key("authorization"),
+            ));
+            let (id, modified) = LISTED;
+            let body = if path == "/v1/querybatch" {
+                let body: Value =
+                    serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+                let results: Vec<Value> = body["queries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|_| json!({ "vulns": [{ "id": id, "modified": modified }] }))
+                    .collect();
+                json!({ "results": results })
+            } else {
+                assert_eq!(path, format!("/v1/vulns/{id}"));
+                json!({ "id": id, "modified": modified, "summary": "fixture" })
+            };
+            let response = Response {
+                status: reqwest::StatusCode::OK,
+                headers: Default::default(),
+                body: serde_json::to_vec(&body).unwrap(),
+                stale: None,
+            };
+            Box::pin(async move { Ok(response) })
+        }
+    }
+    /// An installation's client over the shared cache, with its operator
+    /// entries.
+    fn installation(
+        cache: &Cache,
+        upstream: &Arc<Recorded>,
+        entries: Vec<patchula_http::Credential>,
+    ) -> Client {
+        let github = patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            upstream.clone(),
+        )
+        .unwrap();
+        let http = patchula_http::Cached::with_options(
+            cache.clone(),
+            upstream.clone(),
+            patchula_http::Options {
+                credentials: entries,
+                ..crate::http_options()
+            },
+        )
+        .unwrap();
+        Client::new(github, http, cache.clone())
+    }
+    fn osv_entry() -> patchula_http::Credential {
+        patchula_http::Credential::new(
+            "https://api.osv.dev/",
+            patchula_http::Auth::Bearer {
+                token: "fixture-token".into(),
+            },
+        )
+        .unwrap()
+    }
+    /// Reads `q`'s advisories as an installation whose rows not public are
+    /// kept under `scope`, judging reads public the engine's way: no
+    /// credential, no URL an operator entry covers. Returns how many were
+    /// found and the requests made.
+    async fn read_as(
+        client: &Client,
+        upstream: &Recorded,
+        scope: &str,
+        q: &AdvisoryQuery,
+    ) -> (usize, Vec<(String, bool)>) {
+        let public = |sent: &patchula_http::Sent| {
+            !sent.credentials && !sent.urls.iter().any(|url| client.http.operator_covers(url))
+        };
+        let access = OsvAccess {
+            public: &public,
+            scope,
+        };
+        let before = upstream.count();
+        let found = client
+            .advisories(&BTreeSet::from([q.clone()]), &access)
+            .await
+            .unwrap();
+        (found[q].len(), upstream.since(before))
+    }
+
+    /// Two installations without operator entries: the second reads the
+    /// first's listing and record and asks OSV nothing.
+    #[tokio::test]
+    async fn installations_share_public_listings_and_records() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let upstream = Arc::new(Recorded::default());
+        let q = query("npm", "left-pad", "1.0.0");
+        let first = installation(&cache, &upstream, Vec::new());
+        let (found, requests) = read_as(&first, &upstream, "first", &q).await;
+        assert_eq!(found, 1);
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let second = installation(&cache, &upstream, Vec::new());
+        let (found, requests) = read_as(&second, &upstream, "second", &q).await;
+        assert_eq!(found, 1);
+        assert!(requests.is_empty(), "{requests:?}");
+    }
+
+    /// An installation whose operator entry covers OSV keeps its listing and
+    /// record scoped: another installation never reads them, and it never
+    /// reads the public ones.
+    #[tokio::test]
+    async fn an_operator_entry_over_osv_keeps_its_rows_scoped() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let upstream = Arc::new(Recorded::default());
+        let q = query("npm", "left-pad", "1.0.0");
+        let entered = installation(&cache, &upstream, vec![osv_entry()]);
+        let (_, requests) = read_as(&entered, &upstream, "entered", &q).await;
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests.iter().all(|(_, authorized)| *authorized));
+        // The entry's rows serve its own runs.
+        let (found, requests) = read_as(&entered, &upstream, "entered", &q).await;
+        assert_eq!(found, 1);
+        assert!(requests.is_empty(), "{requests:?}");
+        // Another installation reads OSV itself, anonymously.
+        let plain = installation(&cache, &upstream, Vec::new());
+        let (_, requests) = read_as(&plain, &upstream, "plain", &q).await;
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests.iter().all(|(_, authorized)| !*authorized));
+        // Another installation with an entry never reads the public rows.
+        let other = installation(&cache, &upstream, vec![osv_entry()]);
+        let (_, requests) = read_as(&other, &upstream, "entered-too", &q).await;
+        assert_eq!(requests.len(), 2, "{requests:?}");
+    }
+
+    /// A read the access judged public that sent a credential anyway is
+    /// stored scoped: the prediction was wrong.
+    #[tokio::test]
+    async fn a_credentialed_read_predicted_public_is_stored_scoped() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let upstream = Arc::new(Recorded::default());
+        let q = query("npm", "left-pad", "1.0.0");
+        let client = installation(&cache, &upstream, vec![osv_entry()]);
+        // Judges by credentials alone, so it predicts public for OSV.
+        let access = OsvAccess {
+            public: &|sent| !sent.credentials,
+            scope: "predicted",
+        };
+        let found = client
+            .advisories(&BTreeSet::from([q.clone()]), &access)
+            .await
+            .unwrap();
+        assert_eq!(found[&q].len(), 1);
+        let scoped = Share::Scoped("predicted".into());
+        for share in [Share::Public, scoped] {
+            let public = matches!(share, Share::Public);
+            let listing = cache
+                .state::<StoredListing>(&ListingScope::of(&q, share.clone()))
+                .await
+                .unwrap();
+            let record = cache
+                .state::<Stored>(&AdvisoryScope {
+                    id: LISTED.0.into(),
+                    share,
+                })
+                .await
+                .unwrap();
+            assert_eq!(listing.is_none(), public);
+            assert_eq!(record.is_none(), public);
+        }
     }
 }

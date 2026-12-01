@@ -899,16 +899,22 @@ impl Engine {
         crate::inputs::read(|reads| {
             reads.advisories.extend(plan.advisories.keys().cloned());
         });
+        let osv_scope = self.input_scope();
+        let osv_public = |sent: &patchula_http::Sent| self.public_read(sent);
+        let osv = &patchula_datasource::OsvAccess {
+            public: &osv_public,
+            scope: &osv_scope,
+        };
         // Boxed: the batch's future is large, and tracking it would
         // otherwise sit inline in every caller's future.
         let advisories = Box::pin(patchula_http::tracked(async {
             if plan.advisories.is_empty() {
-                return self.sources.advisories(&BTreeSet::new()).await;
+                return self.sources.advisories(&BTreeSet::new(), osv).await;
             }
             let fresh = self.sources.revalidating();
             let (plain, fresh) = tokio::join!(
-                self.sources.advisories(&plain_queries),
-                fresh.advisories(&fresh_queries),
+                self.sources.advisories(&plain_queries, osv),
+                fresh.advisories(&fresh_queries, osv),
             );
             let mut merged = plain?;
             merged.extend(fresh?);
@@ -952,6 +958,8 @@ impl Engine {
         let ((mut prefetched, remaining, refs), (advisories, mut asked)) =
             tokio::join!(reads, advisories);
         // A listing answered from state was still read from OSV's URLs.
+        // The same rule `osv` stored the rows by: a public input's rows are
+        // public, since a credential or a covered URL scoped them too.
         asked.urls.extend(patchula_datasource::advisory_urls());
         lookups.advisories_public = self.public_read(&asked);
         lookups.digests = std::mem::take(&mut prefetched.digests);
@@ -1588,10 +1596,16 @@ impl Engine {
             (Default::default(), None)
         } else {
             let fresh_sources = &self.sources.revalidating();
+            let osv_scope = self.input_scope();
+            let osv_public = |sent: &patchula_http::Sent| self.public_read(sent);
+            let osv = &patchula_datasource::OsvAccess {
+                public: &osv_public,
+                scope: &osv_scope,
+            };
             let read = Box::pin(patchula_http::tracked(async {
                 let (plain, retried) = tokio::join!(
-                    self.sources.advisory_listing(&image_queries),
-                    fresh_sources.advisory_listing(&retried_queries),
+                    self.sources.advisory_listing(&image_queries, osv),
+                    fresh_sources.advisory_listing(&retried_queries, osv),
                 );
                 let mut listing = plain?;
                 listing.extend(retried?);
@@ -1640,7 +1654,7 @@ impl Engine {
                     }
                     let records = self
                         .sources
-                        .advisory_records(&listing, |id| batch.contains(id))
+                        .advisory_records(&listing, osv, |id| batch.contains(id))
                         .await?;
                     for (query, advisories) in records {
                         verified.extend(advisories.iter().map(|a| a.id.clone()));

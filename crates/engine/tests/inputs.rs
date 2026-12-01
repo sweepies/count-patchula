@@ -1,6 +1,7 @@
 //! What a complete repository's inputs list: an advisory input is public
-//! only when no operator entry covers OSV, and each repository lists only
-//! the OSV queries its own image comparisons asked.
+//! only when no operator entry covers OSV, exactly when the listing behind
+//! it is a public row, and each repository lists only the OSV queries its
+//! own image comparisons asked.
 use patchula_cache::{
     Cache,
     watch::{Input, Kind},
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Sandbox {
     hosts: Arc<Hosts>,
@@ -33,13 +35,17 @@ fn ok(body: Vec<u8>) -> Response {
     }
 }
 
-/// OSV answering every batch query with no advisories.
-fn quiet_osv(hosts: &Hosts) {
-    hosts.script("api.osv.dev", |request, body| {
+/// OSV answering every batch query with no advisories, counting batches.
+fn quiet_osv(hosts: &Hosts) -> Arc<AtomicUsize> {
+    let batches = Arc::new(AtomicUsize::new(0));
+    let counted = batches.clone();
+    hosts.script("api.osv.dev", move |request, body| {
         assert_eq!(request.url().path(), "/v1/querybatch");
+        counted.fetch_add(1, Ordering::SeqCst);
         let queries = body["queries"].as_array().map_or(0, Vec::len);
         ok(serde_json::to_vec(&json!({ "results": vec![json!({}); queries] })).unwrap())
     });
+    batches
 }
 
 fn transcripts() {
@@ -52,88 +58,134 @@ fn of(inputs: &[Input], kind: Kind) -> Vec<&Input> {
     inputs.iter().filter(|input| input.kind == kind).collect()
 }
 
-/// An installation whose operator entry covers OSV (here one withheld from
-/// it, which sends no credential and leaves the request unchanged) keeps its
-/// advisory inputs scoped; one without keeps them public. The npm catalog no
-/// entry covers is public for both.
+/// An operator entry covering OSV, withheld: it sends no credential and
+/// leaves the request unchanged.
+fn osv_entry() -> patchula_http::Credential {
+    patchula_http::Credential::new("https://api.osv.dev", patchula_http::Auth::Withheld).unwrap()
+}
+
+/// An installation over `cache` with its own GitHub, token and operator
+/// entries, reading `demo/app`'s one npm dependency. Returns its engine, its
+/// sandbox (to keep its GitHub alive to the transcript check) and its count
+/// of OSV batches.
+fn installation(
+    cache: &Cache,
+    token: &str,
+    entries: Vec<patchula_http::Credential>,
+) -> (Engine, Arc<Sandbox>, Arc<AtomicUsize>) {
+    let github = Arc::new(FakeGitHub::new("demo/app"));
+    let config = "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n";
+    github.seed_files(
+        "main",
+        "head",
+        &BTreeMap::from([
+            ("patchula.pkl".to_owned(), config.to_owned()),
+            (
+                "package.json".to_owned(),
+                "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}\n".to_owned(),
+            ),
+        ]),
+        vec![],
+    );
+    let hosts = Arc::new(Hosts::new(github.clone()));
+    hosts.script("registry.npmjs.org", |request, _| {
+        assert_eq!(request.url().path(), "/left-pad");
+        ok(serde_json::to_vec(&json!({
+            "name": "left-pad",
+            "dist-tags": {"latest": "1.0.0"},
+            "versions": {"1.0.0": {}},
+            "time": {"1.0.0": "2026-01-01T00:00:00Z"},
+        }))
+        .unwrap())
+    });
+    let batches = quiet_osv(&hosts);
+    let fake = Arc::new(Sandbox {
+        hosts,
+        _github: github,
+    });
+    let engine = Engine::with_http_options(
+        token,
+        cache.clone(),
+        4,
+        fake.clone(),
+        patchula_http::Options {
+            credentials: entries,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .with_versions_host(false)
+    .with_advisories();
+    (engine, fake, batches)
+}
+
+/// Runs `demo/app` and returns its inputs.
+async fn settle(engine: &Engine) -> Vec<Input> {
+    let (report, mut settled) = engine
+        .lookup_settled_at(
+            Options {
+                repositories: vec!["demo/app".into()],
+                ..Default::default()
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    let row = &report.repositories[0];
+    assert_eq!(row.status, patchula_report::Status::Complete, "{row:?}");
+    settled.remove("demo/app").unwrap()
+}
+
+/// An installation whose operator entry covers OSV keeps its advisory
+/// inputs scoped; one without keeps them public. The npm catalog no entry
+/// covers is public for both.
 #[tokio::test]
 async fn advisory_inputs_are_scoped_where_an_operator_entry_covers_osv() {
     let mut scopes = Vec::new();
     // Each installation's GitHub lives to the transcript check.
     let mut fakes = Vec::new();
-    for entries in [
-        Vec::new(),
-        vec![
-            patchula_http::Credential::new("https://api.osv.dev", patchula_http::Auth::Withheld)
-                .unwrap(),
-        ],
-    ] {
-        let github = Arc::new(FakeGitHub::new("demo/app"));
-        let config = "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n";
-        github.seed_files(
-            "main",
-            "head",
-            &BTreeMap::from([
-                ("patchula.pkl".to_owned(), config.to_owned()),
-                (
-                    "package.json".to_owned(),
-                    "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}\n".to_owned(),
-                ),
-            ]),
-            vec![],
-        );
-        let hosts = Arc::new(Hosts::new(github.clone()));
-        hosts.script("registry.npmjs.org", |request, _| {
-            assert_eq!(request.url().path(), "/left-pad");
-            ok(serde_json::to_vec(&json!({
-                "name": "left-pad",
-                "dist-tags": {"latest": "1.0.0"},
-                "versions": {"1.0.0": {}},
-                "time": {"1.0.0": "2026-01-01T00:00:00Z"},
-            }))
-            .unwrap())
-        });
-        quiet_osv(&hosts);
-        let fake = Arc::new(Sandbox {
-            hosts,
-            _github: github,
-        });
-        fakes.push(fake.clone());
+    for entries in [Vec::new(), vec![osv_entry()]] {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let engine = Engine::with_http_options(
-            "offline-installation",
-            cache,
-            4,
-            fake,
-            patchula_http::Options {
-                credentials: entries,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .with_versions_host(false)
-        .with_advisories();
-        let (report, settled) = engine
-            .lookup_settled_at(
-                Options {
-                    repositories: vec!["demo/app".into()],
-                    ..Default::default()
-                },
-                chrono::Utc::now(),
-            )
-            .await
-            .unwrap();
-        let row = &report.repositories[0];
-        assert_eq!(row.status, patchula_report::Status::Complete, "{row:?}");
-        let inputs = &settled["demo/app"];
-        let advisories = of(inputs, Kind::Advisory);
+        let (engine, fake, _) = installation(&cache, "offline-installation", entries);
+        fakes.push(fake);
+        let inputs = settle(&engine).await;
+        let advisories = of(&inputs, Kind::Advisory);
         assert_eq!(advisories.len(), 1, "{inputs:?}");
-        let catalogs = of(inputs, Kind::Catalog);
+        let catalogs = of(&inputs, Kind::Catalog);
         assert_eq!(catalogs.len(), 1, "{inputs:?}");
         assert!(catalogs[0].scope.is_none(), "{inputs:?}");
         scopes.push(advisories[0].scope.is_some());
     }
     assert_eq!(scopes, [false, true]);
+    transcripts();
+}
+
+/// Installations over one cache: an advisory input is public exactly when
+/// the listing behind it is a public row. An entry's installation reads
+/// OSV and keeps its listing scoped, so the next installation asks OSV
+/// again; that one's public listing serves a third with no batch, but never
+/// another installation whose entry covers OSV.
+#[tokio::test]
+async fn advisory_inputs_match_the_scope_of_the_listing_rows() {
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let mut fakes = Vec::new();
+    let mut run = async |token: &str, entries: Vec<patchula_http::Credential>| {
+        let (engine, fake, batches) = installation(&cache, token, entries);
+        fakes.push(fake);
+        let inputs = settle(&engine).await;
+        let advisories = of(&inputs, Kind::Advisory);
+        assert_eq!(advisories.len(), 1, "{inputs:?}");
+        (
+            advisories[0].scope.is_none(),
+            batches.load(Ordering::SeqCst),
+        )
+    };
+    // (public input, OSV batches)
+    assert_eq!(run("entered", vec![osv_entry()]).await, (false, 1));
+    assert_eq!(run("first", Vec::new()).await, (true, 1));
+    assert_eq!(run("second", Vec::new()).await, (true, 0));
+    assert_eq!(run("entered-too", vec![osv_entry()]).await, (false, 1));
+    assert_eq!(run("entered", vec![osv_entry()]).await, (false, 0));
     transcripts();
 }
 
