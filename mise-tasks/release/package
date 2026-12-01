@@ -33,7 +33,7 @@ def main [...targets: string] {
     # means the collector crept back in. Its path comes from Cargo's JSON
     # messages; the build dir's inner layout is Cargo's own.
     let archives = $messages
-      | where {|message| ($message | get -o reason) == "compiler-artifact" }
+      | where {|message| $message.reason? == "compiler-artifact" }
       | where {|message| $message.package_id | str contains "aws-lc-sys@" }
       | get -o filenames
       | flatten

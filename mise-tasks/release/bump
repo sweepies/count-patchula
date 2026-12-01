@@ -53,7 +53,7 @@ def is-bump [commit: string]: nothing -> bool {
   let lock = toml-at $parent Cargo.lock
   let bumped = $lock | update package {|it|
     $it.package | each {|package|
-      if ($package | get --optional source) == null and $package.version == $old {
+      if $package.source? == null and $package.version == $old {
         $package | update version $new
       } else {
         $package
