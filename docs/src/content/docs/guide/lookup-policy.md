@@ -105,9 +105,7 @@ constraints included, is under [version policies](/guide/versioning/#version-pol
 
 Newest stable is the default. `channel = "lts"` follows the line the source's
 catalog marks with an `lts` dist-tag. For mise's `node`, the Count reads the
-LTS line from `mise ls-remote node lts`; for setup-node's
-`actions/node-versions`, from Node's distribution index
-(`nodejs.org/dist/index.json`). Any other source whose catalog carries an
+LTS line from `mise ls-remote node lts`. Any other source whose catalog carries an
 `lts` dist-tag works the same way:
 
 ```pkl
@@ -115,8 +113,8 @@ rules {
   new Rule {
     note = "Use Node LTS"
     select {
-      managers { "mise"; "github-actions" }
-      packages { "node"; "core:node"; "actions/node-versions" }
+      managers { "mise" }
+      packages { "node"; "core:node" }
       kinds { "tool" }
     }
     apply { channel = "lts" }

@@ -13,7 +13,16 @@ pub(crate) fn version_comment(value: &str) -> bool {
 /// GitHub, so only files under `.forgejo/` resolve bare refs here.
 const FORGEJO_ACTIONS: &str = "data.forgejo.org";
 
-pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
+/// A `with:` key that names a version: `version`, or one ending in
+/// `-version` or `_version`, such as `node-version`.
+fn version_input(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == "version" || key.ends_with("-version") || key.ends_with("_version")
+}
+
+/// A workflow or action file's dependencies, and the version inputs its
+/// steps write that the Count does not track.
+fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped>), String> {
     let bare = path.starts_with(".forgejo/").then_some(FORGEJO_ACTIONS);
     let forge = path.starts_with(".forgejo/") || path.starts_with(".gitea/");
     let root = text.yaml_document()?;
@@ -25,6 +34,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
         bare,
         locations: text.yaml_locations()?,
         out: Vec::new(),
+        inputs: Vec::new(),
     };
     let mut used = std::collections::BTreeSet::new();
     // The file's lines with their offsets, split once for every job's
@@ -54,6 +64,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
                     &format!("{at}/uses"),
                     DependencyKind::ReusableWorkflow,
                 )?;
+                file.version_inputs(reference, value, &at);
             }
             if let Some(steps) = value.get("steps").and_then(Value::as_sequence) {
                 file.steps(steps, &format!("{at}/steps"))?;
@@ -95,7 +106,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
     {
         file.steps(steps, "/runs/steps")?;
     }
-    Ok(file.out)
+    Ok((file.out, file.inputs))
 }
 
 /// One workflow or action file being extracted.
@@ -106,6 +117,8 @@ struct Workflow<'a, 'b> {
     /// Every scalar's span, by its pointer under the document (`/0`).
     locations: &'a BTreeMap<String, Location>,
     out: Vec<Dependency>,
+    /// Version inputs written into steps, which the Count does not track.
+    inputs: Vec<Skipped>,
 }
 
 impl Workflow<'_, '_> {
@@ -114,91 +127,55 @@ impl Workflow<'_, '_> {
             if let Some(reference) = step.get("uses").and_then(Value::as_str) {
                 let uses = format!("{pointer}/{i}/uses");
                 self.add(reference, &uses, &uses, DependencyKind::Action)?;
-                self.setup_input(reference, step, &format!("{pointer}/{i}"))?;
+                self.version_inputs(reference, step, &format!("{pointer}/{i}"));
             }
         }
         Ok(())
     }
 
-    fn setup_input(&mut self, reference: &str, step: &Value, pointer: &str) -> Result<(), String> {
-        let path = self.path;
+    /// Records each literal version a step or reusable workflow call passes
+    /// in `with:`. The Count
+    /// reads no action's inputs: what an input means is the action's own
+    /// business, so a tool version kept there is never updated.
+    fn version_inputs(&mut self, reference: &str, step: &Value, pointer: &str) {
+        let Some(with) = step.get("with").and_then(Value::as_mapping) else {
+            return;
+        };
         let action = reference.split('@').next().unwrap_or(reference);
-        let action = action
-            .strip_prefix("https://")
-            .or_else(|| action.strip_prefix("http://"))
-            .and_then(|rest| rest.split_once('/'))
-            .map_or(action, |(_, path)| path);
-        let (key, name, package, extract) = match action {
-            "oven-sh/setup-bun" => ("bun-version", "bun", "bun", None),
-            "actions/setup-node" => (
-                "node-version",
-                "node",
-                "actions/node-versions",
-                Some(r"^v?(?<version>\d+\.\d+\.\d+)(?:-|$)"),
-            ),
-            "actions/setup-go" => (
-                "go-version",
-                "go",
-                "actions/go-versions",
-                Some(r"^v?(?<version>\d+\.\d+\.\d+)(?:-|$)"),
-            ),
-            "golangci/golangci-lint-action" => (
-                "version",
-                "golangci/golangci-lint",
-                "golangci/golangci-lint",
-                None,
-            ),
-            "goreleaser/goreleaser-action" => (
-                "version",
-                "goreleaser/goreleaser",
-                "goreleaser/goreleaser",
-                None,
-            ),
-            _ => return Ok(()),
-        };
-        let Some(value) = step.get("with").and_then(|v| v.get(key)).and_then(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        }) else {
-            return Ok(());
-        };
-        if value.contains("${{") {
-            return Ok(());
+        for (key, value) in with {
+            let Some(key) = key.as_str().filter(|key| version_input(key)) else {
+                continue;
+            };
+            if !matches!(value, Value::String(_) | Value::Number(_)) {
+                continue;
+            }
+            let location = self
+                .locations
+                .get(&format!("/0{pointer}/with/{}", pointer_token(key)));
+            // The text as written: YAML would read `3.10` as the number 3.1.
+            let text: &str = self.text;
+            let written = location
+                .and_then(|l| text.get(l.start..l.end))
+                .map(|raw| raw.trim_matches(['\'', '"']).to_owned())
+                .or_else(|| match value {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+            let Some(written) = written.filter(|w| !w.is_empty() && !w.contains("${{")) else {
+                continue;
+            };
+            let file_input = format!("{key}{}file", if key.contains('_') { '_' } else { '-' });
+            self.inputs.push(Skipped {
+                manager: Manager::GithubActions,
+                file: self.path.into(),
+                line: location.map(|l| l.line),
+                value: format!("{action} {key}: {written}"),
+                reason: format!(
+                    "the Count does not track versions in action inputs. Keep the version in `.tool-versions` (or the tool's own version file) and pass that file to the action's `{file_input}` input, if it has one, so the Count updates the file. If the action cannot read a version file, ask its maintainers to support `.tool-versions`"
+                ),
+            });
         }
-        let pointer = format!("/0{pointer}/with/{}", pointer_token(key));
-        let location = self
-            .locations
-            .get(&pointer)
-            .cloned()
-            .ok_or_else(|| format!("cannot locate setup input {pointer}"))?;
-        self.out.push(Dependency {
-            cooldown: None,
-            manager: Manager::GithubActions,
-            file: path.into(),
-            location,
-            form: EditForm::Scalar(Syntax::Yaml),
-            name: name.into(),
-            package: package.into(),
-            kind: DependencyKind::Tool,
-            current: value.clone(),
-            resolved: (value != "latest").then_some(value),
-            digest: None,
-            source: if action == "oven-sh/setup-bun" {
-                Source::Npm
-            } else {
-                Source::GithubReleases
-            },
-            scheme: if action == "oven-sh/setup-bun" {
-                Scheme::Semver
-            } else {
-                Scheme::Loose
-            },
-            extract: extract.map(str::to_owned),
-            included_by: None,
-            registry: None,
-        });
-        Ok(())
     }
 
     /// The span of the scalar at `at` (a pointer without the document's
@@ -631,11 +608,7 @@ pub(crate) struct Descriptor;
 impl crate::Ecosystem for Descriptor {
     fn proposing(&self, dep: &Dependency) -> Proposing {
         Proposing {
-            written: if dep.kind == DependencyKind::Tool {
-                Written::VersionAtPrecision
-            } else {
-                Written::TagAtPrecision
-            },
+            written: Written::TagAtPrecision,
             unversioned: Unversioned {
                 looked_up: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
                 opaque: true,
@@ -645,7 +618,6 @@ impl crate::Ecosystem for Descriptor {
             } else {
                 ShortTags::Fixed
             },
-            selector_resolved: dep.kind == DependencyKind::Tool,
             pin: Pin {
                 commit: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
                 needs_digest: matches!(
@@ -685,6 +657,36 @@ impl crate::Ecosystem for Descriptor {
         _files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared::per_file(extract))
+        let inputs = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Skipped>::new()));
+        let found = inputs.clone();
+        Ok(Prepared {
+            extract: Some(Box::new(move |path, text, out| {
+                let result = extract(path, text).map(|(dependencies, inputs)| {
+                    found.borrow_mut().extend(inputs);
+                    dependencies
+                });
+                file_result(out, path, result);
+                Ok(())
+            })),
+            // A version input a custom extractor reads is tracked after all.
+            finish: Some(Box::new(move |out| {
+                let tracked: std::collections::BTreeSet<(&str, usize)> = out
+                    .dependencies
+                    .iter()
+                    .map(|dep| (dep.file.as_str(), dep.location.line))
+                    .collect();
+                let untracked: Vec<_> = inputs
+                    .take()
+                    .into_iter()
+                    .filter(|input| {
+                        input
+                            .line
+                            .is_none_or(|line| !tracked.contains(&(input.file.as_str(), line)))
+                    })
+                    .collect();
+                out.skipped.extend(untracked);
+                Ok(())
+            })),
+        })
     }
 }

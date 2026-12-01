@@ -77,39 +77,15 @@ fn a_toolchain_resolves_to_the_newest_matching_release() {
     );
 }
 
-/// A tool input inside an action is written with the normalized version, not
-/// the raw tag: `version:` wants `2.2.0`, never `v2.2.0`.
+/// An action answers to the GitHub Actions advisory feed.
 #[test]
-fn a_tool_input_in_a_workflow_is_written_with_the_normalized_version() {
-    let mut dep = dep(Manager::GithubActions, DependencyKind::Tool);
-    dep.file = ".github/workflows/ci.yml".into();
-    dep.current = "v2.1.6".into();
-    dep.resolved = Some("v2.1.6".into());
-    dep.scheme = Scheme::Loose;
-    dep.extract = Some(r"^v?(?<version>\d+\.\d+\.\d+)(?:-|$)".into());
-    let proposals = eval()
-        .propose(&dep, &catalog(&["v2.1.6", "v2.2.0"]))
-        .unwrap();
-    let update = proposals
-        .iter()
-        .find(|p| p.new_version.is_some())
-        .unwrap_or_else(|| panic!("no update for the tool input: {proposals:?}"));
-    assert_eq!(update.new_value.as_deref(), Some("2.2.0"));
-}
-
-/// Only an action or reusable workflow answers to the GitHub Actions
-/// advisory feed; the tool input beside it is not a GitHub-published action.
-#[test]
-fn the_actions_advisory_feed_names_actions_not_tool_inputs() {
+fn the_actions_advisory_feed_names_actions() {
     let mut action = dep(Manager::GithubActions, DependencyKind::Action);
     action.package = "golangci/golangci-lint-action".into();
     assert_eq!(
         advisory_query(&action).map(|q| q.ecosystem),
         Some("GitHub Actions".into())
     );
-    let mut tool = dep(Manager::GithubActions, DependencyKind::Tool);
-    tool.package = "golangci/golangci-lint".into();
-    assert_eq!(advisory_query(&tool).map(|q| q.ecosystem), None);
 }
 
 /// `security.lowestFix` also proposes the lowest release that fixes the most

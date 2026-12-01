@@ -1433,14 +1433,6 @@ fn forgejo_and_gitea_workflows_resolve_bare_refs_on_their_default_action_host() 
             ),
             (
                 forgejo,
-                Source::GithubReleases,
-                "go",
-                "actions/go-versions",
-                "1.25.1",
-                false
-            ),
-            (
-                forgejo,
                 Source::Docker,
                 "data.forgejo.org/oci/node",
                 "data.forgejo.org/oci/node",
@@ -1477,14 +1469,6 @@ fn forgejo_and_gitea_workflows_resolve_bare_refs_on_their_default_action_host() 
                 "data.forgejo.org/actions/setup-go",
                 "data.forgejo.org/actions/setup-go",
                 "v6",
-                false
-            ),
-            (
-                gitea,
-                Source::GithubReleases,
-                "go",
-                "actions/go-versions",
-                "1.25.1",
                 false
             ),
             (
@@ -5169,5 +5153,179 @@ fn a_cargo_manifest_in_a_mise_folder_fails_no_mise_lookup() {
             .is_some_and(|r| r.contains("mise/config.toml")),
         "{:?}",
         dep.registry
+    );
+}
+
+/// The Count reads no action's inputs. A version written into a step's
+/// `with:` is listed as skipped at its line, as written, and an expression
+/// a version-file input or a boolean is not a version.
+#[test]
+fn version_inputs_in_steps_are_skipped_not_tracked() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = "jobs:\n  check:\n    steps:\n      - uses: actions/setup-node@v4\n        with: {node-version: '20'}\n      - uses: golangci/golangci-lint-action@v6\n        with:\n          version: v2.3\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: go.mod\n      - uses: actions/setup-node@v4\n        with:\n          node-version: ${{ matrix.node }}\n      - uses: actions/setup-python@v5\n        with:\n          python-version: 3.10\n          cache: pip\n      - uses: example/flag@v1\n        with:\n          version: true\n";
+    let action = "runs:\n  using: composite\n  steps:\n    - uses: oven-sh/setup-bun@v2\n      with:\n        bun-version: latest\n";
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([
+            (".github/workflows/ci.yml".into(), workflow.into()),
+            ("action.yml".into(), action.into()),
+        ]))
+        .unwrap();
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+    assert!(
+        extraction
+            .dependencies
+            .iter()
+            .all(|d| d.kind == DependencyKind::Action),
+        "{:?}",
+        extraction.dependencies
+    );
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.file.as_str(), s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                ".github/workflows/ci.yml",
+                Some(5),
+                "actions/setup-node node-version: 20"
+            ),
+            (
+                ".github/workflows/ci.yml",
+                Some(8),
+                "golangci/golangci-lint-action version: v2.3"
+            ),
+            (
+                ".github/workflows/ci.yml",
+                Some(17),
+                "actions/setup-python python-version: 3.10"
+            ),
+            (
+                "action.yml",
+                Some(6),
+                "oven-sh/setup-bun bun-version: latest"
+            ),
+        ]
+    );
+    assert!(extraction.skipped[0].reason.contains("`.tool-versions`"));
+    assert!(extraction.skipped[0].reason.contains("`node-version-file`"));
+    assert!(extraction.skipped[1].reason.contains("`version-file`"));
+}
+
+/// A version input a custom extractor reads is tracked, so it is not listed
+/// as skipped; another input in the same file still is.
+#[test]
+fn a_version_input_a_custom_extractor_reads_is_not_skipped() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions, Manager::Regex];
+    config.extractors.push(patchula_config::Extractor {
+        note: String::new(),
+        paths: pats(&["action.yml"]),
+        patterns: vec![re(r#"version: "(?<current>[^"]+)" # jdx/mise"#)],
+        source: "github-releases".into(),
+        dependency: "jdx/mise".into(),
+        package: "jdx/mise".into(),
+        scheme: "loose".into(),
+        extract: Some(re(r"^v?(?<version>.*)$")),
+        registry: None,
+    });
+    let action = "runs:\n  using: composite\n  steps:\n    - uses: jdx/mise-action@v5\n      with:\n        version: \"2026.12.0\" # jdx/mise\n    - uses: oven-sh/setup-bun@v2\n      with:\n        bun-version: 1.3.0\n";
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([("action.yml".into(), action.into())]))
+        .unwrap();
+    assert!(
+        extraction
+            .dependencies
+            .iter()
+            .any(|d| d.name == "jdx/mise" && d.current == "2026.12.0"),
+        "{:?}",
+        extraction.dependencies
+    );
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| s.value.as_str())
+        .collect();
+    assert_eq!(skipped, ["oven-sh/setup-bun bun-version: 1.3.0"]);
+}
+
+/// The repository's own config tracks the mise release in every workflow
+/// and in the published action, all at one version, and leaves no version
+/// input of its own workflows skipped.
+#[test]
+fn the_repositorys_mise_pins_are_all_tracked() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut config = patchula_config::load(&root.join("patchula.pkl")).unwrap();
+    config.managers = vec![Manager::GithubActions, Manager::Regex];
+    let mut entries: Vec<(String, String)> = std::fs::read_dir(root.join(".github/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "yml"))
+        .map(|path| {
+            (
+                format!(
+                    ".github/workflows/{}",
+                    path.file_name().unwrap().to_str().unwrap()
+                ),
+                std::fs::read_to_string(&path).unwrap(),
+            )
+        })
+        .collect();
+    entries.push((
+        "action.yml".into(),
+        std::fs::read_to_string(root.join("action.yml")).unwrap(),
+    ));
+    let users: Vec<String> = entries
+        .iter()
+        .filter(|(_, text)| text.contains("uses: jdx/mise-action@"))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let files: Files = entries
+        .into_iter()
+        .map(|(path, text)| (path, text.into()))
+        .collect();
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    assert!(extraction.skipped.is_empty(), "{:?}", extraction.skipped);
+    let pins: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .filter(|d| d.name == "jdx/mise")
+        .collect();
+    let pinned: std::collections::BTreeSet<_> = pins.iter().map(|d| d.file.clone()).collect();
+    assert_eq!(pinned, users.into_iter().collect(), "{pins:?}");
+    let versions: std::collections::BTreeSet<_> = pins.iter().map(|d| d.current.as_str()).collect();
+    assert_eq!(versions.len(), 1, "{versions:?}");
+}
+
+/// A reusable workflow call's `with:` is the callee's business like a
+/// step's, so a literal version it passes is listed as skipped too.
+#[test]
+fn version_inputs_in_reusable_workflow_calls_are_skipped() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = "jobs:\n  build:\n    uses: octo/shared/.github/workflows/build.yml@v1\n    with:\n      node-version: \"22.1.0\"\n      target: release\n";
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap();
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [(
+            Some(5),
+            "octo/shared/.github/workflows/build.yml node-version: 22.1.0"
+        )]
     );
 }

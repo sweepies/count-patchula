@@ -268,6 +268,15 @@ fn escape(text: &str) -> String {
 fn code_cell(text: &str) -> String {
     code(text).replace('|', "\\|")
 }
+/// A skipped declaration's reason as a table cell: inert and pipe-safe, and
+/// whole, since what to do instead comes last.
+fn reason_cell(reason: &str) -> String {
+    text::inert(&reason.replace(['\n', '\r'], " "))
+        .replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
 /// The update key carried by `tracked`'s PR body when that body also carries a
 /// non-empty reviewed-targets marker, so ticking the dashboard's batch box is
 /// guaranteed to match `batch::items`.
@@ -804,6 +813,21 @@ pub fn render(
             .or_default()
             .insert((None, format!("- {}\n", safe(warning))));
     }
+    for skipped in &repo.skipped {
+        let file = match skipped.line {
+            Some(line) => format!("{}:{line}", skipped.path),
+            None => skipped.path.clone(),
+        };
+        sections.entry(SKIPPED.into()).or_default().insert((
+            None,
+            format!(
+                "| {} | {} | {} |\n",
+                code_cell(&skipped.value),
+                code_cell(&file),
+                reason_cell(&skipped.reason),
+            ),
+        ));
+    }
     let timing = crate::pull_requests::recheck_timing(recheck);
     let advertised = server
         .map(|url| format!("{}\n", crate::advertise::marker(url)))
@@ -834,7 +858,8 @@ pub fn render(
                 "Updates you closed" => 5,
                 "Lookup warnings and errors" => 6,
                 "Report warnings" => 7,
-                _ => 8,
+                SKIPPED => 8,
+                _ => 9,
             }
         };
         (rank, section.clone())
@@ -965,6 +990,13 @@ pub fn render(
         } else if section == "Lookup warnings and errors" {
             (
                 "\n## Lookup warnings and errors\n\n<sub>Tick a package to retry its lookup.</sub>\n\n".into(),
+                "",
+            )
+        } else if section == SKIPPED {
+            (
+                format!(
+                    "\n## {SKIPPED}\n\n<sub>Declarations the Count found but does not keep current, and why.</sub>\n\n| Value | File | Reason |\n| --- | --- | --- |\n"
+                ),
                 "",
             )
         } else if let Some(rest) = section.strip_prefix("Detected: ") {
@@ -1455,6 +1487,8 @@ struct Lookup<'a> {
 }
 
 const TOOLING: &str = "Tooling warnings";
+/// Declarations extraction found and skipped, with why.
+const SKIPPED: &str = "Skipped";
 const TOOLING_SILENCED: &str = "Tooling warnings: silenced";
 
 /// A tooling warning as a dashboard line.

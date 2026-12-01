@@ -515,19 +515,6 @@ fn yaml_values_are_quoted_unless_they_read_back_as_the_same_string() {
         old.replace("newTag: 1.10", "newTag: \"3\"")
             .replace("version: 2", "version: \"3\"")
     );
-    let old = "jobs:\n  a:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20.1.0\n";
-    assert_eq!(
-        replace(
-            Manager::GithubActions,
-            ".github/workflows/ci.yml",
-            old,
-            "yes",
-            None
-        )
-        .lines()
-        .last(),
-        Some("          node-version: \"yes\"")
-    );
 }
 
 /// A `uses:` line inside a step's script is text: the edit lands on the

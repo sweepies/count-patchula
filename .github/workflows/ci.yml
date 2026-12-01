@@ -23,6 +23,9 @@ concurrency:
 # Every job runs one or two mise tasks, so `mise run ci` runs the same checks
 # locally.
 env:
+  # The mise release jdx/mise-action installs, pinned so a new one arrives as
+  # a PR; patchula.pkl's extractor moves it in every workflow at once.
+  PIN_MISE: "2026.12.0"
   # Install exactly what mise.lock records, never update it: a build fetches
   # only the tools it uses, so a download host for another tool cannot stall it.
   MISE_LOCKED: "1"
@@ -69,6 +72,7 @@ jobs:
           fetch-depth: 2
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
         env:
           MISE_ENABLE_TOOLS: ${{ (env.RELEASE_PR == 'true' || github.event_name == 'push') && 'nu,gh' || 'nu' }}
@@ -132,6 +136,7 @@ jobs:
           restore-keys: &mise-downloads-rust-restore mise-downloads-rust-${{ runner.os }}-
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - id: cargo-downloads
         if: needs.changes.outputs.rust_lint == 'true'
@@ -209,6 +214,7 @@ jobs:
           restore-keys: *mise-downloads-rust-restore
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - uses: actions/cache/restore@v6.1.0
         with:
@@ -273,6 +279,7 @@ jobs:
           restore-keys: *mise-downloads-rust-restore
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - uses: actions/cache/restore@v6.1.0
         with:
@@ -322,6 +329,7 @@ jobs:
           restore-keys: mise-downloads-tools-${{ runner.os }}-
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - uses: actions/cache/restore@v6.1.0
         with:
@@ -364,6 +372,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -426,6 +435,7 @@ jobs:
           restore-keys: mise-downloads-docs-${{ runner.os }}-
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - run: mise run docs:build
       - if: github.ref == 'refs/heads/main' && steps.mise-downloads.outputs.cache-hit != 'true'

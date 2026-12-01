@@ -23,6 +23,11 @@ concurrency:
   group: patchula
   cancel-in-progress: false
 
+env:
+  # The mise release jdx/mise-action installs, pinned so a new one arrives as
+  # a PR; patchula.pkl's extractor moves it in every workflow at once.
+  PIN_MISE: "2026.12.0"
+
 jobs:
   patchula:
     runs-on: ubuntu-latest
@@ -42,6 +47,7 @@ jobs:
           MISE_LOCKED: "1"
           MISE_ENABLE_TOOLS: ${{ inputs.source && 'nu,gh,rust,mr-boxington,zig' || 'nu,gh' }}
         with:
+          version: ${{ env.PIN_MISE }}
           cache: false
       - if: inputs.source
         env:

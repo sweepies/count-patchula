@@ -640,11 +640,11 @@ async fn a_commit_pin_with_a_version_comment_reports_pinned_commit() {
     check_transcript();
 }
 
-/// A setup action's `with:` tool input resolves through its release catalog
-/// (`release-line`); a toolchain constraint resolves through the newest
-/// matching release (`supported-range`).
+/// A version a step passes in `with:` is reported as skipped, with its line,
+/// and never looked up; a toolchain constraint beside it resolves through the
+/// newest matching release (`supported-range`).
 #[tokio::test]
-async fn tool_and_toolchain_resolutions_report_their_kinds() {
+async fn version_inputs_are_skipped_beside_a_resolved_toolchain() {
     let fake = sandbox(BTreeMap::from([
         (
             "patchula.pkl".to_owned(),
@@ -661,11 +661,7 @@ async fn tool_and_toolchain_resolutions_report_their_kinds() {
             "terraform {\n  required_version = \">= 1.5\"\n}\n".to_owned(),
         ),
     ]));
-    for repo in [
-        "golangci/golangci-lint-action",
-        "golangci/golangci-lint",
-        "hashicorp/terraform",
-    ] {
+    for repo in ["golangci/golangci-lint-action", "hashicorp/terraform"] {
         fake.github.add_repository(repo, false);
     }
     tag(
@@ -674,8 +670,6 @@ async fn tool_and_toolchain_resolutions_report_their_kinds() {
         "v8.0.0",
         &"f".repeat(40),
     );
-    tag(&fake.github, "golangci/golangci-lint", "v2.1.6", "");
-    tag(&fake.github, "golangci/golangci-lint", "v2.2.0", "");
     tag(&fake.github, "hashicorp/terraform", "v1.5.0", "");
     tag(&fake.github, "hashicorp/terraform", "v1.6.0", "");
     commit(
@@ -715,9 +709,25 @@ async fn tool_and_toolchain_resolutions_report_their_kinds() {
             .unwrap_or_else(|| panic!("no resolution recorded for {name}"))
             .kind
     };
+    assert!(
+        repo.package_files
+            .iter()
+            .flat_map(|f| &f.dependencies)
+            .all(|d| d.name != "golangci/golangci-lint"),
+        "{repo:?}"
+    );
+    let skipped: Vec<_> = repo
+        .skipped
+        .iter()
+        .map(|s| (s.path.as_str(), s.line, s.value.as_str()))
+        .collect();
     assert_eq!(
-        resolution("golangci/golangci-lint"),
-        patchula_words::ResolutionKind::ReleaseLine
+        skipped,
+        [(
+            ".github/workflows/ci.yml",
+            Some(7),
+            "golangci/golangci-lint-action version: v2.1.6"
+        )]
     );
     assert_eq!(
         resolution("hashicorp/terraform"),
