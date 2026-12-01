@@ -117,11 +117,13 @@ input an extractor reads is not listed as skipped. Better still, install the
 tools with mise, so `mise.lock` pins each one by checksum too.
 
 An input whose value reads the job's build matrix, such as
-`node-version: ${{ matrix.node }}`, is listed through the matrix: each literal
-entry of `strategy.matrix.node`, and each `include` entry that sets `node`, is
-skipped at its own line. A custom extractor can track them; a matrix of one
-version is better kept in a version file. Any other expression, and a matrix
-built by one (`${{ fromJSON(...) }}`), is not listed.
+`node-version: ${{ matrix.node }}` (or `matrix.node || '22'`, or
+`matrix['node']`), is listed through the matrix: each literal entry of
+`strategy.matrix.node`, and each `include` entry that sets `node`, is skipped
+at its own line, once even when jobs share the list through a YAML anchor. A
+custom extractor can track them; a matrix of one version is better kept in a
+version file. An expression that reads no matrix key, and a matrix built by
+one (`${{ fromJSON(...) }}`), is not listed.
 
 ### actions.lock {#actions-lock}
 

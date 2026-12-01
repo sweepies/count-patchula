@@ -26,13 +26,15 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
     let bare = path.starts_with(".forgejo/").then_some(FORGEJO_ACTIONS);
     let forge = path.starts_with(".forgejo/") || path.starts_with(".gitea/");
     let root = text.yaml_document()?;
+    let (locations, aliases) = text.yaml_aliased()?;
     // Every scalar is located through the file's YAML structure, parsed
     // once: a matching line inside a `run: |` script is text, never a step.
     let mut file = Workflow {
         path,
         text,
         bare,
-        locations: text.yaml_locations()?,
+        locations,
+        aliases,
         out: Vec::new(),
         inputs: Vec::new(),
         matrix_seen: std::collections::BTreeSet::new(),
@@ -117,10 +119,13 @@ struct Workflow<'a, 'b> {
     bare: Option<&'a str>,
     /// Every scalar's span, by its pointer under the document (`/0`).
     locations: &'a BTreeMap<String, Location>,
+    /// The file's YAML aliases, so a value reached through one is located at
+    /// its anchor.
+    aliases: &'a crate::yaml_locations::Aliases,
     out: Vec<Dependency>,
     /// Version inputs written into steps, which the Count does not track.
     inputs: Vec<Skipped>,
-    /// The matrix entries already recorded, by pointer.
+    /// The matrix entries already recorded, by their anchor's pointer.
     matrix_seen: std::collections::BTreeSet<String>,
 }
 
@@ -143,14 +148,17 @@ impl Workflow<'_, '_> {
         Ok(())
     }
 
-    /// The scalar at `pointer` (without the document's `/0`) as written:
-    /// YAML would read `3.10` as the number 3.1. Only strings and numbers
-    /// name versions.
+    /// The scalar at `pointer` (without the document's `/0`) as written, and
+    /// its line: YAML would read `3.10` as the number 3.1. A value reached
+    /// through an alias is read at its anchor. Only strings and numbers name
+    /// versions.
     fn written(&self, pointer: &str, value: &Value) -> Option<(String, Option<usize>)> {
         if !matches!(value, Value::String(_) | Value::Number(_)) {
             return None;
         }
-        let location = self.locations.get(&format!("/0{pointer}"));
+        let location = self
+            .locations
+            .get(&self.aliases.resolve(&format!("/0{pointer}")));
         let text: &str = self.text;
         let written = location
             .and_then(|l| text.get(l.start..l.end))
@@ -207,9 +215,11 @@ impl Workflow<'_, '_> {
     }
 
     /// Records the literal entries of each `strategy.matrix` key that
-    /// `expression`, a version input's value, reads as `matrix.<key>`: the
-    /// key's own list and the `include` entries that set it. A matrix built
-    /// by an expression has no literal entries. Each entry is recorded once,
+    /// `expression`, a version input's value, reads: `matrix.<key>` or
+    /// `matrix['<key>']` anywhere in it, such as `matrix.node || '22'`, in
+    /// any case, as GitHub reads property names. That is the key's own list
+    /// and the `include` entries that set it. A matrix built by an
+    /// expression has no literal entries. Each entry is recorded once,
     /// however many inputs read it.
     fn matrix_versions(
         &mut self,
@@ -220,8 +230,19 @@ impl Workflow<'_, '_> {
         (job, at): (&Value, &str),
     ) {
         static MATRIX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-            Regex::new(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}").expect("matrix expression")
+            Regex::new(
+                r#"(?i)\bmatrix\s*(?:\.\s*([A-Za-z0-9_-]+)|\[\s*'([^']*)'\s*\]|\[\s*"([^"]*)"\s*\])"#,
+            )
+            .expect("matrix expression")
         });
+        /// The entry of mapping `map` whose key is `name` in any case.
+        fn field<'v>(map: &'v Value, name: &str) -> Option<(&'v str, &'v Value)> {
+            map.as_mapping()?.iter().find_map(|(key, value)| {
+                key.as_str()
+                    .filter(|key| key.eq_ignore_ascii_case(name))
+                    .map(|key| (key, value))
+            })
+        }
         let Some(matrix) = job
             .get("strategy")
             .and_then(|s| s.get("matrix"))
@@ -229,32 +250,43 @@ impl Workflow<'_, '_> {
         else {
             return;
         };
-        for name in MATRIX.captures_iter(expression).map(|c| c[1].to_owned()) {
-            let token = pointer_token(&name);
+        let names = MATRIX.captures_iter(expression).filter_map(|c| {
+            (1..=3)
+                .find_map(|i| c.get(i))
+                .map(|m| m.as_str().to_owned())
+        });
+        for name in names.collect::<Vec<_>>() {
             let base = format!("{at}/strategy/matrix");
             let mut entries = Vec::new();
-            match matrix.get(name.as_str()) {
-                Some(Value::Sequence(items)) => entries.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| (format!("{base}/{token}/{i}"), item)),
-                ),
-                Some(value) => entries.push((format!("{base}/{token}"), value)),
+            match field(matrix, &name) {
+                Some((key, Value::Sequence(items))) => {
+                    let token = pointer_token(key);
+                    entries.extend(
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(i, item)| (format!("{base}/{token}/{i}"), item)),
+                    );
+                }
+                Some((key, value)) => {
+                    entries.push((format!("{base}/{}", pointer_token(key)), value))
+                }
                 None => {}
             }
-            if let Some(include) = matrix.get("include").and_then(Value::as_sequence) {
+            if let Some((_, Value::Sequence(include))) = field(matrix, "include") {
                 entries.extend(include.iter().enumerate().filter_map(|(i, entry)| {
-                    entry
-                        .get(name.as_str())
-                        .map(|value| (format!("{base}/include/{i}/{token}"), value))
+                    field(entry, &name).map(|(key, value)| {
+                        (format!("{base}/include/{i}/{}", pointer_token(key)), value)
+                    })
                 }));
             }
             for (pointer, value) in entries {
                 let Some((written, line)) = self.written(&pointer, value) else {
                     continue;
                 };
-                if written.contains("${{") || !self.matrix_seen.insert(pointer) {
+                // Jobs that share a list through an anchor share its entries.
+                let anchor = self.aliases.resolve(&format!("/0{pointer}"));
+                if written.contains("${{") || !self.matrix_seen.insert(anchor) {
                     continue;
                 }
                 self.inputs.push(Skipped {
