@@ -103,9 +103,9 @@ fn digest_content(found: Option<&std::result::Result<String, Failure>>) -> Optio
 }
 
 impl Engine {
-    /// The scope digest a scoped input is kept under: the credential scope
-    /// and the operator registry entries it was read with.
-    fn input_scope(&self) -> String {
+    /// The scope digest a scoped input or OSV row is kept under: the
+    /// credential scope and the operator registry entries it was read with.
+    pub(crate) fn input_scope(&self) -> String {
         patchula_manager::hash(
             format!(
                 "{}\n{}",
