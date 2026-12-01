@@ -543,7 +543,8 @@ impl Cache {
             let mut polled = Polled::default();
             {
                 let mut read = tx.prepare_cached(
-                    "SELECT key,content,max_age_ms,failures,observed_at FROM fleet_watch WHERE id=?1",
+                    "SELECT key,content,max_age_ms,failures,observed_at,orphaned_at IS NOT NULL \
+                     FROM fleet_watch WHERE id=?1",
                 )?;
                 let mut observed = tx.prepare_cached(
                     "UPDATE fleet_watch SET content=?2,\
@@ -554,7 +555,7 @@ impl Cache {
                     tx.prepare_cached("UPDATE fleet_watch SET poll_at=?2,failures=?3 WHERE id=?1")?;
                 for (id, poll) in std::mem::take(&mut polls) {
                     // A row pruned or re-scoped since it was read is gone.
-                    let Some((key, content, max_age_ms, failures, observed_at)) = read
+                    let Some((key, content, max_age_ms, failures, observed_at, orphaned)) = read
                         .query_row([id], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
@@ -562,12 +563,16 @@ impl Cache {
                                 r.get::<_, i64>(2)?,
                                 r.get::<_, i64>(3)?,
                                 r.get::<_, Option<i64>>(4)?,
+                                r.get::<_, bool>(5)?,
                             ))
                         })
                         .optional()?
                     else {
                         continue;
                     };
+                    // The orphan pass stopped polling the row while the poll
+                    // was in flight: it stays stopped until a run lists it.
+                    let max_age_ms = if orphaned { 0 } else { max_age_ms };
                     // A run settled an observation at least as new while
                     // the poll was in flight: it stands, whatever the poll
                     // found.
@@ -1225,6 +1230,41 @@ mod tests {
             .unwrap();
         assert_eq!(freshness["pad"].content.as_deref(), Some("run"));
         assert_eq!(freshness["pad"].observed_at, Some(5000));
+    }
+
+    #[tokio::test]
+    async fn a_poll_keeps_a_row_orphaned_while_it_ran_unpolled() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        run(&cache, "o/a", Finish::Done, Some(vec![])).await;
+        // The orphan pass runs while the poll is in flight.
+        cache.prune_watch(10).await.unwrap();
+        cache
+            .polled(
+                vec![(
+                    1,
+                    Poll::Observed {
+                        content: "c2".into(),
+                    },
+                )],
+                20,
+            )
+            .await
+            .unwrap();
+        assert_eq!(schedule(&cache, "pad").await.1, NEVER);
+        assert!(
+            cache
+                .due_watches(i64::MAX - 1, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

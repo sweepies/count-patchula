@@ -624,32 +624,27 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
-        // The proposals whose catalog came from a stored view, with the
-        // versions that view listed as proposed, for the write's live read.
+        // The catalogs that came from a stored view, with the versions each
+        // listed, for the write's live read; shared across the batch.
+        let mut listed: BTreeMap<&LookupKey, Arc<crate::Listed>> = BTreeMap::new();
         for repo in &mut work {
-            let mut reused: BTreeMap<LookupKey, BTreeSet<String>> = BTreeMap::new();
-            for dep in &repo.dependencies {
-                let Some(key) = dep.needs.catalog_key.as_ref() else {
-                    continue;
-                };
+            let mut reused = BTreeMap::new();
+            for key in repo
+                .dependencies
+                .iter()
+                .filter_map(|dep| dep.needs.catalog_key.as_ref())
+            {
                 if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
                     continue;
                 }
                 let Some(Ok(catalog)) = lookups.catalogs.get(key) else {
                     continue;
                 };
-                for version in dep
-                    .evaluation
-                    .updates
-                    .iter()
-                    .filter_map(|update| update.new_version.as_ref())
-                    .filter(|version| catalog.versions.iter().any(|v| &v.version == *version))
-                {
-                    reused
-                        .entry(key.clone())
-                        .or_default()
-                        .insert(version.clone());
-                }
+                let versions = listed
+                    .entry(lookups.catalogs.get_key_value(key).expect("present").0)
+                    .or_insert_with(|| Arc::new(crate::Listed::of(catalog)))
+                    .clone();
+                reused.insert(key.clone(), versions);
             }
             repo.reused = reused;
         }

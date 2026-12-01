@@ -358,9 +358,7 @@ impl Engine {
             if let Ok(catalog) = result {
                 // Quota fallbacks may expose an older registry snapshot. Never
                 // reset its age by promoting it into a newly fetched view.
-                if matches!(key.1.source, Source::Docker | Source::Oci)
-                    && !self.sources.registry_stale(&key.1.name).await.is_empty()
-                {
+                if !self.read_fresh(key).await {
                     continue;
                 }
                 stored.read.insert(key.clone());
@@ -400,6 +398,13 @@ impl Engine {
         }
         self.cache.set_states(&views).await?;
         Ok(stored)
+    }
+
+    /// Whether `key`'s catalog, just looked up, was read from upstream now
+    /// rather than from a registry's quota fallback, an older snapshot.
+    pub(super) async fn read_fresh(&self, key: &LookupKey) -> bool {
+        !matches!(key.1.source, Source::Docker | Source::Oci)
+            || self.sources.registry_stale(&key.1.name).await.is_empty()
     }
 
     /// `key`'s stored view under the public scope when `public`, else

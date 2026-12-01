@@ -129,14 +129,14 @@ impl Write<'_> {
             .iter()
             .filter_map(|dep| {
                 let key = dep.needs.catalog_key.as_ref()?;
-                let listed = work.reused.get(key)?;
+                let listed = work.reused.get(key)?.clone();
                 Some(Reused {
                     file: dep.file.clone(),
                     source: dep.source,
                     package: dep.package.clone(),
                     registry: dep.registry.as_ref().map(|r| r.recorded().to_owned()),
                     key: key.clone(),
-                    listed: listed.clone(),
+                    listed,
                 })
             })
             .collect();
@@ -449,16 +449,15 @@ impl Write<'_> {
         Ok(written)
     }
 
-    /// Reads live the catalog of each version a plan about to be written
-    /// proposes, where the lookup served that catalog from a stored view,
-    /// and holds a plan whose version has since been yanked, deprecated or
-    /// removed. The comparison is with the catalog the run evaluated, which
-    /// listed the version and, as policy proposed it, flagged it neither
-    /// way. Only planned writes are checked: an unchanged PR settled
-    /// from its receipt, or a held plan, sends nothing. The fresh views are
-    /// stored, so the next run evaluates against them. A catalog that cannot
-    /// be read again, or only from a registry's quota fallback, leaves its
-    /// plan as it was.
+    /// Reads live the catalog of every version a plan about to be written
+    /// carries (a proposal or an approved batch target), where the lookup
+    /// served that catalog from a stored view, and holds a plan whose
+    /// version is now yanked or deprecated, or gone when the catalog the
+    /// run used listed it. Only planned writes are checked: an unchanged PR
+    /// settled from its receipt, or a held plan, sends nothing. The fresh
+    /// views are stored when they can be; the check reads what was fetched
+    /// either way. A catalog that cannot be read again, or only from a
+    /// registry's quota fallback, leaves its plan as it was.
     async fn recheck(
         &self,
         plans: &mut [Plan],
@@ -475,15 +474,19 @@ impl Write<'_> {
                     continue;
                 };
                 for entry in reused.iter().filter(|entry| {
-                    entry.listed.contains(version)
-                        && change.touches(
-                            &entry.file,
-                            entry.source,
-                            &entry.package,
-                            entry.registry.as_deref(),
-                        )
+                    change.touches(
+                        &entry.file,
+                        entry.source,
+                        &entry.package,
+                        entry.registry.as_deref(),
+                    )
                 }) {
-                    targets.push((index, entry.key.clone(), version.clone()));
+                    targets.push((
+                        index,
+                        entry.key.clone(),
+                        version.clone(),
+                        entry.listed.contains(version),
+                    ));
                 }
             }
         }
@@ -491,7 +494,7 @@ impl Write<'_> {
             return;
         }
         let keys: std::collections::BTreeSet<super::LookupKey> =
-            targets.iter().map(|(_, key, _)| key.clone()).collect();
+            targets.iter().map(|(_, key, ..)| key.clone()).collect();
         let mut candidates = super::CatalogCandidates::new();
         for key in &keys {
             if let Ok(Some(view)) = self.engine.stored_view(key).await {
@@ -514,24 +517,28 @@ impl Write<'_> {
                 &candidates,
             )
             .await;
-        // Only a catalog read fresh counts: a registry quota fallback is an
-        // older snapshot, which says nothing about what changed since.
-        let read = match self
+        // Storing the fresh views is best effort; the check below reads
+        // what was fetched either way.
+        if let Err(error) = self
             .engine
             .store_views(&fetched, sends, &candidates, self.now, false)
             .await
         {
-            Ok(stored) => stored.read,
-            Err(error) => {
-                tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
-                return;
+            tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
+        }
+        // Only a catalog read fresh counts: a registry quota fallback is an
+        // older snapshot, which says nothing about what changed since.
+        let mut read = std::collections::BTreeSet::new();
+        for (key, result) in &fetched {
+            if result.is_ok() && self.engine.read_fresh(key).await {
+                read.insert(key.clone());
             }
-        };
-        for (index, key, version) in targets {
+        }
+        for (index, key, version, was_listed) in targets {
             let Some(Ok(fresh)) = fetched.get(&key).filter(|_| read.contains(&key)) else {
                 continue;
             };
-            if let Some(change) = since(fresh, &version) {
+            if let Some(change) = since(fresh, &version, was_listed) {
                 plans[index].hold(Hold::Blocked(format!(
                     "{} {version} was {change} after its catalog was last read",
                     key.1.name
@@ -915,8 +922,8 @@ struct Reused {
     package: String,
     registry: Option<String>,
     key: super::LookupKey,
-    /// The proposed versions the run's catalog listed.
-    listed: std::collections::BTreeSet<String>,
+    /// The versions the catalog the run used listed.
+    listed: std::sync::Arc<super::Listed>,
 }
 
 /// Catalogs read again before a write, counted for the fleet simulation.
@@ -929,13 +936,18 @@ pub fn rechecked() -> u64 {
     RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What happened since the lookup to `version`, which the catalog the run
-/// evaluated listed and policy proposed, so neither yanked nor deprecated:
-/// yanked or deprecated in the live catalog `after`, or gone from it.
-/// `None` when nothing holds a write.
-fn since(after: &patchula_datasource::Catalog, version: &str) -> Option<&'static str> {
+/// Why `version`, about to be written, must not be: yanked or deprecated
+/// in the live catalog `after`, or gone from it when the catalog the run
+/// used (`was_listed`) listed it. A version that catalog did not list under
+/// the same string, such as a batch target whose spelling differs, is held
+/// only for a flag. `None` when nothing holds the write.
+fn since(
+    after: &patchula_datasource::Catalog,
+    version: &str,
+    was_listed: bool,
+) -> Option<&'static str> {
     match after.versions.iter().find(|v| v.version == version) {
-        None => Some("removed"),
+        None => was_listed.then_some("removed"),
         Some(now) if now.yanked => Some("yanked"),
         Some(now) if now.deprecated => Some("deprecated"),
         Some(_) => None,

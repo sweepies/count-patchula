@@ -140,6 +140,31 @@ pub struct Engine {
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
 }
+/// The versions a catalog listed, as hashes of their strings: what the write's
+/// live read needs to tell a removed version from one never listed, without
+/// keeping every catalog a batch reused.
+#[derive(Debug, Default)]
+struct Listed(BTreeSet<u64>);
+impl Listed {
+    fn of(catalog: &patchula_datasource::Catalog) -> Self {
+        Self(
+            catalog
+                .versions
+                .iter()
+                .map(|v| Self::hash(&v.version))
+                .collect(),
+        )
+    }
+    fn contains(&self, version: &str) -> bool {
+        self.0.contains(&Self::hash(version))
+    }
+    fn hash(version: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        version.hash(&mut hasher);
+        hasher.finish()
+    }
+}
 /// How a server engine reads the poller's watch rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watch {
@@ -191,9 +216,10 @@ struct Work {
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
     /// The catalog keys the lookup served from a stored view rather than
-    /// reading them this run, each with the proposed versions that view
-    /// listed; the write reads a proposal's catalog again before writing.
-    reused: BTreeMap<LookupKey, BTreeSet<String>>,
+    /// reading them this run, each with the versions that view listed; the
+    /// write reads the catalog of every version it writes from one of them
+    /// again first.
+    reused: BTreeMap<LookupKey, Arc<Listed>>,
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with

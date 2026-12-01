@@ -127,16 +127,21 @@ of every row it read.
 ## The live read before a write
 
 A version read from a stored view may have been yanked, deprecated or
-removed since. Before a PR is opened or updated, the write reads the catalog
-of each version a planned write proposes live, where the lookup served that
-catalog from a stored view, and holds the plan (a blocked skip, with the
-reason in the report) when the version is newly yanked or deprecated, or
-gone from a catalog that listed it. The fresh view is stored, so the next
-run evaluates against it. Only plans about to be written are checked: an
+removed since. Before a PR is opened or updated, the write reads live the
+catalog of every version a planned write carries (a proposal, or an approved
+batch target the run no longer proposes) where the lookup served that
+catalog from a stored view. It holds the plan (a blocked skip, with the
+reason in the report) when the version is yanked or deprecated in the live
+catalog, or gone from it when the catalog the run used listed it. The run
+keeps, per reused catalog, the hashes of the versions it listed for that
+comparison, so the write never compares against a view the poller replaced
+meanwhile. The fresh view is stored when it can be; the check reads what
+was fetched either way. Only plans about to be written are checked: an
 unchanged PR settled from its receipt, a held plan or a dry run sends
-nothing. A catalog that cannot be read again leaves its plan as it was.
-This applies to every writing run, the CLI's included; a catalog the run
-itself just read is not read again.
+nothing. A catalog that cannot be read again, or only from a registry's
+quota fallback, leaves its plan as it was. This applies to every writing
+run, the CLI's included; a catalog the run itself just read is not read
+again.
 
 ## Bounds
 

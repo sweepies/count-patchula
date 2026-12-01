@@ -430,6 +430,19 @@ async fn a_failing_poll_keeps_the_content_and_backs_off_to_the_bound() {
 /// write reads its catalog live first and holds the PR.
 #[tokio::test(start_paused = true)]
 async fn a_release_deprecated_after_the_last_poll_is_not_written() {
+    deprecated_after_the_last_poll(false).await;
+}
+
+/// The same, when the fresh view cannot be stored: the write still checks
+/// the catalog it read.
+#[tokio::test(start_paused = true)]
+async fn a_failed_store_does_not_skip_the_live_check() {
+    deprecated_after_the_last_poll(true).await;
+}
+
+/// Polls a release, deprecates it, and sweeps; with `broken_store`, every
+/// `catalog` state write fails from the sweep on.
+async fn deprecated_after_the_last_poll(broken_store: bool) {
     let _turn = TURN.lock().await;
     let mut world = World::default();
     let pad = world.add(npm("left-pad", &["1.0.0"]));
@@ -449,6 +462,16 @@ async fn a_release_deprecated_after_the_last_poll_is_not_written() {
         .version_mut("1.1.0")
         .unwrap()
         .deprecated = true;
+    if broken_store {
+        let conn = rusqlite::Connection::open(&h.cache_path).unwrap();
+        for event in ["INSERT", "UPDATE"] {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER no_catalog_{event} BEFORE {event} ON state \
+                 WHEN NEW.namespace LIKE 'catalog@%' BEGIN SELECT RAISE(ABORT, 'no catalog writes'); END;"
+            ))
+            .unwrap();
+        }
+    }
     h.sent();
     let rechecked = patchula_engine::rechecked();
     h.sweep().await;
@@ -492,4 +515,67 @@ async fn a_pr_update_reads_only_the_written_catalogs_again() {
         .collect();
     assert_eq!(npm, ["/pkg-x"]);
     patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// An approved batch target the run no longer proposes is still read live
+/// before the batch is written: one deprecated after the last poll keeps
+/// the batch from being written. Without the deprecation, the same steps
+/// write the batch.
+#[tokio::test(start_paused = true)]
+async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
+    let _turn = TURN.lock().await;
+    let (written, _control) = batch_after_the_last_poll(false).await;
+    assert!(written, "the batch is written");
+    let (written, _held) = batch_after_the_last_poll(true).await;
+    assert!(!written, "the batch is held");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Opens a PR for `left-pad` 1.1.0, publishes 1.2.0, polls, ticks the PR's
+/// batch box and, when `deprecate`, deprecates 1.1.0; then sweeps. Whether
+/// a batch PR is open after, and the harness, kept until the caller checks
+/// the transcript.
+async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
+    let repos = [repo("a", 1, 0, &[(pad, "1.0.0")])];
+    let mut h = Harness::new(world, &repos, "").await;
+    h.sweep().await;
+    assert_eq!(h.open_pulls("a").len(), 1, "{:?}", h.open_pulls("a"));
+    h.at(start() + HOUR_MS / 2);
+    {
+        let mut world = h.world.lock().unwrap();
+        let mut release = npm("x", &["1.2.0"]).versions.remove(0);
+        release.published = h.now;
+        world.packages[pad].versions.push(release);
+    }
+    h.at(start() + HOUR_MS);
+    h.poll().await;
+    {
+        let mut state = h.github.state();
+        let pr = state
+            .repositories
+            .get_mut(&format!("{OWNER}/a"))
+            .unwrap()
+            .prs
+            .values_mut()
+            .find(|pr| pr["state"] == "open")
+            .unwrap();
+        let body = pr["body"].as_str().unwrap().to_owned();
+        let line = body
+            .lines()
+            .find(|line| line.contains("patchula-batch-add"))
+            .expect("the PR offers the batch box")
+            .to_owned();
+        pr["body"] = serde_json::json!(body.replace(&line, &line.replacen("- [ ]", "- [x]", 1)));
+    }
+    if deprecate {
+        h.world.lock().unwrap().packages[pad]
+            .version_mut("1.1.0")
+            .unwrap()
+            .deprecated = true;
+    }
+    h.sweep().await;
+    let batched = h.open_pulls("a").contains("patchula/batch");
+    (batched, h)
 }
