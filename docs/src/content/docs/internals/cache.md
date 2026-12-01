@@ -284,11 +284,11 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   Listings and the advisory records kept until OSV reports them modified
   (`osv-advisory`) are each public or scoped, by the catalog views' rule
   (`Engine::public_read`) over OSV's batch and record URLs, which are fixed.
-  A run that no operator entry or mirror of its own covers them for reads
-  the public row only; one that has such an entry reads only the row scoped
-  to its credential scope and operator entries. A row is written public
-  only when that run's requests sent no credential, else scoped, and a read
-  predicted public that sent one is logged. The engine hands the datasource
+  A run with no operator entry or mirror covering those URLs reads only the
+  public row; a run with one reads only the row scoped to its credential
+  scope and operator entries. A row is written public only when the run has
+  no such entry and its requests sent no credential; otherwise it is written
+  scoped. A read predicted public that sent a credential is logged. The engine hands the datasource
   the rule and the scope digest as an `OsvAccess`, so a public advisory
   input always stands for public rows.
 
