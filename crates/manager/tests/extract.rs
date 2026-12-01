@@ -5329,3 +5329,176 @@ fn version_inputs_in_reusable_workflow_calls_are_skipped() {
         )]
     );
 }
+
+/// A version input that reads the job's build matrix is listed through the
+/// matrix: each literal entry of the key it reads, and each `include` entry
+/// that sets that key, once however many inputs read it. Keys no version
+/// input reads, and a matrix built by an expression, are not listed.
+#[test]
+fn matrix_entries_a_version_input_reads_are_skipped() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = r#"jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        node:
+          - "20.11.0"
+          - 22.1
+        python: ["3.10"]
+        include:
+          - node: 24.0.0
+            experimental: true
+          - os: windows-2025
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{matrix.node}}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.os }}
+  dynamic:
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+  shared:
+    strategy:
+      matrix:
+        go: ["1.24.1"]
+    uses: octo/shared/.github/workflows/go.yml@v1
+    with:
+      go-version: ${{ matrix.go }}
+"#;
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap();
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some(7), "actions/setup-node node-version: 20.11.0"),
+            (Some(8), "actions/setup-node node-version: 22.1"),
+            (Some(11), "actions/setup-node node-version: 24.0.0"),
+            (Some(9), "actions/setup-python python-version: 3.10"),
+            (
+                Some(37),
+                "octo/shared/.github/workflows/go.yml go-version: 1.24.1"
+            ),
+        ]
+    );
+    assert!(
+        extraction.skipped[0].reason.contains("`matrix.node`"),
+        "{}",
+        extraction.skipped[0].reason
+    );
+}
+
+/// Matrix entries reached through a YAML alias are read at their anchor:
+/// listed once, at the anchor's line, as written there.
+#[test]
+fn aliased_matrix_entries_are_listed_once_at_their_anchor() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = r#"jobs:
+  a:
+    strategy:
+      matrix:
+        python: &pythons [3.10, "3.12"]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+  b:
+    strategy:
+      matrix:
+        python: *pythons
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+"#;
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap();
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some(5), "actions/setup-python python-version: 3.10"),
+            (Some(5), "actions/setup-python python-version: 3.12"),
+        ]
+    );
+}
+
+/// An input reads the matrix wherever its expression names a key: with a
+/// default, by index, or in another case, as GitHub reads property names.
+#[test]
+fn matrix_keys_are_read_anywhere_in_the_expression_in_any_case() {
+    let mut config = config();
+    config.managers = vec![Manager::GithubActions];
+    let workflow = r#"jobs:
+  test:
+    strategy:
+      matrix:
+        node: ["22.1.0"]
+        go: ["1.24.1"]
+        ruby: ["3.4.1"]
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node || '20' }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix['go'] }}
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ MATRIX.Ruby }}
+"#;
+    let extraction = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap();
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some(5), "actions/setup-node node-version: 22.1.0"),
+            (Some(6), "actions/setup-go go-version: 1.24.1"),
+            (Some(7), "ruby/setup-ruby ruby-version: 3.4.1"),
+        ]
+    );
+}
