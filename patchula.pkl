@@ -31,3 +31,25 @@ rules {
     apply { active = false }
   }
 }
+
+// jdx/mise-action installs the mise release its `version` input names. The
+// workflows hold that release once each, in PIN_MISE, and the published
+// action.yml holds it on its `version` line; one PR moves them all.
+extractors {
+  new Extractor {
+    note = "The mise release jdx/mise-action installs"
+    paths {
+      ".github/workflows/*.yml"
+      "action.yml"
+    }
+    patterns {
+      #"PIN_MISE: "(?<current>[^"]+)""#
+      #"version: "(?<current>[^"]+)" # jdx/mise"#
+    }
+    source = "github-releases"
+    dependency = "jdx/mise"
+    package = "jdx/mise"
+    scheme = "loose"
+    extract = #"^v?(?<version>.*)$"#
+  }
+}
