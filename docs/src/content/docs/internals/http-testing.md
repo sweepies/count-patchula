@@ -194,21 +194,30 @@ so one that heals between two observations still counts. An event that
 arrives after that last sighting is not used for it. An event is absorbed, and its staleness from its own instant
 recorded, once no difference it could explain remains.
 
-Today's bounds, from the code and the default settings:
+The bounds, from the code and the default settings:
 
 | Event | Bound |
 | --- | --- |
-| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack |
+| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack; `pollSecs` + sweep + slack with no wait |
 | Release reaching `waitHours` | sweep + slack (`next_due`) |
 | Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
 | Moved action tag, moved image tag | sweep + slack |
 
-`reuse_hours(w)` is 0 for `w = 0`, else `w - 1` clamped to 1–24 hours
+`reuse_hours(w)` is `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
-hour by default; slack is five minutes, for the minute rounding of event
-times. The simulation prints the table with its values.
+hour by default; `pollSecs` is an hour by default; slack is five minutes,
+for the minute rounding of event times. The simulation prints the table
+with its values.
+
+The no-wait catalog bound is interim. A run serves a catalog the poller
+confirmed within `pollSecs`, so a release published just after the last
+poll is seen by the next poll and acted on at the sweep after it: up to
+two hours at the defaults, where a run reading the catalog every sweep
+took one. Once a changed row wakes the repositories that read it, the
+bound returns to about one poll interval plus the wake delay
+([poller](/internals/scheduler/#bounds)).
 
 ### Running it
 

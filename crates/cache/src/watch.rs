@@ -152,7 +152,7 @@ pub(crate) const MARK_ORPHANS: &str = "UPDATE fleet_watch SET orphaned_at=?1,pol
 pub(crate) const PRUNE_ORPHANS: &str = "DELETE FROM fleet_watch WHERE orphaned_at<?1 \
      AND NOT EXISTS (SELECT 1 FROM fleet_inputs WHERE watch=fleet_watch.id)";
 /// The rows due for a poll at `?1`, oldest first, at most `?2`.
-pub(crate) const DUE: &str = "SELECT id,kind,scope,key,max_age_ms,failures FROM fleet_watch \
+pub(crate) const DUE: &str = "SELECT id,kind,scope,key,source,max_age_ms,failures FROM fleet_watch \
      WHERE poll_at<=?1 ORDER BY poll_at LIMIT ?2";
 /// One watch row's freshness, as a run reads it.
 pub(crate) const FRESHNESS: &str =
@@ -438,6 +438,8 @@ pub struct Due {
     /// reads.
     pub scope: String,
     pub key: String,
+    /// The source or ecosystem the row was read from.
+    pub source: String,
     pub max_age_ms: i64,
     pub failures: i64,
 }
@@ -496,19 +498,21 @@ impl Cache {
                         r.get::<_, i64>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
                     ))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             Ok(rows
                 .into_iter()
-                .filter_map(|(id, kind, scope, key, max_age_ms, failures)| {
+                .filter_map(|(id, kind, scope, key, source, max_age_ms, failures)| {
                     Some(Due {
                         id,
                         kind: Kind::from_stored(kind)?,
                         scope,
                         key,
+                        source,
                         max_age_ms,
                         failures,
                     })

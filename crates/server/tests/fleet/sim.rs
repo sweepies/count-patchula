@@ -101,14 +101,16 @@ impl Event {
     }
 }
 
-/// Today's bounds, read from the code and the operator settings: how long
-/// a repository's settled answer may differ from the oracle after each
-/// kind of input changed.
+/// The bounds, read from the code and the operator settings: how long a
+/// repository's settled answer may differ from the oracle after each kind
+/// of input changed.
 pub struct Bounds {
     /// The sweep interval `sweepCron` gives.
     pub sweep: i64,
     /// `advisoryFreshnessSecs`.
     pub advisory: i64,
+    /// `server.pollSecs`.
+    pub poll: i64,
 }
 
 impl Bounds {
@@ -118,13 +120,17 @@ impl Bounds {
         Self {
             sweep: (second - first).num_milliseconds(),
             advisory: settings.http.advisory_freshness_secs as i64 * 1000,
+            poll: settings.server.poll_secs as i64 * 1000,
         }
     }
-    /// `reuse_hours` in `crates/engine/src/catalogs.rs`: how long a catalog
-    /// every dependent waits `wait` hours on is served from the cache.
-    pub fn catalog_reuse(wait: u32) -> i64 {
+    /// How long a catalog every dependent waits `wait` hours on may be
+    /// served from the store: `reuse_hours` in
+    /// `crates/engine/src/catalogs.rs`, or one poll interval with no wait.
+    /// The poll interval is interim: until a changed row wakes its
+    /// repositories, what the poller finds waits for the next sweep.
+    pub fn catalog_reuse(&self, wait: u32) -> i64 {
         if wait == 0 {
-            0
+            self.poll
         } else {
             i64::from(wait.saturating_sub(1).clamp(1, 24)) * HOUR_MS
         }
@@ -136,7 +142,7 @@ impl Bounds {
                 // A catalog is re-read once its reuse window ends, at the
                 // next sweep.
                 Event::Publish | Event::Prerelease | Event::Deprecation => {
-                    Self::catalog_reuse(wait) + self.sweep
+                    self.catalog_reuse(wait) + self.sweep
                 }
                 // `next_due` makes the repository due; the next sweep runs it.
                 Event::Eligible => self.sweep,
@@ -154,7 +160,7 @@ impl Bounds {
     pub fn table(&self) -> Vec<[String; 5]> {
         let formula = |event: Event| match event {
             Event::Publish | Event::Prerelease | Event::Deprecation => {
-                "reuse_hours(waitHours) + sweep + slack"
+                "reuse_hours(waitHours), or pollSecs with no wait, + sweep + slack"
             }
             Event::Eligible => "sweep + slack",
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + sweep + slack",
@@ -228,6 +234,10 @@ pub struct Day {
     pub poll_changes: usize,
     /// Catalogs read live again before a write.
     pub rechecked: u64,
+    /// Watch rows the poller re-read, by kind and source.
+    pub poll_sources: BTreeMap<String, usize>,
+    /// Branches the server created, updated or rebased.
+    pub branch_writes: usize,
 }
 
 /// A difference from the oracle that outlived its bound.
@@ -759,6 +769,11 @@ impl Sim {
         for (kind, count) in tick.polls {
             *day.polls.entry(kind.name()).or_default() += count;
         }
+        for ((kind, source), count) in tick.sources {
+            *day.poll_sources
+                .entry(format!("{}:{source}", kind.name()))
+                .or_default() += count;
+        }
         day.poll_changes += tick.changed;
     }
 
@@ -786,11 +801,23 @@ impl Sim {
         }
         let mut runs: BTreeMap<String, usize> = BTreeMap::new();
         let mut rows = 0;
+        let mut writes = 0;
         for entry in std::fs::read_dir(self.reports.path()).unwrap() {
             let path = entry.unwrap().path();
             let report: patchula_report::Report =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             std::fs::remove_file(&path).unwrap();
+            writes += report
+                .actions
+                .iter()
+                .flat_map(|actions| &actions.branches)
+                .filter(|branch| {
+                    matches!(
+                        branch.status,
+                        BranchStatus::Created | BranchStatus::Updated | BranchStatus::Rebased
+                    )
+                })
+                .count();
             for row in report.repositories {
                 rows += 1;
                 let status = serde_json::to_value(row.status).unwrap();
@@ -805,6 +832,7 @@ impl Sim {
         let since = std::mem::replace(&mut self.rechecked, rechecked);
         let day = self.day();
         day.rechecked += rechecked - since;
+        day.branch_writes += writes;
         day.batches += batches.len();
         day.worker_ms += worker;
         day.quiet += claimed.saturating_sub(rows);
@@ -1304,6 +1332,29 @@ pub fn summary(outcome: &Outcome) -> String {
             day.rechecked,
         ));
     }
+    let sources: BTreeSet<&String> = outcome
+        .days
+        .iter()
+        .flat_map(|d| d.poll_sources.keys())
+        .collect();
+    out.push_str("\nday\tbranch_writes\trechecked");
+    for source in &sources {
+        out.push_str(&format!("\tpolls:{source}"));
+    }
+    out.push('\n');
+    for (index, day) in outcome.days.iter().enumerate() {
+        out.push_str(&format!(
+            "{index}\t{}\t{}",
+            day.branch_writes, day.rechecked
+        ));
+        for source in &sources {
+            out.push_str(&format!(
+                "\t{}",
+                day.poll_sources.get(*source).unwrap_or(&0)
+            ));
+        }
+        out.push('\n');
+    }
     out.push_str("\nevent\tcount\tmedian_min\tmax_min\n");
     for event in Event::ALL {
         let values = outcome
@@ -1377,6 +1428,7 @@ mod tests {
     const BOUNDS: Bounds = Bounds {
         sweep: HOUR_MS,
         advisory: HOUR_MS,
+        poll: HOUR_MS,
     };
 
     fn pending(event: Event, wait: u32, at: i64) -> Pending {

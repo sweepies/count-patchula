@@ -29,6 +29,8 @@ pub(crate) const BATCH: usize = 1000;
 pub struct Tick {
     /// Rows polled, by kind.
     pub polls: BTreeMap<Kind, usize>,
+    /// Rows polled, by kind and source.
+    pub sources: BTreeMap<(Kind, String), usize>,
     /// Rows whose content changed.
     pub changed: usize,
     /// Rows whose read failed.
@@ -42,6 +44,9 @@ impl Tick {
     pub(crate) fn add(&mut self, other: &Tick) {
         for (kind, count) in &other.polls {
             *self.polls.entry(*kind).or_default() += count;
+        }
+        for (key, count) in &other.sources {
+            *self.sources.entry(key.clone()).or_default() += count;
         }
         self.changed += other.changed;
         self.failed += other.failed;
@@ -123,7 +128,10 @@ impl Poller {
             for (row, poll) in rows.iter().zip(polls) {
                 match poll {
                     Poll::Deferred => tick.deferred += 1,
-                    _ => *tick.polls.entry(kind).or_default() += 1,
+                    _ => {
+                        *tick.polls.entry(kind).or_default() += 1;
+                        *tick.sources.entry((kind, row.source.clone())).or_default() += 1;
+                    }
                 }
                 results.push((row.id, poll));
             }

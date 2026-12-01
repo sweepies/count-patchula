@@ -210,7 +210,11 @@ reader waits on, within `pollSecs` (an hour by default) for one with no
 wait, and within `http.advisoryFreshnessSecs` for an advisory query. Runs
 the queue starts then read those from the store instead of asking the
 registry or OSV.dev themselves; a row the poller has not confirmed within
-its bound is read by the run directly, as before. Before a PR is opened or
+its bound is read by the run directly, as before. Since a change the poller
+finds still waits for the next sweep, a new release of a package with no
+release-age wait can take up to `pollSecs` plus one sweep to show up (two
+hours at the defaults, one before the poller); a fix for a known advisory
+is still read on every sweep. Before a PR is opened or
 updated, the catalog of each version it proposes is read live once more,
 and an update to a version yanked, deprecated or removed since is held.
 Remote runs and manual retries always read live. A poller that stops

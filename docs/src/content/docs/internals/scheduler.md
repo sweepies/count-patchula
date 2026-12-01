@@ -133,11 +133,32 @@ nothing. A catalog that cannot be read again leaves its plan as it was.
 This applies to every writing run, the CLI's included; a catalog the run
 itself just read is not read again.
 
+## Bounds
+
+The poller keeps each bound the Count promised before it, with one interim
+exception: a catalog with no release-age wait. A run before the poller read
+such a catalog on every sweep, so a release was seen within one sweep. Now a
+run serves the catalog the poller confirmed within `pollSecs`, and a change
+the poller finds waits for the next sweep, since nothing wakes the
+repository yet. A release, prerelease or deprecation of a no-wait package is
+therefore acted on within `pollSecs` plus one sweep, up to two hours at the
+defaults. This covers every repository whose rules give a package no wait,
+including `security.apply.waitHours = 0`. It does not delay a fix for a
+known advisory: while a dependency is vulnerable, the second pass reads its
+catalog live on every run, so a fix release is seen at the next sweep as
+before. Advisory listings keep their bound, `advisoryFreshnessSecs` plus one
+sweep, which is what runs before the poller had, and catalogs with a wait
+keep `reuse_hours(wait)` plus one sweep.
+
+Once a changed row wakes the repositories that read it, the no-wait bound
+comes back to about one poll interval plus the wake delay.
+
 ## Not yet
 
 - Digests (refs, mutable tags, image tags) are read by every run.
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep.
+  change is acted on at the next sweep, and a no-wait catalog's bound is
+  `pollSecs` plus one sweep (see [bounds](#bounds)).
 - With the sweep still hourly, a run reads through any row past its bound.
   The guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.
