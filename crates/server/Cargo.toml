@@ -46,6 +46,8 @@ tower = { version = "0.5", features = ["util"], optional = true }
 [dev-dependencies]
 patchula-server = { path = ".", features = ["testing"] }
 patchula-cache = { path = "../cache", features = ["paused-clock"] }
+# Runs check that every read a complete run made is one of its inputs.
+patchula-engine = { path = "../engine", features = ["testing"] }
 patchula-testkit = { path = "../testkit" }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

@@ -78,7 +78,7 @@ async fn read(engine: &Engine, wait: u32, now: DateTime<Utc>, force: bool) -> (C
             now,
         )
         .await
-        .map(|(catalogs, evidence, _)| (catalogs, evidence))
+        .map(|(catalogs, evidence, _, _)| (catalogs, evidence))
         .unwrap()
 }
 async fn memory() -> Cache {
@@ -225,7 +225,7 @@ async fn read_key(
     key: &LookupKey,
 ) -> (bool, Vec<(String, bool)>) {
     let before = upstream.count();
-    let (catalogs, evidence, _) = engine
+    let (catalogs, evidence, _, _) = engine
         .age_catalogs(
             BTreeSet::from([key.clone()]),
             &BTreeMap::from([(key.clone(), 24)]),
@@ -774,7 +774,7 @@ async fn views_are_kept_per_access_and_a_repository_view_by_its_id() {
     let read = |key: LookupKey| {
         let engine = &engine;
         async move {
-            let (catalogs, evidence, _) = engine
+            let (catalogs, evidence, _, _) = engine
                 .age_catalogs(
                     BTreeSet::from([key.clone()]),
                     &BTreeMap::from([(key.clone(), 24)]),
@@ -921,7 +921,7 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
         (after("0.1.0"), true),
     ] {
         let before = registry.requests.load(Ordering::SeqCst);
-        let (_, evidence, _) = engine
+        let (_, evidence, _, _) = engine
             .age_catalogs(
                 BTreeSet::from([key.clone()]),
                 &BTreeMap::from([(key.clone(), 24)]),

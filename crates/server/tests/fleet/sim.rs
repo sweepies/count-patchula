@@ -244,6 +244,10 @@ pub struct Outcome {
     pub checks: (usize, usize),
     /// `catalog` state rows in the server's cache at the end.
     pub catalog_rows: u64,
+    /// The watch and input tables at the end.
+    pub watch: patchula_cache::watch::Summary,
+    /// Microseconds each repository's settle took.
+    pub settle_micros: Vec<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +633,13 @@ pub async fn run(config: Config) -> Outcome {
     };
     sim.walk().await;
     patchula_cache::clock::thaw();
+    let watch = sim.server.cache().watch_summary().await.unwrap();
+    let settle_micros = sim
+        .server
+        .take_settled()
+        .into_iter()
+        .map(|settled| settled.micros)
+        .collect();
     let catalog_rows = rusqlite::Connection::open(&cache_path)
         .unwrap()
         .query_row(
@@ -639,6 +650,8 @@ pub async fn run(config: Config) -> Outcome {
         .unwrap() as u64;
     Outcome {
         catalog_rows,
+        watch,
+        settle_micros,
         bounds: sim.bounds.table(),
         days: sim.days,
         staleness: sim.staleness,
@@ -1278,6 +1291,32 @@ pub fn summary(outcome: &Outcome) -> String {
         out.push('\n');
     }
     out.push_str(&format!("\ncatalog_rows\t{}\n", outcome.catalog_rows));
+    out.push_str("\nwatch_kind\trows\n");
+    for (kind, rows) in &outcome.watch.watched {
+        out.push_str(&format!("{}\t{rows}\n", kind.name()));
+    }
+    out.push_str(&format!(
+        "input_rows\t{}\ndependents_p50\t{}\ndependents_p90\t{}\ndependents_max\t{}\n",
+        outcome.watch.inputs,
+        outcome.watch.dependents_p50,
+        outcome.watch.dependents_p90,
+        outcome.watch.dependents_max,
+    ));
+    let mut settles = outcome.settle_micros.clone();
+    settles.sort_unstable();
+    // By nearest rank, as the watch summary's dependents are.
+    let at = |share: usize| {
+        settles
+            .get(patchula_cache::watch::nearest_rank(settles.len(), share))
+            .copied()
+            .unwrap_or(0)
+    };
+    out.push_str(&format!(
+        "settles\t{}\tsettle_median_us\t{}\tsettle_p99_us\t{}\n",
+        settles.len(),
+        at(50),
+        at(99),
+    ));
     out.push_str(&format!(
         "\nchecks\t{}\tmatched\t{}\tviolations\t{}\n",
         outcome.checks.0,

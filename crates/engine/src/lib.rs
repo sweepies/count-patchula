@@ -1,6 +1,7 @@
 //! Batch lookup and branch-writing engine shared by the CLI and the server.
 #![forbid(unsafe_code)]
 mod catalogs;
+mod inputs;
 mod lookup;
 mod overrides;
 mod report;
@@ -133,6 +134,16 @@ pub struct Engine {
     /// before, as the HTTP cache misses the responses keyed by the entry.
     registry_scope: String,
 }
+/// Each complete repository's inputs from a run, by repository: what its
+/// answer was computed from, for the server's watch and input rows.
+pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
+/// The inputs of each repository in `work` that ended complete.
+fn settled(work: &mut [Work]) -> Settled {
+    work.iter_mut()
+        .filter(|w| w.report.status == Status::Complete)
+        .filter_map(|w| Some((w.report.repository.clone(), w.inputs.take()?)))
+        .collect()
+}
 struct Work {
     report: Repository,
     config: Option<Config>,
@@ -157,6 +168,10 @@ struct Work {
     private: Option<bool>,
     /// A local directory rather than a GitHub repository.
     local: bool,
+    /// What the lookup read for the repository, when the run built its
+    /// inputs and the repository had an evaluator. Only a repository that
+    /// ends the run complete settles them.
+    inputs: Option<Vec<patchula_cache::watch::Input>>,
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with
@@ -174,6 +189,7 @@ impl Work {
             lookup_hash: String::new(),
             per_hour_due: None,
             private: None,
+            inputs: None,
             local: false,
         }
     }
@@ -249,10 +265,25 @@ struct Lookups {
     /// When each catalog was fetched, and whether it was reused.
     evidence: catalogs::Evidence,
     credentialed: BTreeSet<LookupKey>,
+    /// The keys whose catalog is a public view, shared by every
+    /// installation.
+    public: BTreeSet<LookupKey>,
     /// Git ref digests read so far: hints, current refs, proposals.
     digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,
     advisories:
         BTreeMap<patchula_datasource::AdvisoryQuery, Vec<Arc<patchula_datasource::Advisory>>>,
+    /// The OSV batch failed, so `advisories` says nothing.
+    advisories_failed: bool,
+    /// What `advisories` holds is public (`Engine::public_read`): no
+    /// operator entry covers OSV for this run and no read carried a
+    /// credential. False until the batch says so, so its rows stay scoped.
+    advisories_public: bool,
+    /// The OSV queries each repository's image comparisons asked, by
+    /// repository: the SBOM listings of both sides of its replacements, on
+    /// its own platforms.
+    image_queries: BTreeMap<String, BTreeSet<patchula_datasource::AdvisoryQuery>>,
+    /// What `image_listing` holds is public, as `advisories_public` is.
+    image_listing_public: bool,
     image_digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,
     image_sboms: ImageSboms,
     image_listing: patchula_datasource::AdvisoryListing,
@@ -399,25 +430,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 31;
+    const VERSION: u32 = 32;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 34;
+    const VERSION: u32 = 35;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 34;
+    const VERSION: u32 = 35;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 31;
+    const VERSION: u32 = 32;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -816,7 +847,7 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Report> {
-        self.lookup_work_at(options, now, false)
+        self.lookup_work_at(options, now, false, false)
             .await
             .map(|(report, _)| report)
     }
@@ -836,13 +867,50 @@ impl Engine {
         allow_lockfile_pending: bool,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Report> {
+        self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, false)
+            .await
+            .map(|(report, _)| report)
+    }
+    /// A run, with what each repository that ended it complete read, for
+    /// the server to settle as its input rows.
+    pub async fn run_settled_at(
+        &self,
+        options: Options,
+        dry_run: bool,
+        allow_lockfile_pending: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(Report, Settled)> {
+        self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, true)
+            .await
+    }
+    /// A lookup, with what each repository that ended it complete read, as
+    /// a server run would settle it.
+    #[cfg(feature = "testing")]
+    pub async fn lookup_settled_at(
+        &self,
+        options: Options,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(Report, Settled)> {
+        let (report, mut work) = self.lookup_work_at(options, now, false, true).await?;
+        Ok((report, settled(&mut work)))
+    }
+    /// A run; `record` builds what each complete repository read, which is
+    /// otherwise empty.
+    async fn run_recorded_at(
+        &self,
+        options: Options,
+        dry_run: bool,
+        allow_lockfile_pending: bool,
+        now: chrono::DateTime<chrono::Utc>,
+        record: bool,
+    ) -> Result<(Report, Settled)> {
         if options.local.is_some() && !dry_run {
             return Err(Error::Configuration(
                 "a local directory is never written; read it with lookup or run --dry-run".into(),
             ));
         }
         let started = Instant::now();
-        let (mut report, work) = self.lookup_work_at(options, now, !dry_run).await?;
+        let (mut report, work) = self.lookup_work_at(options, now, !dry_run, record).await?;
         let write_started = Instant::now();
         let before = self.github.stats().await;
         // Each `Work` carries its own report row, so the write pairs them by
@@ -885,6 +953,11 @@ impl Engine {
             pull_requests.append(&mut done.pull_requests);
         }
         write.record_runs(&mut work).await;
+        let settled = if record {
+            settled(&mut work)
+        } else {
+            Settled::new()
+        };
         report.repositories = work.into_iter().map(|w| w.report).collect();
         branches.sort_by(|a, b| (&a.repository, &a.branch).cmp(&(&b.repository, &b.branch)));
         report.actions = Some(patchula_report::Actions {
@@ -903,7 +976,7 @@ impl Engine {
             stats.phase_micros.insert("total".into(), micros(started));
         }
         report.validate()?;
-        Ok(report)
+        Ok((report, settled))
     }
     /// When this repository last completed a real run. Schedule windows are
     /// due when one of their times falls between that run and this one.
@@ -931,6 +1004,7 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
         read_controls: bool,
+        record: bool,
     ) -> Result<(Report, Vec<Work>)> {
         if options.config.is_some() && options.config_dir.is_some() {
             return Err(Error::Configuration(
@@ -960,7 +1034,26 @@ impl Engine {
             .scan_all(&discovery, &options, read_controls, sent)
             .await?;
         let extraction_time = scanned.extraction;
-        let tail = self.lookup_tail(&discovery, scanned, now, sent).await?;
+        #[cfg(not(feature = "testing"))]
+        let tail = self
+            .lookup_tail(&discovery, scanned, now, sent, record)
+            .await?;
+        #[cfg(feature = "testing")]
+        let tail = {
+            let (tail, reads) =
+                inputs::logged(self.lookup_tail(&discovery, scanned, now, sent, record)).await;
+            let tail = tail?;
+            // The completeness guard: each read a lookup stage sent to a
+            // source is one of some repository's inputs. Every repository
+            // that reads anything has inputs, complete or not, so the check
+            // holds whichever repositories failed.
+            let missing = inputs::unlisted(&reads, &tail.work);
+            assert!(
+                missing.is_empty(),
+                "the run read what no repository's inputs list: {missing:#?}"
+            );
+            tail
+        };
         let lookups = tail.lookups;
         let work = tail.work;
         let after_g = self.github.stats().await;

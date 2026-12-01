@@ -17,6 +17,12 @@ const ADVISORY_FAN_OUT: usize = 16;
 const LISTING_READ_FAN_OUT: usize = 16;
 
 const OSV: &str = "https://api.osv.dev/v1";
+/// The URLs advisories are read from: the listing batch and the records.
+/// They are what an operator entry would have to cover to change what a
+/// run reads, whether this run asked them or answered from state.
+pub fn advisory_urls() -> [String; 2] {
+    [format!("{OSV}/querybatch"), format!("{OSV}/vulns")]
+}
 /// OSV accepts at most this many queries in one batch.
 const BATCH: usize = 1000;
 /// Pages one query may take. OSV pages a package's advisories by the
@@ -271,7 +277,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;

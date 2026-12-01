@@ -1,7 +1,7 @@
 //! Durable single-process queue and transactional webhook delivery deduplication.
 use crate::{Cache, Result};
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Who waits for the work; the smaller value runs first. A trigger that
 /// finds the repository already queued keeps the most urgent class, so a
@@ -331,14 +331,21 @@ impl Cache {
         })
         .await
     }
+    /// Finishes each claim as its run ended. A claim that finished done and
+    /// has an entry in `settle`, keyed by its repository, has its input rows
+    /// replaced with what the run read in the same transaction, unless its
+    /// repository is no longer one of its installation's; the
+    /// returned [`Settled`](crate::watch::Settled) say what each wrote.
     pub async fn finish_work(
         &self,
         finished: Vec<(Claim, Finish)>,
+        settle: BTreeMap<String, Vec<crate::watch::Input>>,
         now: i64,
         coalesce_ms: i64,
-    ) -> Result<()> {
+    ) -> Result<Vec<crate::watch::Settled>> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
+            let mut settled = Vec::new();
             for (claim, finish) in &finished {
                 let installation = claim.work.installation as i64;
                 let key = params![installation, claim.work.repo, claim.generation];
@@ -354,6 +361,27 @@ impl Cache {
                     Finish::Done => {
                         tx.execute(DELETE_CAUSES, key)?;
                         tx.execute(DELETE_WORK, key)?;
+                        // A repository removed while its run went on
+                        // keeps no input rows: removal deleted them, and
+                        // nothing would delete them again.
+                        if let Some(inputs) = settle.get(&claim.work.repo)
+                            && tx
+                                .query_row(
+                                    crate::watch::LISTED,
+                                    params![installation, claim.work.repo],
+                                    |_| Ok(()),
+                                )
+                                .optional()?
+                                .is_some()
+                        {
+                            settled.push(crate::watch::settle(
+                                &tx,
+                                claim.work.installation,
+                                &claim.work.repo,
+                                inputs,
+                                now,
+                            )?);
+                        }
                         (0, 0, coalesce_ms)
                     }
                     Finish::Failed | Finish::Requeue => {
@@ -387,7 +415,7 @@ impl Cache {
                 )?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(settled)
         })
         .await
     }
@@ -477,7 +505,7 @@ mod tests {
             .await
             .unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), 0, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 1).await.unwrap();
@@ -486,7 +514,7 @@ mod tests {
             BTreeSet::from(["followup".into()])
         );
         cache
-            .finish_work(Finish::Failed.all(claims), 0, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         drop(cache);
@@ -502,7 +530,7 @@ mod tests {
             BTreeSet::from(["followup".into()])
         );
         cache
-            .finish_work(Finish::Done.all(claims), 0, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         cache
@@ -534,7 +562,7 @@ mod tests {
         let claims = cache.claim_batch(0, 1).await.unwrap();
         cache.enqueue(None, vec![candidate(2)], 0, 0).await.unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), 0, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         drop(cache);
@@ -544,7 +572,7 @@ mod tests {
         assert_eq!(claims[0].work.check_prs, Some(BTreeSet::from([1, 2])));
         cache.enqueue(None, work(), 0, 0).await.unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), 0, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         assert_eq!(
@@ -570,7 +598,7 @@ mod tests {
         assert_eq!(second[0].work.installation, 2);
         assert!(cache.claim_batch(0, 10).await.unwrap().is_empty());
         cache
-            .finish_work(Finish::Done.all(first), 0, 0)
+            .finish_work(Finish::Done.all(first), Default::default(), 0, 0)
             .await
             .unwrap();
         let third = cache.claim_batch(0, 10).await.unwrap();
@@ -599,14 +627,14 @@ mod tests {
         cache.enqueue(None, work(), 112, 10).await.unwrap();
         assert!(cache.claim_batch(130, 10).await.unwrap().is_empty());
         cache
-            .finish_work(Finish::Done.all(batch), 120, 10)
+            .finish_work(Finish::Done.all(batch), Default::default(), 120, 10)
             .await
             .unwrap();
         assert!(cache.claim_batch(129, 10).await.unwrap().is_empty());
         let batch = cache.claim_batch(130, 10).await.unwrap();
         assert_eq!(batch.len(), 1);
         cache
-            .finish_work(Finish::Done.all(batch), 131, 10)
+            .finish_work(Finish::Done.all(batch), Default::default(), 131, 10)
             .await
             .unwrap();
         assert_eq!(cache.queue_len().await.unwrap(), 0);
@@ -636,7 +664,7 @@ mod tests {
         let batch = cache.claim_batch(first, 10).await.unwrap();
         assert_eq!(batch.len(), 1);
         cache
-            .finish_work(Finish::Failed.all(batch), first, 10)
+            .finish_work(Finish::Failed.all(batch), Default::default(), first, 10)
             .await
             .unwrap();
         let second = first + retry_delay_ms(1, "owner/repo", 2);
@@ -653,7 +681,7 @@ mod tests {
         assert!(claims[0].attribution.reasons.contains("retry"));
         // No failure was counted: the next one is the first.
         cache
-            .finish_work(Finish::Failed.all(claims), 0, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         assert_eq!(
@@ -672,7 +700,7 @@ mod tests {
         for failures in 1..=n {
             let claims = cache.claim_batch(now, 10).await.unwrap();
             cache
-                .finish_work(Finish::Failed.all(claims), now, 0)
+                .finish_work(Finish::Failed.all(claims), Default::default(), now, 0)
                 .await
                 .unwrap();
             now += retry_delay_ms(1, "owner/repo", failures);
@@ -716,7 +744,10 @@ mod tests {
                     (claim, finish)
                 })
                 .collect();
-            cache.finish_work(finished, now, 0).await.unwrap();
+            cache
+                .finish_work(finished, Default::default(), now, 0)
+                .await
+                .unwrap();
             assert_eq!(cache.queue_len().await.unwrap(), 1);
             let delay = retry_delay_ms(1, "o/broken", failures);
             assert!(
@@ -733,7 +764,7 @@ mod tests {
         let claims = cache.claim_batch(now, 10).await.unwrap();
         assert_eq!(claims.len(), 1);
         cache
-            .finish_work(Finish::Done.all(claims), now, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         assert_eq!(cache.queue_len().await.unwrap(), 0);
@@ -745,7 +776,7 @@ mod tests {
             .unwrap();
         let claims = cache.claim_batch(now, 10).await.unwrap();
         cache
-            .finish_work(Finish::Failed.all(claims), now, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         assert_eq!(
@@ -775,7 +806,7 @@ mod tests {
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache.enqueue(None, work(), 5, 10).await.unwrap();
         cache
-            .finish_work(Finish::Failed.all(claims), 20, 10)
+            .finish_work(Finish::Failed.all(claims), Default::default(), 20, 10)
             .await
             .unwrap();
         assert_eq!(cache.claim_batch(30, 10).await.unwrap().len(), 1);
@@ -786,14 +817,14 @@ mod tests {
         cache.enqueue(None, work(), 0, 0).await.unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache
-            .finish_work(Finish::Failed.all(claims), 0, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         let mut now = RETRY_MS;
         for _ in 0..3 {
             let claims = cache.claim_batch(now, 10).await.unwrap();
             cache
-                .finish_work(Finish::Requeue.all(claims), now, 0)
+                .finish_work(Finish::Requeue.all(claims), Default::default(), now, 0)
                 .await
                 .unwrap();
             now += RETRY_MS;
@@ -801,7 +832,7 @@ mod tests {
         // Still one failure: the next one backs off two minutes.
         let claims = cache.claim_batch(now, 10).await.unwrap();
         cache
-            .finish_work(Finish::Failed.all(claims), now, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         assert!(
@@ -829,7 +860,7 @@ mod tests {
             let claims = cache.claim_batch(now, 10).await.unwrap();
             assert_eq!(claims[0].requeues, requeues);
             cache
-                .finish_work(Finish::Requeue.all(claims), now, 0)
+                .finish_work(Finish::Requeue.all(claims), Default::default(), now, 0)
                 .await
                 .unwrap();
             now += RETRY_MS;
@@ -839,21 +870,21 @@ mod tests {
         assert_eq!(claims[0].requeues, MAX_REQUEUES);
         cache.enqueue(None, work(), now, 0).await.unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), now, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(now, 10).await.unwrap();
         assert_eq!(claims[0].requeues, 0);
         // A failure ends a streak too.
         cache
-            .finish_work(Finish::Requeue.all(claims), now, 0)
+            .finish_work(Finish::Requeue.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         now += RETRY_MS;
         let claims = cache.claim_batch(now, 10).await.unwrap();
         assert_eq!(claims[0].requeues, 1);
         cache
-            .finish_work(Finish::Failed.all(claims), now, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         let claims = cache
@@ -871,7 +902,7 @@ mod tests {
         cache.enqueue(None, work(), 0, 0).await.unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache
-            .finish_work(Finish::Requeue.all(claims), 0, 0)
+            .finish_work(Finish::Requeue.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
         cache.claim_batch(RETRY_MS, 10).await.unwrap();
@@ -912,13 +943,13 @@ mod tests {
         let claims = cache.claim_batch(now, 10).await.unwrap();
         cache.enqueue(None, work(), now, 0).await.unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), now, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         // The newer work survives the success, which reset its failures.
         let claims = cache.claim_batch(now, 10).await.unwrap();
         cache
-            .finish_work(Finish::Failed.all(claims), now, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), now, 0)
             .await
             .unwrap();
         let first = now + retry_delay_ms(1, "owner/repo", 1);
@@ -935,7 +966,7 @@ mod tests {
         let claims = cache.claim_batch(100, 10).await.unwrap();
         assert_eq!(claims.len(), 1);
         cache
-            .finish_work(Finish::Failed.all(claims), 100, 0)
+            .finish_work(Finish::Failed.all(claims), Default::default(), 100, 0)
             .await
             .unwrap();
         // The crash was the first failure; this is the second.
@@ -985,7 +1016,7 @@ mod tests {
         let claims = cache.claim_batch(100, 10).await.unwrap();
         assert_eq!(claims[0].work.installation, 2);
         cache
-            .finish_work(Finish::Done.all(claims), 100, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 100, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(100, 10).await.unwrap();
@@ -1020,7 +1051,7 @@ mod tests {
             .await
             .unwrap();
         cache
-            .finish_work(Finish::Done.all(claims), 10, 0)
+            .finish_work(Finish::Done.all(claims), Default::default(), 10, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(10, 10).await.unwrap();
@@ -1043,7 +1074,10 @@ mod tests {
         for finish in [Finish::Failed, Finish::Requeue] {
             let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
             assert_eq!(claims[0].work.installation, 1);
-            cache.finish_work(finish.all(claims), 0, 0).await.unwrap();
+            cache
+                .finish_work(finish.all(claims), Default::default(), 0, 0)
+                .await
+                .unwrap();
         }
         // However late its own backoff makes it, the person's work still
         // outranks the sweep's whole installation.

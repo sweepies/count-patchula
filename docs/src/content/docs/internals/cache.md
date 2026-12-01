@@ -165,7 +165,8 @@ Typed values the Count keeps between runs (hints, extractions, catalog views,
 receipts and the like) live in `state`; the server queue, installations and
 repositories keep their own tables, indexed (migration 018) by the times
 their prunes read and by the claim, priority and availability the next-work
-pick orders by. A state row is one value, keyed by a
+pick orders by. The [watch and input rows](#watch-and-input-rows) have their
+own tables and indexes (migration 020). A state row is one value, keyed by a
 namespace and a canonical-JSON scope. A `State` implementation names its
 `NAMESPACE` and `VERSION`, forming `name@v{VERSION}` (with a dependency
 fingerprint for a code-versioned state, below), and declares the `Scope` struct
@@ -217,7 +218,8 @@ migration that retires a representation costs one unconditional fetch per
 affected registry. A database from a future schema is rejected untouched.
 `patchula cache schema` prints the newest schema the binary supports; the
 GitHub Action keys its saved cache by it, so a run never restores a database
-its binary would reject.
+its binary would reject, and a release with a new migration (such as 020's
+watch and input tables) starts the Action from a cold cache.
 
 Opening runs `quick_check`. `SQLITE_CORRUPT`, `SQLITE_NOTADB` or a failed
 check closes the connection, moves the file and its WAL and SHM sidecars to a
@@ -440,6 +442,66 @@ Repository rechecks, checked PR boxes and selected dashboard controls bypass
 reuse for the dependencies they name. Failed lookups are never cached as
 views. Mutable Git tags and image digests keep their own freshness: bounded
 GraphQL reads resolve the refs currently needed without revalidating the lists.
+
+## Watch and input rows
+
+The server records what each repository's answer was computed from, in two
+tables (migration 020). Only the server writes them; the CLI and the Action
+write none, and nothing but the hourly prune and summary reads them yet.
+
+- `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
+  an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
+  tag or an image tag, keyed by kind, scope and the key's canonical JSON,
+  with a hash of the last content a settle read (`NULL` after a failed
+  read). The scope is empty for a row whose answer is the same for every
+  installation, which they all share. Catalogs and OSV queries follow one
+  rule: the read sent no credential and no operator entry of the run's,
+  with or without credentials, or a mirror covers a URL it was read from
+  (for a catalog, a public view; for OSV, the batch and record URLs). An
+  image tag is public when its reads sent no credential: no mirror stands in
+  for a registry, and an entry that sends none reads what anyone would.
+  Everything else is scoped to the owning installation and a digest of the
+  credential scope and operator registry entries it was read under; git
+  refs and tags, read with the installation token, always are.
+- `fleet_inputs` lists, per installation and repository, the watch rows its
+  last complete run read and the content hash it read from each. It is
+  keyed by repository and indexed by watch row, the reverse lookup from a
+  changed row to the repositories that read it.
+
+A run's inputs come from the same per-repository record its lookup hint is
+saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its
+dependencies read, including lockfile packages a vulnerability promoted and
+the second pass's vulnerable catalogs, the OSV queries it asked, the SBOM
+queries its own image comparisons asked (both sides of each replacement, on
+its platforms), its current refs, the refs and mutable tags evaluation
+wanted, and its image tags. Every repository with an evaluator has that
+record, complete or not, though only a complete one's hint is saved and
+only a complete one settles. Test builds enforce completeness: every
+catalog lookup, OSV query, ref, tag and image digest read the lookup stages
+send to a source is logged, and a run whose repositories' inputs miss one
+panics, whichever repositories failed, which fails every engine and server
+scenario test that makes such a read. The speculative digest prefetch, which reads what
+the last run's hint named before the run knows what it needs, is not
+logged, and reads keyed by a digest or advisory ID an input names (SBOMs,
+advisory records) are covered by that input.
+
+The settle runs on the cache's writer thread, in the transaction that
+finishes the repository's queue claim, and only for a claim that finishes
+done after a run whose report ended complete: a run that fails, is
+requeued or does not complete settles nothing and keeps the old rows, which
+can only over-state what the repository depends on. A repository that is
+no longer in `server_repositories` when its claim finishes (removed while
+it ran) settles nothing either, so removal is never undone. It upserts each watch
+row with the content this run read and replaces the repository's input
+rows as a diff against the stored set, so an unchanged repository writes
+no input row. Removing a repository (a webhook, a rename's old name, a
+discovery listing that no longer names it or no longer allows it) or an
+installation deletes its input rows in the transaction that updates
+`server_repositories`. Every hour the server marks the watch rows with no
+dependents and deletes those that have had none for a week, then logs the
+watch rows by kind, the input rows and the dependents per watch row that
+has any (maximum, and median and 90th percentile by nearest rank). Each settle logs its repository's input
+count by kind at debug level.
 
 ## mise listings
 

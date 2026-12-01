@@ -9,6 +9,7 @@ pub mod installations;
 pub mod queue;
 pub mod repositories;
 mod store;
+pub mod watch;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -790,6 +791,11 @@ mod tests {
     /// table, 016's counter and triggers and 015's column and index go
     /// first, since adding them again would fail.
     fn rewind(store: &Store, version: i64) -> Result<()> {
+        if version < 20 {
+            store
+                .conn
+                .execute_batch("DROP TABLE fleet_inputs; DROP TABLE fleet_watch;")?;
+        }
         if version < 19 {
             store
                 .conn
