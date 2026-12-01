@@ -230,8 +230,9 @@ per event kind, how many were absorbed and their median and maximum
 staleness in minutes; the bound table; the `catalog` state rows the
 server's cache holds at the end; the watch rows by kind, the input rows and
 the dependents per watch row with at least one (median, 90th percentile,
-maximum); the settles and their median and 99th-percentile time, all by
-nearest rank; and any violations. The App's 30-second readiness probe is
+maximum) and the settles with their median and 99th-percentile time, both
+by nearest rank (the staleness medians take the upper middle value); and
+any violations. The App's 30-second readiness probe is
 not simulated.
 
 ## mise
