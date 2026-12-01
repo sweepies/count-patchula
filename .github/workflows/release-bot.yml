@@ -3,9 +3,8 @@ name: Release bot
 # Releases without hand edits. After CI passes on main, the bot tags a commit
 # that changed the version (the tag starts release.yml), then moves the release
 # PR (branch release-next) to the next version from the conventional commits
-# since the latest tag, or closes it when there is nothing to release. On
-# Mondays it merges that PR if its checks passed and the latest release is at
-# least six days old; running this workflow by hand merges it now.
+# since the latest tag, or closes it when there is nothing to release. It never
+# merges that PR on its own: running this workflow by hand merges it.
 #
 # The bot acts as the sweepies-ops App, with a token leased from OpenBao: the
 # job's OIDC token logs in to the jwt/ role count-patchula-release, which only
@@ -18,8 +17,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  schedule:
-    - cron: "0 10 * * 1"
   workflow_dispatch:
 
 permissions: {}
@@ -72,9 +69,6 @@ jobs:
       - name: Move the release PR
         if: github.event_name == 'workflow_run'
         run: mise run release:pr "$COMMIT"
-      - name: Merge the release PR weekly
-        if: github.event_name == 'schedule'
-        run: mise run release:merge
       - name: Merge the release PR now
         if: github.event_name == 'workflow_dispatch'
         run: mise run release:merge --now
