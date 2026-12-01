@@ -122,6 +122,23 @@ impl Write<'_> {
             .iter()
             .map(|dep| dep.dependency.clone())
             .collect();
+        // The proposals' catalogs the lookup served from a stored view; the
+        // ones a write carries are read again before it.
+        let reused: Vec<Reused> = work
+            .dependencies
+            .iter()
+            .filter_map(|dep| {
+                let key = dep.needs.catalog_key.as_ref()?;
+                work.reused.contains(key).then(|| Reused {
+                    file: dep.file.clone(),
+                    source: dep.source,
+                    package: dep.package.clone(),
+                    registry: dep.registry.as_ref().map(|r| r.recorded().to_owned()),
+                    key: key.clone(),
+                })
+            })
+            .collect();
+        let via = Engine::mise_repository(work);
         // Release notes look mise tools up as the repository's own lookups
         // did, with the same token and listing scope.
         let note_sources = self
@@ -264,6 +281,12 @@ impl Write<'_> {
             );
             None
         };
+        // A proposal read from a stored view could have been yanked,
+        // deprecated or removed since; the catalogs of the ones about to be
+        // written are read live first.
+        if inventory.is_some() && !reused.is_empty() {
+            self.recheck(&mut plans, &reused, via.as_ref()).await;
+        }
         // The release-notes fetch fills the notes client's caches; the
         // bodies rendered later are unchanged. It runs beside lockfile
         // generation, cleanup and publication instead of behind them.
@@ -422,6 +445,90 @@ impl Write<'_> {
             .branches
             .extend(plans.into_iter().map(|p| p.into_action()));
         Ok(written)
+    }
+
+    /// Reads live the catalog of each version a plan about to be written
+    /// proposes, where the lookup served that catalog from a stored view,
+    /// and holds a plan whose version has since been yanked, deprecated or
+    /// removed. Only planned writes are checked: an unchanged PR settled
+    /// from its receipt, or a held plan, sends nothing. The fresh views are
+    /// stored, so the next run evaluates against them. A catalog that cannot
+    /// be read again leaves its plan as it was.
+    async fn recheck(
+        &self,
+        plans: &mut [Plan],
+        reused: &[Reused],
+        via: Option<&patchula_datasource::MiseRepository>,
+    ) {
+        let mut targets = Vec::new();
+        for (index, plan) in plans.iter().enumerate() {
+            if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
+                continue;
+            }
+            for change in plan.changes() {
+                let Some(version) = &change.version else {
+                    continue;
+                };
+                for entry in reused.iter().filter(|entry| {
+                    change.touches(
+                        &entry.file,
+                        entry.source,
+                        &entry.package,
+                        entry.registry.as_deref(),
+                    )
+                }) {
+                    targets.push((index, entry.key.clone(), version.clone()));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let keys: std::collections::BTreeSet<super::LookupKey> =
+            targets.iter().map(|(_, key, _)| key.clone()).collect();
+        let mut stored = std::collections::BTreeMap::new();
+        let mut candidates = super::CatalogCandidates::new();
+        for key in &keys {
+            if let Ok(Some(view)) = self.engine.stored_view(key).await {
+                candidates.insert(key.clone(), view.candidates().clone());
+                stored.insert(key.clone(), view);
+            }
+        }
+        let vias: super::MiseVias = keys
+            .iter()
+            .filter(|key| key.2 != patchula_datasource::MiseAccess::Run)
+            .filter_map(|key| Some((key.clone(), via?.clone())))
+            .collect();
+        #[cfg(feature = "testing")]
+        RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        let (fetched, sends) = self
+            .engine
+            .catalogs(
+                keys,
+                &self.engine.sources.revalidating(),
+                &vias,
+                &candidates,
+            )
+            .await;
+        if let Err(error) = self
+            .engine
+            .store_views(&fetched, sends, &candidates, self.now, false)
+            .await
+        {
+            tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
+        }
+        for (index, key, version) in targets {
+            let Some(Ok(fresh)) = fetched.get(&key) else {
+                continue;
+            };
+            let before = stored.get(&key).map(|view| view.catalog());
+            if let Some(change) = since(before, fresh, &version) {
+                plans[index].hold(Hold::Blocked(format!(
+                    "{} {version} was {change} after its catalog was last read",
+                    key.1.name
+                )));
+            }
+        }
     }
 
     /// The run's schedule turn for every repository that stayed complete,
@@ -789,5 +896,50 @@ impl patchula_lockfiles::Generate for PinnedBundles<'_> {
             }
             Ok(generated)
         })
+    }
+}
+
+/// A dependency whose catalog the lookup served from a stored view.
+struct Reused {
+    file: String,
+    source: patchula_words::Source,
+    package: String,
+    registry: Option<String>,
+    key: super::LookupKey,
+}
+
+/// Catalogs read again before a write, counted for the fleet simulation.
+#[cfg(feature = "testing")]
+static RECHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many catalogs this process has read again before a write.
+#[cfg(feature = "testing")]
+pub fn rechecked() -> u64 {
+    RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What happened to `version` between the stored catalog `before` and the
+/// live one `after`: newly yanked, newly deprecated, or gone from a catalog
+/// that listed it. `None` when nothing changed that holds a write.
+fn since(
+    before: Option<&patchula_datasource::Catalog>,
+    after: &patchula_datasource::Catalog,
+    version: &str,
+) -> Option<&'static str> {
+    let listed = |catalog: &patchula_datasource::Catalog| {
+        catalog
+            .versions
+            .iter()
+            .find(|candidate| candidate.version == version)
+            .cloned()
+    };
+    let was = before.and_then(listed);
+    match listed(after) {
+        None => was.is_some().then_some("removed"),
+        Some(now) if now.yanked && !was.as_ref().is_some_and(|was| was.yanked) => Some("yanked"),
+        Some(now) if now.deprecated && !was.as_ref().is_some_and(|was| was.deprecated) => {
+            Some("deprecated")
+        }
+        Some(_) => None,
     }
 }

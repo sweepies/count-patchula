@@ -60,12 +60,15 @@ impl Batch for Recording {
     }
 }
 
+pub use crate::poller::Tick;
+
 /// A server over `transport` and `cache`, acting as `app`.
 pub struct Server {
     runner: Arc<Recording>,
     router: Router,
     cache: Cache,
     app: Arc<App>,
+    poller: crate::poller::Poller,
 }
 
 impl Server {
@@ -80,6 +83,7 @@ impl Server {
         webhook_secret: Vec<u8>,
         settings: Settings,
     ) -> Self {
+        let poller = crate::poller::Poller::new(app.clone(), transport.clone(), cache.clone());
         let engines = Arc::new(Engines {
             app: app.clone(),
             transport,
@@ -113,6 +117,20 @@ impl Server {
             router: router(webhook, Arc::new(AtomicBool::new(true))),
             cache,
             app,
+            poller,
+        }
+    }
+
+    /// Runs the poller's ticks until no watch row is due at the current
+    /// clock, and returns what they polled.
+    pub async fn poll(&self, settings: &Settings) -> Result<Tick, Error> {
+        let mut total = Tick::default();
+        loop {
+            let tick = self.poller.tick(settings, now()).await?;
+            total.add(&tick);
+            if tick.due < crate::poller::BATCH {
+                return Ok(total);
+            }
         }
     }
 

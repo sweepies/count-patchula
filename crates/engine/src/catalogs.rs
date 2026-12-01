@@ -167,9 +167,12 @@ impl Engine {
         self.scoped(key).await
     }
     /// The catalogs for `keys`: a stored view inside its key's reuse
-    /// window, else a fresh lookup. Also returns each key's evidence, the
-    /// keys whose catalog was read with credentials and the keys whose
-    /// catalog is a public view.
+    /// window, else a fresh lookup. On the server (`store`, with a
+    /// [`Watch`]), a stored view whose watch row the poller confirmed within
+    /// its bound is served too, whatever the key's wait. The second pass
+    /// passes `store` false, so a vulnerable dependency's catalog is read
+    /// live.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn age_catalogs(
         &self,
         keys: BTreeSet<LookupKey>,
@@ -178,17 +181,16 @@ impl Engine {
         vias: &MiseVias,
         candidates: &CatalogCandidates,
         now: DateTime<Utc>,
-    ) -> Result<(Catalogs, Evidence, BTreeSet<LookupKey>, BTreeSet<LookupKey>)> {
-        let mut results = Catalogs::new();
-        let mut evidence = Evidence::new();
-        let mut credentialed = BTreeSet::new();
-        let mut public = BTreeSet::new();
+        store: bool,
+    ) -> Result<Aged> {
+        let watched = store && self.watch.is_some();
+        let mut aged = Aged::default();
         let mut ordinary = BTreeSet::new();
         let mut forced = BTreeSet::new();
         let cached = stream::iter(keys)
             .map(|key| async move {
                 let hours = reuse_hours(*waits.get(&key).unwrap_or(&0));
-                let saved = if !force.contains(&key) && hours.is_some() {
+                let saved = if !force.contains(&key) && (hours.is_some() || watched) {
                     self.saved(&key).await?
                 } else {
                     None
@@ -197,37 +199,69 @@ impl Engine {
             })
             .buffer_unordered(READ_FAN_OUT)
             .collect::<Vec<_>>()
-            .await;
-        for cached in cached {
-            let (key, hours, saved) = cached?;
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
+        let fresh = if watched {
+            self.fresh_views(
+                cached
+                    .iter()
+                    .filter_map(|(key, _, saved)| Some((key, saved.as_ref()?.1))),
+                now.timestamp_millis(),
+            )
+            .await?
+        } else {
+            BTreeSet::new()
+        };
+        // On the server a lookup describes what every stored reader of the
+        // view needed too, so readers whose floors differ do not take turns
+        // reading it through.
+        let mut widened: Option<CatalogCandidates> = None;
+        for (key, hours, saved) in cached {
             let wanted = candidates.get(&key).cloned().unwrap_or_default();
-            if let Some((saved, shared)) = saved.filter(|(saved, _)| {
-                hours.is_some_and(|hours| eligible(saved.fetched_at, now.timestamp_millis(), hours))
-                    && saved.candidates.covers(&wanted)
-            }) {
+            let serve = saved.as_ref().is_some_and(|(saved, _)| {
+                saved.candidates.covers(&wanted)
+                    && (fresh.contains(&key)
+                        || hours.is_some_and(|hours| {
+                            eligible(saved.fetched_at, now.timestamp_millis(), hours)
+                        }))
+            });
+            if serve && let Some((saved, shared)) = saved {
                 if shared {
-                    public.insert(key.clone());
+                    aged.public.insert(key.clone());
                 }
                 let fetched_at = DateTime::from_timestamp_millis(saved.fetched_at)
                     .ok_or_else(|| Error::Invalid("invalid catalog timestamp".into()))?;
                 self.progress.advance(1);
                 if saved.credentialed {
-                    credentialed.insert(key.clone());
+                    aged.credentialed.insert(key.clone());
                 }
-                results.insert(key.clone(), Ok(saved.catalog.into_owned()));
-                evidence.insert(
+                aged.observed.insert(key.clone(), saved.fetched_at);
+                aged.catalogs
+                    .insert(key.clone(), Ok(saved.catalog.into_owned()));
+                aged.evidence.insert(
                     key,
                     CatalogEvidence {
                         fetched_at: fetched_at.to_rfc3339_opts(SecondsFormat::Millis, true),
                         reused: true,
                     },
                 );
-            } else if force.contains(&key) {
+                continue;
+            }
+            if watched && let Some((saved, _)) = saved {
+                let mut described = wanted;
+                described.widen(&saved.candidates);
+                widened
+                    .get_or_insert_with(|| candidates.clone())
+                    .insert(key.clone(), described);
+            }
+            if force.contains(&key) {
                 forced.insert(key);
             } else {
                 ordinary.insert(key);
             }
         }
+        let candidates = widened.as_ref().unwrap_or(candidates);
         crate::inputs::read(|reads| {
             reads
                 .catalogs
@@ -240,14 +274,87 @@ impl Engine {
         );
         fetched.extend(forced);
         sends.extend(sends_forced);
-        credentialed.extend(
+        aged.credentialed.extend(
             sends
                 .iter()
                 .filter(|(_, sent)| sent.credentials)
                 .map(|(key, _)| key.clone()),
         );
+        let stored = self
+            .store_views(&fetched, sends, candidates, now, false)
+            .await?;
+        for key in &stored.read {
+            aged.observed.insert(key.clone(), now.timestamp_millis());
+            aged.evidence.insert(
+                key.clone(),
+                CatalogEvidence {
+                    fetched_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    reused: false,
+                },
+            );
+        }
+        aged.public.extend(stored.public);
+        aged.catalogs.extend(fetched);
+        Ok(aged)
+    }
+
+    /// The keys of `views` (each with whether its stored view is the
+    /// public one) whose watch row the poller confirmed within its bound at
+    /// `now`.
+    async fn fresh_views<'a>(
+        &self,
+        views: impl Iterator<Item = (&'a LookupKey, bool)>,
+        now: i64,
+    ) -> Result<BTreeSet<LookupKey>> {
+        let Some(watch) = &self.watch else {
+            return Ok(BTreeSet::new());
+        };
+        let mut by_scope: BTreeMap<String, BTreeMap<String, &LookupKey>> = BTreeMap::new();
+        let scoped = self.input_scope();
+        for (key, public) in views {
+            let scope = patchula_cache::watch::scope_column(
+                watch.installation,
+                (!public).then_some(scoped.as_str()),
+            );
+            by_scope
+                .entry(scope)
+                .or_default()
+                .insert(crate::inputs::catalog_key(key), key);
+        }
+        let mut fresh = BTreeSet::new();
+        for (scope, keys) in by_scope {
+            let rows = self
+                .cache
+                .freshness(
+                    patchula_cache::watch::Kind::Catalog,
+                    scope,
+                    keys.keys().cloned().collect(),
+                )
+                .await?;
+            fresh.extend(
+                rows.iter()
+                    .filter(|(_, row)| row.fresh(now))
+                    .filter_map(|(json, _)| keys.get(json).map(|key| (*key).clone())),
+            );
+        }
+        Ok(fresh)
+    }
+
+    /// Stores the views `fetched` holds, each under the scope what its
+    /// lookup sent allows, described by `candidates`. `public_only` stores
+    /// only public ones, for a reader that must never write a scoped view.
+    /// Returns the keys read fresh, those stored and those stored public.
+    pub(super) async fn store_views(
+        &self,
+        fetched: &Catalogs,
+        mut sends: Sends,
+        candidates: &CatalogCandidates,
+        now: DateTime<Utc>,
+        public_only: bool,
+    ) -> Result<StoredViews> {
+        let mut stored = StoredViews::default();
         let mut views = Vec::new();
-        for (key, result) in &fetched {
+        for (key, result) in fetched {
             if let Ok(catalog) = result {
                 // Quota fallbacks may expose an older registry snapshot. Never
                 // reset its age by promoting it into a newly fetched view.
@@ -256,13 +363,7 @@ impl Engine {
                 {
                     continue;
                 }
-                evidence.insert(
-                    key.clone(),
-                    CatalogEvidence {
-                        fetched_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-                        reused: false,
-                    },
-                );
+                stored.read.insert(key.clone());
                 // A view with no record of what its lookup sent is scoped.
                 let (scope, sent) = match sends.remove(key) {
                     Some(sent) => (self.view_scope(key, &sent).await, sent),
@@ -277,9 +378,14 @@ impl Engine {
                 let Some(scope) = scope else {
                     continue;
                 };
-                if matches!(scope, CatalogScope::Public { .. }) {
-                    public.insert(key.clone());
+                let public = matches!(scope, CatalogScope::Public { .. });
+                if public_only && !public {
+                    continue;
                 }
+                if public {
+                    stored.public.insert(key.clone());
+                }
+                stored.keys.insert(key.clone());
                 views.push((
                     scope,
                     Saved {
@@ -293,9 +399,63 @@ impl Engine {
             }
         }
         self.cache.set_states(&views).await?;
-        drop(views);
-        results.extend(fetched);
-        Ok((results, evidence, credentialed, public))
+        Ok(stored)
+    }
+
+    /// `key`'s stored view under the public scope when `public`, else
+    /// under this engine's scoped one.
+    pub(super) async fn view_in(
+        &self,
+        key: &LookupKey,
+        public: bool,
+    ) -> Result<Option<Saved<'static>>> {
+        let scope = if public {
+            public_scope(key)
+        } else {
+            match self.scoped(key).await {
+                Some(scope) => scope,
+                None => return Ok(None),
+            }
+        };
+        Ok(self.cache.state::<Saved<'static>>(&scope).await?)
+    }
+    /// `key`'s stored view as a run reads it, if any.
+    pub(super) async fn stored_view(&self, key: &LookupKey) -> Result<Option<Saved<'static>>> {
+        Ok(self.saved(key).await?.map(|(saved, _)| saved))
+    }
+}
+
+/// What [`Engine::age_catalogs`] found.
+#[derive(Default)]
+pub(super) struct Aged {
+    pub catalogs: Catalogs,
+    pub evidence: Evidence,
+    /// The keys whose catalog was read with credentials.
+    pub credentialed: BTreeSet<LookupKey>,
+    /// The keys whose catalog is a public view.
+    pub public: BTreeSet<LookupKey>,
+    /// When upstream last confirmed each catalog: its view's fetch time.
+    pub observed: BTreeMap<LookupKey, i64>,
+}
+
+/// What [`Engine::store_views`] stored.
+#[derive(Default)]
+pub(super) struct StoredViews {
+    /// The keys whose fresh catalog may be used: read, and not a quota
+    /// fallback's older snapshot.
+    pub read: BTreeSet<LookupKey>,
+    pub keys: BTreeSet<LookupKey>,
+    pub public: BTreeSet<LookupKey>,
+}
+
+impl Saved<'_> {
+    /// The catalog the view holds.
+    pub(super) fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+    /// The versions the view's lookup described.
+    pub(super) fn candidates(&self) -> &patchula_datasource::Candidates {
+        &self.candidates
     }
 }
 

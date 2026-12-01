@@ -222,6 +222,12 @@ pub struct Day {
     /// Virtual seconds the batches took at the configured latency.
     pub worker_ms: u128,
     pub events: BTreeMap<&'static str, usize>,
+    /// Watch rows the poller re-read, by kind.
+    pub polls: BTreeMap<&'static str, usize>,
+    /// Polls that found the content changed.
+    pub poll_changes: usize,
+    /// Catalogs read live again before a write.
+    pub rechecked: u64,
 }
 
 /// A difference from the oracle that outlived its bound.
@@ -500,6 +506,8 @@ struct Sim {
     rows: BTreeMap<String, patchula_report::Repository>,
     moves: u32,
     advisories: u32,
+    /// `patchula_engine::rechecked` at the last drain.
+    rechecked: u64,
 }
 
 /// The operator settings; `mirrored` installations read npm through
@@ -630,6 +638,7 @@ pub async fn run(config: Config) -> Outcome {
         rows: BTreeMap::new(),
         moves: 0,
         advisories: 0,
+        rechecked: patchula_engine::rechecked(),
     };
     sim.walk().await;
     patchula_cache::clock::thaw();
@@ -727,6 +736,7 @@ impl Sim {
                     break;
                 }
                 self.set_clock(next_sweep);
+                self.poll().await;
                 self.sweep().await;
                 next_sweep = testing::sweep_after(&self.settings, self.clock())
                     .unwrap()
@@ -734,9 +744,22 @@ impl Sim {
             } else {
                 let (at, event) = events.next().unwrap();
                 self.set_clock(at);
+                self.poll().await;
                 self.fire(event).await;
             }
         }
+    }
+
+    /// Runs the poller over every row due now, as its task would have
+    /// between the walk's steps. Its requests are booked with the next
+    /// drain's.
+    async fn poll(&mut self) {
+        let tick = self.server.poll(&self.settings).await.unwrap();
+        let day = self.day();
+        for (kind, count) in tick.polls {
+            *day.polls.entry(kind.name()).or_default() += count;
+        }
+        day.poll_changes += tick.changed;
     }
 
     async fn sweep(&mut self) {
@@ -778,7 +801,10 @@ impl Sim {
             }
         }
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());
+        let rechecked = patchula_engine::rechecked();
+        let since = std::mem::replace(&mut self.rechecked, rechecked);
         let day = self.day();
+        day.rechecked += rechecked - since;
         day.batches += batches.len();
         day.worker_ms += worker;
         day.quiet += claimed.saturating_sub(rows);
@@ -1259,7 +1285,7 @@ pub fn summary(outcome: &Outcome) -> String {
     for host in &hosts {
         out.push_str(&format!("\treq:{host}"));
     }
-    out.push_str("\treq:total\n");
+    out.push_str("\treq:total\tpolls:catalog\tpolls:advisory\tpoll_changes\trechecked\n");
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!("{index}\t{}\t{}", day.sweeps, day.batches));
         for status in &statuses {
@@ -1269,7 +1295,14 @@ pub fn summary(outcome: &Outcome) -> String {
         for host in &hosts {
             out.push_str(&format!("\t{}", day.requests.get(*host).unwrap_or(&0)));
         }
-        out.push_str(&format!("\t{}\n", day.requests.values().sum::<u64>()));
+        out.push_str(&format!(
+            "\t{}\t{}\t{}\t{}\t{}\n",
+            day.requests.values().sum::<u64>(),
+            day.polls.get("catalog").unwrap_or(&0),
+            day.polls.get("advisory").unwrap_or(&0),
+            day.poll_changes,
+            day.rechecked,
+        ));
     }
     out.push_str("\nevent\tcount\tmedian_min\tmax_min\n");
     for event in Event::ALL {

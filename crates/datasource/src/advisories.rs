@@ -252,6 +252,10 @@ struct Batch {
 }
 /// Advisory IDs and modification times per query, before their records.
 pub type AdvisoryListing = BTreeMap<AdvisoryQuery, Vec<(String, String)>>;
+/// When OSV answered each query of a listing, in Unix milliseconds: the
+/// batch's time for a query it posted, the stored time for one answered
+/// from state.
+pub type Observed = BTreeMap<AdvisoryQuery, i64>;
 #[derive(Deserialize)]
 struct BatchResult {
     #[serde(default)]
@@ -335,7 +339,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 17;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -383,7 +387,7 @@ impl Client {
         queries: &BTreeSet<AdvisoryQuery>,
         access: &OsvAccess<'_>,
     ) -> Result<BTreeMap<AdvisoryQuery, Vec<Arc<Advisory>>>> {
-        let listing = self.advisory_listing(queries, access).await?;
+        let (listing, _) = self.advisory_listing(queries, access).await?;
         self.advisory_records(&listing, access, |_| true).await
     }
 
@@ -392,14 +396,16 @@ impl Client {
     /// is answered from `osv-listing` state; the rest go in the batch, and a
     /// failed batch stores nothing. A revalidating client asks OSV again.
     /// Listings are read and stored public or scoped as `access` says.
+    /// Also returns when OSV answered each query.
     pub async fn advisory_listing(
         &self,
         queries: &BTreeSet<AdvisoryQuery>,
         access: &OsvAccess<'_>,
-    ) -> Result<AdvisoryListing> {
+    ) -> Result<(AdvisoryListing, Observed)> {
         let window = self.http.advisory_freshness();
         let reading = &access.reading();
         let mut answered = AdvisoryListing::new();
+        let mut observed = Observed::new();
         let mut pending: Vec<(&AdvisoryQuery, Option<String>)> = Vec::new();
         // The stored listings are read across the cache's readers at once.
         // Streamed by index: a closure over `&AdvisoryQuery` returning a
@@ -426,6 +432,7 @@ impl Client {
         for (query, saved) in saved {
             match saved {
                 Some(saved) => {
+                    observed.insert(query.clone(), saved.fetched_at);
                     answered.insert(query.clone(), saved.vulns);
                 }
                 None => pending.push((query, None)),
@@ -487,6 +494,7 @@ impl Client {
             let vulns: Vec<(String, String)> =
                 vulns.into_iter().map(|l| (l.id, l.modified)).collect();
             answered.insert(query.clone(), vulns.clone());
+            observed.insert(query.clone(), fetched_at);
             stored.push((
                 ListingScope::of(query, writing.clone()),
                 StoredListing { fetched_at, vulns },
@@ -494,7 +502,7 @@ impl Client {
         }
         // One writer transaction for every listing the batch learned.
         self.cache.set_states(&stored).await?;
-        Ok(answered)
+        Ok((answered, observed))
     }
 
     /// The records of a listing's advisories that `wanted` selects, read from
@@ -1012,7 +1020,7 @@ mod tests {
         let (client, cache) = client(osv.clone(), 3600).await;
         let q = query("npm", "lodash", "4.17.11");
         seed(&cache, &q, now(), &[("GHSA-old", "2026-01-01T00:00:00Z")]).await;
-        let listing = client
+        let (listing, _) = client
             .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
@@ -1034,7 +1042,7 @@ mod tests {
         let (client, _) = client(osv.clone(), 3600).await;
         let q = query("npm", "lodash", "4.17.11");
         let queries = || BTreeSet::from([q.clone()]);
-        let listing = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
+        let (listing, _) = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
         assert_eq!(
             listing[&q],
             [("GHSA-new".to_owned(), "2026-01-02T00:00:00Z".to_owned())]
@@ -1047,7 +1055,7 @@ mod tests {
                 "4.17.11".to_owned()
             )]]
         );
-        let listing = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
+        let (listing, _) = client.advisory_listing(&queries(), &PUBLIC).await.unwrap();
         assert_eq!(listing[&q][0].0, "GHSA-new");
         assert_eq!(osv.asked().len(), 1, "the second run must not post");
     }
@@ -1070,7 +1078,7 @@ mod tests {
             &[("GHSA-old", "2026-01-01T00:00:00Z")],
         )
         .await;
-        let listing = client
+        let (listing, _) = client
             .advisory_listing(&BTreeSet::from([fresh.clone(), stale.clone()]), &PUBLIC)
             .await
             .unwrap();
@@ -1102,7 +1110,7 @@ mod tests {
             &[("GHSA-old", "2026-01-01T00:00:00Z")],
         )
         .await;
-        let listing = client
+        let (listing, _) = client
             .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await
             .unwrap();
@@ -1120,7 +1128,7 @@ mod tests {
         let (client, cache) = client(osv.clone(), 3600).await;
         let q = query("npm", "lodash", "4.17.11");
         seed(&cache, &q, now(), &[("GHSA-old", "2026-01-01T00:00:00Z")]).await;
-        let listing = client
+        let (listing, _) = client
             .revalidating()
             .advisory_listing(&BTreeSet::from([q.clone()]), &PUBLIC)
             .await

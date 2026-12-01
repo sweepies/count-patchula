@@ -78,6 +78,14 @@ pub struct Input {
     pub name: String,
     /// A hash of the answer the run read; `None` when the read failed.
     pub content: Option<String>,
+    /// When upstream last confirmed `content`: the time the catalog view
+    /// or OSV listing the run used was fetched, or the run's own time for
+    /// what it read live. `None` with no content.
+    pub observed_at: Option<i64>,
+    /// How stale this repository may see the input, in milliseconds: the
+    /// bound its run promises for it. 0 for an input the poller does not
+    /// watch, which it never re-reads.
+    pub max_age_ms: i64,
 }
 
 /// What one repository's settle wrote.
@@ -107,12 +115,19 @@ pub struct Summary {
     pub dependents_p90: u64,
 }
 
-/// `fleet_watch`'s row for one input, as it is looked up.
-pub(crate) const WATCH_ROW: &str =
-    "SELECT id,content,orphaned_at FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
+/// `poll_at` of a row nothing polls: an input kind the poller does not
+/// watch yet, a zero bound, or a row with no dependents.
+pub const NEVER: i64 = i64::MAX;
+/// The first retry after a failed poll; each further failure doubles it, up
+/// to the row's bound.
+pub const RETRY_MS: i64 = 60_000;
+
+/// `fleet_watch`'s row for one input, as the settle reads it.
+pub(crate) const WATCH_ROW: &str = "SELECT id,content,orphaned_at,observed_at,max_age_ms,\
+     poll_at,failures FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
 /// A repository's input rows, as the settle diff reads them.
 pub(crate) const INPUT_ROWS: &str =
-    "SELECT watch,read FROM fleet_inputs WHERE installation=?1 AND repo=?2";
+    "SELECT watch,read,max_age_ms FROM fleet_inputs WHERE installation=?1 AND repo=?2";
 /// The repositories with input rows in one installation.
 pub(crate) const INPUT_REPOS: &str = "SELECT DISTINCT repo FROM fleet_inputs WHERE installation=?1";
 /// Deletes a repository's input rows in the installation that holds it,
@@ -127,21 +142,84 @@ pub(crate) const LISTED: &str =
 /// The repositories reading one watch row: the reverse lookup a poller
 /// takes from a changed row to the repositories to wake.
 pub const DEPENDENTS: &str = "SELECT installation,repo FROM fleet_inputs WHERE watch=?1";
-/// Marks the watch rows with no dependents, from `?1` on.
-pub(crate) const MARK_ORPHANS: &str = "UPDATE fleet_watch SET orphaned_at=?1 \
+/// The shortest bound among one watch row's dependents.
+pub(crate) const SHORTEST_BOUND: &str = "SELECT min(max_age_ms) FROM fleet_inputs WHERE watch=?1";
+/// Marks the watch rows with no dependents, from `?1` on, and stops
+/// polling them.
+pub(crate) const MARK_ORPHANS: &str = "UPDATE fleet_watch SET orphaned_at=?1,poll_at=9223372036854775807 \
      WHERE orphaned_at IS NULL AND NOT EXISTS (SELECT 1 FROM fleet_inputs WHERE watch=fleet_watch.id)";
 /// Deletes the watch rows that have had no dependents since before `?1`.
 pub(crate) const PRUNE_ORPHANS: &str = "DELETE FROM fleet_watch WHERE orphaned_at<?1 \
      AND NOT EXISTS (SELECT 1 FROM fleet_inputs WHERE watch=fleet_watch.id)";
+/// The rows due for a poll at `?1`, oldest first, at most `?2`.
+pub(crate) const DUE: &str = "SELECT id,kind,scope,key,max_age_ms,failures FROM fleet_watch \
+     WHERE poll_at<=?1 ORDER BY poll_at LIMIT ?2";
+/// One watch row's freshness, as a run reads it.
+pub(crate) const FRESHNESS: &str =
+    "SELECT observed_at,max_age_ms,content FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
 
 /// The row's scope column: '' for a public row, else the installation and
 /// the credential scope digest.
-fn scope_column(installation: u64, scope: Option<&str>) -> String {
+pub fn scope_column(installation: u64, scope: Option<&str>) -> String {
     scope.map_or_else(String::new, |digest| format!("{installation}:{digest}"))
 }
 
+/// The installation and credential scope digest of a scope column; `None`
+/// for a public row's ''.
+pub fn parse_scope(column: &str) -> Option<(u64, &str)> {
+    let (installation, digest) = column.split_once(':')?;
+    Some((installation.parse().ok()?, digest))
+}
+
+/// Up to a tenth of `max_age_ms`, spread by `seed`, so rows observed
+/// together are not all polled in the same tick.
+fn jitter(seed: &str, at: i64, max_age_ms: i64) -> i64 {
+    // FNV-1a: stable across builds, which a std hasher is not.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in seed.bytes().chain(at.to_le_bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash % (max_age_ms / 10 + 1) as u64) as i64
+}
+
+/// When a row last observed at `observed_at` is next polled: inside its
+/// bound, by up to a tenth of it, so a run finds it fresh while the poller
+/// keeps up. Due at once when it was never observed; never with a zero
+/// bound.
+pub(crate) fn next_poll(seed: &str, observed_at: Option<i64>, max_age_ms: i64) -> i64 {
+    if max_age_ms <= 0 {
+        return NEVER;
+    }
+    match observed_at {
+        None => 0,
+        Some(at) => at
+            .saturating_add(max_age_ms)
+            .saturating_sub(jitter(seed, at, max_age_ms)),
+    }
+}
+
+/// When a row is polled again after its `failures`-th failure in a row at
+/// `now`: from [`RETRY_MS`], doubling, up to its bound.
+pub(crate) fn retry_at(now: i64, failures: i64, max_age_ms: i64) -> i64 {
+    let backoff = RETRY_MS.saturating_mul(1 << (failures - 1).clamp(0, 30));
+    now.saturating_add(backoff.min(max_age_ms.max(RETRY_MS)))
+}
+
+/// One watch row as the settle reads it.
+struct Watched {
+    id: i64,
+    content: Option<String>,
+    orphaned: bool,
+    observed_at: Option<i64>,
+    max_age_ms: i64,
+    poll_at: i64,
+    failures: i64,
+}
+
 /// Replaces `repo`'s input rows with `inputs`, writing only the rows that
-/// changed, and brings each watch row's content to what the run read.
+/// changed, and brings each watch row's content to the newest observation
+/// and its bound to the shortest among its dependents.
 pub(crate) fn settle(
     tx: &Transaction<'_>,
     installation: u64,
@@ -150,37 +228,65 @@ pub(crate) fn settle(
     now: i64,
 ) -> Result<Settled> {
     let started = std::time::Instant::now();
-    let mut wanted: BTreeMap<i64, Option<&str>> = BTreeMap::new();
+    let mut wanted: BTreeMap<i64, (Option<&str>, i64)> = BTreeMap::new();
     let mut kinds = BTreeMap::new();
     {
         let mut find = tx.prepare_cached(WATCH_ROW)?;
         let mut insert = tx.prepare_cached(
-            "INSERT INTO fleet_watch (kind,scope,key,source,name,content,changed_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO fleet_watch (kind,scope,key,source,name,content,changed_at,\
+             observed_at,max_age_ms,poll_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         )?;
         let mut update = tx.prepare_cached(
             "UPDATE fleet_watch SET content=?2,\
-             changed_at=CASE WHEN content IS ?2 THEN changed_at ELSE ?3 END,orphaned_at=NULL \
-             WHERE id=?1",
+             changed_at=CASE WHEN content IS ?2 THEN changed_at ELSE ?3 END,\
+             observed_at=?4,poll_at=?5,failures=?6,orphaned_at=NULL WHERE id=?1",
         )?;
         for input in inputs {
             let scope = scope_column(installation, input.scope.as_deref());
             let kind = input.kind.stored();
             let found = find
                 .query_row(params![kind, scope, input.key], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<i64>>(2)?,
-                    ))
+                    Ok(Watched {
+                        id: r.get(0)?,
+                        content: r.get(1)?,
+                        orphaned: r.get::<_, Option<i64>>(2)?.is_some(),
+                        observed_at: r.get(3)?,
+                        max_age_ms: r.get(4)?,
+                        poll_at: r.get(5)?,
+                        failures: r.get(6)?,
+                    })
                 })
                 .optional()?;
+            let observed_at = input.observed_at.filter(|_| input.content.is_some());
             let id = match found {
-                Some((id, content, orphaned)) => {
-                    if content != input.content || orphaned.is_some() {
-                        update.execute(params![id, input.content, now])?;
+                Some(row) => {
+                    // Only a newer observation moves the row: a run that
+                    // read the store, or an older view, read what the row
+                    // already holds or something the poller has since
+                    // replaced.
+                    let newer =
+                        observed_at.is_some_and(|at| row.observed_at.is_none_or(|seen| at > seen));
+                    if newer || row.orphaned {
+                        let (content, observed_at, failures) = if newer {
+                            (input.content.as_deref(), observed_at, 0)
+                        } else {
+                            (row.content.as_deref(), row.observed_at, row.failures)
+                        };
+                        let poll_at = if failures > 0 {
+                            row.poll_at
+                        } else {
+                            next_poll(&input.key, observed_at, row.max_age_ms)
+                        };
+                        update.execute(params![
+                            row.id,
+                            content,
+                            now,
+                            observed_at,
+                            poll_at,
+                            failures
+                        ])?;
                     }
-                    id
+                    row.id
                 }
                 None => {
                     insert.execute(params![
@@ -190,44 +296,65 @@ pub(crate) fn settle(
                         input.source,
                         input.name,
                         input.content,
-                        now
+                        now,
+                        observed_at,
+                        input.max_age_ms,
+                        next_poll(&input.key, observed_at, input.max_age_ms),
                     ])?;
                     tx.last_insert_rowid()
                 }
             };
-            if wanted.insert(id, input.content.as_deref()).is_none() {
-                *kinds.entry(input.kind).or_default() += 1;
+            match wanted.entry(id) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert((input.content.as_deref(), input.max_age_ms));
+                    *kinds.entry(input.kind).or_default() += 1;
+                }
+                // The same row listed twice keeps the shorter bound.
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    let bound = &mut entry.get_mut().1;
+                    *bound = (*bound).min(input.max_age_ms);
+                }
             }
         }
     }
-    let stored: BTreeMap<i64, Option<String>> = {
+    let stored: BTreeMap<i64, (Option<String>, i64)> = {
         let mut query = tx.prepare_cached(INPUT_ROWS)?;
         query
             .query_map(params![installation as i64, repo], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
             })?
             .collect::<std::result::Result<_, _>>()?
     };
     let mut written = 0;
+    // Watch rows whose dependents' bounds moved: an input added, dropped
+    // or given another bound.
+    let mut bounds = Vec::new();
     {
         let mut delete = tx.prepare_cached(
             "DELETE FROM fleet_inputs WHERE installation=?1 AND repo=?2 AND watch=?3",
         )?;
         for watch in stored.keys().filter(|watch| !wanted.contains_key(watch)) {
             delete.execute(params![installation as i64, repo, watch])?;
+            bounds.push(*watch);
             written += 1;
         }
         let mut upsert = tx.prepare_cached(
-            "INSERT INTO fleet_inputs (installation,repo,watch,read) VALUES (?1,?2,?3,?4) \
-             ON CONFLICT(installation,repo,watch) DO UPDATE SET read=excluded.read",
+            "INSERT INTO fleet_inputs (installation,repo,watch,read,max_age_ms) \
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(installation,repo,watch) \
+             DO UPDATE SET read=excluded.read,max_age_ms=excluded.max_age_ms",
         )?;
-        for (watch, read) in &wanted {
-            if stored.get(watch).map(Option::as_deref) != Some(*read) {
-                upsert.execute(params![installation as i64, repo, watch, read])?;
+        for (watch, (read, bound)) in &wanted {
+            let known = stored.get(watch);
+            if known.map(|(read, bound)| (read.as_deref(), *bound)) != Some((*read, *bound)) {
+                upsert.execute(params![installation as i64, repo, watch, read, bound])?;
+                if known.is_none_or(|(_, known)| known != bound) {
+                    bounds.push(*watch);
+                }
                 written += 1;
             }
         }
     }
+    rebound(tx, &bounds)?;
     Ok(Settled {
         installation,
         repo: repo.to_owned(),
@@ -235,6 +362,45 @@ pub(crate) fn settle(
         written,
         micros: started.elapsed().as_micros() as u64,
     })
+}
+
+/// Brings each of `watches`' bound to the shortest among its dependents,
+/// and its next poll with it. A row left with no dependents keeps its
+/// bound until the orphan pass stops polling it.
+fn rebound(tx: &Transaction<'_>, watches: &[i64]) -> Result<()> {
+    let mut shortest = tx.prepare_cached(SHORTEST_BOUND)?;
+    let mut read = tx.prepare_cached(
+        "SELECT key,observed_at,max_age_ms,poll_at,failures FROM fleet_watch WHERE id=?1",
+    )?;
+    let mut update =
+        tx.prepare_cached("UPDATE fleet_watch SET max_age_ms=?2,poll_at=?3 WHERE id=?1")?;
+    for watch in watches {
+        let Some(bound) = shortest.query_row([watch], |r| r.get::<_, Option<i64>>(0))? else {
+            continue;
+        };
+        let (key, observed_at, max_age_ms, poll_at, failures) = read.query_row([watch], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        if bound == max_age_ms {
+            continue;
+        }
+        let scheduled = next_poll(&key, observed_at, bound);
+        // A row backing off after failures keeps its retry unless the new
+        // bound comes first.
+        let poll_at = if failures > 0 {
+            poll_at.min(scheduled)
+        } else {
+            scheduled
+        };
+        update.execute(params![watch, bound, poll_at])?;
+    }
+    Ok(())
 }
 
 /// Deletes the input rows of `installation`'s repositories not in `listed`.
@@ -263,7 +429,198 @@ pub fn nearest_rank(len: usize, share: usize) -> usize {
     (len * share).div_ceil(100).clamp(1, len.max(1)) - 1
 }
 
+/// A watch row due for a poll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub id: i64,
+    pub kind: Kind,
+    /// The scope column: '' for a public row, else what [`parse_scope`]
+    /// reads.
+    pub scope: String,
+    pub key: String,
+    pub max_age_ms: i64,
+    pub failures: i64,
+}
+
+/// What a poll of one watch row found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Poll {
+    /// Upstream answered; `content` hashes the answer, as a run's input
+    /// would.
+    Observed { content: String },
+    /// The read failed; the row keeps its content and backs off.
+    Failed,
+    /// The poller cannot read the row (no installation serves its scope any
+    /// more, or nothing is stored to read it from); runs that still list it
+    /// read it themselves. Polled again after its bound.
+    Deferred,
+}
+
+/// What a batch of polls wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Polled {
+    /// Rows whose content changed.
+    pub changed: usize,
+    /// Rows whose read failed.
+    pub failed: usize,
+}
+
+/// A watch row's freshness, as a run reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Freshness {
+    pub observed_at: Option<i64>,
+    pub max_age_ms: i64,
+    pub content: Option<String>,
+}
+impl Freshness {
+    /// Whether a run at `now` may serve the row from the store: it holds an
+    /// answer upstream confirmed within its bound.
+    pub fn fresh(&self, now: i64) -> bool {
+        self.content.is_some()
+            && self.max_age_ms > 0
+            && self
+                .observed_at
+                .is_some_and(|at| at <= now && now - at < self.max_age_ms)
+    }
+}
+
 impl Cache {
+    /// Up to `limit` watch rows due for a poll at `now`, oldest due first.
+    pub async fn due_watches(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(DUE)?;
+            let rows = query
+                .query_map(params![now, limit as i64], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(id, kind, scope, key, max_age_ms, failures)| {
+                    Some(Due {
+                        id,
+                        kind: Kind::from_stored(kind)?,
+                        scope,
+                        key,
+                        max_age_ms,
+                        failures,
+                    })
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// Writes what polls at `now` found: an observation replaces the
+    /// content, confirms it and schedules the next poll inside the bound; a
+    /// failure keeps the content and backs off from [`RETRY_MS`] up to the
+    /// bound; a deferred row is polled again after its bound.
+    pub async fn polled(&self, mut polls: Vec<(i64, Poll)>, now: i64) -> Result<Polled> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let mut polled = Polled::default();
+            {
+                let mut read = tx.prepare_cached(
+                    "SELECT key,content,max_age_ms,failures FROM fleet_watch WHERE id=?1",
+                )?;
+                let mut observed = tx.prepare_cached(
+                    "UPDATE fleet_watch SET content=?2,\
+                     changed_at=CASE WHEN content IS ?2 THEN changed_at ELSE ?3 END,\
+                     observed_at=?3,poll_at=?4,failures=0 WHERE id=?1",
+                )?;
+                let mut reschedule =
+                    tx.prepare_cached("UPDATE fleet_watch SET poll_at=?2,failures=?3 WHERE id=?1")?;
+                for (id, poll) in std::mem::take(&mut polls) {
+                    // A row pruned or re-scoped since it was read is gone.
+                    let Some((key, content, max_age_ms, failures)) = read
+                        .query_row([id], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, i64>(3)?,
+                            ))
+                        })
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    match poll {
+                        Poll::Observed { content: found } => {
+                            if content.as_deref() != Some(found.as_str()) {
+                                polled.changed += 1;
+                            }
+                            observed.execute(params![
+                                id,
+                                found,
+                                now,
+                                next_poll(&key, Some(now), max_age_ms)
+                            ])?;
+                        }
+                        Poll::Failed => {
+                            polled.failed += 1;
+                            let failures = failures + 1;
+                            let poll_at = if max_age_ms > 0 {
+                                retry_at(now, failures, max_age_ms)
+                            } else {
+                                NEVER
+                            };
+                            reschedule.execute(params![id, poll_at, failures])?;
+                        }
+                        Poll::Deferred => {
+                            let poll_at = if max_age_ms > 0 {
+                                now.saturating_add(max_age_ms)
+                            } else {
+                                NEVER
+                            };
+                            reschedule.execute(params![id, poll_at, failures])?;
+                        }
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(polled)
+        })
+        .await
+    }
+
+    /// The freshness of the watch rows of `kind` under `scope` (a
+    /// [`scope_column`]) named by `keys`; a key with no row is absent.
+    pub async fn freshness(
+        &self,
+        kind: Kind,
+        scope: String,
+        keys: Vec<String>,
+    ) -> Result<BTreeMap<String, Freshness>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(FRESHNESS)?;
+            let mut found = BTreeMap::new();
+            for key in &keys {
+                if let Some(freshness) = query
+                    .query_row(params![kind.stored(), scope, key], |r| {
+                        Ok(Freshness {
+                            observed_at: r.get(0)?,
+                            max_age_ms: r.get(1)?,
+                            content: r.get(2)?,
+                        })
+                    })
+                    .optional()?
+                {
+                    found.insert(key.clone(), freshness);
+                }
+            }
+            Ok(found)
+        })
+        .await
+    }
+
     /// Marks the watch rows that have no dependents as of `now` and deletes
     /// those that have had none for [`ORPHAN_MS`]. Returns how many it
     /// deleted.
@@ -328,8 +685,12 @@ mod tests {
             source: "npm".into(),
             name: key.into(),
             content: Some(content.into()),
+            observed_at: Some(0),
+            max_age_ms: HOUR,
         }
     }
+
+    const HOUR: i64 = 3_600_000;
 
     async fn cache() -> Cache {
         Cache::open(":memory:", Options::default()).await.unwrap()
@@ -619,6 +980,128 @@ mod tests {
         assert_eq!(watch_rows(&cache).await, 2);
     }
 
+    /// `(max_age_ms, poll_at, observed_at)` of the watch row keyed `key`.
+    async fn schedule(cache: &Cache, key: &str) -> (i64, i64, Option<i64>) {
+        let key = key.to_owned();
+        cache
+            .read(move |store| {
+                Ok(store.conn.query_row(
+                    "SELECT max_age_ms,poll_at,observed_at FROM fleet_watch WHERE key=?1",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn bounded(key: &str, max_age_ms: i64, observed_at: i64) -> Input {
+        Input {
+            max_age_ms,
+            observed_at: Some(observed_at),
+            ..input(Kind::Catalog, key, "c")
+        }
+    }
+
+    #[tokio::test]
+    async fn the_bound_is_the_shortest_among_dependents_and_follows_them() {
+        let cache = cache().await;
+        let day = 23 * HOUR;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", day, 0)]),
+        )
+        .await;
+        let (bound, poll_at, _) = schedule(&cache, "pad").await;
+        assert_eq!(bound, day);
+        assert!(poll_at > day * 9 / 10 - 1 && poll_at <= day, "{poll_at}");
+        // A dependent with no wait shortens it, and the next poll with it.
+        run(
+            &cache,
+            "o/b",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 0)]),
+        )
+        .await;
+        let (bound, poll_at, _) = schedule(&cache, "pad").await;
+        assert_eq!(bound, HOUR);
+        assert!(poll_at <= HOUR, "{poll_at}");
+        // Once it stops reading the key, the bound relaxes again.
+        run(&cache, "o/b", Finish::Done, Some(vec![])).await;
+        assert_eq!(schedule(&cache, "pad").await.0, day);
+        // An unwatched input is never polled.
+        run(
+            &cache,
+            "o/c",
+            Finish::Done,
+            Some(vec![bounded("tool", 0, 0)]),
+        )
+        .await;
+        assert_eq!(schedule(&cache, "tool").await.1, NEVER);
+    }
+
+    #[tokio::test]
+    async fn only_a_newer_observation_moves_a_row() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![bounded("pad", HOUR, 1000)]),
+        )
+        .await;
+        cache
+            .polled(
+                vec![(
+                    1,
+                    Poll::Observed {
+                        content: "polled".into(),
+                    },
+                )],
+                5000,
+            )
+            .await
+            .unwrap();
+        // A run that read an older view settles without undoing the poll.
+        let older = Input {
+            content: Some("old".into()),
+            ..bounded("pad", HOUR, 2000)
+        };
+        run(&cache, "o/a", Finish::Done, Some(vec![older])).await;
+        let freshness = cache
+            .freshness(Kind::Catalog, String::new(), vec!["pad".into()])
+            .await
+            .unwrap();
+        assert_eq!(freshness["pad"].content.as_deref(), Some("polled"));
+        assert_eq!(freshness["pad"].observed_at, Some(5000));
+        assert!(freshness["pad"].fresh(5000 + HOUR - 1));
+        assert!(!freshness["pad"].fresh(5000 + HOUR));
+    }
+
+    #[tokio::test]
+    async fn due_rows_come_oldest_first_and_orphans_are_not_polled() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/a",
+            Finish::Done,
+            Some(vec![
+                bounded("late", HOUR, 0),
+                bounded("early", HOUR, -HOUR / 2),
+            ]),
+        )
+        .await;
+        let due = cache.due_watches(2 * HOUR, 10).await.unwrap();
+        let keys: Vec<&str> = due.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["early", "late"]);
+        assert_eq!(cache.due_watches(2 * HOUR, 1).await.unwrap().len(), 1);
+        run(&cache, "o/a", Finish::Done, Some(vec![])).await;
+        cache.prune_watch(2 * HOUR).await.unwrap();
+        assert!(cache.due_watches(2 * HOUR, 10).await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn the_settle_removal_and_reverse_lookup_use_indexes() {
         let cache = cache().await;
@@ -634,6 +1117,9 @@ mod tests {
                     MARK_ORPHANS,
                     PRUNE_ORPHANS,
                     LISTED,
+                    DUE,
+                    FRESHNESS,
+                    SHORTEST_BOUND,
                 ] {
                     let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
                     let count = statement.parameter_count();

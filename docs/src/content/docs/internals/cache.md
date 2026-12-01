@@ -443,7 +443,10 @@ dependency with a positive effective `waitHours`
 reuses a catalog younger than `clamp(waitHours - 1, 1, 24)` hours, 23 hours
 for the default 24-hour wait. Zero keeps the usual HTTP freshness. Dependencies
 sharing a catalog use the shortest wait among them. A release that must wait a
-day does not need a fresh catalog on every run.
+day does not need a fresh catalog on every run. On the server, a queued
+batch's run also serves a view whose watch row the
+[poller](/internals/scheduler/#runs-read-the-store) confirmed within its
+bound, whatever the wait.
 
 Only the catalog is cached; policy always uses the current time, so a known
 held-back release can become eligible during reuse. The report records
@@ -456,8 +459,10 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 ## Watch and input rows
 
 The server records what each repository's answer was computed from, in two
-tables (migration 020). Only the server writes them; the CLI and the Action
-write none, and nothing but the hourly prune and summary reads them yet.
+tables (migration 021, which rebuilt 020's with the poller's columns). Only
+the server writes them; the CLI and the Action write none. The
+[poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
+read their freshness.
 
 - `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
   an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
@@ -473,10 +478,16 @@ write none, and nothing but the hourly prune and summary reads them yet.
   Everything else is scoped to the owning installation and a digest of the
   credential scope and operator registry entries it was read under; git
   refs and tags, read with the installation token, always are.
+  The poller's columns: `observed_at`, when upstream last confirmed the
+  content (a run's own read, or a poll); `max_age_ms`, the shortest bound
+  among the row's dependents, 0 for a kind the poller does not watch;
+  `poll_at`, the next poll (`i64::MAX` for a row nothing polls), indexed;
+  and `failures`, failed polls in a row.
 - `fleet_inputs` lists, per installation and repository, the watch rows its
-  last complete run read and the content hash it read from each. It is
-  keyed by repository and indexed by watch row, the reverse lookup from a
-  changed row to the repositories that read it.
+  last complete run read, the content hash it read from each and the bound
+  (`max_age_ms`) its run promises for it. It is keyed by repository and
+  indexed by watch row, the reverse lookup from a changed row to the
+  repositories that read it.
 
 A run's inputs come from the same per-repository record its lookup hint is
 saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its
@@ -501,14 +512,18 @@ done after a run whose report ended complete: a run that fails, is
 requeued or does not complete settles nothing and keeps the old rows, which
 can only over-state what the repository depends on. A repository that is
 no longer in `server_repositories` when its claim finishes (removed while
-it ran) settles nothing either, so removal is never undone. It upserts each watch
-row with the content this run read and replaces the repository's input
-rows as a diff against the stored set, so an unchanged repository writes
-no input row. Removing a repository (a webhook, a rename's old name, a
+it ran) settles nothing either, so removal is never undone. It inserts the
+watch rows new to the fleet, moves an existing row's content only on an
+observation newer than the row's (so a run that read the store, or an
+older view, never undoes a poll), replaces the repository's input rows as a
+diff against the stored set, so an unchanged repository writes no input
+row, and recomputes the bound and next poll of each row whose dependents
+changed. Removing a repository (a webhook, a rename's old name, a
 discovery listing that no longer names it or no longer allows it) or an
 installation deletes its input rows in the transaction that updates
 `server_repositories`. Every hour the server marks the watch rows with no
-dependents and deletes those that have had none for a week, then logs the
+dependents, which stops polling them, and deletes those that have had none
+for a week, then logs the
 watch rows by kind, the input rows and the dependents per watch row that
 has any (maximum, and median and 90th percentile by nearest rank). Each settle logs its repository's input
 count by kind at debug level.

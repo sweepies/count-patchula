@@ -149,7 +149,10 @@ with today's.
   the crate's `testing` feature builds: the same engines, queue, webhook
   router, sweep enqueue and worker turn `serve` runs. The simulation
   decides when the sweep fires (from `sweepCron`), posts signed webhook
-  deliveries through the router, and drains the queue.
+  deliveries through the router, and drains the queue. Before each sweep
+  and each event it runs the [poller](/internals/scheduler/) over every
+  watch row due at that instant, as the poller's task would have between
+  the walk's steps; its requests count with the rest.
 - **Clock.** Every wall-clock read on the server's path, the cache's, the
   HTTP freshness rules' and the datasources' goes through
   `patchula_cache::clock`; the GitHub client keeps the system clock, so
@@ -210,7 +213,10 @@ times. The simulation prints the table with its values.
 ### Running it
 
 The simulation is excluded from the normal suite and from CI; the rest of
-the suite runs there as usual, the oracle's pure unit tests included. The
+the suite runs there as usual, the oracle's pure unit tests included, and
+so do the poller's scenarios (`crates/server/tests/fleet/scenarios.rs`):
+small hand-made worlds on the same upstreams, each pinning the requests a
+poll or a sweep sends, which take turns since each freezes the clock. The
 simulation runs on demand, as an ignored test, and a PR
 that changes the scheduler, the cache or how catalogs are read runs it and
 reports the numbers. It discards its transcript as it goes and reports
@@ -225,7 +231,9 @@ mise run benchmarks:fleet --installations 2 --mirrors 1
 
 It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
-by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV);
+by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
+the poller's polls by kind and how many found a change, and the catalogs
+read live again before a write;
 per event kind, how many were absorbed and their median and maximum
 staleness in minutes; the bound table; the `catalog` state rows the
 server's cache holds at the end; the watch rows by kind, the input rows and

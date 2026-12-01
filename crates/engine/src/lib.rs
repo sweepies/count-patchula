@@ -4,6 +4,7 @@ mod catalogs;
 mod inputs;
 mod lookup;
 mod overrides;
+mod poll;
 mod report;
 pub mod repository;
 pub mod settings;
@@ -11,6 +12,8 @@ pub mod settings;
 mod state_parity;
 mod sweep;
 mod write;
+#[cfg(feature = "testing")]
+pub use write::rechecked;
 
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
@@ -133,7 +136,22 @@ pub struct Engine {
     /// so adding, removing or rotating an entry misses every view read
     /// before, as the HTTP cache misses the responses keyed by the entry.
     registry_scope: String,
+    /// Set on the server: runs serve catalogs whose watch row the poller
+    /// confirmed within its bound from the store.
+    watch: Option<Watch>,
 }
+/// How a server engine reads the poller's watch rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Watch {
+    /// The installation the engine runs for, which owns its scoped rows.
+    pub installation: u64,
+    /// `server.pollSecs` in milliseconds: the bound of a catalog with no
+    /// release-age wait.
+    pub poll_ms: i64,
+}
+/// The bound of a catalog with no release-age wait outside a server: the
+/// default `server.pollSecs`.
+pub const DEFAULT_POLL_MS: i64 = 3_600_000;
 /// Each complete repository's inputs from a run, by repository: what its
 /// answer was computed from, for the server's watch and input rows.
 pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
@@ -172,6 +190,10 @@ struct Work {
     /// inputs and the repository had an evaluator. Only a repository that
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
+    /// The catalog keys the lookup served from a stored view rather than
+    /// reading them this run; the write reads a proposal's again before
+    /// writing it.
+    reused: BTreeSet<LookupKey>,
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with
@@ -191,6 +213,7 @@ impl Work {
             private: None,
             inputs: None,
             local: false,
+            reused: BTreeSet::new(),
         }
     }
     /// A repository's work from its extraction: the report carries the
@@ -268,12 +291,19 @@ struct Lookups {
     /// The keys whose catalog is a public view, shared by every
     /// installation.
     public: BTreeSet<LookupKey>,
+    /// When upstream last confirmed each catalog.
+    observed: BTreeMap<LookupKey, i64>,
     /// Git ref digests read so far: hints, current refs, proposals.
     digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,
     advisories:
         BTreeMap<patchula_datasource::AdvisoryQuery, Vec<Arc<patchula_datasource::Advisory>>>,
     /// The OSV batch failed, so `advisories` says nothing.
     advisories_failed: bool,
+    /// The listing `advisories` was read from: each query's advisory IDs
+    /// and modification times, as OSV listed them.
+    advisory_listing: patchula_datasource::AdvisoryListing,
+    /// When OSV answered each query, direct or from an image comparison.
+    advisory_observed: patchula_datasource::Observed,
     /// What `advisories` holds is public (`Engine::public_read`): no
     /// operator entry covers OSV for this run and no read carried a
     /// credential. False until the batch says so, so its rows stay scoped.
@@ -590,6 +620,12 @@ impl Engine {
             .take()
             .map(|runner| runner.with_cache_limit(cache_gib));
     }
+    /// A server sets this before each run: `Some` for a queued batch,
+    /// which serves catalogs the poller keeps fresh from the store; `None`
+    /// for a remote run, which reads as the CLI does.
+    pub fn set_watch(&mut self, watch: Option<Watch>) {
+        self.watch = watch;
+    }
     /// A server sets this between batches as its settings change.
     pub fn set_advertised_server(&mut self, url: Option<String>) {
         self.advertised_server = url;
@@ -686,6 +722,7 @@ impl Engine {
             advertised_server: None,
             progress: Arc::new(()),
             registry_scope,
+            watch: None,
         };
         engine.look_up_mise_tools_with_runner();
         Ok(engine)

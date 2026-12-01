@@ -84,6 +84,8 @@ pub struct World {
     pub advisories: Vec<Advisory>,
     /// Package index by name.
     pub index: BTreeMap<String, usize>,
+    /// OSV.dev answers 500 to every request while set.
+    pub osv_down: bool,
 }
 
 /// `M.m.p[-pre]` as a sortable key; a prerelease sorts below its release.
@@ -295,6 +297,9 @@ pub fn script(hosts: &Hosts, world: &Arc<Mutex<World>>) {
     let osv = world.clone();
     hosts.script("api.osv.dev", move |request, body| {
         let world = osv.lock().unwrap();
+        if world.osv_down {
+            return respond(500, &[], b"{}".to_vec());
+        }
         let path = request.url().path();
         if path == "/v1/querybatch" {
             return respond(
