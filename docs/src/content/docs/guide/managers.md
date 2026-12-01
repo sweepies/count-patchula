@@ -95,7 +95,8 @@ and report an error.
 ### Tool versions in action inputs {#version-inputs}
 
 The Count reads no action's inputs: what an input means is up to each action,
-so a tool version written into a step's `with:` is never updated. Each one he
+so a tool version written into the `with:` of a step or a reusable workflow
+call is never updated. Each one he
 finds, any `version` input or one ending in `-version` or `_version` with a
 literal value, is listed as skipped with what to do instead. Keep the version
 in `.tool-versions` (or the tool's own file, such as `.nvmrc` or `go.mod`) and

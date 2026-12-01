@@ -113,8 +113,8 @@ rules {
   new Rule {
     note = "Use Node LTS"
     select {
-      managers { "mise"; "github-actions" }
-      packages { "node"; "core:node"; "actions/node-versions" }
+      managers { "mise" }
+      packages { "node"; "core:node" }
       kinds { "tool" }
     }
     apply { channel = "lts" }

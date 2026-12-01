@@ -64,6 +64,7 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
                     &format!("{at}/uses"),
                     DependencyKind::ReusableWorkflow,
                 )?;
+                file.version_inputs(reference, value, &at);
             }
             if let Some(steps) = value.get("steps").and_then(Value::as_sequence) {
                 file.steps(steps, &format!("{at}/steps"))?;
@@ -132,7 +133,8 @@ impl Workflow<'_, '_> {
         Ok(())
     }
 
-    /// Records each literal version a step passes in `with:`. The Count
+    /// Records each literal version a step or reusable workflow call passes
+    /// in `with:`. The Count
     /// reads no action's inputs: what an input means is the action's own
     /// business, so a tool version kept there is never updated.
     fn version_inputs(&mut self, reference: &str, step: &Value, pointer: &str) {
