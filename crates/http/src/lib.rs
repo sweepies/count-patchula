@@ -276,6 +276,7 @@ pub use cached::{
     Bearer, Cached, Derived, Error as CacheError, NoRules, Options, RegistryRules, Stats,
 };
 pub use credentials::{Auth, Credential, entry_for, prefix as url_prefix};
+pub mod site;
 mod trace;
 pub use trace::{PhaseTrace, RequestTrace, TOKEN_SHAPES};
 mod tracked;

@@ -583,7 +583,12 @@ impl Batch for Engines {
                 .iter()
                 .filter(|w| !w.repo.is_empty() && settings.allows(id, &w.repo))
             {
-                if check_candidate(&client, item, &self.bot_login).await? {
+                if patchula_http::site::scope(
+                    "check-candidate",
+                    check_candidate(&client, item, &self.bot_login),
+                )
+                .await?
+                {
                     repositories.push(item.repo.clone());
                 }
             }
@@ -639,18 +644,29 @@ impl Batch for Engines {
                 let _held = self.hold(id, &repositories).await;
                 let mut slot = self.engine(id, settings).await?;
                 slot.engine().set_watch(Some(watch(id, settings)));
-                let result = slot
-                    .engine()
-                    .run_settled_at(
-                        patchula_engine::Options {
-                            repositories: repositories.clone(),
-                            ..patchula_engine::Options::default()
-                        },
-                        false,
-                        false,
-                        now(),
-                    )
-                    .await;
+                let at = now();
+                let run = slot.engine().run_settled_at(
+                    patchula_engine::Options {
+                        repositories: repositories.clone(),
+                        ..patchula_engine::Options::default()
+                    },
+                    false,
+                    false,
+                    at,
+                );
+                #[cfg(not(feature = "testing"))]
+                let result = run.await;
+                // Test builds check every settled repository is a fixpoint
+                // before anything else can change it, the slot still held.
+                #[cfg(feature = "testing")]
+                let result = {
+                    let (result, rechecks) = patchula_engine::rechecks_in(run).await;
+                    if let Ok((report, settled)) = &result {
+                        self.differential(id, settings, report, settled, at, rechecks > 0)
+                            .await;
+                    }
+                    result
+                };
                 slot.finish();
                 result
             };
@@ -712,7 +728,11 @@ impl Engines {
     ) -> RecordJob {
         let (cache, bot, member) = (self.cache.clone(), self.bot_login.clone(), self.member(id));
         RecordJob(Box::pin(async move {
-            crate::public::record(&cache, &client, &bot, id, &report, started, &member).await;
+            patchula_http::site::scope(
+                "record",
+                crate::public::record(&cache, &client, &bot, id, &report, started, &member),
+            )
+            .await;
         }))
     }
     /// Asks GitHub whether a repository is in this App's installation `id`.
@@ -1667,6 +1687,8 @@ async fn signal() {
     }
 }
 
+#[cfg(feature = "testing")]
+mod differential;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(test)]

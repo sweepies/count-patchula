@@ -7,7 +7,7 @@ use crate::world::{self, Advisory, Kind, Package, Version, World};
 use patchula_cache::Cache;
 use patchula_config::settings::Settings;
 use patchula_http::{Exchange, Transport};
-use patchula_server::testing::{Server, Tick};
+use patchula_server::testing::{KnownFailure, Server, Tick};
 use patchula_testkit::github::{FakeGitHub, Hosts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -28,13 +28,17 @@ struct Sent {
     credential: bool,
 }
 
-/// Notes every request, then routes it to the scripted hosts.
+/// Notes every request but the differential's, then routes it to the
+/// scripted hosts.
 struct Recorder {
     hosts: Arc<Hosts>,
     sent: Mutex<Vec<Sent>>,
 }
 impl Transport for Recorder {
     fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        if patchula_http::site::uncounted(&request) {
+            return self.hosts.send(request);
+        }
         self.sent.lock().unwrap().push(Sent {
             host: request.url().host_str().unwrap_or_default().to_owned(),
             path: request.url().path().to_owned(),
@@ -87,6 +91,7 @@ fn repo(name: &str, installation: u64, wait: u32, deps: &[(usize, &str)]) -> Rep
         pins: BTreeMap::new(),
         pushes: 0,
         installation,
+        dashboard: false,
     }
 }
 
@@ -430,8 +435,19 @@ async fn a_failing_poll_keeps_the_content_and_backs_off_to_the_bound() {
 /// write reads its catalog live first and holds the PR.
 #[tokio::test(start_paused = true)]
 async fn a_release_deprecated_after_the_last_poll_is_not_written() {
+    let _known = KnownFailure::new(RECHECK_SETTLES_STALE);
     deprecated_after_the_last_poll(false).await;
 }
+
+/// Why the differential fails the two scenarios below: the live re-read
+/// before a write holds a plan whose release is now deprecated and stores
+/// the fresh catalog, but the run still settles the row it computed from
+/// the stale one, so a cold run straight after reaches another answer (and
+/// for a batch, writes another batch). The next sweep's quiet check finds
+/// the changed answer and runs the repository again. A fix changes what the
+/// run settles, which this measurement change does not.
+const RECHECK_SETTLES_STALE: &str =
+    "a live recheck that holds a plan does not re-evaluate the row it settles";
 
 /// The same, when the fresh view cannot be stored: the write still checks
 /// the catalog it read.
@@ -524,6 +540,7 @@ async fn a_pr_update_reads_only_the_written_catalogs_again() {
 #[tokio::test(start_paused = true)]
 async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     let _turn = TURN.lock().await;
+    let _known = KnownFailure::new(RECHECK_SETTLES_STALE);
     let (written, _control) = batch_after_the_last_poll(false).await;
     assert!(written, "the batch is written");
     let (written, _held) = batch_after_the_last_poll(true).await;

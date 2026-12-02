@@ -68,7 +68,11 @@ pub async fn settle(
     let history = crate::automerge::dashboard_history(inventory, prs, plans);
     let body =
         crate::dashboard::render(repo, plans, &history.open, &history.merged, recheck, server);
-    let dashboard = crate::dashboard::reconcile(client, cache, repo, config, inventory, body).await;
+    let dashboard = patchula_http::site::scope(
+        "dashboard",
+        crate::dashboard::reconcile(client, cache, repo, config, inventory, body),
+    )
+    .await;
     if let Some(state) = lifecycle {
         if let Err(error) =
             crate::maintenance::record_refresh(cache, plans, &state.actions, now).await
