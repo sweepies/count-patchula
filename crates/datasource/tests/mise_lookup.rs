@@ -56,7 +56,7 @@ fn client(replay: Option<&Arc<MiseReplay>>, cache: Cache, token: &str) -> Client
             replay.clone(),
             "mise".into(),
             "/var/lib/patchula/tools".into(),
-            "2026.10.11".into(),
+            "2026.12.0".into(),
         ))),
         None => client,
     }
@@ -72,13 +72,13 @@ async fn a_packslip_tool_lists_versions_with_dates_newest_first() {
         ))
         .await
         .unwrap();
-    assert_eq!(catalog.versions.len(), 13);
-    assert_eq!(catalog.versions[0].version, "2.8.0");
-    assert_eq!(catalog.versions[12].version, "1.58.1");
-    // mise prints `19:46:14.0Z`; the Count keeps whole-second RFC 3339.
+    assert_eq!(catalog.versions.len(), 23);
+    assert_eq!(catalog.versions[0].version, "2.15.0");
+    assert_eq!(catalog.versions[22].version, "1.58.1");
+    // mise prints `17:27:39.0Z`; the Count keeps whole-second RFC 3339.
     assert_eq!(
         catalog.versions[0].published_at.as_deref(),
-        Some("2026-10-20T19:23:14Z")
+        Some("2026-11-30T17:27:39Z")
     );
     assert!(catalog.dist_tags.is_empty());
     assert_eq!(
@@ -158,12 +158,12 @@ async fn node_takes_its_lts_line_from_mise() {
             .lookup(&patchula_config::PackageId::public(Source::Mise, name))
             .await
             .unwrap();
-        assert_eq!(catalog.dist_tags["lts"], "24.22.1", "{name}");
+        assert_eq!(catalog.dist_tags["lts"], "26.14.0", "{name}");
         assert!(catalog.versions.len() > 800);
         // Node publishes a date and no time.
         let newest = &catalog.versions[0];
-        assert_eq!(newest.version, "26.12.1");
-        assert_eq!(newest.published_at.as_deref(), Some("2026-10-21T00:00:00Z"));
+        assert_eq!(newest.version, "27.0.0-alpha.0.2.0");
+        assert_eq!(newest.published_at.as_deref(), Some("2026-11-25T00:00:00Z"));
     }
     assert_eq!(
         replay.lookups(),
@@ -427,7 +427,7 @@ fn installation(replay: &Arc<MiseReplay>, cache: Cache, credentials: Arc<Install
         replay.clone(),
         "mise".into(),
         "/var/lib/patchula/tools".into(),
-        "2026.10.11".into(),
+        "2026.12.0".into(),
     )))
 }
 fn token(replay: &MiseReplay) -> String {

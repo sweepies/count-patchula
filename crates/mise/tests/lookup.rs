@@ -15,7 +15,7 @@ fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
         replay.clone(),
         "/usr/local/bin/mise".into(),
         "/var/lib/patchula/tools".into(),
-        "2026.10.11".into(),
+        "2026.12.0".into(),
     )
 }
 fn query<'a>(tool: &'a str, token: Option<&'a str>) -> Query<'a> {
@@ -35,7 +35,7 @@ async fn short_and_registry_names_list_what_mise_printed() {
         .ls_remote(&query("packslip:jdx/hk", None))
         .await
         .unwrap();
-    assert_eq!(hk.len(), 13);
+    assert_eq!(hk.len(), 23);
     assert_eq!(hk[0].version, "1.58.1");
     assert_eq!(hk[0].created_at.as_deref(), Some("2026-09-05T19:46:14.0Z"));
     assert_eq!(
@@ -95,7 +95,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
     let install = &calls[0];
     assert_eq!(
         install.args,
-        ["--no-config", "install", "aqua:jdx/mise@2026.10.11"]
+        ["--no-config", "install", "aqua:jdx/mise@2026.12.0"]
     );
     assert_eq!(install.timeout.as_secs(), 1800);
     let ask = &calls[1];
@@ -104,7 +104,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
         [
             "--no-config",
             "exec",
-            "aqua:jdx/mise@2026.10.11",
+            "aqua:jdx/mise@2026.12.0",
             "--",
             "mise",
             "ls-remote",
@@ -402,14 +402,14 @@ fn bootstrap_reads_back_only_the_argv_the_count_builds() {
         patchula_mise::bootstrap(&args(&[
             "--no-config",
             "install",
-            "aqua:jdx/mise@2026.10.11"
+            "aqua:jdx/mise@2026.12.0"
         ])),
         patchula_mise::Bootstrap::Install
     ));
     match patchula_mise::bootstrap(&args(&[
         "--no-config",
         "exec",
-        "aqua:jdx/mise@2026.10.11",
+        "aqua:jdx/mise@2026.12.0",
         "--",
         "mise",
         "ls-remote",

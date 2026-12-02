@@ -621,7 +621,7 @@ fn variant(name: &str, stem: &str) -> bool {
 /// The directory a mise configuration at `path` configures, with its
 /// trailing slash, or none when mise reads no configuration by that name.
 ///
-/// The names, from mise 2026.10.11 (the version `defaults.toml` pins):
+/// The names, from mise 2026.12.0 (the version `defaults.toml` pins):
 /// `src/config/mod.rs` builds `DEFAULT_CONFIG_FILENAMES` from
 /// `SHARED_CONFIG_FILENAMES`, `LOCAL_OVERRIDE_CONFIG_FILENAMES` and
 /// `env_config_patterns`, each relative to a directory mise walks up
@@ -699,6 +699,35 @@ fn config_root(path: &str) -> Option<&str> {
 pub(crate) fn config_file(path: &str) -> bool {
     config_root(path).is_some()
 }
+
+/// Whether `path` lies below a directory where mise keeps a lockfile's
+/// dependency sidecars, the `package.json` and `aube-lock.yaml` of an npm
+/// tool or the `pyproject.toml` and `uv.lock` of a pipx one
+/// (`sidecar_root_in` in mise's `src/lockfile/graph.rs`): `.mise/locks/`
+/// beside a lockfile, or below a lockfile in `.mise`, and
+/// `.config/mise/locks/` for a lockfile in `.config` or `.config/mise`.
+/// No other manager reads or writes anything there; mise writes and removes
+/// its own files (`SIDECAR_FILES`).
+pub fn sidecar(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    let below = |root: &[&str]| {
+        segments
+            .windows(root.len())
+            .enumerate()
+            .any(|(i, window)| window == root && i + root.len() < segments.len())
+    };
+    below(&[".mise", "locks"]) || below(&[".config", "mise", "locks"])
+}
+
+/// The files mise writes in a sidecar directory: each graph's project and
+/// lock (`files` of `AubeLock` and `UvLock` in mise's
+/// `src/lockfile/graph.rs`).
+pub(crate) const SIDECAR_FILES: &[&str] = &[
+    "package.json",
+    "aube-lock.yaml",
+    "pyproject.toml",
+    "uv.lock",
+];
 
 /// Whether `path` is a `.miserc.toml`, which can rename every other
 /// configuration file and choose the environment.
@@ -1127,7 +1156,53 @@ impl crate::Ecosystem for Descriptor {
 mod tests {
     use super::*;
 
-    /// Every name mise 2026.10.11 reads configuration by, root and nested,
+    /// A mise dependency sidecar is mise's alone: no manager selects it,
+    /// and only mise may write it, whatever its file name means elsewhere.
+    #[test]
+    fn mise_sidecars_belong_to_mise() {
+        let config = patchula_config::defaults().unwrap();
+        let scanner = crate::Scanner::new(&config).unwrap();
+        for path in [
+            ".mise/locks/npm-skills/1.9.1/package.json",
+            ".mise/locks/npm-skills/1.9.1/aube-lock.yaml",
+            "app/.mise/locks/pipx-black/24.1.0/pyproject.toml",
+            ".mise/locks/pipx-black/24.1.0/uv.lock",
+            ".config/mise/locks/npm-skills/1.9.1/package.json",
+            ".mise/locks/mise.local/npm-skills/1.9.1/package.json",
+        ] {
+            assert!(sidecar(path), "{path}");
+            assert!(!scanner.needs(path), "{path}");
+            assert!(crate::roles::roles(path).writable, "{path}");
+            for manager in Manager::ALL {
+                assert_eq!(
+                    crate::roles::eco_roles(*manager, path).writable,
+                    *manager == Manager::Mise,
+                    "{path}: {manager:?}"
+                );
+            }
+        }
+        // A file mise does not write in a sidecar has no role at all.
+        for path in [
+            ".mise/locks/npm-skills/1.9.1/blob.bin",
+            ".mise/locks/npm-skills/1.9.1/.npmrc",
+        ] {
+            assert!(sidecar(path), "{path}");
+            assert!(!scanner.needs(path), "{path}");
+            assert!(!crate::roles::roles(path).writable, "{path}");
+            assert!(!crate::roles::roles(path).read, "{path}");
+        }
+        for path in [
+            "package.json",
+            ".mise/locks",
+            "mise/locks/npm-skills/1.9.1/package.json",
+            ".config/locks/npm-skills/1.9.1/package.json",
+            "locks/.mise/package.json",
+        ] {
+            assert!(!sidecar(path), "{path}");
+        }
+    }
+
+    /// Every name mise 2026.12.0 reads configuration by, root and nested,
     /// with the directory it configures.
     #[test]
     fn mise_config_names_are_the_ones_mise_reads() {

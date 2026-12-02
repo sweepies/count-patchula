@@ -62,6 +62,16 @@ other change mise makes fails the update with the entries it changed: another
 tool's entry, an entry added or removed, or the lockfile's own metadata such as
 `lockfile_version`.
 
+mise keeps the dependency graph of an `npm:` or `pipx:` tool in a sidecar
+directory beside the lockfile (`.mise/locks/<tool>/<version>/`, or
+`.config/mise/locks/` for a lockfile in `.config`), and the tool's entry points
+at it by path and digest. An update writes the new version's sidecar and
+removes the old one's. Other tools' sidecars stay as committed. These
+directories are mise's alone: no other manager reads the `package.json`,
+`aube-lock.yaml`, `pyproject.toml` or `uv.lock` inside them. The update fails
+when mise writes an entry without the graph the committed one had, a sidecar
+its digest does not match, or a sidecar no updated entry points at.
+
 A Cargo update across a semver-incompatible boundary, such as `0.22` to `0.23`
 or `1.x` to `2.x`, adds a second entry beside the old one, because other crates
 may still require it. The Count runs `cargo update --workspace` for it, which

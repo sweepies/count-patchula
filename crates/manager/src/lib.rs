@@ -10,7 +10,7 @@ pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
-pub use mise::included_files;
+pub use mise::{included_files, sidecar as mise_sidecar};
 mod cargo;
 mod composer;
 mod credentials;
@@ -951,6 +951,10 @@ impl Scanner {
     /// Whether `manager`'s file patterns take `path`, before whether the
     /// manager is enabled and whether `exclude` leaves the path out.
     fn selects(&self, manager: Manager, path: &str) -> bool {
+        // mise's own dependency sidecars are no project of any manager.
+        if mise::sidecar(path) {
+            return false;
+        }
         if let Some(files) = self.config.files.iter().find(|f| f.manager == manager) {
             return files.paths.matches(path);
         }

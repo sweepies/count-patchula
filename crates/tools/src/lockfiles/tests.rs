@@ -2553,6 +2553,50 @@ impl Executor for MiseFixture {
             if self.fault == "mismatch" {
                 lock = lock.replace("version = \"24.0.0\"", "version = \"24.0.1\"");
             }
+            // An npm tool keeps its dependency graph in a sidecar beside the
+            // lockfile: mise writes the new version's and removes the old.
+            if lock.contains("aube = ") {
+                let locks = if work.ends_with(".config") {
+                    work.join("mise/locks")
+                } else {
+                    work.join(".mise/locks")
+                };
+                // Only the selected tool's sidecar comes along.
+                assert!(!locks.join("npm-other").exists());
+                let old = locks.join("npm-skills/22.0.0");
+                assert_eq!(
+                    std::fs::read_to_string(old.join("aube-lock.yaml")).unwrap(),
+                    SKILLS_22_GRAPH
+                );
+                let new = locks.join("npm-skills/24.0.0");
+                std::fs::create_dir_all(&new).unwrap();
+                let graph = if self.fault == "sidecar-digest" {
+                    "lockfileVersion: '9.0'\n# tampered\n"
+                } else {
+                    SKILLS_24_GRAPH
+                };
+                std::fs::write(new.join("aube-lock.yaml"), graph).unwrap();
+                std::fs::write(new.join("package.json"), "{\"skills\":\"24.0.0\"}\n").unwrap();
+                if self.fault != "sidecar-keep-old" {
+                    std::fs::remove_dir_all(&old).unwrap();
+                }
+                lock = lock.replace(
+                    &super::mise::graph_digest(SKILLS_22_GRAPH),
+                    &super::mise::graph_digest(SKILLS_24_GRAPH),
+                );
+                if self.fault == "sidecar-drop-graph" {
+                    lock = lock
+                        .lines()
+                        .filter(|line| !(line.starts_with("aube = ") && line.contains("24.0.0")))
+                        .map(|line| format!("{line}\n"))
+                        .collect();
+                }
+                if self.fault == "sidecar-stray" {
+                    let stray = locks.join("npm-other/1.0.0");
+                    std::fs::create_dir_all(&stray).unwrap();
+                    std::fs::write(stray.join("aube-lock.yaml"), "stray\n").unwrap();
+                }
+            }
             std::fs::write(work.join("mise.lock"), lock).unwrap();
             Ok(Vec::new())
         })
@@ -2708,6 +2752,187 @@ async fn mise_update(
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     let calls = executor.calls.lock().unwrap().clone();
     (p, calls)
+}
+
+const SKILLS_22_GRAPH: &str = "lockfileVersion: '9.0'\n# skills 22.0.0\n";
+const SKILLS_24_GRAPH: &str = "lockfileVersion: '9.0'\n# skills 24.0.0\n";
+
+/// A repository whose `mise.toml` in `dir` pins `npm:skills` 22.0.0 and
+/// `npm:other`, each with its dependency graph in a sidecar below `root`,
+/// the sidecar directory mise uses for a lockfile in `dir`.
+fn sidecar_repository(dir: &str, root: &str) -> BTreeMap<String, String> {
+    let at = |path: &str| context::join(dir, path);
+    let lock = format!(
+        "lockfile_version = 4\n\n\
+         [[tools.\"npm:other\"]]\nversion = \"1.0.0\"\n\
+         aube = {{ path = \"{root}/npm-other/1.0.0\", digest = \"{other}\" }}\n\
+         backend = \"npm:other\"\nspecifiers = [\"1.0.0\"]\n\n\
+         [[tools.\"npm:skills\"]]\nversion = \"22.0.0\"\n\
+         aube = {{ path = \"{root}/npm-skills/22.0.0\", digest = \"{skills}\" }}\n\
+         backend = \"npm:skills\"\nspecifiers = [\"22.0.0\"]\n",
+        other = super::mise::graph_digest("other\n"),
+        skills = super::mise::graph_digest(SKILLS_22_GRAPH),
+    );
+    BTreeMap::from([
+        (
+            at("mise.toml"),
+            "[tools]\n\"npm:skills\" = \"22.0.0\"\n\"npm:other\" = \"1.0.0\"\n".into(),
+        ),
+        (at("mise.lock"), lock),
+        (
+            at(&format!("{root}/npm-skills/22.0.0/aube-lock.yaml")),
+            SKILLS_22_GRAPH.into(),
+        ),
+        (
+            at(&format!("{root}/npm-skills/22.0.0/package.json")),
+            "{\"skills\":\"22.0.0\"}\n".into(),
+        ),
+        (
+            at(&format!("{root}/npm-other/1.0.0/aube-lock.yaml")),
+            "other\n".into(),
+        ),
+        (
+            at(&format!("{root}/npm-other/1.0.0/package.json")),
+            "{\"other\":\"1.0.0\"}\n".into(),
+        ),
+    ])
+}
+
+/// A targeted update of `npm:skills` from 22.0.0 to 24.0.0 in `dir`'s
+/// `mise.toml`, with the fake mise applying `fault`.
+async fn mise_sidecar_update(
+    files: BTreeMap<String, String>,
+    dir: &str,
+    fault: &'static str,
+) -> Plan {
+    let manifest_path = context::join(dir, "mise.toml");
+    let manifest = files[&manifest_path].clone();
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault,
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let dep = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .find(|d| d.name.ends_with("skills"))
+        .unwrap();
+    let update = Update {
+        new_version: Some("24.0.0".into()),
+        new_value: Some("24.0.0".into()),
+        ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
+    };
+    let job = job(&dep, &update, &snapshot).unwrap().unwrap();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    p = Draft::from(p)
+        .update()
+        .lock_jobs(vec![job])
+        .edit(
+            &manifest_path,
+            manifest.replace("22.0.0", "24.0.0"),
+            FileAction {
+                path: manifest_path.clone(),
+                blob_sha: blob_sha(&manifest),
+                diff: String::new(),
+            },
+        )
+        .build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    p
+}
+
+/// An npm tool's dependency graph moves with its entry: the new version's
+/// sidecar is written and the old one's removed, beside a lockfile at the
+/// root or in `.config`, and another tool's sidecar stays as committed.
+#[tokio::test]
+async fn mise_lock_moves_the_dependency_sidecar_with_its_entry() {
+    for (dir, root) in [("", ".mise/locks"), (".config", "mise/locks")] {
+        let files = sidecar_repository(dir, root);
+        let p = mise_sidecar_update(files, dir, "").await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Planned,
+            "{dir}: {:?}",
+            p.action()
+        );
+        let at = |path: &str| context::join(dir, &format!("{root}/{path}"));
+        let lock = &p.contents()[&context::join(dir, "mise.lock")];
+        assert!(
+            lock.contains(&format!("path = \"{root}/npm-skills/24.0.0\"")),
+            "{lock}"
+        );
+        assert!(lock.contains(&super::mise::graph_digest(SKILLS_24_GRAPH)));
+        assert!(lock.contains(&format!("path = \"{root}/npm-other/1.0.0\"")));
+        assert_eq!(
+            p.contents()[&at("npm-skills/24.0.0/aube-lock.yaml")],
+            SKILLS_24_GRAPH
+        );
+        assert!(
+            p.contents()
+                .contains_key(&at("npm-skills/24.0.0/package.json"))
+        );
+        assert_eq!(
+            p.deleted(),
+            &BTreeSet::from([
+                at("npm-skills/22.0.0/aube-lock.yaml"),
+                at("npm-skills/22.0.0/package.json"),
+            ])
+        );
+        assert!(!p.contents().keys().any(|path| path.contains("npm-other")));
+    }
+}
+
+/// A sidecar mise left without its graph, with a graph its digest does not
+/// cover, or beside sidecars no selected entry points at holds the update.
+#[tokio::test]
+async fn mise_lock_holds_sidecars_it_cannot_account_for() {
+    for fault in [
+        "sidecar-drop-graph",
+        "sidecar-digest",
+        "sidecar-keep-old",
+        "sidecar-stray",
+    ] {
+        let p = mise_sidecar_update(sidecar_repository("", ".mise/locks"), "", fault).await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Error,
+            "{fault}: {:?}",
+            p.action()
+        );
+        assert!(!p.contents().contains_key("mise.lock"), "{fault}");
+    }
+}
+
+/// A committed pointer mise would not write, or one outside the sidecar
+/// directory, holds the update before mise runs.
+#[tokio::test]
+async fn mise_lock_refuses_sidecar_pointers_it_does_not_follow() {
+    for path in [
+        "../npm-skills/22.0.0",
+        "vendor/npm-skills/22.0.0",
+        ".mise/locks",
+    ] {
+        let mut files = sidecar_repository("", ".mise/locks");
+        let lock = files["mise.lock"].replace(".mise/locks/npm-skills/22.0.0", path);
+        files.insert("mise.lock".into(), lock);
+        let p = mise_sidecar_update(files, "", "").await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Error,
+            "{path}: {:?}",
+            p.action()
+        );
+    }
 }
 
 /// The committed lock as a newer mise wrote it: a field the Count's mise

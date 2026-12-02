@@ -150,6 +150,12 @@ pub(crate) const MISE_SELECTED: &[&str] = &["mise.toml", ".mise.toml", ".tool-ve
 
 pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     let mut roles = EcoRoles::default();
+    // A mise dependency sidecar is mise's to write, whatever its name says
+    // to other ecosystems. A file mise does not write there has no role.
+    if crate::mise::sidecar(path) {
+        roles.writable = manager == Manager::Mise && named(crate::mise::SIDECAR_FILES, path);
+        return roles;
+    }
     match manager {
         Manager::Npm => {
             roles.registry = named(NODE_SETTINGS, path);

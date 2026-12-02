@@ -82,7 +82,13 @@ inherited configuration, and the Count's own checkout runs apart from it.
 On top of that, each tool keeps the rule like this:
 
 - **mise** (lookups and `mise lock`): plugin backends are disabled, and every
-  tool name and option passes the lookup's checks before mise starts.
+  tool name and option passes the lookup's checks before mise starts. For an
+  `npm:` or `pipx:` tool, `mise lock` resolves the new version's dependency
+  graph from a project mise writes itself, with scripts off (embedded aube
+  with `ignore_scripts`, `uv lock --no-build --no-config`). The updated
+  tools' committed sidecar graphs are parsed and checked against their
+  digests, never resolved from, and only pointers below mise's sidecar
+  directory are followed.
 - **npm** (`lockfiles.npmEngine = "npm"`, and format v1 locks):
   `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the
