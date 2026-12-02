@@ -115,9 +115,11 @@ it in full — the check fails open toward running, never skipping. A
 repository whose row says it has no config is quiet without a rebuild until
 its last full run is six hours old: the check reads no head, so a config a
 push adds is seen by that push's webhook or by the six-hour run. A full run
-of such a repository starts no inventory beside its head check; a scan that
-finds a config after all reads the inventory once the scan ends, as any
-scan whose early read cannot be used does.
+of such a repository starts no inventory beside its head check, unless a
+config override applies to it (`--config` for every repository, or its
+file under `--config-dir`), which always starts one; a scan that finds a
+config after all reads the inventory once the scan ends, as any scan whose
+early read cannot be used does.
 
 ## Report and exit codes
 

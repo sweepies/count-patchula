@@ -239,8 +239,11 @@ The bounds, from the code and the default settings:
 | Push adding `patchula.pkl`, with webhook | slack |
 | Push adding `patchula.pkl`, without webhook | catch-up: `FULL_RUN` (6 h) + sweep + slack |
 
-A delivered GitHub-side event, and a lost one, covers every difference in
-its repository, as does a push adding a config. `FULL_RUN` is the catch-up: the full run with a live head
+A delivered GitHub-side event covers every difference in its repository,
+as does a push adding a config. A lost merge or close of the Count's PR
+covers the rest of the row, every PR difference and the dependency its
+branch updates, and stays pending until none of those differences remains:
+a close changes no commit, so the row alone cannot tell it was seen. `FULL_RUN` is the catch-up: the full run with a live head
 and inventory every repository gets at least that often, which is what a
 lost delivery waits for.
 
