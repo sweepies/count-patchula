@@ -110,10 +110,15 @@ pub enum Event {
     /// A merge or close of one of the Count's PRs whose deliveries were
     /// all lost, its push's included.
     DroppedPrWebhook,
+    /// A push adding `patchula.pkl` to a repository without one, which the
+    /// server hears about through its webhook.
+    ConfigAdded,
+    /// A push adding `patchula.pkl` whose webhook never arrived.
+    DroppedConfigAdded,
 }
 
 impl Event {
-    pub const ALL: [Event; 16] = [
+    pub const ALL: [Event; 18] = [
         Event::Publish,
         Event::Prerelease,
         Event::Eligible,
@@ -130,6 +135,8 @@ impl Event {
         Event::DashboardTick,
         Event::CheckCompleted,
         Event::DroppedPrWebhook,
+        Event::ConfigAdded,
+        Event::DroppedConfigAdded,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -149,6 +156,8 @@ impl Event {
             Event::DashboardTick => "dashboard-tick",
             Event::CheckCompleted => "check-completed",
             Event::DroppedPrWebhook => "dropped-pr-webhook",
+            Event::ConfigAdded => "config-added",
+            Event::DroppedConfigAdded => "dropped-config-added",
         }
     }
 }
@@ -206,11 +215,15 @@ impl Bounds {
                 | Event::CountMerge
                 | Event::CountClose
                 | Event::DashboardTick
-                | Event::CheckCompleted => 0,
+                | Event::CheckCompleted
+                | Event::ConfigAdded => 0,
                 // The quiet check makes no head check: the six-hour full
                 // run (the catch-up), at the sweep after it, is what sees
-                // the push, merge or close.
-                Event::DroppedPush | Event::DroppedPrWebhook => FULL_RUN_MS + self.sweep,
+                // the push, merge or close, or a config a push added to a
+                // repository that settled without one.
+                Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
+                    FULL_RUN_MS + self.sweep
+                }
                 // Hinted digests are read again on every sweep.
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
@@ -228,8 +241,9 @@ impl Bounds {
             | Event::CountMerge
             | Event::CountClose
             | Event::DashboardTick
-            | Event::CheckCompleted => "slack",
-            Event::DroppedPush | Event::DroppedPrWebhook => {
+            | Event::CheckCompleted
+            | Event::ConfigAdded => "slack",
+            Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
                 "catch-up (FULL_RUN, 6 h) + sweep + slack"
             }
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
@@ -765,6 +779,9 @@ struct Sim {
     start: i64,
     now: i64,
     rng: Rng,
+    /// Draws the config-adding events and their repositories, apart from
+    /// `rng`, so adding them leaves every other event as it was.
+    side: Rng,
     world: Arc<Mutex<World>>,
     repos: Vec<Repo>,
     github: Arc<FakeGitHub>,
@@ -917,12 +934,14 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         .filter(|r| r.configured())
         .map(|r| (r.name.clone(), Track::default()))
         .collect();
+    let side = Rng::new(config.seed ^ 0xc0f1_9add);
     let mut sim = Sim {
         bounds: Bounds::new(&settings, start),
         config,
         settings,
         start: start_ms,
         now: start_ms,
+        side,
         rng,
         world,
         repos,
@@ -1151,6 +1170,25 @@ impl Sim {
                     .max(usize::from(day == 0 && rate > 0.0));
                 for _ in 0..count {
                     let minute = 60 * self.rng.below(24) + 1 + self.rng.below(58);
+                    let at = self.start + i64::from(day) * DAY_MS + minute as i64 * 60_000;
+                    events.push((at, event));
+                }
+            }
+        }
+        // Config-adding pushes come from their own generator.
+        let unconfigured = self.repos.iter().filter(|r| !r.configured()).count() as f64;
+        let side = [
+            (Event::ConfigAdded, unconfigured * 0.1),
+            (Event::DroppedConfigAdded, unconfigured * 0.05),
+        ];
+        for day in 0..self.config.days {
+            for &(event, rate) in &side {
+                let count = self
+                    .side
+                    .poisson(rate)
+                    .max(usize::from(day == 0 && rate > 0.0));
+                for _ in 0..count {
+                    let minute = 60 * self.side.below(24) + 1 + self.side.below(58);
                     let at = self.start + i64::from(day) * DAY_MS + minute as i64 * 60_000;
                     events.push((at, event));
                 }
@@ -1611,6 +1649,23 @@ impl Sim {
                 }
                 readers
             }
+            Event::ConfigAdded | Event::DroppedConfigAdded => {
+                let unconfigured: Vec<usize> = (0..self.repos.len())
+                    .filter(|r| !self.repos[*r].configured())
+                    .collect();
+                if unconfigured.is_empty() {
+                    *self.day().skipped.entry(event.name()).or_default() += 1;
+                    return;
+                }
+                let r = unconfigured[self.side.below(unconfigured.len())];
+                self.add_config(r);
+                if event == Event::ConfigAdded {
+                    self.post_push(r).await;
+                    self.drain().await;
+                }
+                self.pend_reach(r, event, now, Reach::Repository);
+                vec![r]
+            }
             Event::Eligible => unreachable!("eligibility follows from a publish"),
         };
         let names: Vec<String> = affected
@@ -1680,6 +1735,19 @@ impl Sim {
         self.github
             .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
         moved
+    }
+
+    /// A person's push adding `patchula.pkl` to repository `r`, which had
+    /// none: from now on the Count writes its PRs and the oracle tracks it.
+    fn add_config(&mut self, r: usize) {
+        let world = self.world.lock().unwrap();
+        let repo = &mut self.repos[r];
+        repo.shape = fleet::Shape::Plain;
+        repo.pushes += 1;
+        let files = repo.files(&world);
+        self.github
+            .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
+        self.tracks.insert(repo.name.clone(), Track::default());
     }
 
     /// Posts one signed webhook delivery for repository `r` through the

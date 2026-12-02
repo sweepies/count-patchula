@@ -248,6 +248,12 @@ more than the sweep — a delivered event, a person's trigger, a check
 callback or a discovery row — and a push the webhook missed is caught at
 the six-hour bound: the check always fails open toward running.
 
+A repository without a `patchula.pkl` is visited in full once, then
+skipped by the sweep until its last full run is six hours old. A push that
+adds a config runs it at once, as any push does; if that push's webhook is
+lost, the config is acted on within six hours plus one sweep, rather than
+at the next sweep.
+
 ## Run from your machine
 
 `patchula remote` hands a `lookup`, `run --dry-run`, `run` or `tui` to the

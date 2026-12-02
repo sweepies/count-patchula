@@ -90,11 +90,14 @@ dashboard write re-reads its issue immediately before patching so an
 edit landed during the run is never written over.
 
 A complete run stores a `quiet-run` state row per repository and credential
-scope: the head commit, a hash of the report row (tooling, lookup and
+scope: the head commit and branch, a hash of the report row (tooling, lookup and
 release-age evaluation timestamps, catalog evidence, stats and clock fields
 excluded), `next_due` — the earliest instant time alone can change the
 answer: a held-back release's eligibility, a schedule window, a lockfile
-defer, an hourly PR quota freeing — and the run's timestamp. A run that does not complete removes the
+defer, an hourly PR quota freeing — and the run's timestamp. A run that
+finds no `patchula.pkl` stores the head commit, the branch, that it found
+no config and the timestamp: its answer reads nothing else. A run that does
+not complete, or completes without one of those pieces, removes the
 row, and a run about to show a [rebasing
 banner](/guide/pull-requests/#the-rebasing-banner) removes it before the
 first one goes up, so a run that stops partway through leaves nothing for
@@ -108,7 +111,13 @@ off the same catalogs. A
 repository stays in the quiet set when its rebuilt report hashes the same,
 its `next_due` has not passed and its last full run is under six hours old;
 any missing state, failed reconstruction, passed due or hash mismatch runs
-it in full — the check fails open toward running, never skipping.
+it in full — the check fails open toward running, never skipping. A
+repository whose row says it has no config is quiet without a rebuild until
+its last full run is six hours old: the check reads no head, so a config a
+push adds is seen by that push's webhook or by the six-hour run. A full run
+of such a repository starts no inventory beside its head check; a scan that
+finds a config after all reads the inventory once the scan ends, as any
+scan whose early read cannot be used does.
 
 ## Report and exit codes
 

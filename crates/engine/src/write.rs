@@ -582,25 +582,15 @@ impl Write<'_> {
     }
 
     /// The run's schedule turn for every repository that stayed complete,
-    /// including ones settled from their write receipts.
+    /// including ones settled from their write receipts, and every
+    /// repository's stored answer for the sweep.
     pub(super) async fn record_runs(&self, work: &mut [Work]) {
         if self.dry_run {
             return;
         }
         for work in work.iter_mut() {
-            if work.report.status != Status::Complete {
-                // A run that did not complete — one that left a banner up
-                // among them — leaves no earlier answer for the sweep to
-                // skip the repository with; the next sweep runs it in full.
-                if let Err(error) = self.engine.clear_quiet(&work.report.repository).await {
-                    work.report.warnings.push(Warning::new(
-                        Scope::Run,
-                        format!("quiet run cache: {error}"),
-                    ));
-                }
-                continue;
-            }
-            if work.forced_read
+            if work.report.status == Status::Complete
+                && work.forced_read
                 && let Err(error) = self.engine.forget_changed(&work.report.repository).await
             {
                 failed(
@@ -608,18 +598,22 @@ impl Write<'_> {
                     StepFailure::Warning(format!("changed catalogs cache: {error}")),
                 );
             }
-            if let Err(error) = self
-                .engine
-                .record_run(&work.report.repository, self.now)
-                .await
+            if work.report.status == Status::Complete
+                && let Err(error) = self
+                    .engine
+                    .record_run(&work.report.repository, self.now)
+                    .await
             {
                 failed(
                     &mut work.report,
                     StepFailure::Warning(format!("last run cache: {error}")),
                 );
             }
-            // The stored answer a later sweep may skip the run with; a
-            // failure to store it only means the next sweep runs in full.
+            // The stored answer a later sweep may skip the repository
+            // with: a complete run's, or that it has no config. A run that
+            // did not complete — one that left a banner up among them —
+            // removes it, so the next sweep runs it in full; a failure to
+            // store or remove it is only a warning.
             if let Err(error) = self.engine.record_quiet(work, self.now).await {
                 failed(
                     &mut work.report,

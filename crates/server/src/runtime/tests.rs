@@ -2875,6 +2875,91 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
+/// A repository without a config settles: after one full run the sweep
+/// skips it without a request, and a push that adds a config runs it in
+/// full at once, which stores a configured answer the sweep reproduces.
+#[tokio::test]
+async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    github.seed_files(
+        "main",
+        "base",
+        &BTreeMap::from([("README.md".into(), "# repo\n".into())]),
+        vec![],
+    );
+    {
+        let mut state = github.state();
+        state.installations = vec![1];
+        state.repo_mut().installed = true;
+    }
+    let transport: Arc<dyn Transport> = github.clone();
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let runner = Engines {
+        app: lookup_app(transport.clone(), 1),
+        transport,
+        cache: cache.clone(),
+        engines: Mutex::new(BTreeMap::new()),
+        writers: Default::default(),
+        repositories: Default::default(),
+        pulls: Default::default(),
+        records: Arc::new(tokio::sync::Semaphore::new(RECORD_PERMITS as usize)),
+        record_tasks: Mutex::new(JoinSet::new()),
+        recheck: None,
+        bot_login: "patchula[bot]".into(),
+        derived_url: None,
+        signs_in: false,
+    };
+    let settings = settings();
+    let sweep = || async {
+        let before = github.requests().len();
+        let outcome = runner
+            .run(
+                &[Work::repository(1, "owner/repo")],
+                &settings,
+                &Attribution::reason("sweep"),
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.failed());
+        github.requests().len() - before
+    };
+    // The first sweep has no stored answer and runs it in full.
+    assert!(sweep().await > 0, "an unseen repository runs");
+    assert_eq!(sweep().await, 0, "a settled repository requests nothing");
+    // A push adds the config; its delivery runs the repository in full.
+    github.seed_files(
+        "main",
+        "pushed",
+        &BTreeMap::from([(
+            "patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing {}\nprs { dashboard = false }\n"
+                .into(),
+        )]),
+        vec![],
+    );
+    let before = github.requests().len();
+    let outcome = runner
+        .run(
+            &[Work::person(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("push"),
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.failed());
+    assert!(github.requests().len() > before, "the push runs it");
+    if let Some(job) = outcome.record {
+        runner.record(job).await;
+    }
+    runner.drain_records().await;
+    let recorded = cache.repository("owner/repo").await.unwrap().unwrap();
+    let summary: serde_json::Value =
+        serde_json::from_slice(&recorded.summary.expect("a recorded summary")).unwrap();
+    assert_eq!(summary["status"], "complete", "{summary}");
+    assert_eq!(sweep().await, 0, "its configured answer stands");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
 /// The sweep over quiet repositories measured the way the spec wants it:
 /// the same repositories cost their head check and inventory on a real
 /// run and nothing at all once the sweep sees their answers stand.

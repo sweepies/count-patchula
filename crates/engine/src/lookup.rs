@@ -399,8 +399,14 @@ impl Engine {
                             // scan starts, so its first request goes out with
                             // the head check's however fast the scan ends,
                             // unless the governor holds it (permits in
-                            // flight, a rate-limit cooldown).
-                            let beside = if read_controls {
+                            // flight, a rate-limit cooldown). A repository
+                            // whose last full run found no config starts
+                            // none: a scan that finds one reads it after.
+                            let config = overrides.get(&repo).or(override_config);
+                            let beside = if read_controls
+                                && (config.is_some()
+                                    || !self.settled_unconfigured(&repo).await.unwrap_or(false))
+                            {
                                 Some(
                                     patchula_http::site::scope(
                                         "inventory",
@@ -408,10 +414,7 @@ impl Engine {
                                             &self.github,
                                             &self.cache,
                                             &repo,
-                                            overrides
-                                                .get(&repo)
-                                                .or(override_config)
-                                                .map(|config| config.prs.branch.as_str()),
+                                            config.map(|config| config.prs.branch.as_str()),
                                         ),
                                     )
                                     .await,
@@ -429,10 +432,7 @@ impl Engine {
                                     ))
                                 })
                             });
-                            let scan = patchula_http::site::scope(
-                                "scan",
-                                self.scan(&repo, overrides.get(&repo).or(override_config)),
-                            );
+                            let scan = patchula_http::site::scope("scan", self.scan(&repo, config));
                             match early {
                                 Some(early) => {
                                     tokio::pin!(scan);

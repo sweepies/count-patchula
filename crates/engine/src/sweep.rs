@@ -65,27 +65,41 @@ fn verdict(repo: &str, verdict: &'static str) {
     tracing::debug!(target: "patchula_engine::sweep", repo, verdict, "quiet check");
 }
 
-/// The answer a complete run stored for the sweep to reproduce.
+/// The answer a complete run, or a run that found no config, stored for
+/// the sweep to reproduce.
 #[derive(Serialize, Deserialize)]
 struct QuietRun {
-    /// The default-branch head the stored extraction and answer belong to.
+    /// The default-branch head the stored answer belongs to.
     commit: String,
     /// The default branch the rebuilt report row names.
     branch: String,
-    /// [`hash`] of the run's report row.
-    report_hash: String,
-    /// The earliest millisecond instant time alone can change the answer —
-    /// `None` when the run saw nothing time-dependent, `Some` of the run's
-    /// own time when one could not be computed so the repository always
-    /// runs.
-    next_due: Option<i64>,
+    /// What the run found at `commit`.
+    answer: Answer,
     /// When the storing run ran, in milliseconds.
     ran_at: i64,
 }
 impl State for QuietRun {
     const NAMESPACE: &'static str = "quiet-run";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Scope = CredentialScope;
+}
+
+/// A stored answer: no config, or a configured repository's report row.
+#[derive(Serialize, Deserialize)]
+enum Answer {
+    /// No `patchula.pkl` at the commit. Nothing else feeds the answer, so
+    /// it stands until the head changes, which only a full run sees.
+    Unconfigured,
+    /// A complete run's report row.
+    Configured {
+        /// [`hash`] of the run's report row.
+        report_hash: String,
+        /// The earliest millisecond instant time alone can change the
+        /// answer — `None` when the run saw nothing time-dependent, `Some`
+        /// of the run's own time when one could not be computed so the
+        /// repository always runs.
+        next_due: Option<i64>,
+    },
 }
 
 /// The report row as the sweep compares it: a hash without the fields time
@@ -265,6 +279,7 @@ impl Engine {
         now: DateTime<Utc>,
     ) -> Result<BTreeSet<String>> {
         let now_ms = now.timestamp_millis();
+        let mut quiet = BTreeSet::new();
         let mut candidates = Vec::new();
         for repo in repositories {
             let scope = self.credential_scope(repo);
@@ -276,17 +291,28 @@ impl Engine {
                 verdict(repo, "full-run-bound");
                 continue;
             }
-            if state.next_due.is_some_and(|due| now_ms >= due) {
-                verdict(repo, "next-due");
-                continue;
+            match state.answer {
+                // The head is not read here, so a config a push added
+                // waits for that push's webhook or the six-hour bound.
+                Answer::Unconfigured => {
+                    verdict(repo, "quiet");
+                    quiet.insert(repo.clone());
+                }
+                Answer::Configured { next_due, .. }
+                    if next_due.is_some_and(|due| now_ms >= due) =>
+                {
+                    verdict(repo, "next-due");
+                }
+                Answer::Configured { report_hash, .. } => {
+                    candidates.push((repo.clone(), state.commit, state.branch, report_hash));
+                }
             }
-            candidates.push((repo.clone(), state));
         }
         if candidates.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(quiet);
         }
         let options = Options {
-            repositories: candidates.iter().map(|(repo, _)| repo.clone()).collect(),
+            repositories: candidates.iter().map(|(repo, ..)| repo.clone()).collect(),
             ..Options::default()
         };
         let discovery = self.discover(&options).await?;
@@ -294,13 +320,13 @@ impl Engine {
         // cached config and extraction. A repository missing either is left
         // out of the check and runs in full.
         let mut work = Vec::new();
-        for (repo, state) in &candidates {
-            if let Some(scanned) = self.quiet_work(repo, state).await? {
+        for (repo, commit, branch, _) in &candidates {
+            if let Some(scanned) = self.quiet_work(repo, commit, branch).await? {
                 work.push(scanned);
             }
         }
         if work.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(quiet);
         }
         let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
         let scanned = Scanned {
@@ -311,11 +337,10 @@ impl Engine {
         let tail = self
             .lookup_tail(&discovery, scanned, now, &sent, false)
             .await?;
-        let mut quiet = BTreeSet::new();
         for work in tail.work {
             let name = &work.report.repository;
-            if let Some((_, state)) = candidates.iter().find(|(repo, _)| repo == name)
-                && work.lookup_hash == state.report_hash
+            if let Some((.., report_hash)) = candidates.iter().find(|(repo, ..)| repo == name)
+                && work.lookup_hash == *report_hash
             {
                 verdict(name, "quiet");
                 quiet.insert(name.clone());
@@ -329,8 +354,8 @@ impl Engine {
     /// `scan`'s cached answer for a stored commit: its saved config and
     /// extraction rebuilt into a `Work` without a head check. `None` when a
     /// piece is missing — the repository runs in full.
-    async fn quiet_work(&self, repo: &str, state: &QuietRun) -> Result<Option<Work>> {
-        let scope = RepoConfigScope::new(repo, &state.commit);
+    async fn quiet_work(&self, repo: &str, commit: &str, branch: &str) -> Result<Option<Work>> {
+        let scope = RepoConfigScope::new(repo, commit);
         let Some(config) = self
             .cache
             .state::<RepoConfig>(&scope)
@@ -342,7 +367,7 @@ impl Engine {
         };
         let scope = ExtractionScope {
             repository: repo.into(),
-            commit: state.commit.clone(),
+            commit: commit.to_owned(),
             config_hash: patchula_manager::hash(&serde_json::to_vec(&config)?),
         };
         let Some(cached) = self.cache.state::<CachedExtraction>(&scope).await? else {
@@ -351,8 +376,8 @@ impl Engine {
         };
         self.extraction_hits.fetch_add(1, Ordering::Relaxed);
         let mut report = repo_report(repo, Status::Complete, None);
-        report.default_branch = Some(state.branch.clone());
-        report.commit = Some(state.commit.clone());
+        report.default_branch = Some(branch.to_owned());
+        report.commit = Some(commit.to_owned());
         Ok(Some(Work::from_extraction(report, config, cached)))
     }
 
@@ -365,37 +390,48 @@ impl Engine {
         Ok(())
     }
 
-    /// A complete run's stored answer for the sweep: the row's lookup hash,
-    /// the head and branch it belongs to, its next due instant and when it
-    /// ran. A repository missing any piece stores nothing and always runs.
+    /// Whether the repository's stored answer says its last full run found
+    /// no config. The scan then starts no inventory beside its head check:
+    /// a scan that finds a config after all reads it once the scan ends.
+    pub(crate) async fn settled_unconfigured(&self, repo: &str) -> Result<bool> {
+        Ok(self
+            .cache
+            .state::<QuietRun>(&self.credential_scope(repo))
+            .await?
+            .is_some_and(|state| matches!(state.answer, Answer::Unconfigured)))
+    }
+
+    /// Stores the run's answer for the sweep, or forgets the stored one.
+    /// A complete run stores its row's lookup hash, a run that found no
+    /// config stores just that, each with the head and branch it belongs
+    /// to and when it ran. Anything else — a run that did not complete, or
+    /// one missing a piece — removes the row, so nothing it left behind
+    /// may be skipped over and the next sweep runs it in full.
     pub(crate) async fn record_quiet(&self, work: &Work, now: DateTime<Utc>) -> Result<()> {
-        let (Some(commit), Some(branch), Some(config)) = (
-            &work.report.commit,
-            &work.report.default_branch,
-            &work.config,
-        ) else {
-            return Ok(());
+        let repo = &work.report.repository;
+        let scope = self.credential_scope(repo);
+        let (Some(commit), Some(branch)) = (&work.report.commit, &work.report.default_branch)
+        else {
+            return self.clear_quiet(repo).await;
         };
-        if work.lookup_hash.is_empty() {
-            return Ok(());
-        }
-        let maintenance_success = if config.lockfiles.refresh {
-            self.cache
-                .state::<patchula_update::maintenance::MaintenanceSuccess>(
-                    &patchula_update::maintenance::refresh_scope(&work.report.repository),
-                )
-                .await?
-                .map(|success| success.0)
-        } else {
-            None
-        };
-        let scope = self.credential_scope(&work.report.repository);
-        self.cache
-            .set_state(
-                &scope,
-                &QuietRun {
-                    commit: commit.clone(),
-                    branch: branch.clone(),
+        let answer = match (&work.config, work.report.status) {
+            (None, Status::Skipped)
+                if !work.local && work.report.reason.as_deref() == Some(NO_CONFIG) =>
+            {
+                Answer::Unconfigured
+            }
+            (Some(config), Status::Complete) if !work.lookup_hash.is_empty() => {
+                let maintenance_success = if config.lockfiles.refresh {
+                    self.cache
+                        .state::<patchula_update::maintenance::MaintenanceSuccess>(
+                            &patchula_update::maintenance::refresh_scope(repo),
+                        )
+                        .await?
+                        .map(|success| success.0)
+                } else {
+                    None
+                };
+                Answer::Configured {
                     report_hash: work.lookup_hash.clone(),
                     next_due: next_due(
                         &work.report,
@@ -405,6 +441,17 @@ impl Engine {
                         now,
                     )
                     .map(|instant| instant.timestamp_millis()),
+                }
+            }
+            _ => return self.clear_quiet(repo).await,
+        };
+        self.cache
+            .set_state(
+                &scope,
+                &QuietRun {
+                    commit: commit.clone(),
+                    branch: branch.clone(),
+                    answer,
                     ran_at: now.timestamp_millis(),
                 },
             )

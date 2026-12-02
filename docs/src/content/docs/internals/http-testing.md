@@ -149,8 +149,11 @@ with today's.
   someone's PR (a push plus a `pull_request` delivery the server ignores),
   a person's merge or close of one of the Count's PRs, a tick of the
   dashboard's re-check box, a completed check suite on the Count's PR or
-  someone else's, and a merge or close of the Count's PR whose deliveries
-  were all lost. A push or merge moves one of the repository's npm
+  someone else's, a merge or close of the Count's PR whose deliveries
+  were all lost, and a push adding `patchula.pkl` to a repository without
+  one, with and without its webhook (drawn from a generator of their own,
+  so they leave every other event of a seed as it was; from then on the
+  repository is a plain one the oracle tracks). A push or merge moves one of the repository's npm
   dependencies to its newest release three times in ten, so it touches
   `package.json`, not only the README; merging the Count's PR applies what
   its tip changed against its parent to the current files. The push rate
@@ -233,9 +236,11 @@ The bounds, from the code and the default settings:
 | Moved action tag, moved image tag | sweep + slack |
 | A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
 | Merge or close of the Count's PR with every delivery lost | catch-up: `FULL_RUN` (6 h) + sweep + slack |
+| Push adding `patchula.pkl`, with webhook | slack |
+| Push adding `patchula.pkl`, without webhook | catch-up: `FULL_RUN` (6 h) + sweep + slack |
 
 A delivered GitHub-side event, and a lost one, covers every difference in
-its repository. `FULL_RUN` is the catch-up: the full run with a live head
+its repository, as does a push adding a config. `FULL_RUN` is the catch-up: the full run with a live head
 and inventory every repository gets at least that often, which is what a
 lost delivery waits for.
 

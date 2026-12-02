@@ -188,6 +188,12 @@ keep `reuse_hours(wait)` plus one sweep.
 Once a changed row wakes the repositories that read it, the no-wait bound
 comes back to about one poll interval plus the wake delay.
 
+A repository without a config reads no catalog or advisory. The sweep
+skips it between its six-hourly full runs
+(see the [quiet sweep](/internals/engine/)), so a config added by a push
+whose webhook was lost is acted on within six hours plus one sweep; with
+the webhook it is acted on at once.
+
 ## Not yet
 
 - Digests (refs, mutable tags, image tags) are read by every run.
