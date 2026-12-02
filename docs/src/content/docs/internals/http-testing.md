@@ -322,7 +322,7 @@ around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
 full runs by cause (the claim's priority, and for a sweep claim the quiet
 check's verdict: no stored answer, the six-hour bound, a due time, no
-stored config or extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
+stored config, no stored extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
 outcome and reason (complete, or partial with the receipts' reason, the
 `obsolete`, `bannered` and `unsettled` flags and each plan's fallback
 reason), read from the debug events the quiet check and
