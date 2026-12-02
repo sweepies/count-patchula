@@ -151,12 +151,15 @@ pub async fn apply_all(
     else {
         return;
     };
-    let base = prepare(
-        client,
-        &first.action().repository,
-        &first.action().base_commit,
-        default_branch,
-        actor,
+    let base = patchula_http::site::scope(
+        "publish-base",
+        prepare(
+            client,
+            &first.action().repository,
+            &first.action().base_commit,
+            default_branch,
+            actor,
+        ),
     )
     .await;
     let pending: std::collections::BTreeSet<_> = plans
@@ -176,7 +179,11 @@ pub async fn apply_all(
                 }
                 match base {
                     Ok(base) => {
-                        if let Err(error) = apply_inner(client, plan, snapshot, rebase, base).await
+                        if let Err(error) = patchula_http::site::scope(
+                            "branch-rewrite",
+                            apply_inner(client, plan, snapshot, rebase, base),
+                        )
+                        .await
                         {
                             refuse(plan, &error);
                         }

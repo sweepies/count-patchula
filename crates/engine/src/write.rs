@@ -287,7 +287,8 @@ impl Write<'_> {
         // deprecated or removed since; the catalogs of the ones about to be
         // written are read live first.
         if inventory.is_some() && !reused.is_empty() {
-            self.recheck(&mut plans, &reused, via.as_ref()).await;
+            patchula_http::site::scope("recheck", self.recheck(&mut plans, &reused, via.as_ref()))
+                .await;
         }
         // The release-notes fetch fills the notes client's caches; the
         // bodies rendered later are unchanged. It runs beside lockfile
@@ -308,7 +309,13 @@ impl Write<'_> {
                 && state.may_leave_banners(&plans)
             {
                 match self.engine.clear_quiet(&repo.repository).await {
-                    Ok(()) => state.announce(&self.engine.github, &plans).await,
+                    Ok(()) => {
+                        patchula_http::site::scope(
+                            "banner",
+                            state.announce(&self.engine.github, &plans),
+                        )
+                        .await
+                    }
                     Err(error) => repo.warnings.push(Warning::new(
                         Scope::Run,
                         format!("quiet run cache: {error}; no rebasing banner shown"),
@@ -368,9 +375,11 @@ impl Write<'_> {
             if let Some(notes) = notes {
                 let _ = notes.await;
             }
-            state
-                .publish_with_sources(&self.engine.github, &note_sources, &mut plans)
-                .await;
+            patchula_http::site::scope(
+                "pr-publish",
+                state.publish_with_sources(&self.engine.github, &note_sources, &mut plans),
+            )
+            .await;
             let settlement = self
                 .settle(
                     repo,
@@ -507,7 +516,12 @@ impl Write<'_> {
             .filter_map(|key| Some((key.clone(), via?.clone())))
             .collect();
         #[cfg(feature = "testing")]
-        RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        {
+            if !patchula_http::site::shadowed() {
+                RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            let _ = RUN_RECHECKS.try_with(|run| run.set(run.get() + keys.len() as u64));
+        }
         let (fetched, sends) = self
             .engine
             .catalogs(
@@ -659,21 +673,24 @@ impl Write<'_> {
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> std::result::Result<(), StepFailure> {
         controls.apply(plans, dependencies);
-        match patchula_update::batch::apply(
-            &self.engine.github,
-            plans,
-            repo,
-            config,
-            dependencies,
-            snapshot,
-            inventory,
-            &controls.batch,
-            self.allow_lockfile_pending,
-            since,
-            self.now,
+        let batched = patchula_http::site::scope(
+            "batch",
+            patchula_update::batch::apply(
+                &self.engine.github,
+                plans,
+                repo,
+                config,
+                dependencies,
+                snapshot,
+                inventory,
+                &controls.batch,
+                self.allow_lockfile_pending,
+                since,
+                self.now,
+            ),
         )
-        .await
-        {
+        .await;
+        match batched {
             Ok(batched) => {
                 controls.batched = batched;
                 Ok(())
@@ -728,16 +745,19 @@ impl Write<'_> {
         inventory: &Inventory,
         evidence: &Evidence,
     ) -> std::result::Result<Lifecycle, StepFailure> {
-        let mut state = Lifecycle::prepare_with_controls(
-            &self.engine.github,
-            repo,
-            plans,
-            config,
-            self.now,
-            self.engine.recheck,
-            controls,
-            &inventory.actor,
-            evidence,
+        let mut state = patchula_http::site::scope(
+            "lifecycle",
+            Lifecycle::prepare_with_controls(
+                &self.engine.github,
+                repo,
+                plans,
+                config,
+                self.now,
+                self.engine.recheck,
+                controls,
+                &inventory.actor,
+                evidence,
+            ),
         )
         .await
         .map_err(StepFailure::from)?;
@@ -788,15 +808,18 @@ impl Write<'_> {
         inventory: &Inventory,
         certain: &(dyn Fn(&str) -> Option<patchula_update::Certain> + Sync),
     ) -> std::result::Result<Vec<BranchAction>, StepFailure> {
-        patchula_update::cleanup(
-            &self.engine.github,
-            &self.engine.cache,
-            &repo.repository,
-            repo.commit.as_deref().expect("extracted commit"),
-            repo.default_branch.as_deref().expect("configured branch"),
-            plans,
-            inventory,
-            certain,
+        patchula_http::site::scope(
+            "cleanup",
+            patchula_update::cleanup(
+                &self.engine.github,
+                &self.engine.cache,
+                &repo.repository,
+                repo.commit.as_deref().expect("extracted commit"),
+                repo.default_branch.as_deref().expect("configured branch"),
+                plans,
+                inventory,
+                certain,
+            ),
         )
         .await
         .map_err(StepFailure::from)
@@ -811,13 +834,16 @@ impl Write<'_> {
         actor: &str,
         rebase: patchula_config::Rebase,
     ) {
-        patchula_update::apply_all(
-            &self.engine.github,
-            plans,
-            snapshot,
-            default_branch,
-            actor,
-            rebase,
+        patchula_http::site::scope(
+            "branch-write",
+            patchula_update::apply_all(
+                &self.engine.github,
+                plans,
+                snapshot,
+                default_branch,
+                actor,
+                rebase,
+            ),
         )
         .await;
     }
@@ -833,18 +859,21 @@ impl Write<'_> {
         lifecycle: Option<&mut Lifecycle>,
         evidence: &Evidence,
     ) -> Settlement {
-        let mut settlement = patchula_update::settle(
-            &self.engine.github,
-            &self.engine.cache,
-            repo,
-            config,
-            inventory,
-            plans,
-            lifecycle,
-            evidence,
-            self.engine.recheck,
-            self.engine.advertised_server.as_deref(),
-            self.now,
+        let mut settlement = patchula_http::site::scope(
+            "settle",
+            patchula_update::settle(
+                &self.engine.github,
+                &self.engine.cache,
+                repo,
+                config,
+                inventory,
+                plans,
+                lifecycle,
+                evidence,
+                self.engine.recheck,
+                self.engine.advertised_server.as_deref(),
+                self.now,
+            ),
         )
         .await;
         repo.warnings.extend(
@@ -934,6 +963,25 @@ static RECHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 #[cfg(feature = "testing")]
 pub fn rechecked() -> u64 {
     RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "testing")]
+tokio::task_local! {
+    /// Catalogs the current [`rechecks_in`] scope read again.
+    static RUN_RECHECKS: std::cell::Cell<u64>;
+}
+
+/// Runs `work` and returns, with its output, how many catalogs it read
+/// again before a write: only its own, whatever else runs in the process.
+/// Test builds only; the server's differential uses it.
+#[cfg(feature = "testing")]
+pub async fn rechecks_in<F: std::future::Future>(work: F) -> (F::Output, u64) {
+    RUN_RECHECKS
+        .scope(std::cell::Cell::new(0), async {
+            let output = Box::pin(work).await;
+            (output, RUN_RECHECKS.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 /// Why `version`, about to be written, must not be: yanked or deprecated

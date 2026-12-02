@@ -40,6 +40,9 @@ pub struct Repo {
     pub pushes: u32,
     /// The App installation the repository belongs to.
     pub installation: u64,
+    /// `prs.dashboard`: plain repositories at an index of 1 modulo 4 keep
+    /// one, 17 of the 77 plain ones in every hundred.
+    pub dashboard: bool,
 }
 
 impl Repo {
@@ -152,11 +155,60 @@ impl Repo {
         };
         self.configured().then(|| {
             format!(
-                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = false }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\n",
-                self.wait
+                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = {} }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\n",
+                self.dashboard, self.wait
             )
         })
     }
+}
+
+/// Each package a repository's files pin, by name: the version or tag, and
+/// the digest an image or action pins. Reads the files [`Repo::files`]
+/// writes, and the same lines with a rewritten version or digest.
+pub fn pinned(files: &BTreeMap<String, String>) -> BTreeMap<String, (String, Option<String>)> {
+    let mut found = BTreeMap::new();
+    if let Some(manifest) = files.get("package.json")
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(manifest)
+        && let Some(deps) = value["dependencies"].as_object()
+    {
+        for (name, version) in deps {
+            if let Some(version) = version.as_str() {
+                found.insert(name.clone(), (version.to_owned(), None));
+            }
+        }
+    }
+    for line in files.get("Dockerfile").map_or("", String::as_str).lines() {
+        // FROM {REGISTRY}/{name}:{tag}@{digest} AS stageN
+        let Some(image) = line
+            .strip_prefix("FROM ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|image| image.strip_prefix(&format!("{REGISTRY}/")))
+        else {
+            continue;
+        };
+        let (reference, digest) = image.split_once('@').unwrap_or((image, ""));
+        if let Some((name, tag)) = reference.rsplit_once(':') {
+            let digest = (!digest.is_empty()).then(|| digest.to_owned());
+            found.insert(name.to_owned(), (tag.to_owned(), digest));
+        }
+    }
+    for line in files
+        .get(".github/workflows/ci.yml")
+        .map_or("", String::as_str)
+        .lines()
+    {
+        //       - uses: {name}@{sha} # v{version}
+        let Some(rest) = line.trim().strip_prefix("- uses: ") else {
+            continue;
+        };
+        let (pin, comment) = rest.split_once('#').unwrap_or((rest, ""));
+        let Some((name, sha)) = pin.trim().split_once('@') else {
+            continue;
+        };
+        let version = comment.trim().trim_start_matches('v').to_owned();
+        found.insert(name.to_owned(), (version, Some(sha.to_owned())));
+    }
+    found
 }
 
 /// The fleet's size and shape.
@@ -261,6 +313,7 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             pins,
             pushes: 0,
             installation: 1 + (i / size.repos) as u64,
+            dashboard: shape == Shape::Plain && i % 4 == 1,
         });
     }
     (world, repos)

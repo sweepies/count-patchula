@@ -11,10 +11,18 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The runtime pieces the fleet simulation (tests/fleet) drives, and the
-# simulated clock it walks them with. Only the crate's own dev-dependency
-# enables it.
-testing = ["dep:tower", "patchula-cache/sim-clock"]
+# The runtime pieces the fleet simulation (tests/fleet) drives, the
+# simulated clock it walks them with, request call sites for its counters,
+# and the differential every server run in a test build passes. Only the
+# crate's own dev-dependency enables it.
+testing = [
+  "dep:tower",
+  "patchula-cache/sim-clock",
+  "patchula-cache/testing",
+  "patchula-engine/testing",
+  "patchula-http/sites",
+  "dep:tempfile",
+]
 
 [dependencies]
 patchula-cache = { path = "../cache" }
@@ -42,6 +50,7 @@ futures-util = "0.3"
 miette = { version = "7", features = ["fancy-no-backtrace"] }
 serde_path_to_error = "0.1"
 tower = { version = "0.5", features = ["util"], optional = true }
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 patchula-server = { path = ".", features = ["testing"] }

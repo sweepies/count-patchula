@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 [features]
 # The token and transport constructors the engine's own tests build with.
-testing = []
+testing = ["patchula-http/sites"]
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 patchula-cache = { path = "../cache" }

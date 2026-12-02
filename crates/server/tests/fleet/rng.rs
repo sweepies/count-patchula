@@ -31,9 +31,17 @@ impl Rng {
     pub fn between(&mut self, low: usize, high: usize) -> usize {
         low + self.below(high - low + 1)
     }
-    /// A Poisson-distributed count with mean `mean` (Knuth's method; the
-    /// means here are small).
+    /// A Poisson-distributed count with mean `mean` (Knuth's method, over
+    /// parts of the mean when it is large).
     pub fn poisson(&mut self, mean: f64) -> usize {
+        // Knuth's product underflows past a mean of about 700; a sum of
+        // Poisson draws is a Poisson draw of the summed means.
+        if mean > 50.0 {
+            let parts = (mean / 50.0).ceil();
+            return (0..parts as usize)
+                .map(|_| self.poisson(mean / parts))
+                .sum();
+        }
         let limit = (-mean).exp();
         let mut product = self.unit();
         let mut count = 0;

@@ -231,6 +231,10 @@ pub struct Settings {
     pub label_next_page: Option<u64>,
     /// The branch whose `associatedPullRequests` reports a second page.
     pub pr_next_page: Option<String>,
+    /// REST reads answer an `ETag` of their body and a 304 to a request
+    /// whose `If-None-Match` names it, as GitHub does; off unless a test
+    /// counts revalidations (the fleet simulation).
+    pub etags: bool,
 }
 
 /// The merge surfaces a repository answers, identical on REST
@@ -613,6 +617,10 @@ struct Rule {
 }
 
 impl Rule {
+    /// Whether the next match would fire, without counting it.
+    fn armed(&self) -> bool {
+        self.after == 0 && self.times != Some(0)
+    }
     /// `true` when this match is spent on the `after` window or when `times`
     /// is exhausted; otherwise counts the match down and fires.
     fn consume(&mut self) -> bool {
@@ -901,6 +909,9 @@ struct Ctx {
     pull: Option<u64>,
     /// `GET /repos/{repo}/pulls/{n}` — its `mutate` rules fire after read lag.
     pull_read: bool,
+    /// A shadow run's request (`site::UNCOUNTED`): answered without
+    /// spending read lag, applying pending heads or firing rules.
+    uncounted: bool,
     /// `PATCH /repos/{repo}/issues/{n}`.
     issue_patch: Option<u64>,
     /// `PUT /repos/{repo}/pulls/{n}/merge`.
@@ -1076,6 +1087,7 @@ impl Ctx {
             repo,
             pull,
             pull_read,
+            uncounted: false,
             issue_patch,
             pull_merge,
             mutation,
@@ -2173,6 +2185,9 @@ impl FakeGitHub {
     }
     fn pull_read(&self, ctx: &Ctx, full: &str, state: &mut State) -> Response {
         let n = ctx.pull.unwrap();
+        if ctx.uncounted {
+            return json(200, state.repositories[full].prs[&n].clone());
+        }
         if state.settings.pr_lag_reads > 0 {
             state.settings.pr_lag_reads -= 1;
         } else {
@@ -2705,13 +2720,24 @@ impl Transport for FakeGitHub {
             .and_then(|b| b.as_bytes())
             .and_then(|b| serde_json::from_slice(b).ok())
             .unwrap_or(Value::Null);
+        // A shadow run's request (`site::UNCOUNTED`) is answered from the
+        // same state and rules, but never logged, booked, charged latency or
+        // allowed to spend a rule or fire a mutation.
+        let uncounted = patchula_http::site::uncounted(&request);
         let mut state = self.state.lock().unwrap();
-        let latency = state.settings.latency;
-        state
-            .log
-            .push((request.method().to_string(), path.clone(), body.clone()));
-        transcripts::record(&request, &body);
-        let ctx = Ctx::new(request.method().clone(), &path, &body);
+        let latency = if uncounted {
+            Duration::ZERO
+        } else {
+            state.settings.latency
+        };
+        if !uncounted {
+            state
+                .log
+                .push((request.method().to_string(), path.clone(), body.clone()));
+            transcripts::record(&request, &body);
+        }
+        let mut ctx = Ctx::new(request.method().clone(), &path, &body);
+        ctx.uncounted = uncounted;
         // `respond` answers before the handler — the request never happened.
         // `then_fail` arms now and swaps the status after it.
         let mut answer = None;
@@ -2727,7 +2753,11 @@ impl Transport for FakeGitHub {
                     // handler.
                     continue;
                 }
-                if !rule.consume() {
+                if !(if uncounted {
+                    rule.armed()
+                } else {
+                    rule.consume()
+                }) {
                     continue;
                 }
                 match &rule.action {
@@ -2743,7 +2773,7 @@ impl Transport for FakeGitHub {
         let reply = match answer {
             Some((status, body)) => json(status, body),
             None => {
-                if !ctx.pull_read {
+                if !ctx.pull_read && !uncounted {
                     self.fire_mutates(&ctx, &mut state);
                 }
                 let mut reply = self.dispatch(&request, &body, &ctx, &mut state);
@@ -2753,6 +2783,29 @@ impl Transport for FakeGitHub {
                 reply
             }
         };
+        let mut reply = reply;
+        if state.settings.etags
+            && request.method() == Method::GET
+            && path != "/graphql"
+            && reply.status == StatusCode::OK
+            // A route that answers its own validators keeps them.
+            && !reply.headers.contains_key(reqwest::header::ETAG)
+        {
+            let etag = format!("\"{}\"", blob_sha(&String::from_utf8_lossy(&reply.body)));
+            let matched = request
+                .headers()
+                .get(reqwest::header::IF_NONE_MATCH)
+                .and_then(|value| value.to_str().ok())
+                == Some(etag.as_str());
+            if matched {
+                reply.status = StatusCode::NOT_MODIFIED;
+                reply.body.clear();
+            }
+            reply.headers.insert(
+                reqwest::header::ETAG,
+                reqwest::header::HeaderValue::from_str(&etag).expect("an ETag value"),
+            );
+        }
         let route = format!(
             "{} {}{}",
             request.method(),
@@ -2763,9 +2816,11 @@ impl Transport for FakeGitHub {
                 .map(|query| format!("?{query}"))
                 .unwrap_or_default()
         );
-        let route = state.traffic.entry(route).or_default();
-        route.requests += 1;
-        route.bytes += reply.body.len();
+        if !uncounted {
+            let route = state.traffic.entry(route).or_default();
+            route.requests += 1;
+            route.bytes += reply.body.len();
+        }
         Box::pin(async move {
             if !latency.is_zero() {
                 tokio::time::sleep(latency).await;
@@ -2857,10 +2912,14 @@ impl Transport for Hosts {
             .and_then(|b| b.as_bytes())
             .and_then(|b| serde_json::from_slice(b).ok())
             .unwrap_or(Value::Null);
-        self.log
-            .lock()
-            .unwrap()
-            .push((request.method().to_string(), path.clone(), body.clone()));
+        let uncounted = patchula_http::site::uncounted(&request);
+        if !uncounted {
+            self.log.lock().unwrap().push((
+                request.method().to_string(),
+                path.clone(),
+                body.clone(),
+            ));
+        }
         if host == "api.github.com" {
             return self.github.send(request);
         }
@@ -2868,7 +2927,9 @@ impl Transport for Hosts {
             !request.headers().contains_key("authorization"),
             "authorization never leaves api.github.com"
         );
-        transcripts::record(&request, &body);
+        if !uncounted {
+            transcripts::record(&request, &body);
+        }
         let route = self
             .routes
             .lock()
@@ -2876,7 +2937,11 @@ impl Transport for Hosts {
             .get(&host)
             .cloned()
             .unwrap_or_else(|| panic!("unscripted host {host} {path}"));
-        let latency = *self.latency.lock().unwrap();
+        let latency = if uncounted {
+            Duration::ZERO
+        } else {
+            *self.latency.lock().unwrap()
+        };
         let reply = route(&request, &body);
         Box::pin(async move {
             if !latency.is_zero() {
@@ -3527,6 +3592,70 @@ mod tests {
             link,
             "<https://api.github.com/repos/acme/app/pulls?state=all&sort=created&direction=asc&per_page=100&page=2>; rel=\"next\""
         );
+        github.transcript_checked.store(true, Ordering::Relaxed);
+    }
+
+    /// A shadow run's pull read (`site::UNCOUNTED`) leaves the fake as it
+    /// was: no read lag spent, no pending head applied, no `mutate` rule
+    /// fired and nothing logged, so the next counted read sees what it
+    /// would have seen without it.
+    #[tokio::test]
+    async fn an_uncounted_pull_read_changes_nothing() {
+        let github = FakeGitHub::new("acme/app");
+        github.state().repo_mut().prs.insert(
+            1,
+            stored_pr(
+                1,
+                "patchula/a",
+                "patchula[bot]",
+                "open",
+                "2026-01-01T00:00:00Z",
+            ),
+        );
+        github.state().settings.pr_lag_reads = 1;
+        github
+            .state()
+            .repo_mut()
+            .pending_heads
+            .insert(1, json!("new-head"));
+        github
+            .on(Matcher::PullRead {
+                repo: "acme/app".into(),
+                number: Some(1),
+            })
+            .times(1)
+            .mutate(|state, _| {
+                state.repo_mut().prs.get_mut(&1).unwrap()["body"] = json!("mutated");
+            });
+        let mut shadow = request(Method::GET, "/repos/acme/app/pulls/1", None);
+        shadow.headers_mut().insert(
+            patchula_http::site::UNCOUNTED,
+            reqwest::header::HeaderValue::from_static("1"),
+        );
+        let reply = github.send(shadow).await.unwrap();
+        assert_eq!(reply.status, StatusCode::OK);
+        let pr: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_ne!(pr["head"]["sha"], "new-head");
+        assert_ne!(pr["body"], "mutated");
+        {
+            let state = github.state();
+            assert_eq!(state.settings.pr_lag_reads, 1, "read lag spent");
+            assert!(
+                state.repo().pending_heads.contains_key(&1),
+                "pending head applied"
+            );
+            assert!(state.log.is_empty(), "logged: {:?}", state.log);
+            assert!(state.traffic.is_empty(), "booked: {:?}", state.traffic);
+        }
+        // The first counted read spends the lag and fires the rule, as it
+        // would have with no shadow read before it.
+        let reply = github
+            .send(request(Method::GET, "/repos/acme/app/pulls/1", None))
+            .await
+            .unwrap();
+        let pr: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(pr["body"], "mutated");
+        assert_eq!(github.state().settings.pr_lag_reads, 0);
         github.transcript_checked.store(true, Ordering::Relaxed);
     }
 

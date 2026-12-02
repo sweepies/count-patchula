@@ -17,6 +17,9 @@ paused-clock = []
 # Dev-dependency of the fleet simulation, which walks the server through
 # simulated days; adds `clock::freeze`. A normal build never resolves it.
 sim-clock = []
+# Test builds' cache copies (`Cache::copy_without`), for the server's
+# differential. A normal build never resolves it.
+testing = []
 
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
