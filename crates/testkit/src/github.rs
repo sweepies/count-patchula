@@ -3595,6 +3595,70 @@ mod tests {
         github.transcript_checked.store(true, Ordering::Relaxed);
     }
 
+    /// A shadow run's pull read (`site::UNCOUNTED`) leaves the fake as it
+    /// was: no read lag spent, no pending head applied, no `mutate` rule
+    /// fired and nothing logged, so the next counted read sees what it
+    /// would have seen without it.
+    #[tokio::test]
+    async fn an_uncounted_pull_read_changes_nothing() {
+        let github = FakeGitHub::new("acme/app");
+        github.state().repo_mut().prs.insert(
+            1,
+            stored_pr(
+                1,
+                "patchula/a",
+                "patchula[bot]",
+                "open",
+                "2026-01-01T00:00:00Z",
+            ),
+        );
+        github.state().settings.pr_lag_reads = 1;
+        github
+            .state()
+            .repo_mut()
+            .pending_heads
+            .insert(1, json!("new-head"));
+        github
+            .on(Matcher::PullRead {
+                repo: "acme/app".into(),
+                number: Some(1),
+            })
+            .times(1)
+            .mutate(|state, _| {
+                state.repo_mut().prs.get_mut(&1).unwrap()["body"] = json!("mutated");
+            });
+        let mut shadow = request(Method::GET, "/repos/acme/app/pulls/1", None);
+        shadow.headers_mut().insert(
+            patchula_http::site::UNCOUNTED,
+            reqwest::header::HeaderValue::from_static("1"),
+        );
+        let reply = github.send(shadow).await.unwrap();
+        assert_eq!(reply.status, StatusCode::OK);
+        let pr: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_ne!(pr["head"]["sha"], "new-head");
+        assert_ne!(pr["body"], "mutated");
+        {
+            let state = github.state();
+            assert_eq!(state.settings.pr_lag_reads, 1, "read lag spent");
+            assert!(
+                state.repo().pending_heads.contains_key(&1),
+                "pending head applied"
+            );
+            assert!(state.log.is_empty(), "logged: {:?}", state.log);
+            assert!(state.traffic.is_empty(), "booked: {:?}", state.traffic);
+        }
+        // The first counted read spends the lag and fires the rule, as it
+        // would have with no shadow read before it.
+        let reply = github
+            .send(request(Method::GET, "/repos/acme/app/pulls/1", None))
+            .await
+            .unwrap();
+        let pr: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(pr["body"], "mutated");
+        assert_eq!(github.state().settings.pr_lag_reads, 0);
+        github.transcript_checked.store(true, Ordering::Relaxed);
+    }
+
     /// `traffic` counts requests by route and the response bytes served.
     #[tokio::test]
     async fn traffic_counts_requests_and_response_bytes() {
