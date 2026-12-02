@@ -645,6 +645,8 @@ impl Batch for Engines {
                 let mut slot = self.engine(id, settings).await?;
                 slot.engine().set_watch(Some(watch(id, settings)));
                 let at = now();
+                #[cfg(feature = "testing")]
+                let rechecked = patchula_engine::rechecked();
                 let result = slot
                     .engine()
                     .run_settled_at(
@@ -662,7 +664,9 @@ impl Batch for Engines {
                 // before anything else can change it.
                 #[cfg(feature = "testing")]
                 if let Ok((report, settled)) = &result {
-                    self.differential(id, settings, report, settled, at).await;
+                    let rechecked = patchula_engine::rechecked() > rechecked;
+                    self.differential(id, settings, report, settled, at, rechecked)
+                        .await;
                 }
                 result
             };

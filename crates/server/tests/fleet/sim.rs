@@ -1951,31 +1951,13 @@ impl Sim {
                 .map(|b| b.branch.clone())
                 .collect();
             let open = self.open_pulls(repo);
-            // Without an inventory the dry run cannot hold plans back for
-            // `prs.concurrent` either: every open PR must be planned, and
-            // as many planned PRs must be open as the limit allows.
-            for branch in open.difference(&planned) {
-                groups.insert(Group::Branch(branch.clone()), "open, not planned".into());
-            }
-            // A PR a person closed stays closed while its plan stands, and
-            // the dry run cannot tell whether it does: those branches may be
-            // open when planned, and are never expected open.
-            let expected: BTreeSet<String> = planned
+            let closed: BTreeSet<String> = self
+                .closed
                 .iter()
-                .filter(|branch| !self.closed.contains(&(repo.clone(), (*branch).clone())))
-                .cloned()
+                .filter(|(r, _)| r == repo)
+                .map(|(_, branch)| branch.clone())
                 .collect();
-            if open.len() < expected.len().min(CONCURRENT) {
-                for branch in expected.difference(&open) {
-                    groups.insert(
-                        Group::Branch(branch.clone()),
-                        format!(
-                            "planned, not open, with {} of {CONCURRENT} PRs open",
-                            open.len()
-                        ),
-                    );
-                }
-            }
+            groups.extend(open_pr_differences(&open, &planned, &closed));
             self.oracle
                 .insert(repo.clone(), (oracle.cloned(), planned.clone()));
             verdicts.push((repo.clone(), groups));
@@ -2026,6 +2008,37 @@ impl Sim {
                 violation
             }));
     }
+}
+
+/// Where the Count's open PRs differ from the dry run's plans. Without an
+/// inventory the dry run cannot hold plans back for `prs.concurrent`: every
+/// open PR must be planned, and as many planned PRs must be open as the
+/// limit allows. A PR a person closed (`closed`) stays closed while its
+/// plan stands, and the dry run cannot tell whether it does: such a branch
+/// may be open when planned and is never expected open, so the limit
+/// counts only the open PRs that are expected.
+fn open_pr_differences(
+    open: &BTreeSet<String>,
+    planned: &BTreeSet<String>,
+    closed: &BTreeSet<String>,
+) -> BTreeMap<Group, String> {
+    let mut groups = BTreeMap::new();
+    for branch in open.difference(planned) {
+        groups.insert(Group::Branch(branch.clone()), "open, not planned".into());
+    }
+    let expected: BTreeSet<&String> = planned.difference(closed).collect();
+    let open_expected = expected.iter().filter(|b| open.contains(**b)).count();
+    if open_expected < expected.len().min(CONCURRENT) {
+        for branch in expected.iter().filter(|b| !open.contains(**b)) {
+            groups.insert(
+                Group::Branch((*branch).clone()),
+                format!(
+                    "planned, not open, with {open_expected} of {CONCURRENT} expected PRs open"
+                ),
+            );
+        }
+    }
+    groups
 }
 
 /// Appends `text` to the file `FLEET_FINDINGS_FILE` names, when it names
@@ -2388,6 +2401,27 @@ mod tests {
     fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
         let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
         track.observe("o/r", now, HOUR_MS, groups.collect())
+    }
+
+    fn set(branches: &[&str]) -> BTreeSet<String> {
+        branches.iter().map(|b| (*b).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_reopened_closed_branch_does_not_hide_a_missing_planned_pr() {
+        // Planned {a, b}; a person closed b, the server reopened it, and a
+        // is missing: a's absence is a difference.
+        let groups = open_pr_differences(&set(&["b"]), &set(&["a", "b"]), &set(&["b"]));
+        assert_eq!(
+            groups.keys().cloned().collect::<Vec<_>>(),
+            vec![Group::Branch("a".to_owned())]
+        );
+        // With a open too, nothing differs, and b stays allowed open.
+        let groups = open_pr_differences(&set(&["a", "b"]), &set(&["a", "b"]), &set(&["b"]));
+        assert!(groups.is_empty(), "{groups:?}");
+        // A closed branch that stays closed is not expected open.
+        let groups = open_pr_differences(&set(&["a"]), &set(&["a", "b"]), &set(&["b"]));
+        assert!(groups.is_empty(), "{groups:?}");
     }
 
     #[test]

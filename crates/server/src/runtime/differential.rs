@@ -27,24 +27,45 @@ pub fn enable(on: bool) -> bool {
 }
 static REPOSITORIES: AtomicU64 = AtomicU64::new(0);
 
-thread_local! {
-    /// The findings a [`KnownFailure`] on this thread collects instead of
-    /// failing.
-    static KNOWN: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+/// One finding: whether it has the stale-recheck signature, and its text.
+struct Finding {
+    stale_recheck: bool,
+    text: String,
 }
 
-/// Marks a test whose differential is known to fail, for a reason out of
-/// the test's scope: while it is held, the differential's findings on this
-/// thread are collected instead of failing the test, and dropping it fails
-/// the test when there were none, so the mark goes once the bug is fixed.
-/// Tests run one per thread on a current-thread runtime.
+/// What a thread does with findings instead of failing at the first.
+struct Collector {
+    /// Only findings with the stale-recheck signature are tolerated; any
+    /// other fails the test where it happens.
+    stale_recheck_only: bool,
+    seen: Vec<Finding>,
+}
+
+thread_local! {
+    /// The collector a [`KnownFailure`] or [`Collect`] on this thread set.
+    static KNOWN: std::cell::RefCell<Option<Collector>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Marks a test whose differential is known to fail with the stale-recheck
+/// signature: the server's run re-read a catalog live before writing (the
+/// write path's recheck), and the settled and cold rows differ only in
+/// what the catalogs propose (updates, held-back and rejected releases),
+/// besides the cold run's refused writes. While it is held, such findings
+/// on this thread are collected; any other finding fails the test, and
+/// dropping it fails the test when there was none, so the mark goes once
+/// the bug is fixed. Tests run one per thread on a current-thread runtime.
 pub struct KnownFailure {
     reason: &'static str,
 }
 
 impl KnownFailure {
     pub fn new(reason: &'static str) -> Self {
-        KNOWN.with(|known| *known.borrow_mut() = Some(Vec::new()));
+        KNOWN.with(|known| {
+            *known.borrow_mut() = Some(Collector {
+                stale_recheck_only: true,
+                seen: Vec::new(),
+            })
+        });
         Self { reason }
     }
 }
@@ -53,6 +74,7 @@ impl Drop for KnownFailure {
     fn drop(&mut self) {
         let seen = KNOWN
             .with(|known| known.borrow_mut().take())
+            .map(|collector| collector.seen)
             .unwrap_or_default();
         if seen.is_empty() && !std::thread::panicking() {
             panic!(
@@ -70,15 +92,28 @@ pub struct Collect;
 
 impl Collect {
     pub fn start() -> Self {
-        KNOWN.with(|known| *known.borrow_mut() = Some(Vec::new()));
+        KNOWN.with(|known| {
+            *known.borrow_mut() = Some(Collector {
+                stale_recheck_only: false,
+                seen: Vec::new(),
+            })
+        });
         Self
     }
     /// The findings so far, each a first line naming the repository, what
     /// failed and the proposals that differ, then the detail.
     pub fn take(&self) -> Vec<String> {
         KNOWN
-            .with(|known| known.borrow_mut().as_mut().map(std::mem::take))
+            .with(|known| {
+                known
+                    .borrow_mut()
+                    .as_mut()
+                    .map(|collector| std::mem::take(&mut collector.seen))
+            })
             .unwrap_or_default()
+            .into_iter()
+            .map(|finding| finding.text)
+            .collect()
     }
 }
 
@@ -189,6 +224,52 @@ fn proposals(report: &Report, repo: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the settled and cold rows differ only in what the catalogs
+/// propose: each dependency's updates and its held-back and rejected
+/// releases, with the clocks the sweep's hash clears. With `wrote`, the
+/// cold row's status and reason are left out too, since its refused writes
+/// set them.
+fn only_proposals_differ(
+    settled: &patchula_report::Repository,
+    cold: &patchula_report::Repository,
+    wrote: bool,
+) -> bool {
+    let value = |row| serde_json::to_value(row).expect("a report row serializes");
+    same_but_proposals(value(settled), value(cold), wrote)
+}
+
+/// [`only_proposals_differ`] over the rows' JSON.
+fn same_but_proposals(settled: serde_json::Value, cold: serde_json::Value, wrote: bool) -> bool {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in [
+                    "updates",
+                    "heldBack",
+                    "rejected",
+                    "evaluatedAt",
+                    "catalog",
+                    "tooling",
+                ] {
+                    map.remove(key);
+                }
+                map.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let normal = |mut value: serde_json::Value| {
+        strip(&mut value);
+        if wrote && let Some(map) = value.as_object_mut() {
+            map.remove("status");
+            map.remove("reason");
+        }
+        value
+    };
+    normal(settled) == normal(cold)
+}
+
 /// Each branch action's branch, status and reason, for a finding.
 fn branches(report: &Report) -> Vec<String> {
     report
@@ -217,6 +298,7 @@ impl Engines {
         report: &Report,
         settled: &patchula_engine::Settled,
         at: DateTime<Utc>,
+        rechecked: bool,
     ) {
         if settled.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -325,22 +407,75 @@ impl Engines {
                         .map(|p| format!("cold {p}")),
                 )
                 .collect();
-            findings.push(format!(
-                "{repo}: {}; proposals that differ: {differ:?}\nwrites: {mine:#?}\nthe server's branches: {:#?}\nthe cold run's branches: {:#?}\nsettled: {settled:#?}\ncold: {cold_row:#?}",
-                failed.join(", "),
-                branches(report),
-                branches(&cold),
-            ));
+            let stale_recheck =
+                rechecked && only_proposals_differ(&settled, &cold_row, !mine.is_empty());
+            findings.push(Finding {
+                stale_recheck,
+                text: format!(
+                    "{repo}: {}; stale recheck: {}; proposals that differ: {differ:?}\nwrites: {mine:#?}\nthe server's branches: {:#?}\nthe cold run's branches: {:#?}\nsettled: {settled:#?}\ncold: {cold_row:#?}",
+                    failed.join(", "),
+                    if stale_recheck { "yes" } else { "no" },
+                    branches(report),
+                    branches(&cold),
+                ),
+            });
         }
         if findings.is_empty() {
             return;
         }
-        let known = KNOWN.with(|known| {
+        let unexpected: Vec<String> = KNOWN.with(|known| {
             let mut known = known.borrow_mut();
-            known
-                .as_mut()
-                .map(|seen| seen.extend(findings.iter().cloned()))
+            match known.as_mut() {
+                None => findings.iter().map(|f| f.text.clone()).collect(),
+                Some(collector) => {
+                    let unexpected = findings
+                        .iter()
+                        .filter(|f| collector.stale_recheck_only && !f.stale_recheck)
+                        .map(|f| f.text.clone())
+                        .collect();
+                    collector.seen.extend(findings);
+                    unexpected
+                }
+            }
         });
-        assert!(known.is_some(), "the differential: {}", findings.join("\n"));
+        assert!(
+            unexpected.is_empty(),
+            "the differential: {}",
+            unexpected.join("\n")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_but_proposals;
+    use serde_json::json;
+
+    fn row(status: &str, commit: &str, updates: &[&str], held: &[&str]) -> serde_json::Value {
+        json!({"repository": "o/r", "status": status, "reason": null, "commit": commit,
+            "packageFiles": [{"path": "package.json", "dependencies": [{"name": "a",
+                "updates": updates.iter().map(|v| json!({"newValue": v})).collect::<Vec<_>>(),
+                "metadata": {"heldBack": held, "lookup": {"rejected": [], "evaluatedAt": "t"}}}]}]})
+    }
+
+    #[test]
+    fn the_stale_recheck_signature_tolerates_only_proposal_differences() {
+        let settled = row("complete", "c1", &["1.1.0"], &[]);
+        // A newer proposal and a held-back release: the signature.
+        assert!(same_but_proposals(
+            settled.clone(),
+            row("complete", "c1", &["1.2.0"], &["2.0.0"]),
+            false
+        ));
+        // A refused write fails the cold row; only a writing run excuses it.
+        let failed = row("error", "c1", &["1.2.0"], &[]);
+        assert!(same_but_proposals(settled.clone(), failed.clone(), true));
+        assert!(!same_but_proposals(settled.clone(), failed, false));
+        // Anything else, such as the commit, is not the known finding.
+        assert!(!same_but_proposals(
+            settled,
+            row("complete", "c2", &["1.1.0"], &[]),
+            true
+        ));
     }
 }

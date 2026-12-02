@@ -195,8 +195,9 @@ things for each configured repository:
   plans, and as many planned PRs must be open as `prs.concurrent` allows. A
   dry run reads no PR inventory, so it cannot apply the limit itself, nor
   see that a person closed a PR: a branch whose PR a person closed may be
-  open when planned but is never expected open again, which leaves a
-  reopened plan for a newer release unchecked.
+  open when planned but is never expected open again, and the limit counts
+  only the open PRs that are expected. That leaves a reopened plan for a
+  newer release unchecked.
 
 A difference is attributed to a dependency (by package), a PR branch (by
 the package it names) or the rest of the row (a package file's presence
@@ -249,9 +250,13 @@ counters skip it, so the check changes no transcript, depth or count. It
 sits where `inputs::logged` guards input completeness, so it covers every
 test that drives the runtime (`crates/server/src/runtime/tests.rs`, the
 fleet scenarios and the simulation) without cases of its own. A finding
-fails the test. A test whose finding is known and out of its scope holds a
-`KnownFailure` naming the reason; it collects the findings instead, and
-fails once there are none, so the mark goes with the fix.
+fails the test. The one known finding has a signature: the server's run
+re-read a catalog live before writing, and the settled and cold rows
+differ only in what the catalogs propose (updates, held-back and rejected
+releases), besides the cold run's refused writes. A test that hits it
+holds a `KnownFailure` naming the reason; findings with that signature are
+collected, any other still fails the test, and dropping the mark fails
+once there were none, so it goes with the fix.
 
 `reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
