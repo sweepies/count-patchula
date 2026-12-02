@@ -297,8 +297,6 @@ impl Engine {
         for (repo, state) in &candidates {
             if let Some(scanned) = self.quiet_work(repo, state).await? {
                 work.push(scanned);
-            } else {
-                verdict(repo, "no-stored-config-or-extraction");
             }
         }
         if work.is_empty() {
@@ -339,6 +337,7 @@ impl Engine {
             .await?
             .and_then(|saved| saved.0)
         else {
+            verdict(repo, "no-stored-config");
             return Ok(None);
         };
         let scope = ExtractionScope {
@@ -347,6 +346,7 @@ impl Engine {
             config_hash: patchula_manager::hash(&serde_json::to_vec(&config)?),
         };
         let Some(cached) = self.cache.state::<CachedExtraction>(&scope).await? else {
+            verdict(repo, "no-stored-extraction");
             return Ok(None);
         };
         self.extraction_hits.fetch_add(1, Ordering::Relaxed);
