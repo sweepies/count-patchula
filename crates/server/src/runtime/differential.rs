@@ -14,6 +14,17 @@ use std::sync::atomic::AtomicU64;
 use tracing::Instrument;
 
 static DIFFERENTIALS: AtomicU64 = AtomicU64::new(0);
+/// Whether server runs pass the differential; on unless a benchmark turns
+/// it off for speed.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turns the differential on or off for the process, returning what it
+/// was. Test builds run it after every server run; the fleet benchmark
+/// turns it off unless asked, since its requests are uncounted and only
+/// cost time.
+pub fn enable(on: bool) -> bool {
+    ENABLED.swap(on, std::sync::atomic::Ordering::SeqCst)
+}
 static REPOSITORIES: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
@@ -207,7 +218,7 @@ impl Engines {
         settled: &patchula_engine::Settled,
         at: DateTime<Utc>,
     ) {
-        if settled.is_empty() {
+        if settled.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let repositories: Vec<String> = settled.keys().cloned().collect();

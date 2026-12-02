@@ -48,6 +48,9 @@ pub struct Config {
     /// Pushes a person makes straight to a repository's default branch,
     /// per repository and day, delivered or not.
     pub pushes: f64,
+    /// Threads the oracle's dry runs share; the summary is the same at any
+    /// count.
+    pub threads: usize,
     /// The rate of the other GitHub-side events (PR merges and closes,
     /// dashboard ticks, check events, dropped PR webhooks), as a share of
     /// [`GITHUB_RATES`]: 1.0 is the busy fleet those rates describe, 0.0
@@ -787,6 +790,8 @@ struct Sim {
     closed: BTreeSet<(String, String)>,
     /// Webhook deliveries posted so far, for their ids.
     deliveries: u64,
+    /// Real time the oracle's dry runs took, for the run's stderr.
+    oracle_wall: std::time::Duration,
     /// Each repository's latest oracle row and planned branches, for a
     /// violation's dump.
     oracle: BTreeMap<String, (Option<patchula_report::Repository>, BTreeSet<String>)>,
@@ -932,6 +937,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         capture,
         closed: BTreeSet::new(),
         deliveries: 0,
+        oracle_wall: std::time::Duration::ZERO,
         oracle: BTreeMap::new(),
     };
     let differentials = testing::differentials();
@@ -939,6 +945,12 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
     sim.walk().await;
     patchula_cache::clock::thaw();
     let after = testing::differentials();
+    // Real time is not part of the summary, which a seed reproduces.
+    eprintln!(
+        "oracle wall time: {:.1} s on {} threads",
+        sim.oracle_wall.as_secs_f64(),
+        sim.config.threads
+    );
     let findings = collect.take();
     drop(collect);
     for finding in &findings {
@@ -971,6 +983,105 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         staleness: sim.staleness,
         violations: sim.violations,
         checks: sim.checks,
+    }
+}
+
+/// Repositories per oracle work unit: one cold dry run.
+const ORACLE_UNIT: usize = 8;
+
+/// Marks every request the oracle sends uncounted, so the fakes answer it
+/// without logging it, charging latency or spending a rule, from whichever
+/// thread sends it.
+struct Uncounted(Arc<Counting>);
+
+impl Transport for Uncounted {
+    fn send(&self, mut request: reqwest::Request) -> Exchange<'_> {
+        request.headers_mut().insert(
+            patchula_http::site::UNCOUNTED,
+            reqwest::header::HeaderValue::from_static("1"),
+        );
+        self.0.send(request)
+    }
+}
+
+/// What the oracle's dry runs need, shared by its threads.
+struct Oracle {
+    settings: Settings,
+    app: Arc<patchula_github::app::App>,
+    transport: Arc<Uncounted>,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+impl Oracle {
+    /// Each unit's dry-run report, in unit order. `threads` threads take the
+    /// units in turn, each on its own paused current-thread runtime; the
+    /// process-wide clock stays frozen at `now` while they run, since the
+    /// walk waits for them.
+    fn run(&self, units: &[(u64, Vec<String>)], threads: usize) -> Vec<patchula_report::Report> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results: Mutex<Vec<Option<patchula_report::Report>>> =
+            Mutex::new(units.iter().map(|_| None).collect());
+        std::thread::scope(|scope| {
+            for _ in 0..threads.clamp(1, units.len().max(1)) {
+                scope.spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .start_paused(true)
+                        .build()
+                        .expect("an oracle runtime");
+                    loop {
+                        let index = next.fetch_add(1, Ordering::SeqCst);
+                        let Some((installation, repositories)) = units.get(index) else {
+                            break;
+                        };
+                        let report =
+                            runtime.block_on(self.dry_run(*installation, repositories.clone()));
+                        results.lock().unwrap()[index] = Some(report);
+                    }
+                });
+            }
+        });
+        results
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|report| report.expect("every unit ran"))
+            .collect()
+    }
+
+    /// A dry run of `repositories` with an empty cache, under
+    /// `installation`'s credentials, at the walk's instant.
+    async fn dry_run(
+        &self,
+        installation: u64,
+        repositories: Vec<String>,
+    ) -> patchula_report::Report {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let (credentials, _) =
+            patchula_engine::settings::credentials(&self.settings, Some(installation));
+        let engine = Engine::from_settings(
+            &self.settings,
+            credentials,
+            Auth::Credentials(self.app.installation(installation)),
+            self.settings.concurrency,
+            self.settings.recheck(None),
+            cache,
+            self.transport.clone(),
+        )
+        .await
+        .unwrap();
+        engine
+            .run_at(
+                Options {
+                    repositories,
+                    ..Options::default()
+                },
+                true,
+                false,
+                self.now,
+            )
+            .await
+            .unwrap()
     }
 }
 
@@ -1786,8 +1897,11 @@ impl Sim {
     /// per installation, each under that installation's credentials.
     async fn check(&mut self, repos: &[String]) {
         self.transport.on.store(false, Ordering::SeqCst);
-        let mut rows = Vec::new();
-        let mut actions = Vec::new();
+        // The work units: each installation's repositories in chunks of a
+        // fixed size, in order. They depend on neither the thread count nor
+        // timing, and each runs a dry run of its own on a cold engine, so
+        // the answers are the same however many threads run them.
+        let mut units: Vec<(u64, Vec<String>)> = Vec::new();
         for installation in self.installations.clone() {
             let mine: Vec<String> = repos
                 .iter()
@@ -1798,35 +1912,22 @@ impl Sim {
                 })
                 .cloned()
                 .collect();
-            if mine.is_empty() {
-                continue;
+            for chunk in mine.chunks(ORACLE_UNIT) {
+                units.push((installation, chunk.to_vec()));
             }
-            let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-            let (credentials, _) =
-                patchula_engine::settings::credentials(&self.settings, Some(installation));
-            let engine = Engine::from_settings(
-                &self.settings,
-                credentials,
-                Auth::Credentials(self.app.installation(installation)),
-                self.settings.concurrency,
-                self.settings.recheck(None),
-                cache,
-                self.transport.clone(),
-            )
-            .await
-            .unwrap();
-            let report = engine
-                .run_at(
-                    Options {
-                        repositories: mine,
-                        ..Options::default()
-                    },
-                    true,
-                    false,
-                    self.clock(),
-                )
-                .await
-                .unwrap();
+        }
+        let oracle = Oracle {
+            settings: self.settings.clone(),
+            app: self.app.clone(),
+            transport: Arc::new(Uncounted(self.transport.clone())),
+            now: self.clock(),
+        };
+        let started = std::time::Instant::now();
+        let reports = oracle.run(&units, self.config.threads);
+        self.oracle_wall += started.elapsed();
+        let mut rows = Vec::new();
+        let mut actions = Vec::new();
+        for report in reports {
             rows.extend(report.repositories);
             actions.extend(report.actions);
         }

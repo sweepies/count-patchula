@@ -35,6 +35,9 @@ fn knob(name: &str, default: u64) -> u64 {
 async fn fleet_benchmark() {
     // The scenarios freeze the same clock.
     let _turn = scenarios::TURN.lock().await;
+    // Off unless asked: its cold runs are uncounted and only cost time.
+    let differential = knob("FLEET_DIFFERENTIAL", 0) != 0;
+    let was = patchula_server::testing::enable_differential(differential);
     let capture = capture::Capture::default();
     let _subscriber = {
         use tracing_subscriber::layer::SubscriberExt;
@@ -54,10 +57,15 @@ async fn fleet_benchmark() {
             mirrors: knob("FLEET_MIRRORS", 1) as usize,
             pushes: knob("FLEET_PUSHES_PCT", 50) as f64 / 100.0,
             github: knob("FLEET_GITHUB_PCT", 100) as f64 / 100.0,
+            threads: match knob("FLEET_THREADS", 0) {
+                0 => std::thread::available_parallelism().map_or(1, usize::from),
+                threads => threads as usize,
+            },
         },
         capture,
     )
     .await;
+    patchula_server::testing::enable_differential(was);
     println!("{}", sim::summary(&outcome));
     assert!(
         outcome.violations.is_empty(),

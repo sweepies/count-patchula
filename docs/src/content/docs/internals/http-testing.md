@@ -285,7 +285,19 @@ mise run benchmarks:fleet
 mise run benchmarks:fleet --repos 200 --days 3 --seed 2
 mise run benchmarks:fleet --installations 2 --mirrors 1
 mise run benchmarks:fleet --pushes-pct 30 --github-pct 0
+mise run benchmarks:fleet --differential --threads 1
 ```
+
+The differential is off in the benchmark unless `--differential` asks for
+it: its requests are never counted, so the counters are the same either
+way, and it takes about three quarters of a run's time. The oracle's dry
+runs share `--threads` threads (one per core by default), each on its own
+paused runtime while the walk waits, over work units of eight repositories
+that do not depend on the thread count, so their answers are the same at
+any count. The server stays on the walk's one paused clock. The summary is
+otherwise not byte-reproducible: settle times are real microseconds, and
+a few npm and registry requests a day vary from run to run with how the
+cache's worker threads interleave with the server's concurrent lookups.
 
 It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
