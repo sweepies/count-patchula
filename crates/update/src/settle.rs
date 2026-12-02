@@ -79,7 +79,8 @@ pub async fn settle(
         {
             warnings.push(format!("maintenance cache: {error}"));
         }
-        if let Err(error) = crate::save_receipts(cache, repo, config, plans, state).await {
+        if let Err(error) = crate::save_receipts(cache, repo, config, plans, state, inventory).await
+        {
             warnings.push(format!("write receipt cache: {error}"));
         }
     }

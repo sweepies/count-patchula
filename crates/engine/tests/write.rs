@@ -4919,10 +4919,11 @@ fn listings(fake: &Sandbox) -> (usize, usize) {
     )
 }
 
-/// A run that must rewrite a PR takes the full write path; with a
-/// complete inventory it lists neither the open pulls nor the branches,
-/// and still rewrites the PR. An inventory that cannot stand in — a ref
-/// whose open PRs or a PR's labels fill more than their page — lists both.
+/// A run that must rewrite a PR and delete an obsolete branch of his takes
+/// the full write path; with a complete inventory it lists neither the
+/// open pulls nor the branches, and still rewrites the PR and deletes the
+/// branch. An inventory that cannot stand in — a ref whose open PRs or a
+/// PR's labels fill more than their page — lists both.
 #[tokio::test(start_paused = true)]
 async fn a_full_write_lists_pulls_and_branches_only_when_the_inventory_cannot_stand_in() {
     let mut keep = Vec::new();
@@ -4939,6 +4940,7 @@ async fn a_full_write_lists_pulls_and_branches_only_when_the_inventory_cannot_st
         // Invalidate the write receipt without changing the ownership
         // marker: the run must rewrite the PR's title.
         fake.state().repo_mut().prs.get_mut(&1).unwrap()["title"] = json!("operator title");
+        branch(&fake.github, "patchula/old", "old-sha");
         match unsettled {
             Some("refs") => {
                 let head = fake.state().repo().prs[&1]["head"]["ref"]
@@ -4966,9 +4968,15 @@ async fn a_full_write_lists_pulls_and_branches_only_when_the_inventory_cannot_st
         let expected = if unsettled.is_some() { 1 } else { 0 };
         let (pulls, branches) = listings(&fake);
         assert_eq!(pulls, expected, "{unsettled:?}: {:?}", fake.log());
-        // Cleanup runs only when a deletion could be certain; a repository
-        // with no obsolete branch has none to list for.
-        assert!(branches <= expected, "{unsettled:?}: {:?}", fake.log());
+        assert_eq!(branches, expected, "{unsettled:?}: {:?}", fake.log());
+        assert!(
+            !fake
+                .state()
+                .repo()
+                .refs
+                .contains_key("refs/heads/patchula/old"),
+            "{unsettled:?}"
+        );
     }
     check_transcript();
 }
@@ -5068,6 +5076,35 @@ async fn a_plan_held_for_the_concurrent_limit_settles_from_receipts() {
         "{log:?}"
     );
     assert!(fake.state().writes().is_empty(), "{log:?}");
+    // Another run as the same identity wrote the held plan's branch (and
+    // could have opened and closed a PR on it): its tip moved, so the plan
+    // goes back to admission, which reads its closed PRs again.
+    let held_branch = next
+        .actions
+        .as_ref()
+        .unwrap()
+        .branches
+        .iter()
+        .find(|b| b.reason.as_deref() == Some("prs.concurrent limit reached"))
+        .unwrap()
+        .branch
+        .clone();
+    branch(&fake.github, &held_branch, "elsewhere");
+    fake.clear_log();
+    let again = checkbox_run(&engine, &config, now).await;
+    assert_eq!(held(&again), 1, "{again:?}");
+    assert!(
+        fake.log().iter().any(|(_, path, body)| path == "/graphql"
+            && body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("ClosedPulls"))),
+        "{:?}",
+        fake.log()
+    );
+    fake.state()
+        .repo_mut()
+        .refs
+        .remove(&format!("refs/heads/{held_branch}"));
     // A person closes the open PR: its plan is held for its owner's
     // closure, the slot frees, and the held plan opens its own PR.
     let first_branch = open_prs(&fake)[0]["head"]["ref"].clone();
@@ -5257,5 +5294,46 @@ async fn a_closed_receipt_restored_on_a_full_write_is_kept() {
                     .is_some_and(|r| r.contains("closed-by-owner"))),
         "{report:?}"
     );
+    check_transcript();
+}
+
+/// Cleanup checks the default branch's head before each deletion: once the
+/// base moves after one, the rest wait for the next run.
+#[tokio::test(start_paused = true)]
+async fn cleanup_stops_deleting_once_the_base_moves() {
+    use github::Matcher;
+    let fake = sandbox(base_files(), None, vec![]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    let config = checkbox_config();
+    let now = "2026-10-15T12:00:00Z".parse().unwrap();
+    checkbox_run(&engine, &config, now).await;
+    branch(&fake.github, "patchula/old-a", "old-a");
+    branch(&fake.github, "patchula/old-b", "old-b");
+    fake.github
+        .on(Matcher::RefDelete)
+        .times(1)
+        .mutate(|state, _| state.repo_mut().move_base("moved"));
+    engine
+        .run_at(
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                config: Some(config.clone()),
+                ..Default::default()
+            },
+            false,
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+    let refs = fake.state().repo().refs.clone();
+    let left = ["patchula/old-a", "patchula/old-b"]
+        .iter()
+        .filter(|name| refs.contains_key(&format!("refs/heads/{name}")))
+        .count();
+    assert_eq!(left, 1, "{refs:?}");
     check_transcript();
 }

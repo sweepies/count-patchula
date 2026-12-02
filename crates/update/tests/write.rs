@@ -1452,6 +1452,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             &config,
             std::slice::from_ref(&p),
             &lifecycle,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1686,9 +1687,16 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
     publish(&mut lifecycle, &github, std::slice::from_mut(&mut p)).await;
     assert!(reads.load(Ordering::SeqCst) > 0);
     let unsettled = body();
-    patchula_update::save_receipts(&cache, &repo, &config, std::slice::from_ref(&p), &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        std::slice::from_ref(&p),
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
     patchula_update::seed_verified(
         &cache,
         &repo.repository,
@@ -1974,9 +1982,16 @@ async fn receipts_save_verified_branches_despite_unrelated_pr_errors_and_skips()
         reason: Some("unrelated publication failure".into()),
     });
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    patchula_update::save_receipts(&cache, &repo, &config, &plans, &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        &plans,
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
     patchula_update::seed_verified(
         &cache,
         &repo.repository,
@@ -2048,9 +2063,16 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
         .await
         .unwrap();
         assert_eq!(next.action().status, BranchStatus::Skipped);
-        patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
-            .await
-            .unwrap();
+        patchula_update::save_receipts(
+            &cache,
+            &repo,
+            &config,
+            &[next],
+            &lifecycle,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         patchula_update::seed_verified(
             &cache,
             &repo.repository,
@@ -2151,9 +2173,16 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
     .await
     .unwrap();
     assert_eq!(next.action().status, BranchStatus::Skipped);
-    patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        &[next],
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
     patchula_update::seed_verified(
         &cache,
         &repo.repository,
@@ -5142,6 +5171,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             &config,
             std::slice::from_ref(&p),
             &lifecycle,
+            &Default::default(),
         )
         .await
         .unwrap();

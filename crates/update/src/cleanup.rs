@@ -134,8 +134,9 @@ enum Probe {
 /// a ref's tip answers `owned`'s first step when the branch still points at
 /// the commit the inventory saw. `not-ours` state answers heads seen
 /// before. The rest are probed eight at a time. Only once a probe proves a
-/// branch the Count's are the repository metadata and the default branch's
-/// head read; deletions then go in list order, one at a time. A failed
+/// branch the Count's is the repository metadata read; deletions then go
+/// in list order, one at a time, each after a read of the default branch's
+/// head that stops them once it moved. A failed
 /// probe fails cleanup before any deletion. A deletion whose lease the
 /// branch's head no longer satisfies re-reads that head and leaves the
 /// branch when it is gone or no longer provably his. `inventory.actor` is the run's
@@ -268,18 +269,18 @@ pub async fn cleanup(
     if metadata.default_branch != default_branch {
         return Err(Error::Raced("default branch changed before cleanup; rerun"));
     }
-    // The deletions don't lease the default branch, so check here, just
-    // before them, that the plans still describe it; if it moved, the next
-    // run cleans up instead.
-    let current = client
-        .get_fresh::<GitRef>(&crate::write::ref_path(repo, default_branch))
-        .await?;
-    if current.object.sha != base {
-        return Ok(Vec::new());
-    }
     let node = &metadata.node_id;
     let mut actions = Vec::new();
     for (name, head, proof) in owned {
+        // The deletions don't lease the default branch, so check just
+        // before each that the plans still describe it; once it moved, the
+        // next run cleans up the rest instead.
+        let current = client
+            .get_fresh::<GitRef>(&crate::write::ref_path(repo, default_branch))
+            .await?;
+        if current.object.sha != base {
+            break;
+        }
         match delete_owned(client, node, default_branch, name, head, proof).await {
             Ok(()) => {}
             // The lease refused: the branch may have moved since its head

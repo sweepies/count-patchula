@@ -200,11 +200,11 @@ and a `beforeOid` lease on each branch. Unlike REST's unconditional force
 update, this atomically refuses a concurrent human push. The default branch is
 not leased: the writer checks the base head when it reads it, and a branch left
 behind by a base that moves afterwards is handled by `prs.rebase` on the next
-run. Cleanup proves a branch the Count's (the compare and signature checks
-below) before it reads anything else: only with a branch to delete does it
-read the repository metadata and, just before deleting, the default head,
-and it deletes nothing if that moved. A failed ownership probe fails cleanup
-before any deletion. The ref
+run. Cleanup first proves that a branch is the Count's, with the compare
+and signature checks below. Only once it has such a branch to delete does
+it read the repository metadata, and before each deletion it reads the
+default head again; once that has moved, it deletes nothing more. A failed
+ownership probe fails cleanup before any deletion. The ref
 update never names the default branch, because a no-op update of it is rejected
 by rulesets that require pull requests. A rejected update reports GitHub's
 GraphQL error messages. Writes never enter the read cache, and transport or server

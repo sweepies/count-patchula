@@ -496,6 +496,11 @@ struct Receipts {
 struct HeldReceipt {
     actor: String,
     intent: String,
+    /// The branch's tip in the inventory of the run that held it, `None`
+    /// when no branch had the name. A PR needs a commit on the branch, so
+    /// one written and closed since — by another run as the same identity —
+    /// moved or created the tip.
+    tip: Option<String>,
 }
 /// The most closed receipts one read can check: `nodes(ids:)` takes at
 /// most 100 IDs, and a set larger than that is unusable.
@@ -878,6 +883,18 @@ impl Inventory {
         let mut pulls: Vec<_> = self.open_pulls().collect();
         pulls.sort_by_key(|p| std::cmp::Reverse(p.pr.number));
         pulls
+    }
+    /// The commit the walked ref named `branch` points at.
+    fn tip(&self, branch: &str) -> Option<&str> {
+        self.refs
+            .items
+            .iter()
+            .flatten()
+            .find(|r| r.name == branch)
+            .and_then(|r| match &r.target {
+                Some(RefTarget::Commit(commit)) => Some(commit.oid.as_str()),
+                _ => None,
+            })
     }
     /// Whether the walk returned a ref named `branch`.
     fn has_ref(&self, branch: &str) -> bool {
@@ -1763,9 +1780,13 @@ struct Held<'a> {
 /// request is open on its branch, nothing lets it bypass the limit, and the
 /// open PRs of his that no closure this run can touch already reach it.
 /// The receipt stands for the closed-PR check admission made before
-/// holding it: no PR of his can have been opened on the branch since,
-/// because only admission opens one, and admitting the plan would have
-/// replaced this receipt.
+/// holding it. This run's admission would have replaced the receipt, so a
+/// PR of his on the branch since could come only from another run as the
+/// same identity, and that PR needs a commit on the branch: a branch tip
+/// other than the one the receipt recorded falls back to admission. One
+/// written, closed and deleted entirely between two runs goes unseen; the
+/// plan then stays held under the wrong reason, writes nothing, and
+/// admission names it once a slot frees.
 fn restore_held(
     receipt: &HeldReceipt,
     held: &Held<'_>,
@@ -1782,6 +1803,9 @@ fn restore_held(
         return Err("intent-changed");
     }
     let open = held.open.as_ref().ok_or("inventory-incomplete")?;
+    if held.inventory.tip(&plan.action().branch) != receipt.tip.as_deref() {
+        return Err("head-oid-changed");
+    }
     if open.iter().any(|p| {
         crate::pull_requests::branch(&p.pr) == plan.action().branch
             && crate::pull_requests::same_repo(&p.pr, held.repository)
@@ -1936,12 +1960,15 @@ pub(crate) async fn save_merge_states(
     mark_prefix(cache, &repository.repository, &config.prs.branch).await
 }
 
+/// `inventory` is the run's, read before its writes; a plan held for
+/// `prs.concurrent` was not written since.
 pub async fn save_receipts(
     cache: &Cache,
     repository: &Repository,
     config: &Config,
     plans: &[Plan],
     lifecycle: &Lifecycle,
+    inventory: &Inventory,
 ) -> Result<(), Error> {
     let scope = receipts_scope(&repository.repository, &config.prs.branch);
     // A plan restored from its closed receipt this run was held before
@@ -1972,6 +1999,7 @@ pub async fn save_receipts(
                 HeldReceipt {
                     actor: lifecycle.actor().into(),
                     intent: intent(plan, config, lifecycle.recheck, lifecycle.server.as_deref()),
+                    tip: inventory.tip(&plan.action().branch).map(str::to_owned),
                 },
             );
         }
