@@ -131,6 +131,18 @@ impl Default for Options {
     }
 }
 
+/// The credentials of a [`Client::refusing`] client: no token is ever
+/// minted, so nothing reaches the App's own transport either.
+struct Refused;
+impl Credentials for Refused {
+    fn scope(&self) -> &str {
+        "refused"
+    }
+    fn token(&self) -> Token<'_> {
+        Box::pin(async { Err(Error::Configuration) })
+    }
+}
+
 /// How a client's requests authenticate.
 enum Auth {
     /// A fixed token's `Bearer` header, set on each request as it is built.
@@ -206,6 +218,19 @@ impl Client {
             cache,
             transport,
         ))
+    }
+    /// The same credential scope, cache and options over a transport that
+    /// refuses every request, with credentials that never yield a token: a
+    /// quiet check's replay reads what the cache holds and nothing else.
+    /// The governor and its counters are its own.
+    pub fn refusing(&self) -> Self {
+        Self::assemble(
+            Auth::Credentials(Arc::new(Refused)),
+            self.0.credential_scope.clone(),
+            self.0.options.clone(),
+            self.0.cache.clone(),
+            Arc::new(patchula_http::Refusing),
+        )
     }
     pub fn new(token: &str, cache: Cache, options: Options) -> Result<Self> {
         Self::with_transport(

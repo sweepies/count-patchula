@@ -415,6 +415,25 @@ impl Cached {
     pub fn advisory_freshness(&self) -> Duration {
         Duration::from_secs(self.inner.options.advisory_freshness_secs)
     }
+    /// The same cache, options and quotas' settings over a transport that
+    /// refuses every request: a quiet check's replay reads what the cache
+    /// holds and nothing else. Governors and counters are its own.
+    pub fn refusing(&self) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                transport: Arc::new(crate::Refusing),
+                cache: self.inner.cache.clone(),
+                hosts: Default::default(),
+                options: self.inner.options.clone(),
+                decoding: Arc::new(Semaphore::new(4)),
+                requests: AtomicU64::new(0),
+                not_modified: AtomicU64::new(0),
+                cache_hits: AtomicU64::new(0),
+                reads: Reads::default(),
+            }),
+            revalidating: false,
+        }
+    }
     pub fn with_options(
         cache: Cache,
         transport: Arc<dyn Transport>,

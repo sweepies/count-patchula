@@ -16,6 +16,7 @@ mod dates;
 #[cfg(test)]
 mod derive_parity;
 mod docker;
+pub use docker::manifest_url;
 mod forge;
 mod github;
 mod helm;

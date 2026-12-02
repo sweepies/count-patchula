@@ -504,7 +504,65 @@ impl Freshness {
     }
 }
 
+/// One of a repository's settled input rows with its watch row, as a
+/// quiet check's replay reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub kind: Kind,
+    /// The watch row's scope column ([`scope_column`]).
+    pub scope: String,
+    pub key: String,
+    /// The watch row's freshness: its content, when upstream last
+    /// confirmed it, and its bound.
+    pub row: Freshness,
+    /// The bound the repository's own input row carries.
+    pub max_age_ms: i64,
+}
+
+/// A repository's settled input rows joined with their watch rows.
+pub(crate) const LISTED_INPUTS: &str = "SELECT w.kind,w.scope,w.key,w.content,w.observed_at,\
+     w.max_age_ms,i.max_age_ms FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
+     WHERE i.installation=?1 AND i.repo=?2";
+
 impl Cache {
+    /// The input rows `repo`'s last settle in `installation` wrote, each with
+    /// its watch row: what a quiet check's replay may read, and nothing
+    /// else.
+    pub async fn listed_inputs(&self, installation: u64, repo: &str) -> Result<Vec<Listed>> {
+        let repo = repo.to_owned();
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(LISTED_INPUTS)?;
+            let rows = query
+                .query_map(params![installation as i64, repo], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        Listed {
+                            kind: Kind::Catalog,
+                            scope: r.get(1)?,
+                            key: r.get(2)?,
+                            row: Freshness {
+                                content: r.get(3)?,
+                                observed_at: r.get(4)?,
+                                max_age_ms: r.get(5)?,
+                            },
+                            max_age_ms: r.get(6)?,
+                        },
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(kind, listed)| {
+                    Some(Listed {
+                        kind: Kind::from_stored(kind)?,
+                        ..listed
+                    })
+                })
+                .collect())
+        })
+        .await
+    }
+
     /// Up to `limit` watch rows due for a poll at `now`, oldest due first.
     pub async fn due_watches(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
         self.read(move |store| {

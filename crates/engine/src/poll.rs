@@ -1,10 +1,14 @@
-//! The poller's reads: re-reading watched catalogs and OSV queries for the
-//! whole fleet, through the same catalog path and OSV batch a run uses, and
-//! writing the same `catalog` and `osv-listing` rows. The server decides
+//! The poller's reads: re-reading watched catalogs, OSV queries and digests
+//! for the whole fleet, through the same catalog path, OSV batch and digest
+//! reads a run uses, and writing the same `catalog` and `osv-listing` rows. The server decides
 //! which rows are due and which engine reads them (`crates/server`).
 use super::*;
-use patchula_cache::watch::Poll;
+use patchula_cache::watch::{Kind, Poll};
 use patchula_datasource::AdvisoryQuery;
+
+/// Independent digest reads a poll runs at once; the per-host governors do
+/// the real limiting.
+const POLL_FAN_OUT: usize = 100;
 
 /// GitHub credentials that never yield a token: the public poller's
 /// identity. No public source reads GitHub, and should one try, its read
@@ -142,6 +146,65 @@ impl Engine {
                 (Some(query), Some(listing)) => Poll::Observed {
                     content: patchula_manager::hash_json(&listing.get(query))
                         .expect("advisory IDs serialize"),
+                },
+            })
+            .collect())
+    }
+
+    /// Re-reads the digests `keys` name (each a watch row's key JSON, a
+    /// `[package, reference]` pair) of `kind`, public rows when `public`,
+    /// else this engine's scoped ones. Git refs and mutable tags go through
+    /// the batched tag read, a few requests for a whole installation's
+    /// rows; an image tag through its registry, as a run reads it. A row's
+    /// content is the digest itself. A git row is always scoped, since the
+    /// installation token reads it, so a public one fails, as does a public
+    /// image poll that sent a credential or asked a URL an operator entry
+    /// covers.
+    pub async fn poll_digests(
+        &self,
+        kind: Kind,
+        keys: &[String],
+        public: bool,
+    ) -> Result<Vec<Poll>> {
+        let parsed: Vec<Option<DigestKey>> = keys
+            .iter()
+            .map(|json| serde_json::from_str::<DigestKey>(json).ok())
+            .collect();
+        let wanted: BTreeSet<DigestKey> = parsed.iter().flatten().cloned().collect();
+        let fresh = self.sources.revalidating();
+        let found: BTreeMap<DigestKey, Option<String>> = match kind {
+            Kind::Ref | Kind::Tag if !public => fresh
+                .fresh_tag_digests(&wanted)
+                .await
+                .into_iter()
+                .map(|(key, found)| (key, found.ok()))
+                .collect(),
+            Kind::Image => {
+                stream::iter(wanted)
+                    .map(|(package, tag)| {
+                        let fresh = &fresh;
+                        async move {
+                            let (found, sent) = patchula_http::tracked(Box::pin(
+                                fresh.registry_digest(&package, &tag),
+                            ))
+                            .await;
+                            let found = found.ok().filter(|_| !public || self.public_read(&sent));
+                            ((package, tag), found)
+                        }
+                    })
+                    .buffer_unordered(POLL_FAN_OUT)
+                    .collect()
+                    .await
+            }
+            _ => BTreeMap::new(),
+        };
+        Ok(parsed
+            .iter()
+            .map(|key| match key {
+                None => Poll::Deferred,
+                Some(key) => match found.get(key).cloned().flatten() {
+                    Some(content) => Poll::Observed { content },
+                    None => Poll::Failed,
                 },
             })
             .collect())

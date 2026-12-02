@@ -26,6 +26,8 @@ struct Sent {
     path: String,
     /// It carried an `Authorization` header.
     credential: bool,
+    /// A quiet check's replay sent it, which it never may.
+    replay: bool,
 }
 
 /// Notes every request, then routes it to the scripted hosts.
@@ -39,6 +41,7 @@ impl Transport for Recorder {
             host: request.url().host_str().unwrap_or_default().to_owned(),
             path: request.url().path().to_owned(),
             credential: request.headers().contains_key("authorization"),
+            replay: patchula_engine::replaying(),
         });
         self.hosts.send(request)
     }
@@ -52,6 +55,12 @@ struct Harness {
     recorder: Arc<Recorder>,
     cache_path: std::path::PathBuf,
     now: i64,
+    /// Each repository, by installation.
+    repos: BTreeMap<u64, Vec<String>>,
+    /// Repositories whose replay is not quiet after a complete run, each
+    /// for a reason its scenario gives: a known vulnerability, whose
+    /// catalog only a live read may answer, or a store the scenario broke.
+    unquiet: BTreeSet<String>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
@@ -73,6 +82,34 @@ fn npm(name: &str, versions: &[&str]) -> Package {
             })
             .collect(),
     }
+}
+
+/// A package of `kind` (an image or an action) with these versions, all
+/// published a day before [`START`], each tag at its first digest.
+fn tagged(kind: Kind, name: &str, versions: &[&str]) -> Package {
+    let mut package = npm(name, versions);
+    package.kind = kind;
+    for version in &mut package.versions {
+        version.digest = crate::fleet::initial_digest(kind, name, &version.version);
+    }
+    package
+}
+
+/// `repo` pinning each image and action package of `world` it declares at
+/// its tag's current digest.
+fn pinned(mut repo: Repo, world: &World) -> Repo {
+    for (index, version) in &repo.deps {
+        let package = &world.packages[*index];
+        if matches!(package.kind, Kind::Image | Kind::Action) {
+            let digest = package
+                .version(version)
+                .expect("a declared tag")
+                .digest
+                .clone();
+            repo.pins.insert(*index, digest);
+        }
+    }
+    repo
 }
 
 /// A configured repository in `installation` declaring each package of
@@ -123,6 +160,10 @@ impl Harness {
                 vec![],
             );
         }
+        for package in world.packages.iter().filter(|p| p.kind == Kind::Action) {
+            github.add_repository(&package.name, false);
+            world::publish_action(&github, package);
+        }
         let world = Arc::new(Mutex::new(world));
         let hosts = Arc::new(Hosts::new(github.clone()));
         world::script(&hosts, &world);
@@ -162,6 +203,13 @@ impl Harness {
             b"scenario-secret".to_vec(),
             settings.clone(),
         );
+        let mut by_installation: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for repo in repos {
+            by_installation
+                .entry(repo.installation)
+                .or_default()
+                .push(repo.name.clone());
+        }
         Self {
             server,
             github,
@@ -170,6 +218,8 @@ impl Harness {
             recorder,
             cache_path,
             now,
+            repos: by_installation,
+            unquiet: BTreeSet::new(),
             _dirs: (settings_dir, cache_dir),
         }
     }
@@ -179,12 +229,49 @@ impl Harness {
         patchula_cache::clock::freeze(ms);
     }
 
-    /// Queues the sweep and runs the queue dry.
+    /// Queues the sweep, runs the queue dry, and replays what it settled.
     async fn sweep(&self) {
         self.server.sweep(&self.settings).await.unwrap();
         for batch in self.server.drain(&self.settings).await.unwrap() {
             assert!(!batch.failed, "{batch:?}");
         }
+        self.replays_are_quiet().await;
+    }
+
+    /// Every repository's complete run is followed by a replay under the
+    /// refusing transport, which must come out quiet without a request or
+    /// a refused read: the run's inputs list everything its answer needs.
+    /// The engine's completeness guard fails a replay that reads anything
+    /// its inputs miss.
+    async fn replays_are_quiet(&self) {
+        let sent = self.recorder.sent.lock().unwrap().len();
+        let refused = patchula_http::refused();
+        for (installation, repos) in &self.repos {
+            if !self.settings.installation_allowed(*installation) {
+                continue;
+            }
+            let quiet = self
+                .server
+                .replay(*installation, repos, &self.settings)
+                .await
+                .unwrap();
+            let expected: BTreeSet<String> = repos
+                .iter()
+                .filter(|repo| !self.unquiet.contains(*repo))
+                .cloned()
+                .collect();
+            assert_eq!(quiet, expected, "installation {installation}");
+        }
+        assert_eq!(
+            self.recorder.sent.lock().unwrap().len(),
+            sent,
+            "a replay sends nothing"
+        );
+        assert_eq!(
+            patchula_http::refused(),
+            refused,
+            "a replay asks for nothing"
+        );
     }
 
     async fn poll(&self) -> Tick {
@@ -372,6 +459,10 @@ async fn an_advisory_listing_is_polled_once_for_both_installations() {
         repo("b", 2, 0, &[(pad, "1.0.0")]),
     ];
     let mut h = Harness::new(world, &repos, "").await;
+    // Vulnerable with no fix yet: the second pass reads the catalog live,
+    // which a replay never does, so both run in full on every sweep.
+    h.unquiet
+        .extend(["a", "b"].map(|name| format!("{OWNER}/{name}")));
     h.sweep().await;
     h.sent();
     assert_eq!(h.rows(1).len(), 1, "one public advisory row");
@@ -471,6 +562,12 @@ async fn deprecated_after_the_last_poll(broken_store: bool) {
             ))
             .unwrap();
         }
+    }
+    // The live read stores the deprecated catalog: the replay sees it, and
+    // the next sweep runs in full. A store that refuses the view keeps the
+    // one the run evaluated, and the replay stays quiet.
+    if !broken_store {
+        h.unquiet.insert(format!("{OWNER}/a"));
     }
     h.sent();
     let rechecked = patchula_engine::rechecked();
@@ -574,6 +671,9 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .version_mut("1.1.0")
             .unwrap()
             .deprecated = true;
+        // The write's live read stores the deprecated catalog: the replay
+        // sees it, and the next sweep runs in full.
+        h.unquiet.insert(format!("{OWNER}/a"));
     }
     h.sweep().await;
     let batched = h.open_pulls("a").contains("patchula/batch");
@@ -599,6 +699,10 @@ async fn a_new_reader_is_held_to_its_own_bound() {
     h.settings.server.allowed_installations = vec![1];
     h.sweep().await;
     h.settings.server.allowed_installations = Vec::new();
+    // The new reader's run, after the slow one's in the same sweep, stores
+    // the catalog with the new release: the slow repository's replay sees
+    // it, and it runs in full at the next sweep.
+    h.unquiet.insert(format!("{OWNER}/slow"));
     h.at(start() + HOUR_MS);
     {
         let mut world = h.world.lock().unwrap();
@@ -616,5 +720,221 @@ async fn a_new_reader_is_held_to_its_own_bound() {
         pulls.iter().any(|branch| branch.contains("left-pad")),
         "{pulls:?}"
     );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// The world and repository the digest scenarios share: npm, an image and
+/// an action, each pinned by digest, all current, so nothing is proposed.
+/// Returns the world, the repository and the image and action indexes.
+fn pinned_world(installation: u64) -> (World, Repo, usize, usize) {
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0"]));
+    let image = world.add(tagged(Kind::Image, "img/base", &["1.0.0"]));
+    let action = world.add(tagged(
+        Kind::Action,
+        &format!("{}/setup", world::ACTIONS_OWNER),
+        &["1.0.0"],
+    ));
+    let repo = pinned(
+        repo(
+            "a",
+            installation,
+            0,
+            &[(pad, "1.0.0"), (image, "1.0.0"), (action, "1.0.0")],
+        ),
+        &world,
+    );
+    (world, repo, image, action)
+}
+
+/// Moves `index`'s `version` tag to a new digest (the `moves`-th) and
+/// returns it.
+fn move_tag(h: &Harness, index: usize, version: &str, moves: u32) -> String {
+    let mut world = h.world.lock().unwrap();
+    let package = &mut world.packages[index];
+    let (kind, name) = (package.kind, package.name.clone());
+    let digest = crate::fleet::moved_digest(kind, &name, version, moves);
+    package.version_mut(version).unwrap().digest = digest.clone();
+    if kind == Kind::Action {
+        world::publish_action(&h.github, &world.packages[index]);
+    }
+    digest
+}
+
+/// Whether any blob the Count wrote to `repo` holds `text`.
+fn written(h: &Harness, repo: &str, text: &str) -> bool {
+    let state = h.github.state();
+    state.repositories[&format!("{OWNER}/{repo}")]
+        .blobs
+        .values()
+        .any(|blob| blob.contains(text))
+}
+
+/// A repository with actions pinned by digest, an image tag pinned by
+/// digest and npm dependencies, whose inputs are all fresh, replays with no
+/// request at all: the sweep after a poll sends only its discovery, and the
+/// replay none.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_repository_makes_no_request() {
+    let _turn = TURN.lock().await;
+    let (world, repo, _, _) = pinned_world(1);
+    let mut h = Harness::new(world, &[repo], "").await;
+    h.sweep().await;
+    let watched: usize = [2, 3, 4].iter().map(|kind| h.rows(*kind).len()).sum();
+    assert!(watched >= 2, "the image and action digests are watched");
+    h.at(start() + HOUR_MS);
+    let tick = h.poll().await;
+    assert_eq!(tick.polls[&patchula_cache::watch::Kind::Image], 1);
+    h.sent();
+    let refused = patchula_http::refused();
+    h.server.sweep(&h.settings).await.unwrap();
+    let batches = h.server.drain(&h.settings).await.unwrap();
+    assert!(batches.iter().all(|batch| !batch.failed));
+    assert_eq!(
+        patchula_http::refused(),
+        refused,
+        "the replay asked for nothing"
+    );
+    let sent = h.sent();
+    let repository: Vec<&Sent> = sent
+        .iter()
+        .filter(|s| s.path != "/installation/repositories" && !s.path.starts_with("/app/"))
+        .collect();
+    assert!(repository.is_empty(), "{repository:?}");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Sweeps `pinned_world`, moves the image tag and polls, so the store holds
+/// the moved digest. Returns the harness and the moved digest.
+async fn moved_image() -> (Harness, String) {
+    let (world, repo, image, _) = pinned_world(1);
+    let mut h = Harness::new(world, &[repo], "").await;
+    h.sweep().await;
+    h.at(start() + HOUR_MS / 2);
+    let moved = move_tag(&h, image, "1.0.0", 1);
+    h.at(start() + HOUR_MS);
+    let tick = h.poll().await;
+    assert!(tick.changed >= 1, "the poller saw the move");
+    (h, moved)
+}
+
+/// An image digest the poller finds moved changes the replay's answer: the
+/// next sweep runs the repository in full, which reads the digest live and
+/// writes the live pin.
+#[tokio::test(start_paused = true)]
+async fn a_moved_image_digest_found_by_the_poller_runs_in_full_and_writes_the_live_pin() {
+    let _turn = TURN.lock().await;
+    let (h, moved) = moved_image().await;
+    h.sent();
+    h.sweep().await;
+    assert!(
+        count(&h.sent(), world::REGISTRY) >= 1,
+        "the full run reads the digest live"
+    );
+    assert!(written(&h, "a", &moved), "the moved digest is written");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// A pin is written only from a digest the run read live: the store holds
+/// the digest the poller saw when the tag moves again, the sweep's replay
+/// differs from the stored answer, and the full run writes the live digest,
+/// never the stored one.
+#[tokio::test(start_paused = true)]
+async fn a_stale_stored_digest_is_never_written() {
+    let _turn = TURN.lock().await;
+    let (mut h, polled) = moved_image().await;
+    let image = h.world.lock().unwrap().index["img/base"];
+    h.at(start() + HOUR_MS + 60_000);
+    let live = move_tag(&h, image, "1.0.0", 2);
+    h.sweep().await;
+    assert!(written(&h, "a", &live), "the live digest is written");
+    assert!(!written(&h, "a", &polled), "the stored digest is not");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// With the poller stopped, a digest, catalog and OSV row past their bound
+/// make the repository run in full at the next sweep, and the replay reads
+/// none of them through.
+#[tokio::test(start_paused = true)]
+async fn an_input_past_its_bound_runs_in_full_without_a_read_through() {
+    let _turn = TURN.lock().await;
+    let (world, repo, _, _) = pinned_world(1);
+    let mut h = Harness::new(world, &[repo], "").await;
+    h.sweep().await;
+    h.at(start() + 2 * HOUR_MS);
+    h.sent();
+    h.sweep().await;
+    let sent = h.sent();
+    assert!(sent.iter().all(|s| !s.replay), "{sent:?}");
+    assert!(
+        count(&sent, world::REGISTRY) >= 1,
+        "the full run reads the digest: {sent:?}"
+    );
+    assert!(
+        count(&sent, "registry.npmjs.org") >= 1,
+        "and the catalog: {sent:?}"
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// An input the poller does not watch (here OSV queries, with
+/// `advisoryFreshnessSecs` at 0) never stands in a replay: the repository
+/// runs in full at every sweep, and the replay reads nothing through.
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_input_runs_in_full_without_a_read_through() {
+    let _turn = TURN.lock().await;
+    let (world, repo, _, _) = pinned_world(1);
+    let mut h = Harness::new(world, &[repo], "http { advisoryFreshnessSecs = 0 }").await;
+    h.unquiet.insert(format!("{OWNER}/a"));
+    h.sweep().await;
+    assert_eq!(h.rows(1)[0].3, patchula_cache::watch::NEVER, "never polled");
+    h.at(start() + 10 * 60_000);
+    h.sent();
+    h.sweep().await;
+    let sent = h.sent();
+    assert!(sent.iter().all(|s| !s.replay), "{sent:?}");
+    assert!(
+        count(&sent, "api.osv.dev") >= 1,
+        "the full run asks OSV: {sent:?}"
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Digest rows read with an installation's token stay scoped to it: each
+/// installation has its own row for the same action ref, polled through
+/// its own engine, while the public image digest is one row polled once
+/// with no credential and shared. Both replays are quiet afterwards.
+#[tokio::test(start_paused = true)]
+async fn digest_rows_read_with_a_token_stay_scoped_and_public_images_are_shared() {
+    let _turn = TURN.lock().await;
+    let (world, first, _, _) = pinned_world(1);
+    let mut second = first.clone();
+    second.name = format!("{OWNER}/b");
+    second.installation = 2;
+    let mut h = Harness::new(world, &[first, second], "").await;
+    h.sweep().await;
+    let refs = h.rows(2);
+    assert_eq!(refs.len(), 2, "one action row per installation: {refs:?}");
+    assert!(
+        refs[0].0.starts_with("1:") && refs[1].0.starts_with("2:"),
+        "{refs:?}"
+    );
+    let images = h.rows(4);
+    assert_eq!(images.len(), 1, "one image row: {images:?}");
+    assert_eq!(images[0].0, "", "public");
+    h.at(start() + HOUR_MS);
+    h.sent();
+    let tick = h.poll().await;
+    assert_eq!(tick.polls[&patchula_cache::watch::Kind::Ref], 2);
+    assert_eq!(tick.polls[&patchula_cache::watch::Kind::Image], 1);
+    let sent = h.sent();
+    let registry: Vec<&Sent> = sent.iter().filter(|s| s.host == world::REGISTRY).collect();
+    assert!(
+        !registry.is_empty() && registry.iter().all(|s| !s.credential),
+        "{registry:?}"
+    );
+    h.sweep().await;
+    let sent = h.sent();
+    assert_eq!(count(&sent, world::REGISTRY), 0, "{sent:?}");
     patchula_testkit::transcripts::check(&transcripts());
 }

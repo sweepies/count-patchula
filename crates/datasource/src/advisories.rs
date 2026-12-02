@@ -339,7 +339,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -391,22 +391,19 @@ impl Client {
         self.advisory_records(&listing, access, |_| true).await
     }
 
-    /// The IDs and modification times of the advisories OSV lists for each
-    /// queried version. A listing still inside the advisory freshness window
-    /// is answered from `osv-listing` state; the rest go in the batch, and a
-    /// failed batch stores nothing. A revalidating client asks OSV again.
-    /// Listings are read and stored public or scoped as `access` says.
-    /// Also returns when OSV answered each query.
-    pub async fn advisory_listing(
+    /// The listings of `queries` stored inside the operator's window, with
+    /// when each was answered, and the queries with none: a quiet check's
+    /// replay reads these and asks OSV nothing.
+    pub async fn stored_listings<'q>(
         &self,
-        queries: &BTreeSet<AdvisoryQuery>,
+        queries: &'q BTreeSet<AdvisoryQuery>,
         access: &OsvAccess<'_>,
-    ) -> Result<(AdvisoryListing, Observed)> {
+    ) -> Result<(AdvisoryListing, Observed, Vec<&'q AdvisoryQuery>)> {
         let window = self.http.advisory_freshness();
         let reading = &access.reading();
         let mut answered = AdvisoryListing::new();
         let mut observed = Observed::new();
-        let mut pending: Vec<(&AdvisoryQuery, Option<String>)> = Vec::new();
+        let mut missing = Vec::new();
         // The stored listings are read across the cache's readers at once.
         // Streamed by index: a closure over `&AdvisoryQuery` returning a
         // future is not general enough for the run's futures to be `Send`.
@@ -435,9 +432,27 @@ impl Client {
                     observed.insert(query.clone(), saved.fetched_at);
                     answered.insert(query.clone(), saved.vulns);
                 }
-                None => pending.push((query, None)),
+                None => missing.push(query),
             }
         }
+        Ok((answered, observed, missing))
+    }
+
+    /// The IDs and modification times of the advisories OSV lists for each
+    /// queried version. A listing still inside the advisory freshness window
+    /// is answered from `osv-listing` state; the rest go in the batch, and a
+    /// failed batch stores nothing. A revalidating client asks OSV again.
+    /// Listings are read and stored public or scoped as `access` says.
+    /// Also returns when OSV answered each query.
+    pub async fn advisory_listing(
+        &self,
+        queries: &BTreeSet<AdvisoryQuery>,
+        access: &OsvAccess<'_>,
+    ) -> Result<(AdvisoryListing, Observed)> {
+        let (mut answered, mut observed, missing) = self.stored_listings(queries, access).await?;
+        let reading = &access.reading();
+        let mut pending: Vec<(&AdvisoryQuery, Option<String>)> =
+            missing.into_iter().map(|query| (query, None)).collect();
         // Batches go out in query order, whatever order the reads finished in.
         pending.sort_by(|a, b| a.0.cmp(b.0));
         let mut listed = BTreeMap::<&AdvisoryQuery, Vec<Listed>>::new();

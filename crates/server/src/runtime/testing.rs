@@ -183,6 +183,24 @@ impl Server {
     }
 }
 
+impl Server {
+    /// The quiet check a sweep batch would make now, for `repositories` of
+    /// installation `id`: the repositories whose stored answer stands,
+    /// replayed from the store under the refusing transport.
+    pub async fn replay(
+        &self,
+        id: u64,
+        repositories: &[String],
+        settings: &Settings,
+    ) -> Result<std::collections::BTreeSet<String>, Error> {
+        let mut slot = self.runner.inner.engine(id, settings).await?;
+        slot.engine().set_watch(Some(watch(id, settings)));
+        let quiet = slot.engine().sweep_quiet(repositories, now()).await;
+        slot.finish();
+        quiet.map_err(Error::cause("quiet check failed"))
+    }
+}
+
 /// When `sweepCron` next fires after `now`; `None` when it never does.
 pub fn sweep_after(settings: &Settings, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     super::sweep_after(settings, now)

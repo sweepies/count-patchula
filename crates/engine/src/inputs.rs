@@ -15,7 +15,8 @@ use patchula_datasource::AdvisoryQuery;
 
 /// The reads the lookup stages sent to a source: catalogs looked up rather
 /// than reused, OSV queries, git refs and image tags. The speculative
-/// digest prefetch is not among them.
+/// digest prefetch is not among them. In a replay, the catalogs and digests
+/// it took from the store as well.
 #[derive(Debug, Default)]
 pub(crate) struct Reads {
     pub catalogs: BTreeSet<LookupKey>,
@@ -134,6 +135,12 @@ impl Engine {
         )
     }
 
+    /// The bound of a digest input: one poll interval.
+    pub(crate) fn digest_bound(&self) -> i64 {
+        self.watch
+            .map_or(crate::DEFAULT_POLL_MS, |watch| watch.poll_ms)
+    }
+
     /// Each repository's inputs, by repository, from its plan record, what
     /// resolution wanted and what the lookup read. An input is public (no
     /// scope) only where [`Engine::public_read`] says what it read is.
@@ -225,8 +232,8 @@ impl Engine {
                 let content = lookups.osv_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.image_listing_public, content));
             }
-            // Digests are read live every run; the poller does not watch
-            // them yet.
+            // A run reads its digests live; the poller re-reads them every
+            // poll interval, for the replay.
             let digest =
                 |kind: Kind, scope: Option<String>, key: &DigestKey, source: &str, found| {
                     let content = digest_content(found);
@@ -238,7 +245,7 @@ impl Engine {
                         name: key.0.clone(),
                         observed_at: content.as_ref().map(|_| now),
                         content,
-                        max_age_ms: 0,
+                        max_age_ms: self.digest_bound(),
                     }
                 };
             let tags = hint.own(&wanted.tags);
@@ -258,7 +265,7 @@ impl Engine {
             }
             for key in hint.own(&wanted.images) {
                 let scope = sent
-                    .contains(&Sent::Image(key.0.clone()))
+                    .contains(&Sent::Covered(key.0.clone()))
                     .then(|| scope.clone());
                 rows.push(digest(
                     Kind::Image,

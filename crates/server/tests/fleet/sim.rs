@@ -152,8 +152,11 @@ impl Bounds {
                 // The quiet check makes no head check: the six-hour full
                 // run, at the sweep after it, is what sees the push.
                 Event::DroppedPush => FULL_RUN_MS + self.sweep,
-                // Hinted digests are read again on every sweep.
-                Event::ActionTagMove | Event::ImageTagMove => self.sweep,
+                // The poller re-reads a digest within one poll interval,
+                // and the next sweep's replay sees the changed answer. Like
+                // a no-wait catalog's, the bound is interim: until a changed
+                // row wakes its repositories, the change waits for a sweep.
+                Event::ActionTagMove | Event::ImageTagMove => self.poll + self.sweep,
             }
     }
     /// The bound table as TSV rows: kind, formula, minutes at each wait.
@@ -166,7 +169,7 @@ impl Bounds {
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + sweep + slack",
             Event::Push => "slack",
             Event::DroppedPush => "FULL_RUN (6 h) + sweep + slack",
-            Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
+            Event::ActionTagMove | Event::ImageTagMove => "pollSecs + sweep + slack",
         };
         Event::ALL
             .iter()
@@ -205,7 +208,10 @@ fn github_class(request: &reqwest::Request) -> &'static str {
     let path = request.url().path();
     let method = request.method().as_str();
     if path == "/graphql" {
-        let body = request.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+        let body = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .unwrap_or_default();
         let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         let query = value["query"].as_str().unwrap_or_default();
         return if query.contains("FreshTagDigests") {
@@ -265,12 +271,21 @@ impl Transport for Counting {
                 } else {
                     "run"
                 };
-                let api = if label == "github-graphql" { "graphql" } else { "rest" };
+                let api = if label == "github-graphql" {
+                    "graphql"
+                } else {
+                    "rest"
+                };
                 let key = format!("{api}\t{phase}\t{}", github_class(&request));
                 *self.github.lock().unwrap().entry(key).or_default() += 1;
             }
             if patchula_engine::replaying() {
-                *self.replay.lock().unwrap().entry(label.clone()).or_default() += 1;
+                *self
+                    .replay
+                    .lock()
+                    .unwrap()
+                    .entry(label.clone())
+                    .or_default() += 1;
             }
             *self.counts.lock().unwrap().entry(label).or_default() += 1;
         }
@@ -310,6 +325,10 @@ pub struct Day {
     /// repositories that came out quiet.
     pub replay_ms: u64,
     pub quiet_replay_ms: u64,
+    /// Repositories quiet checks replayed.
+    pub replayed: u64,
+    /// Requests the replays' refusing transport refused.
+    pub refused: u64,
 }
 
 /// A difference from the oracle that outlived its bound.
@@ -591,7 +610,9 @@ struct Sim {
     /// `patchula_engine::rechecked` at the last drain.
     rechecked: u64,
     /// `patchula_engine::replay_time` at the last drain.
-    replay: patchula_engine::ReplayTime,
+    replay: patchula_engine::ReplayStats,
+    /// `patchula_http::refused` at the last drain.
+    refused: u64,
 }
 
 /// The operator settings; `mirrored` installations read npm through
@@ -726,7 +747,8 @@ pub async fn run(config: Config) -> Outcome {
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
-        replay: patchula_engine::replay_time(),
+        replay: patchula_engine::replay_stats(),
+        refused: patchula_http::refused(),
     };
     sim.walk().await;
     patchula_cache::clock::thaw();
@@ -911,14 +933,18 @@ impl Sim {
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());
         let github = std::mem::take(&mut *self.transport.github.lock().unwrap());
         let replayed = std::mem::take(&mut *self.transport.replay.lock().unwrap());
-        let replay = patchula_engine::replay_time();
+        let replay = patchula_engine::replay_stats();
         let since_replay = std::mem::replace(&mut self.replay, replay);
+        let refused = patchula_http::refused();
+        let since_refused = std::mem::replace(&mut self.refused, refused);
         let rechecked = patchula_engine::rechecked();
         let since = std::mem::replace(&mut self.rechecked, rechecked);
         let day = self.day();
         day.rechecked += rechecked - since;
-        day.replay_ms += (replay.all - since_replay.all) / 1000;
-        day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
+        day.replay_ms += (replay.micros - since_replay.micros) / 1000;
+        day.quiet_replay_ms += (replay.quiet_micros - since_replay.quiet_micros) / 1000;
+        day.replayed += replay.replayed - since_replay.replayed;
+        day.refused += refused - since_refused;
         for (key, count) in github {
             *day.github.entry(key).or_default() += count;
         }
@@ -1448,7 +1474,7 @@ pub fn summary(outcome: &Outcome) -> String {
         }
         out.push('\n');
     }
-    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s");
+    out.push_str("\nday\treplayed\tquiet\trefused\treplay_s\tquiet_replay_s\tfull_run_s");
     let replay_hosts: BTreeSet<&String> = outcome
         .days
         .iter()
@@ -1460,7 +1486,10 @@ pub fn summary(outcome: &Outcome) -> String {
     out.push('\n');
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!(
-            "{index}\t{}\t{}\t{}",
+            "{index}\t{}\t{}\t{}\t{}\t{}\t{}",
+            day.replayed,
+            day.quiet,
+            day.refused,
             day.replay_ms / 1000,
             day.quiet_replay_ms / 1000,
             (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000
@@ -1581,11 +1610,11 @@ mod tests {
     fn a_difference_that_heals_after_its_deadline_between_checks_is_a_violation() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        track.pending.push(pending(Event::Eligible, 0, 0));
         let findings = observe(&mut track, 60 * MIN, std::slice::from_ref(&dep)).findings;
         assert!(findings.is_empty(), "within the 65 min bound");
         let Booked { absorbed, findings } = observe(&mut track, 120 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::ImageTagMove, 120 * MIN)]);
+        assert_eq!(absorbed, vec![(Event::Eligible, 120 * MIN)]);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].age_minutes, 120);
     }
@@ -1594,19 +1623,21 @@ mod tests {
     fn a_difference_that_heals_within_its_deadline_passes() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        track.pending.push(pending(Event::Eligible, 0, 0));
         observe(&mut track, 30 * MIN, std::slice::from_ref(&dep));
         let Booked { absorbed, findings } = observe(&mut track, 60 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::ImageTagMove, 60 * MIN)]);
+        assert_eq!(absorbed, vec![(Event::Eligible, 60 * MIN)]);
         assert!(findings.is_empty());
     }
 
     #[test]
-    fn a_dependency_difference_after_a_tag_move_keeps_the_sweep_bound() {
+    fn a_dependency_difference_after_a_tag_move_has_the_poll_and_sweep_bound() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
         track.pending.push(pending(Event::ActionTagMove, 24, 0));
         let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        assert!(findings.is_empty(), "within the 125 min bound");
+        let findings = observe(&mut track, 3 * HOUR_MS, std::slice::from_ref(&dep)).findings;
         assert_eq!(findings.len(), 1);
     }
 

@@ -121,6 +121,26 @@ pub trait Transport: Send + Sync {
     }
 }
 
+/// A transport that refuses every request: what a quiet check's replay
+/// reads through, so its answer comes from the store or not at all.
+pub struct Refusing;
+
+static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many requests [`Refusing`] has refused since the process started.
+pub fn refused() -> u64 {
+    REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Transport for Refusing {
+    fn send(&self, request: Request) -> Exchange<'_> {
+        REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(target: "patchula_http", host = request.url().host_str().unwrap_or_default(),
+            "a request was refused: the replay reads only the store");
+        Box::pin(async { Err(Error::Network) })
+    }
+}
+
 /// The User-Agent every request the Count sends carries.
 pub const USER_AGENT: &str = concat!("patchula/", env!("CARGO_PKG_VERSION"));
 

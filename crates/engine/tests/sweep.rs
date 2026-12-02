@@ -3,7 +3,7 @@
 //! changed answer, a passed due or the six-hour bound — keeps it running
 //! in full.
 use patchula_cache::Cache;
-use patchula_engine::{Engine, Options};
+use patchula_engine::{Engine, Options, Watch};
 use patchula_http::{Exchange, Transport};
 use patchula_testkit::github::{FakeGitHub, Hosts};
 use serde_json::json;
@@ -30,11 +30,59 @@ fn sandbox(files: BTreeMap<String, String>) -> Arc<Sandbox> {
     })
 }
 
+/// A server engine for installation 1: its quiet checks replay from the
+/// watch and input rows its runs settle.
 async fn engine(fake: Arc<Sandbox>) -> Engine {
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    Engine::with_transport("offline-token", cache, 4, fake)
+    let mut engine = Engine::with_transport("offline-token", cache, 4, fake)
         .unwrap()
-        .with_versions_host(false)
+        .with_versions_host(false);
+    engine.set_watch(Some(Watch {
+        installation: 1,
+        poll_ms: HOUR_MS,
+    }));
+    engine
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// A run at `now` that settles what it read, as the server's queue would.
+async fn run(engine: &Engine, now: &str) -> patchula_report::Report {
+    let (report, settled) = engine
+        .run_settled_at(options(), false, false, at(now))
+        .await
+        .unwrap();
+    engine.settle(settled, at(now)).await.unwrap();
+    report
+}
+
+/// Re-reads every watch row at `now`, as the server's poller does when
+/// they come due.
+async fn poll(engine: &Engine, now: &str) {
+    use patchula_cache::watch::{Kind, Poll};
+    let cache = engine.cache();
+    let due = cache.due_watches(i64::MAX - 1, 1000).await.unwrap();
+    let mut results = Vec::new();
+    for row in due {
+        let keys = [row.key.clone()];
+        let public = row.scope.is_empty();
+        let mut polls = match row.kind {
+            Kind::Catalog => engine.poll_catalogs(&keys, public, at(now)).await,
+            Kind::Advisory => engine.poll_advisories(&keys, public).await,
+            kind => engine.poll_digests(kind, &keys, public).await,
+        }
+        .unwrap();
+        results.push((row.id, polls.remove(0)));
+    }
+    assert!(
+        results
+            .iter()
+            .all(|(_, poll)| matches!(poll, Poll::Observed { .. }))
+    );
+    cache
+        .polled(results, at(now).timestamp_millis())
+        .await
+        .unwrap();
 }
 
 /// `{repo}`'s tag catalog lists `name` at `sha` — tags and matching-refs
@@ -97,10 +145,7 @@ fn check_transcript() {
 async fn an_unchanged_repository_is_quiet_without_a_request() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
-    engine
-        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
+    run(&engine, "2026-10-15T00:00:00Z").await;
     fake.github.state().log.clear();
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
@@ -119,10 +164,7 @@ async fn an_unchanged_repository_is_quiet_without_a_request() {
 async fn the_six_hour_bound_forces_a_full_run() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
-    engine
-        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
+    run(&engine, "2026-10-15T00:00:00Z").await;
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T05:59:59Z"))
         .await
@@ -157,10 +199,7 @@ async fn a_held_back_release_runs_exactly_at_its_due() {
         "2026-10-14T23:00:00Z",
     );
     let engine = engine(fake.clone()).await;
-    let report = engine
-        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     let held: Vec<_> = repo
@@ -240,10 +279,7 @@ async fn a_per_hour_hold_frees_as_the_counted_prs_age_out() {
         );
     }
     let engine = engine(fake.clone()).await;
-    let report = engine
-        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let actions = report.actions.as_ref().unwrap();
     assert_eq!(
         actions
@@ -276,11 +312,10 @@ async fn a_per_hour_hold_frees_as_the_counted_prs_age_out() {
     check_transcript();
 }
 
-/// A new release in the catalog changes the answer: the hash differs and
-/// the repository runs in full even though nothing about it moved. The
-/// config waits on nothing, so the sweep refetches the catalog rather than
-/// reusing the stored view — within the reuse window a change is honestly
-/// invisible and the repository correctly stays quiet.
+/// A new release in the catalog changes the answer once the poller has
+/// read it: the hash differs and the repository runs in full even though
+/// nothing about it moved. Before the poll, the replay serves the stored
+/// catalog and the repository stays quiet.
 #[tokio::test]
 async fn a_changed_answer_forces_a_full_run() {
     let fake = sandbox(files(NOWAIT));
@@ -299,10 +334,7 @@ async fn a_changed_answer_forces_a_full_run() {
         "2026-10-14T23:00:00Z",
     );
     let engine = engine(fake.clone()).await;
-    engine
-        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
+    run(&engine, "2026-10-15T00:00:00Z").await;
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
         .await
@@ -320,6 +352,16 @@ async fn a_changed_answer_forces_a_full_run() {
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
         .await
         .unwrap();
+    assert_eq!(
+        quiet,
+        quiet_set(&["demo/app"]),
+        "the poller has not read it"
+    );
+    poll(&engine, "2026-10-15T00:30:00Z").await;
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:31:00Z"))
+        .await
+        .unwrap();
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -335,4 +377,26 @@ async fn an_unseen_repository_runs() {
         .unwrap();
     assert!(quiet.is_empty());
     check_transcript();
+}
+
+/// The completeness guard covers replays too: a replay that reads a digest
+/// no repository's inputs list fails, as a run's read would.
+#[tokio::test]
+#[should_panic(expected = "the replay read what no repository's inputs list")]
+async fn the_guard_fails_a_replay_read_no_input_lists() {
+    let fake = sandbox(files(NOWAIT));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &"d".repeat(40),
+        "2026-01-01T00:00:00Z",
+    );
+    let engine = engine(fake.clone()).await;
+    run(&engine, "2026-10-15T00:00:00Z").await;
+    let _ = patchula_engine::with_unlisted_replay_read(
+        ("acme/unlisted".into(), "v1".into()),
+        engine.sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z")),
+    )
+    .await;
 }

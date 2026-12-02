@@ -64,6 +64,19 @@ pub(super) type Prefetch<'a> = std::pin::Pin<
     >,
 >;
 
+/// A prefetch that read nothing: a replay's, which takes its digests from
+/// the store as its stages ask for them.
+pub(super) fn prefetched<'a>() -> Prefetch<'a> {
+    Box::pin(futures_util::future::maybe_done(Box::pin(async {
+        Prefetched {
+            digests: Digests::new(),
+            image_digests: Digests::new(),
+            micros: 0,
+            ended: Instant::now(),
+        }
+    })))
+}
+
 /// `work`'s output, with `prefetch` polled beside it so its requests keep
 /// moving; the prefetch is not waited for. `work` is the critical path, so
 /// it is polled first on every wakeup: its cache reads and governor waits
@@ -313,9 +326,8 @@ impl Engine {
 
     /// The hinted digest reads a scan overlaps: the refs the last runs
     /// recorded, the mutable tags they tracked, and the image tags they
-    /// resolved, as ref and image digests. A quiet sweep's lookup prefetches
-    /// exactly these beside its stages.
-    pub(super) fn prefetch<'a>(
+    /// resolved, as ref and image digests.
+    fn prefetch<'a>(
         &'a self,
         discovery: &'a Discovery,
         sent: &'a Mutex<BTreeSet<Sent>>,
@@ -887,6 +899,10 @@ impl Engine {
     /// successful run's resolution, so a hint that outlives its run names
     /// only what a later run still wants.
     pub(super) async fn save_lookup_hints(&self, plan: &Plan, wanted: &Wanted) -> Result<()> {
+        // A replay saves nothing: its hints are the stored ones.
+        if self.replay.is_some() {
+            return Ok(());
+        }
         for repo in plan.hints.iter().filter(|repo| repo.complete) {
             let hint = repo.resolved(wanted);
             // An unchanged hint is not rewritten: each write is a writer
@@ -936,8 +952,8 @@ impl Engine {
         let advisories = Box::pin(patchula_http::tracked(async {
             let fresh = self.sources.revalidating();
             let (plain, revalidated) = tokio::join!(
-                self.sources.advisory_listing(&plain_queries, osv),
-                fresh.advisory_listing(&fresh_queries, osv),
+                self.listing(&self.sources, &plain_queries, osv),
+                self.listing(&fresh, &fresh_queries, osv),
             );
             let ((plain, mut observed), (revalidated, revalidated_at)) = (plain?, revalidated?);
             let (mut records, revalidated_records) = tokio::try_join!(
@@ -1435,7 +1451,10 @@ impl Engine {
         let digest_keys: BTreeMap<DigestKey, bool> = rest.into_iter().collect();
         crate::inputs::read(|reads| reads.git.extend(mutable_tags.iter().cloned()));
         let tags = async {
-            let found = self.sources.fresh_tag_digests(&mutable_tags).await;
+            let found = match &self.replay {
+                Some(replay) => replay.git(mutable_tags.iter().cloned()),
+                None => self.sources.fresh_tag_digests(&mutable_tags).await,
+            };
             self.progress.advance(mutable_tags.len());
             found
         };
@@ -1451,6 +1470,26 @@ impl Engine {
             images: hinted_images,
             refs: wanted_git,
         })
+    }
+
+    /// The OSV listings of `queries` through `sources`. A replay asks OSV
+    /// nothing: a query whose listing is not stored inside its window is
+    /// left out, and its input, hashing no listing, stands only where the
+    /// watch row holds the same.
+    async fn listing(
+        &self,
+        sources: &Sources,
+        queries: &BTreeSet<patchula_datasource::AdvisoryQuery>,
+        osv: &patchula_datasource::OsvAccess<'_>,
+    ) -> patchula_datasource::Result<(
+        patchula_datasource::AdvisoryListing,
+        patchula_datasource::Observed,
+    )> {
+        if self.replay.is_some() {
+            let (listing, observed, _) = sources.stored_listings(queries, osv).await?;
+            return Ok((listing, observed));
+        }
+        sources.advisory_listing(queries, osv).await
     }
 
     /// The SBOM of each `(package, digest, platform)` in `reads`, the
@@ -1647,8 +1686,8 @@ impl Engine {
                 };
                 let read = Box::pin(patchula_http::tracked(async {
                     let (plain, retried) = tokio::join!(
-                        self.sources.advisory_listing(&image_queries, osv),
-                        fresh_sources.advisory_listing(&retried_queries, osv),
+                        self.listing(&self.sources, &image_queries, osv),
+                        self.listing(fresh_sources, &retried_queries, osv),
                     );
                     let ((mut listing, mut observed), (retried, retried_at)) = (plain?, retried?);
                     listing.extend(retried);
@@ -1762,6 +1801,9 @@ impl Engine {
         if counted {
             crate::inputs::read(|reads| reads.git.extend(keys.keys().cloned()));
         }
+        if let Some(replay) = &self.replay {
+            return replay.git(keys.into_keys());
+        }
         self.read_each(
             keys,
             fresh,
@@ -1789,6 +1831,9 @@ impl Engine {
     ) -> Digests {
         if counted {
             crate::inputs::read(|reads| reads.images.extend(keys.keys().cloned()));
+        }
+        if let Some(replay) = &self.replay {
+            return replay.images(keys.into_keys(), sent);
         }
         self.read_each(
             keys,
@@ -1828,6 +1873,11 @@ impl Engine {
                 let sources = if revalidate { fresh } else { &self.sources };
                 let (package, reading) = read(sources, key);
                 let ((key, result), what) = patchula_http::tracked(Box::pin(reading)).await;
+                if let Sent::Image(image) = &package
+                    && !self.public_read(&what)
+                {
+                    mark_sent(sent, Sent::Covered(image.clone()));
+                }
                 if what.credentials {
                     mark_sent(sent, package);
                 }

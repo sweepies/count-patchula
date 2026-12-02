@@ -1,5 +1,5 @@
-//! The poller: re-reads each watched catalog and OSV query once for the
-//! whole fleet, at the bound its dependents' runs promise, so runs and
+//! The poller: re-reads each watched catalog, OSV query and digest once
+//! for the whole fleet, at the bound its dependents' runs promise, so runs and
 //! quiet checks serve them from the store. Public rows are read by an engine
 //! with no registry entries and no GitHub token; a scoped row by an engine
 //! of its own installation, built from the same key as that installation's
@@ -185,7 +185,7 @@ impl Poller {
         let polled = match kind {
             Kind::Catalog => engine.poll_catalogs(keys, public, now).await,
             Kind::Advisory => engine.poll_advisories(keys, public).await,
-            Kind::Ref | Kind::Tag | Kind::Image => return deferred(),
+            Kind::Ref | Kind::Tag | Kind::Image => engine.poll_digests(kind, keys, public).await,
         };
         polled.unwrap_or_else(|error| {
             tracing::warn!(target: "patchula_server", kind = kind.name(), %error, "a poll failed");

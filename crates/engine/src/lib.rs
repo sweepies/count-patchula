@@ -13,9 +13,9 @@ mod state_parity;
 mod sweep;
 mod write;
 #[cfg(feature = "testing")]
-pub use write::rechecked;
+pub use sweep::{ReplayStats, replay_stats, replaying, with_unlisted_replay_read};
 #[cfg(feature = "testing")]
-pub use sweep::{ReplayTime, replay_time, replaying};
+pub use write::rechecked;
 
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
@@ -141,6 +141,9 @@ pub struct Engine {
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
+    /// Set only on a quiet check's replay engine ([`Engine::replayer`]):
+    /// what it may read, and the replay reads nothing else.
+    replay: Option<Arc<sweep::ReplayStore>>,
 }
 /// The versions a catalog listed, as hashes of their strings: what the write's
 /// live read needs to tell a removed version from one never listed, without
@@ -488,25 +491,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 35;
+    const VERSION: u32 = 36;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 35;
+    const VERSION: u32 = 36;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -525,6 +528,10 @@ enum Sent {
     Git(String),
     /// A container image's tag digest, manifest config or SBOM.
     Image(String),
+    /// A read for this image was not public (`Engine::public_read`): it
+    /// carried a credential, or an operator entry covered a URL it asked
+    /// for. Its digest inputs are scoped.
+    Covered(String),
 }
 impl Sent {
     /// The key `dep`'s credentialed reads are recorded and checked under.
@@ -654,6 +661,11 @@ impl Engine {
     pub fn set_watch(&mut self, watch: Option<Watch>) {
         self.watch = watch;
     }
+    /// The engine's cache. Test builds only.
+    #[cfg(feature = "testing")]
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
     /// A server sets this between batches as its settings change.
     pub fn set_advertised_server(&mut self, url: Option<String>) {
         self.advertised_server = url;
@@ -751,6 +763,7 @@ impl Engine {
             progress: Arc::new(()),
             registry_scope,
             watch: None,
+            replay: None,
         };
         engine.look_up_mise_tools_with_runner();
         Ok(engine)

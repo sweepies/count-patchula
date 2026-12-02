@@ -3283,9 +3283,10 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         let fake = sandbox(base_files(), None, vec![]);
         keep.push(fake.clone());
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+        let mut engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
             .unwrap()
             .with_versions_host(false);
+        engine.set_watch(Some(SERVER));
         let now = chrono::Utc::now();
         server_acknowledged(&fake, &engine, now, None).await;
         fake.github.close_pulls_on_read();
@@ -3298,8 +3299,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
                 .respond(500, json!({"message":"patch boom"}));
         }
         let at = now + chrono::Duration::minutes(1);
-        let report = engine
-            .run_at(
+        let (report, settled) = engine
+            .run_settled_at(
                 Options {
                     repositories: vec!["demo/sandbox".into()],
                     ..Default::default()
@@ -3310,6 +3311,7 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
             )
             .await
             .unwrap();
+        engine.settle(settled, at).await.unwrap();
         let repo = &report.repositories[0];
         let pr = fake.state().repo().prs[&1].clone();
         assert_eq!(pr["state"], "closed");
@@ -3337,6 +3339,13 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
     }
     check_transcript();
 }
+
+/// A server engine's watch: its quiet checks replay from the rows its runs
+/// settle.
+const SERVER: patchula_engine::Watch = patchula_engine::Watch {
+    installation: 1,
+    poll_ms: 3_600_000,
+};
 
 /// A transport that forwards to the sandbox until it answers the request
 /// `stop_after` names, then leaves every later request unanswered for good:
@@ -3380,9 +3389,10 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     );
     let fake = sandbox(files, None, vec![]);
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let engine = Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
+    let mut engine = Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
         .unwrap()
         .with_versions_host(false);
+    engine.set_watch(Some(SERVER));
     // Each stopped run gets an engine of its own over the same cache, so
     // nothing it left running ever answers again.
     let stopped_after = |method, path| {
@@ -3400,7 +3410,11 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
         repositories: vec!["demo/sandbox".into()],
         ..Default::default()
     };
-    let report = engine.run_at(options(), false, false, now).await.unwrap();
+    let (report, settled) = engine
+        .run_settled_at(options(), false, false, now)
+        .await
+        .unwrap();
+    engine.settle(settled, now).await.unwrap();
     assert_eq!(
         report.repositories[0].status,
         Status::Complete,

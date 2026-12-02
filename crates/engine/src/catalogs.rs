@@ -55,7 +55,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 49;
+    const VERSION: u32 = 50;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -231,6 +231,13 @@ impl Engine {
                         }))
             });
             if serve && let Some((saved, shared)) = saved {
+                // A replay's store reads are its reads, for the
+                // completeness guard.
+                if self.replay.is_some() {
+                    crate::inputs::read(|reads| {
+                        reads.catalogs.insert(key.clone());
+                    });
+                }
                 if shared {
                     aged.public.insert(key.clone());
                 }
@@ -271,6 +278,14 @@ impl Engine {
                 .catalogs
                 .extend(ordinary.iter().chain(&forced).cloned());
         });
+        // A replay looks nothing up: a catalog the store does not hold
+        // fresh fails, and its repository runs in full.
+        if self.replay.is_some() {
+            for key in ordinary.into_iter().chain(forced) {
+                aged.catalogs.insert(key, Err(crate::sweep::not_in_store()));
+            }
+            return Ok(aged);
+        }
         let fresh = self.sources.revalidating();
         let ((mut fetched, mut sends), (forced, sends_forced)) = tokio::join!(
             self.catalogs(ordinary, &self.sources, vias, candidates),
@@ -471,7 +486,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 49;
+    const VERSION: u32 = 50;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.
