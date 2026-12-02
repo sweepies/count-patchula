@@ -31,6 +31,10 @@ to the current base, and regenerates lockfiles once for the whole set, so a batc
 of eight npm updates runs aube once, not eight times. Items whose targets the
 base already meets, or has since moved past, drop out.
 
+A reviewed version that has since been yanked or deprecated holds the whole
+batch: the batch is left as it is, with the reason in the report, until that
+item is taken out.
+
 ## Taking things out
 
 Each item in the batch body has its own checkbox, in a collapsed list below the

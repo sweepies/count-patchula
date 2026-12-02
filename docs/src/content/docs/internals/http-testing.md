@@ -253,13 +253,8 @@ counters skip it, so the check changes no transcript, depth or count. It
 sits where `inputs::logged` guards input completeness, so it covers every
 test that drives the runtime (`crates/server/src/runtime/tests.rs`, the
 fleet scenarios and the simulation) without cases of its own. A finding
-fails the test. The one known finding has a signature: the server's run
-re-read a catalog live before writing, and the settled and cold rows
-differ only in what the catalogs propose (updates, held-back and rejected
-releases), besides the cold run's refused writes. A test that hits it
-holds a `KnownFailure` naming the reason; findings with that signature are
-collected, any other still fails the test, and dropping the mark fails
-once there were none, so it goes with the fix.
+fails the test; the simulation collects them instead and reports them with
+its other numbers.
 
 `reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
@@ -310,8 +305,9 @@ cache's worker threads interleave with the server's concurrent lookups.
 It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
 by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
-the poller's polls by kind and how many found a change, and the catalogs
-read live again before a write;
+the poller's polls by kind and how many found a change, the catalogs
+read live again before a write, and the runs such a re-read left stale
+because a catalog had changed;
 GitHub requests by API, phase (`poller`, `replay` for the quiet check,
 `run`), endpoint class,
 call site and answer (2xx, 304, other): 304s are apart because GitHub does

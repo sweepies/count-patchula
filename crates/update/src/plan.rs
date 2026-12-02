@@ -1685,6 +1685,12 @@ pub fn batch_plan(
         &planned,
         Kind::Batch(items),
     )?;
+    // A reviewed target the run's catalog lists as yanked or deprecated is
+    // not written, whether the catalog was read now or served from a stored
+    // view: the batch waits until the item leaves it.
+    if let Some(reason) = rejected_target(repo, &plan.changes) {
+        plan.hold(Hold::Blocked(reason));
+    }
     // An item whose targets produced no change — all applied or superseded —
     // leaves the batch.
     if let Kind::Batch(items) = &mut plan.kind {
@@ -1703,6 +1709,32 @@ pub fn batch_plan(
         });
     }
     Ok(Some(plan))
+}
+
+/// Why one of `changes` names a release the report row lists as yanked or
+/// deprecated for its dependency, if one does.
+fn rejected_target(repo: &Repository, changes: &[Change]) -> Option<String> {
+    changes.iter().find_map(|change| {
+        let version = change.version.as_deref()?;
+        repo.package_files
+            .iter()
+            .flat_map(|file| file.dependencies.iter().map(move |dep| (file, dep)))
+            .filter(|(file, dep)| {
+                dep.metadata.as_ref().is_some_and(|metadata| {
+                    change.touches(
+                        &file.path,
+                        metadata.source,
+                        &dep.package,
+                        dep.registry.as_deref(),
+                    )
+                })
+            })
+            .flat_map(|(_, dep)| dep.metadata.iter())
+            .flat_map(|metadata| metadata.lookup.iter())
+            .flat_map(|lookup| &lookup.rejected)
+            .find(|rejected| rejected.version == version)
+            .map(|rejected| format!("{} {version} is {}", change.package, rejected.reason))
+    })
 }
 
 #[cfg(test)]

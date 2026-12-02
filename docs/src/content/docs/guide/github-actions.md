@@ -176,7 +176,8 @@ lockfile tool authenticates with the token the run was given — the
 `token` input's token — scoped to the repository when the App can mint one.
 
 A run where a repository changed underneath it — a push moved the default
-branch while the Count was publishing, say — stops rather than write against
-the stale view and `patchula run` exits 5. The action fails the step on that
+branch while the Count was publishing, or a cached registry catalog changed
+before the write read it again, say — stops rather than write against the
+stale view and `patchula run` exits 5. The action fails the step on that
 exit, so the race shows as a failed workflow run instead of a green run that
 wrote nothing; the next scheduled run retries the repository.

@@ -469,6 +469,8 @@ pub struct Day {
     pub poll_changes: usize,
     /// Catalogs read live again before a write.
     pub rechecked: u64,
+    /// Repository runs a changed re-read left stale, each run again.
+    pub recheck_changes: u64,
     /// Watch rows the poller re-read, by kind and source.
     pub poll_sources: BTreeMap<String, usize>,
     /// Branches the server created, updated or rebased.
@@ -783,6 +785,8 @@ struct Sim {
     advisories: u32,
     /// `patchula_engine::rechecked` at the last drain.
     rechecked: u64,
+    /// `patchula_engine::recheck_changes` at the last drain.
+    recheck_changes: u64,
     /// `patchula_engine::replay_time` at the last drain.
     replay: patchula_engine::ReplayTime,
     /// The debug events full runs are booked from.
@@ -934,6 +938,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
+        recheck_changes: patchula_engine::recheck_changes(),
         replay: patchula_engine::replay_time(),
         capture,
         closed: BTreeSet::new(),
@@ -1334,8 +1339,11 @@ impl Sim {
         let since_replay = std::mem::replace(&mut self.replay, replay);
         let rechecked = patchula_engine::rechecked();
         let since = std::mem::replace(&mut self.rechecked, rechecked);
+        let changes = patchula_engine::recheck_changes();
+        let since_changes = std::mem::replace(&mut self.recheck_changes, changes);
         let day = self.day();
         day.rechecked += rechecked - since;
+        day.recheck_changes += changes - since_changes;
         day.replay_ms += (replay.all - since_replay.all) / 1000;
         day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
         for (key, count) in github {
@@ -2187,15 +2195,15 @@ pub fn summary(outcome: &Outcome) -> String {
         .iter()
         .flat_map(|d| d.poll_sources.keys())
         .collect();
-    out.push_str("\nday\tbranch_writes\trechecked");
+    out.push_str("\nday\tbranch_writes\trechecked\trecheck_changes");
     for source in &sources {
         out.push_str(&format!("\tpolls:{source}"));
     }
     out.push('\n');
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!(
-            "{index}\t{}\t{}",
-            day.branch_writes, day.rechecked
+            "{index}\t{}\t{}\t{}",
+            day.branch_writes, day.rechecked, day.recheck_changes
         ));
         for source in &sources {
             out.push_str(&format!(

@@ -13,6 +13,7 @@
 # name	reason
 auto-merge-history	history a run observed, not a derived value
 branch-hint	a stale default-branch hint costs one re-read of the authoritative branch
+changed-catalogs	which catalogs a pre-write re-read found changed — a fact; a key an older build spelled differently only goes unforced, and the run's own re-read still checks it
 dashboard-age-permits	a granted permit is a fact, not a derivation
 dashboard-receipt	a stored receipt records what a write proved
 inventory-actor	a remembered viewer.login; a wrong entry costs one retry

@@ -660,10 +660,9 @@ impl Batch for Engines {
                 // before anything else can change it, the slot still held.
                 #[cfg(feature = "testing")]
                 let result = {
-                    let (result, rechecks) = patchula_engine::rechecks_in(run).await;
+                    let result = Box::pin(run).await;
                     if let Ok((report, settled)) = &result {
-                        self.differential(id, settings, report, settled, at, rechecks > 0)
-                            .await;
+                        self.differential(id, settings, report, settled, at).await;
                     }
                     result
                 };

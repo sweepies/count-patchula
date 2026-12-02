@@ -215,8 +215,9 @@ finds still waits for the next sweep, a new release of a package with no
 release-age wait can take up to `pollSecs` plus one sweep to show up (two
 hours at the defaults, one before the poller); a fix for a known advisory
 is still read on every sweep. Before a PR is opened or
-updated, the catalog of each version it proposes is read live once more,
-and an update to a version yanked, deprecated or removed since is held.
+updated, the catalog of each version it proposes is read live once more;
+when it changed since, the repository writes nothing and runs again a
+minute later, reading that catalog live.
 Remote runs and manual retries always read live. A poller that stops
 stops the server. How it works is in the [poller
 internals](/internals/scheduler/).

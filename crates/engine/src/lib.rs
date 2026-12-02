@@ -15,7 +15,7 @@ mod write;
 #[cfg(feature = "testing")]
 pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 #[cfg(feature = "testing")]
-pub use write::{rechecked, rechecks_in};
+pub use write::{recheck_changes, rechecked};
 
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
@@ -142,31 +142,6 @@ pub struct Engine {
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
 }
-/// The versions a catalog listed, as hashes of their strings: what the write's
-/// live read needs to tell a removed version from one never listed, without
-/// keeping every catalog a batch reused.
-#[derive(Debug, Default)]
-struct Listed(BTreeSet<u64>);
-impl Listed {
-    fn of(catalog: &patchula_datasource::Catalog) -> Self {
-        Self(
-            catalog
-                .versions
-                .iter()
-                .map(|v| Self::hash(&v.version))
-                .collect(),
-        )
-    }
-    fn contains(&self, version: &str) -> bool {
-        self.0.contains(&Self::hash(version))
-    }
-    fn hash(version: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        version.hash(&mut hasher);
-        hasher.finish()
-    }
-}
 /// How a server engine reads the poller's watch rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watch {
@@ -218,10 +193,14 @@ struct Work {
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
     /// The catalog keys the lookup served from a stored view rather than
-    /// reading them this run, each with the versions that view listed; the
-    /// write reads the catalog of every version it writes from one of them
-    /// again first.
-    reused: BTreeMap<LookupKey, Arc<Listed>>,
+    /// reading them this run, each with the content hash of the catalog it
+    /// evaluated; the write reads the catalog of every version it writes
+    /// from one of them again first.
+    reused: BTreeMap<LookupKey, Arc<str>>,
+    /// The catalogs, as [`inputs::catalog_key`]s, an earlier run's pre-write
+    /// re-read found changed: the lookup reads them live, and a complete
+    /// run forgets them.
+    forced_catalogs: BTreeSet<String>,
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
@@ -276,6 +255,7 @@ impl Work {
             inputs: None,
             local: false,
             reused: BTreeMap::new(),
+            forced_catalogs: BTreeSet::new(),
             digest_reads: DigestReads::default(),
         }
     }
@@ -557,25 +537,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 41;
+    const VERSION: u32 = 42;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 41;
+    const VERSION: u32 = 42;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
