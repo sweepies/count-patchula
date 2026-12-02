@@ -336,3 +336,127 @@ async fn an_unseen_repository_runs() {
     assert!(quiet.is_empty());
     check_transcript();
 }
+
+/// A run reads only the digests its own dependencies ask for, so its
+/// inputs list every digest its report reads. The last run's hint still
+/// prefetches the action's tag, but this run's config turns digest pins
+/// off: the report must not read the prefetched commit, which no input
+/// lists (the completeness guard fails a run whose report does).
+#[tokio::test]
+async fn a_prefetched_digest_the_repository_no_longer_asks_for_is_not_read() {
+    let sha = "d".repeat(40);
+    let workflow = format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{sha} # v20.0.0\n"
+    );
+    let with = |config: &str| {
+        BTreeMap::from([
+            ("patchula.pkl".into(), config.to_owned()),
+            (".github/workflows/ci.yml".into(), workflow.clone()),
+        ])
+    };
+    let fake = sandbox(with(WAITING));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &sha,
+        "2026-01-01T00:00:00Z",
+    );
+    let engine = engine(fake.clone()).await;
+    let key = serde_json::to_string(&("actions/checkout", "v20.0.0")).unwrap();
+    let (_, settled) = engine
+        .lookup_settled_at(options(), at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    assert!(
+        settled["demo/app"].iter().any(|input| input.key == key),
+        "the pinned tag's commit is read and listed: {settled:#?}"
+    );
+    let unpinned = WAITING.replace(
+        "releaseNotes = false",
+        "releaseNotes = false\n actionDigests = false",
+    );
+    fake.github
+        .seed_files("main", "head-2", &with(&unpinned), vec![]);
+    let (report, settled) = engine
+        .lookup_settled_at(options(), at("2026-10-15T00:30:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.repositories[0].status,
+        patchula_report::Status::Complete
+    );
+    assert!(
+        !settled["demo/app"].iter().any(|input| input.key == key),
+        "nothing asks for the commit any more: {settled:#?}"
+    );
+    check_transcript();
+}
+
+/// A git digest input's kind and source follow from the dependencies that
+/// asked for it, never from another dependency that only shares the package
+/// name: an image named like the action, read from a registry, leaves the
+/// action's tag a mutable tag read from its GitHub tag catalog.
+#[tokio::test]
+async fn a_same_named_dependency_from_another_source_does_not_classify_a_digest() {
+    let sha = "d".repeat(40);
+    let config = WAITING.replace(
+        "managers = new Listing { \"github-actions\" }",
+        "managers = new Listing { \"github-actions\" \"dockerfile\" }",
+    );
+    let fake = sandbox(BTreeMap::from([
+        ("patchula.pkl".into(), config),
+        (
+            ".github/workflows/ci.yml".into(),
+            format!(
+                "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{sha} # v20.0.0\n"
+            ),
+        ),
+        ("Dockerfile".into(), "FROM actions/checkout:20.0.0\n".into()),
+    ]));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &sha,
+        "2026-01-01T00:00:00Z",
+    );
+    // Docker Hub has no such image; what matters is the dependency.
+    for host in ["registry-1.docker.io", "auth.docker.io", "mirror.gcr.io"] {
+        fake.hosts.script(host, |_, _| patchula_http::Response {
+            status: reqwest::StatusCode::NOT_FOUND,
+            headers: Default::default(),
+            body: b"{}".to_vec(),
+            stale: None,
+        });
+    }
+    let engine = engine(fake.clone()).await;
+    let (report, settled) = engine
+        .lookup_settled_at(options(), at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    let packages: Vec<&str> = repo
+        .package_files
+        .iter()
+        .flat_map(|file| &file.dependencies)
+        .map(|dep| dep.package.as_str())
+        .collect();
+    assert_eq!(
+        packages
+            .iter()
+            .filter(|p| **p == "actions/checkout")
+            .count(),
+        2,
+        "the image shares the action's package name: {packages:?}"
+    );
+    let key = serde_json::to_string(&("actions/checkout", "v20.0.0")).unwrap();
+    let input = settled["demo/app"]
+        .iter()
+        .find(|input| input.key == key && input.kind != patchula_cache::watch::Kind::Image)
+        .unwrap_or_else(|| panic!("the action's tag is an input: {settled:#?}"));
+    assert_eq!(input.kind, patchula_cache::watch::Kind::Tag);
+    assert_eq!(input.source, "github-tags");
+    check_transcript();
+}

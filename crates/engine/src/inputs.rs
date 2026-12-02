@@ -3,11 +3,13 @@
 //! repository's answer was computed from, with a hash of what was read.
 //!
 //! The inputs are built from the repository's [`RepoHint`], the record the
-//! next run's prefetch hint is saved from, so there is one definition of
-//! what a run read. Test builds check it: every read the lookup stages send
-//! to a source is logged, and a run whose complete repositories' inputs miss
-//! one fails (see [`uncovered`]).
-use super::lookup::{RepoHint, Wanted};
+//! next run's prefetch hint is saved from, and its `DigestReads`, the digests
+//! its own dependencies asked for, which are also the only ones its report
+//! reads: one definition of what a run read. Test builds check it: every
+//! read the lookup stages send to a source, and every digest each
+//! repository's report reads, is logged, and a run whose repositories'
+//! inputs miss one fails (see [`uncovered`]).
+use super::lookup::RepoHint;
 use super::*;
 use chrono::{DateTime, Utc};
 use patchula_cache::watch::{Input, Kind};
@@ -134,14 +136,13 @@ impl Engine {
         )
     }
 
-    /// Each repository's inputs, by repository, from its plan record, what
-    /// resolution wanted and what the lookup read. An input is public (no
+    /// Each repository's inputs, by repository, from its plan record, the
+    /// digests its own dependencies asked for and what the lookup read. An input is public (no
     /// scope) only where [`Engine::public_read`] says what it read is.
     pub(super) fn run_inputs(
         &self,
         hints: &[RepoHint],
         work: &[Work],
-        wanted: &Wanted,
         lookups: &Lookups,
         sent: &BTreeSet<Sent>,
         now: DateTime<Utc>,
@@ -241,31 +242,46 @@ impl Engine {
                         max_age_ms: 0,
                     }
                 };
-            let tags = hint.own(&wanted.tags);
-            for key in hint.refs(wanted) {
-                let kind = if tags.contains(&key) {
-                    Kind::Tag
-                } else {
-                    Kind::Ref
-                };
+            // Exactly the digests the repository's own dependencies asked
+            // for, which are all its report reads (`Lookups::digest`). A git
+            // key is a mutable tag when every dependency that asked for it
+            // reads a GitHub tag catalog this repository's run may reuse
+            // under its wait, so its next run reads the tag through the
+            // batched tag read; a forge ref, answered from its forge's tag
+            // catalog, is a ref. Dependencies that only share the package
+            // name, from another source, have no say.
+            for (key, askers) in &repo.digest_reads.git {
+                let tag = askers
+                    .iter()
+                    .all(|asker| asker.catalog == Some(Source::GithubTags))
+                    && askers
+                        .iter()
+                        .map(|asker| asker.wait_hours)
+                        .min()
+                        .and_then(crate::catalogs::reuse_hours)
+                        .is_some();
+                let source = askers
+                    .iter()
+                    .find_map(|asker| asker.catalog)
+                    .map_or("github", Source::as_str);
                 rows.push(digest(
-                    kind,
+                    if tag { Kind::Tag } else { Kind::Ref },
                     Some(scope.clone()),
-                    &key,
-                    "github",
-                    lookups.digests.get(&key),
+                    key,
+                    source,
+                    lookups.digests.get(key),
                 ));
             }
-            for key in hint.own(&wanted.images) {
+            for key in &repo.digest_reads.images {
                 let scope = sent
                     .contains(&Sent::Image(key.0.clone()))
                     .then(|| scope.clone());
                 rows.push(digest(
                     Kind::Image,
                     scope,
-                    &key,
+                    key,
                     "image",
-                    lookups.image_digests.get(&key),
+                    lookups.image_digests.get(key),
                 ));
             }
             inputs.insert(hint.repository.clone(), rows);

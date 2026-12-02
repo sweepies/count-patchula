@@ -494,14 +494,22 @@ saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its
 dependencies read, including lockfile packages a vulnerability promoted and
 the second pass's vulnerable catalogs, the OSV queries it asked, the SBOM
 queries its own image comparisons asked (both sides of each replacement, on
-its platforms), its current refs, the refs and mutable tags evaluation
-wanted, and its image tags. Every repository with an evaluator has that
+its platforms), and the git refs, tags and image tags its own dependencies
+asked to have resolved (`DigestReads`, set where evaluation asks for them),
+forge refs included. Those are also the only digests its report reads: a
+digest in the batch's lookups that the repository did not ask for, such as
+one the last run's hint prefetched or another repository wanted, is never
+read for it. A git key is a mutable tag when the repository's own run may
+reuse the package's GitHub tag catalog under its own wait, whatever other
+repositories in the batch wait. Every repository with an evaluator has that
 record, complete or not, though only a complete one's hint is saved and
 only a complete one settles. Test builds enforce completeness: every
 catalog lookup, OSV query, ref, tag and image digest read the lookup stages
 send to a source is logged, and a run whose repositories' inputs miss one
 panics, whichever repositories failed, which fails every engine and server
-scenario test that makes such a read. The speculative digest prefetch, which reads what
+scenario test that makes such a read. Each repository's report is checked on
+its own as well: every digest it reads must be one of that repository's
+inputs. The speculative digest prefetch, which reads what
 the last run's hint named before the run knows what it needs, is not
 logged, and reads keyed by a digest or advisory ID an input names (SBOMs,
 advisory records) are covered by that input.
