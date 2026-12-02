@@ -1442,6 +1442,7 @@ fn image(digest: &str) -> Dependency {
         form: EditForm::Image {
             syntax: Syntax::Bare,
             digest_pointer: None,
+            insert_digest: false,
             comment: false,
         },
         ..dependency("unused")
@@ -2475,4 +2476,52 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
     assert!(!candidates.describes("v2.0.0-rc.1"));
     // A current value that is no version describes every version.
     assert_eq!(eval.candidates(&go("latest")), Candidates::all());
+}
+
+#[test]
+fn flux_oci_repository_digest_proposals_follow_existing_digest_and_policy() {
+    let old = format!("sha256:{}", "a".repeat(64));
+    let new = format!("sha256:{}", "b".repeat(64));
+    let mut cfg = config("defaults");
+    let deps = patchula_manager::Scanner::new(&cfg)
+        .unwrap()
+        .extract(&patchula_manager::Files::from([
+            (
+                "apps/pinned.yaml".into(),
+                format!(
+                    "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: pinned\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"{old}\"\n"
+                )
+                .into(),
+            ),
+            (
+                "apps/unpinned.yaml".into(),
+                "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: unpinned\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n".into(),
+            ),
+        ]))
+        .unwrap()
+        .dependencies;
+    let pinned = deps.iter().find(|d| d.name == "pinned").unwrap();
+    let unpinned = deps.iter().find(|d| d.name == "unpinned").unwrap();
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    let versions = catalog(&["6.6.2", "6.7.1"]);
+
+    // Matching digest proposes no digest update; a rebuilt tag proposes Digest.
+    assert!(eval.digest_proposal(pinned, &old).unwrap().is_none());
+    let refresh = eval.digest_proposal(pinned, &new).unwrap().unwrap();
+    assert_eq!(refresh.update_type, Update::Digest);
+    assert_eq!(refresh.new_digest.as_deref(), Some(new.as_str()));
+
+    // Tag-only OCIRepository proposes Pin when `imageDigests` is enabled.
+    let pin = eval.digest_proposal(unpinned, &old).unwrap().unwrap();
+    assert_eq!(pin.update_type, Update::Pin);
+    assert_eq!(pin.new_digest.as_deref(), Some(old.as_str()));
+    let bumps = eval.propose(unpinned, &versions).unwrap();
+    assert!(bumps.iter().all(|p| eval.needs_digest(unpinned, p)));
+
+    // Turning `imageDigests` off suppresses pinning and digest resolution.
+    cfg.defaults.image_digests = false;
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    assert!(eval.digest_proposal(unpinned, &old).unwrap().is_none());
+    let bumps = eval.propose(unpinned, &versions).unwrap();
+    assert!(bumps.iter().all(|p| !eval.needs_digest(unpinned, p)));
 }

@@ -934,3 +934,84 @@ fn dockerfiles_are_read_the_way_docker_reads_them() {
         );
     }
 }
+
+#[test]
+fn flux_oci_repository_extracts_digest_and_edit_form() {
+    let old = format!("sha256:{}", "a".repeat(64));
+    let files = read_files([
+        (
+            "apps/pinned.yaml".into(),
+            format!(
+                "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"{old}\"\n"
+            ),
+        ),
+        (
+            "apps/tag-only.yaml".into(),
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: tag-only\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n".into(),
+        ),
+        (
+            "apps/empty-digest.yaml".into(),
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: empty-digest\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"\"\n".into(),
+        ),
+        (
+            "apps/semver-only.yaml".into(),
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: semver-only\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    semver: \"6.x\"\n".into(),
+        ),
+        (
+            "apps/semver-pinned.yaml".into(),
+            format!(
+                "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: semver-pinned\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    semver: \"6.6.2\"\n    digest: \"{old}\"\n"
+            ),
+        ),
+    ]);
+    let deps = extract(&files);
+    assert_eq!(deps.len(), 5, "{deps:?}");
+
+    let by_name = |name: &str| deps.iter().find(|d| d.name == name).unwrap();
+
+    let pinned = by_name("podinfo");
+    assert_eq!(pinned.current, "6.6.2");
+    assert_eq!(pinned.digest.as_deref(), Some(old.as_str()));
+    assert_eq!(
+        pinned.form,
+        patchula_manager::EditForm::Image {
+            syntax: patchula_manager::Syntax::Yaml,
+            digest_pointer: Some("/0/spec/ref/digest".into()),
+            insert_digest: true,
+            comment: false,
+        }
+    );
+
+    let tag_only = by_name("tag-only");
+    assert_eq!(tag_only.digest, None);
+    assert_eq!(
+        tag_only.form,
+        patchula_manager::EditForm::Image {
+            syntax: patchula_manager::Syntax::Yaml,
+            digest_pointer: Some("/0/spec/ref/digest".into()),
+            insert_digest: true,
+            comment: false,
+        }
+    );
+
+    assert_eq!(by_name("empty-digest").digest, None);
+
+    let semver_only = by_name("semver-only");
+    assert_eq!(semver_only.digest, None);
+    assert_eq!(
+        semver_only.form,
+        patchula_manager::EditForm::Scalar(patchula_manager::Syntax::Yaml)
+    );
+
+    let semver_pinned = by_name("semver-pinned");
+    assert_eq!(semver_pinned.digest.as_deref(), Some(old.as_str()));
+    assert_eq!(
+        semver_pinned.form,
+        patchula_manager::EditForm::Image {
+            syntax: patchula_manager::Syntax::Yaml,
+            digest_pointer: Some("/0/spec/ref/digest".into()),
+            insert_digest: false,
+            comment: false,
+        }
+    );
+}

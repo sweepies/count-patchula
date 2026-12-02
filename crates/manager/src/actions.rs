@@ -402,6 +402,7 @@ impl Workflow<'_, '_> {
                 EditForm::Image {
                     syntax: Syntax::Yaml,
                     digest_pointer: None,
+                    insert_digest: false,
                     comment: true,
                 }
             } else {

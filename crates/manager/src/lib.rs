@@ -202,13 +202,14 @@ impl From<Location> for patchula_report::Location {
 pub enum EditForm {
     /// A scalar in `syntax`.
     Scalar(Syntax),
-    /// A container image reference. `digest_pointer` is the pointer of the
-    /// sibling field holding the image digest when the tag is edited on its
-    /// own; `comment` keeps a trailing ` #` comment inside the located
-    /// range.
+    /// A container image or OCI reference. `digest_pointer` is the pointer of
+    /// the sibling field holding the digest when the tag is edited on its own;
+    /// `insert_digest` allows inserting that sibling field when absent;
+    /// `comment` keeps a trailing ` #` comment inside the located range.
     Image {
         syntax: Syntax,
         digest_pointer: Option<String>,
+        insert_digest: bool,
         comment: bool,
     },
     /// A value inside a generated file, spelled in `syntax`: it moves only

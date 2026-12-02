@@ -25,13 +25,48 @@ enum Slot {
     /// `? [a, b]` or an alias, so no pointer names the value.
     Value(Option<String>),
 }
+/// Structural info for a YAML mapping, used when inserting a missing sibling
+/// field beside an extracted scalar.
+pub(super) struct Mapping {
+    pub flow: bool,
+    /// Byte offset of each scalar key in this mapping, keyed by its JSON
+    /// pointer token.
+    pub keys: BTreeMap<String, usize>,
+}
+/// Located scalars together with each mapping's flow style and key offsets.
+pub(super) struct Parsed {
+    pub locations: BTreeMap<String, Location>,
+    pub mappings: BTreeMap<String, Mapping>,
+}
 struct Receiver<'a, 'b> {
     text: &'a Lines<'b>,
     doc: usize,
     stack: Vec<Frame>,
     locations: BTreeMap<String, Location>,
+    mappings: Option<BTreeMap<String, Mapping>>,
     anchors: BTreeMap<usize, String>,
     aliases: BTreeMap<String, String>,
+}
+fn is_flow_mapping(mut rest: &str) -> bool {
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        if rest.starts_with('{') {
+            return true;
+        }
+        if rest.starts_with('#') {
+            let Some((_, after)) = rest.split_once('\n') else {
+                return false;
+            };
+            rest = after;
+        } else if rest.starts_with(['&', '!']) {
+            let end = rest
+                .find([' ', '\t', '\r', '\n', '{', ',', '}'])
+                .unwrap_or(rest.len());
+            rest = &rest[end..];
+        } else {
+            return false;
+        }
+    }
 }
 impl Receiver<'_, '_> {
     /// The byte offset of a 1-indexed line and 0-indexed character column.
@@ -107,9 +142,25 @@ impl MarkedEventReceiver for Receiver<'_, '_> {
                 {
                     self.anchors.insert(anchor, pointer.clone());
                 }
+                let mapping = matches!(event, Event::MappingStart(..));
+                if mapping
+                    && self.mappings.is_some()
+                    && let Some(pointer) = &pointer
+                {
+                    let flow = self
+                        .offset(mark)
+                        .is_some_and(|start| is_flow_mapping(&self.text[start..]));
+                    self.mappings.as_mut().unwrap().insert(
+                        pointer.clone(),
+                        Mapping {
+                            flow,
+                            keys: BTreeMap::new(),
+                        },
+                    );
+                }
                 self.stack.push(Frame {
                     pointer,
-                    mapping: matches!(event, Event::MappingStart(..)),
+                    mapping,
                     slot: Slot::Key,
                     index: 0,
                 });
@@ -122,7 +173,15 @@ impl MarkedEventReceiver for Receiver<'_, '_> {
                     && frame.mapping
                     && frame.slot == Slot::Key
                 {
-                    frame.slot = Slot::Value(Some(value));
+                    let parent = frame.pointer.clone();
+                    frame.slot = Slot::Value(Some(value.clone()));
+                    if let Some(parent) = parent
+                        && let Some(start) = self.offset(mark)
+                        && let Some(mappings) = &mut self.mappings
+                        && let Some(mapping) = mappings.get_mut(&parent)
+                    {
+                        mapping.keys.insert(crate::pointer_token(&value), start);
+                    }
                     return;
                 }
                 let Some(pointer) = self.next() else {
@@ -165,6 +224,7 @@ pub(super) fn parse_aliased(
         doc: 0,
         stack: Vec::new(),
         locations: BTreeMap::new(),
+        mappings: None,
         anchors: BTreeMap::new(),
         aliases: BTreeMap::new(),
     };
@@ -172,6 +232,24 @@ pub(super) fn parse_aliased(
         .load(&mut receiver, true)
         .map_err(|e| e.to_string())?;
     Ok((receiver.locations, Aliases(receiver.aliases)))
+}
+pub(super) fn parse_with_mappings(text: &Lines<'_>) -> Result<Parsed, String> {
+    let mut receiver = Receiver {
+        text,
+        doc: 0,
+        stack: Vec::new(),
+        locations: BTreeMap::new(),
+        mappings: Some(BTreeMap::new()),
+        anchors: BTreeMap::new(),
+        aliases: BTreeMap::new(),
+    };
+    Parser::new_from_str(text)
+        .load(&mut receiver, true)
+        .map_err(|e| e.to_string())?;
+    Ok(Parsed {
+        locations: receiver.locations,
+        mappings: receiver.mappings.unwrap_or_default(),
+    })
 }
 pub(super) struct Aliases(BTreeMap<String, String>);
 impl Aliases {
