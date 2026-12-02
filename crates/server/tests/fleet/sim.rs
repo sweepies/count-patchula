@@ -2140,7 +2140,10 @@ fn open_pr_differences(
     }
     let expected: BTreeSet<&String> = planned.difference(closed).collect();
     let open_expected = expected.iter().filter(|b| open.contains(**b)).count();
-    if open_expected < expected.len().min(CONCURRENT) {
+    // A closed branch the Count reopened is not expected open, but it
+    // takes one of the limit's slots while it is.
+    let open_planned = planned.intersection(open).count();
+    if open_expected < expected.len() && open_planned < CONCURRENT {
         for branch in expected.iter().filter(|b| !open.contains(**b)) {
             groups.insert(
                 Group::Branch((*branch).clone()),
@@ -2534,6 +2537,22 @@ mod tests {
         // A closed branch that stays closed is not expected open.
         let groups = open_pr_differences(&set(&["a"]), &set(&["a", "b"]), &set(&["b"]));
         assert!(groups.is_empty(), "{groups:?}");
+    }
+
+    #[test]
+    fn a_reopened_closed_branch_takes_a_slot_of_the_limit() {
+        // The limit's worth of planned PRs are open, one of them on a
+        // branch a person closed: the plan left out has no slot.
+        let planned: Vec<String> = (0..=CONCURRENT).map(|i| format!("p{i}")).collect();
+        let planned: BTreeSet<String> = planned.into_iter().collect();
+        let mut open: BTreeSet<String> = planned.iter().take(CONCURRENT).cloned().collect();
+        let closed = set(&["p0"]);
+        let groups = open_pr_differences(&open, &planned, &closed);
+        assert!(groups.is_empty(), "{groups:?}");
+        // With the reopened PR gone, the slot is free again.
+        open.remove("p0");
+        let groups = open_pr_differences(&open, &planned, &closed);
+        assert_eq!(groups.len(), 1, "{groups:?}");
     }
 
     #[test]

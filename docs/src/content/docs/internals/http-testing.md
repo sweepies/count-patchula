@@ -204,8 +204,8 @@ things for each configured repository:
   plans, and as many planned PRs must be open as `prs.concurrent` allows.
   A dry run reads no PR inventory, so it cannot apply the limit itself.
   Nor can it see that a person closed a PR. So a branch whose PR a person
-  closed may be open when planned, but is never expected open, and the
-  limit counts only the open PRs that are expected. The cost: a plan
+  closed may be open when planned, but is never expected open; while it is
+  open it still takes one of the limit's slots. The cost: a plan
   reopened on such a branch for a newer release goes unchecked.
 
 A difference is attributed to a dependency (by package), a PR branch (by
