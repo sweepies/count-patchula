@@ -201,8 +201,10 @@ impl Executor for MiseRecorder {
                 args,
                 result: outcome,
             });
-            crate::write_fixture(&self.path, &*fixture, &Redactor::default())
-                .map_err(|e| Failure::Io(e.to_string()))?;
+            crate::write_fixture(&self.path, &*fixture, |bytes| {
+                Redactor::default().check(bytes)
+            })
+            .map_err(|e| Failure::Io(e.to_string()))?;
             result
         })
     }

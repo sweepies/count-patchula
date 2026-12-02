@@ -104,6 +104,13 @@ impl Redactor {
         text
     }
 
+    /// Whether `text` holds one of the literal credentials.
+    pub(crate) fn has_literal(&self, text: &str) -> bool {
+        self.literals
+            .iter()
+            .any(|literal| text.contains(literal.as_str()))
+    }
+
     pub fn field(&self, name: &str, value: &str) -> String {
         if Self::sensitive(name) {
             MARKER.into()
