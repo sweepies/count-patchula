@@ -31,7 +31,12 @@ use sha2::Digest as _;
 type Headers = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "format", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "format",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Body {
     Json(serde_json::Value),
     Text(String),
@@ -449,7 +454,7 @@ fn write_fixture(
 impl Cassette {
     /// Fails when `redactor` finds a possible secret in the cassette. Git
     /// blob contents, kept as GitHub served them, are checked for literals and
-    /// token shapes, not for URL credentials.
+    /// tokens as files hold them, not for URL credentials.
     pub fn check(&self, redactor: &Redactor) -> Result<(), Error> {
         let (interactions, blobs) = blobs::without(&self.interactions);
         if blobs.iter().any(|content| redactor.has_credential(content)) {

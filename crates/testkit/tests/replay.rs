@@ -212,7 +212,7 @@ fn blob_sha(content: &str) -> String {
 
 /// A workflow line a public repository holds: a URL with credentials in it,
 /// which redaction would rewrite.
-const WORKFLOW: &str = "run: git remote set-url origin \"https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}\"\n";
+const WORKFLOW: &str = "# basic auth, then a bearer token\nenv:\n  npm_config_cache: ~/.npm\nrun: git remote set-url origin \"https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}\"\n";
 
 async fn record(path: &Path, redactor: &Redactor, request: Request, body: &'static str) {
     Recorder::new(
@@ -284,11 +284,15 @@ async fn recording_keeps_git_blob_contents_as_served() {
     assert_eq!(check_directory(directory.path(), &redactor).unwrap(), 2);
 }
 
-/// A blob holding one of the recording's literals or a token shape is
-/// refused, by the recorder and by the scans.
+/// A blob holding one of the recording's literals or a token is refused, by
+/// the recorder and by the scans.
 #[tokio::test]
 async fn a_git_blob_holding_a_credential_is_refused() {
-    for content in ["token: custom-private-value\n", "token: ghp_abc123\n"] {
+    for content in [
+        "token: custom-private-value\n",
+        "token: ghp_0123456789abcdefghijABCDEFGHIJ012345\n", // betterleaks:allow
+        "npm: npm_0123456789abcdefghijABCDEFGHIJ012345\n",   // betterleaks:allow
+    ] {
         refused(content).await;
     }
 }
@@ -332,6 +336,12 @@ fn a_cassette_with_an_unknown_field_is_refused() {
     std::fs::write(
         directory.path().join("extra.json"),
         r#"{"schema_version":1,"provenance":"Simulated","interactions":[],"note":"anything"}"#,
+    )
+    .unwrap();
+    assert!(check_directory(directory.path(), &Redactor::default()).is_err());
+    std::fs::write(
+        directory.path().join("extra.json"),
+        r#"{"schema_version":1,"provenance":"Simulated","interactions":[{"request":{"method":"GET","url":"https://offline.invalid/","headers":{},"body":{"format":"text","value":"","note":"anything"}},"response":{"status":200,"headers":{},"body":{"format":"text","value":""}}}]}"#,
     )
     .unwrap();
     assert!(check_directory(directory.path(), &Redactor::default()).is_err());

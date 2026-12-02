@@ -63,13 +63,15 @@ workflow file's `https://x-access-token:${GITHUB_TOKEN}@github.com/…` would
 otherwise be rewritten. Only content that hashes to the SHA its request named
 counts as a blob: a GraphQL batch's `b{i}` text for the object `$o{i}`, or the
 raw body of `GET …/git/blobs/{sha}`. Such content still may not hold a literal
-or a token shape, and the recorder refuses one that does; only its URLs are
-left as they are.
+or a token, and the recorder refuses one that does. In a file, a token is a
+token prefix followed by a run of at least 20 letters and digits, so
+`npm_config_cache` or "basic auth" is ordinary text; its URLs are left as they
+are.
 
 The in-memory response a recording test sees is not redacted. The scanner
 (`mise run fixtures:check`, also part of `mise run ci`) checks raw and parsed
 JSON, escaped tokens, nested fields and URLs, and checks Git blob contents for
-literals and token shapes but not URL credentials. A cassette field it does
+literals and tokens the same way, not for URL credentials. A cassette field it does
 not know fails to parse rather than going unscanned. It accepts extra literals as
 comma-separated values in `PATCHULA_REDACT`. Failures name the cassette without
 printing the match.
