@@ -149,8 +149,11 @@ with today's.
   someone's PR (a push plus a `pull_request` delivery the server ignores),
   a person's merge or close of one of the Count's PRs, a tick of the
   dashboard's re-check box, a completed check suite on the Count's PR or
-  someone else's, and a merge or close of the Count's PR whose deliveries
-  were all lost. A push or merge moves one of the repository's npm
+  someone else's, a merge or close of the Count's PR whose deliveries
+  were all lost, and a push adding `patchula.pkl` to a repository without
+  one, with and without its webhook (drawn from a generator of their own,
+  so they leave every other event of a seed as it was; from then on the
+  repository is a plain one the oracle tracks). A push or merge moves one of the repository's npm
   dependencies to its newest release three times in ten, so it touches
   `package.json`, not only the README; merging the Count's PR applies what
   its tip changed against its parent to the current files. The push rate
@@ -201,8 +204,8 @@ things for each configured repository:
   plans, and as many planned PRs must be open as `prs.concurrent` allows.
   A dry run reads no PR inventory, so it cannot apply the limit itself.
   Nor can it see that a person closed a PR. So a branch whose PR a person
-  closed may be open when planned, but is never expected open, and the
-  limit counts only the open PRs that are expected. The cost: a plan
+  closed may be open when planned, but is never expected open; while it is
+  open it still takes one of the limit's slots. The cost: a plan
   reopened on such a branch for a newer release goes unchecked.
 
 A difference is attributed to a dependency (by package), a PR branch (by
@@ -233,9 +236,14 @@ The bounds, from the code and the default settings:
 | Moved action tag, moved image tag | sweep + slack |
 | A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
 | Merge or close of the Count's PR with every delivery lost | catch-up: `FULL_RUN` (6 h) + sweep + slack |
+| Push adding `patchula.pkl`, with webhook | slack |
+| Push adding `patchula.pkl`, without webhook | catch-up: `FULL_RUN` (6 h) + sweep + slack |
 
-A delivered GitHub-side event, and a lost one, covers every difference in
-its repository. `FULL_RUN` is the catch-up: the full run with a live head
+A delivered GitHub-side event covers every difference in its repository,
+as does a push adding a config. A lost merge or close of the Count's PR
+covers the rest of the row, every PR difference and the dependency its
+branch updates, and stays pending until none of those differences remains:
+a close changes no commit, so the row alone cannot tell it was seen. `FULL_RUN` is the catch-up: the full run with a live head
 and inventory every repository gets at least that often, which is what a
 lost delivery waits for.
 

@@ -324,6 +324,95 @@ async fn a_changed_answer_forces_a_full_run() {
     check_transcript();
 }
 
+/// Inventory listings the run started: the `InventoryQuery` first pages.
+fn inventory_reads(github: &FakeGitHub) -> usize {
+    github
+        .log()
+        .iter()
+        .filter(|(_, _, body)| {
+            body["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("query InventoryQuery("))
+        })
+        .count()
+}
+
+/// A repository without a config settles: its full run stores that, and
+/// the sweep skips it without a request until the six-hour bound, which
+/// runs it in full again.
+#[tokio::test]
+async fn a_repository_without_a_config_settles_until_the_bound() {
+    let fake = sandbox(BTreeMap::from([("README.md".into(), "# app\n".into())]));
+    let engine = engine(fake.clone()).await;
+    let report = engine
+        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Skipped, "{repo:?}");
+    fake.github.state().log.clear();
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-15T05:59:59Z"] {
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
+    }
+    let requests = fake.github.requests();
+    assert!(requests.is_empty(), "{requests:?}");
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T06:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
+    check_transcript();
+}
+
+/// A full run of a repository whose last run found no config starts no
+/// inventory beside its head check; once a push adds a config, the next
+/// full run reads the inventory after the scan, completes, and stores a
+/// configured answer the sweep then reproduces.
+#[tokio::test]
+async fn a_config_added_to_a_settled_repository_takes_the_config_path() {
+    let fake = sandbox(BTreeMap::from([("README.md".into(), "# app\n".into())]));
+    let engine = engine(fake.clone()).await;
+    engine
+        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    fake.github.state().log.clear();
+    let report = engine
+        .run_at(options(), false, false, at("2026-10-15T00:10:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.repositories[0].status,
+        patchula_report::Status::Skipped
+    );
+    assert_eq!(inventory_reads(&fake.github), 0);
+    fake.github.seed_files(
+        "main",
+        "pushed",
+        &BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]),
+        vec![],
+    );
+    fake.github.state().log.clear();
+    let report = engine
+        .run_at(options(), false, false, at("2026-10-15T00:20:00Z"))
+        .await
+        .unwrap();
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    assert_eq!(repo.commit.as_deref(), Some("pushed"));
+    assert_eq!(inventory_reads(&fake.github), 1);
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    check_transcript();
+}
+
 /// A repository the sweep has no stored answer for runs in full.
 #[tokio::test]
 async fn an_unseen_repository_runs() {

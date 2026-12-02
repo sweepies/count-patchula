@@ -110,10 +110,15 @@ pub enum Event {
     /// A merge or close of one of the Count's PRs whose deliveries were
     /// all lost, its push's included.
     DroppedPrWebhook,
+    /// A push adding `patchula.pkl` to a repository without one, which the
+    /// server hears about through its webhook.
+    ConfigAdded,
+    /// A push adding `patchula.pkl` whose webhook never arrived.
+    DroppedConfigAdded,
 }
 
 impl Event {
-    pub const ALL: [Event; 16] = [
+    pub const ALL: [Event; 18] = [
         Event::Publish,
         Event::Prerelease,
         Event::Eligible,
@@ -130,6 +135,8 @@ impl Event {
         Event::DashboardTick,
         Event::CheckCompleted,
         Event::DroppedPrWebhook,
+        Event::ConfigAdded,
+        Event::DroppedConfigAdded,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -149,6 +156,8 @@ impl Event {
             Event::DashboardTick => "dashboard-tick",
             Event::CheckCompleted => "check-completed",
             Event::DroppedPrWebhook => "dropped-pr-webhook",
+            Event::ConfigAdded => "config-added",
+            Event::DroppedConfigAdded => "dropped-config-added",
         }
     }
 }
@@ -206,11 +215,15 @@ impl Bounds {
                 | Event::CountMerge
                 | Event::CountClose
                 | Event::DashboardTick
-                | Event::CheckCompleted => 0,
+                | Event::CheckCompleted
+                | Event::ConfigAdded => 0,
                 // The quiet check makes no head check: the six-hour full
                 // run (the catch-up), at the sweep after it, is what sees
-                // the push, merge or close.
-                Event::DroppedPush | Event::DroppedPrWebhook => FULL_RUN_MS + self.sweep,
+                // the push, merge or close, or a config a push added to a
+                // repository that settled without one.
+                Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
+                    FULL_RUN_MS + self.sweep
+                }
                 // Hinted digests are read again on every sweep.
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
@@ -228,8 +241,9 @@ impl Bounds {
             | Event::CountMerge
             | Event::CountClose
             | Event::DashboardTick
-            | Event::CheckCompleted => "slack",
-            Event::DroppedPush | Event::DroppedPrWebhook => {
+            | Event::CheckCompleted
+            | Event::ConfigAdded => "slack",
+            Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
                 "catch-up (FULL_RUN, 6 h) + sweep + slack"
             }
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
@@ -551,6 +565,10 @@ enum Reach {
     Push(Option<String>),
     /// One package's releases or tags.
     Package(String),
+    /// A lost merge or close of the Count's PR on this branch: the commit
+    /// (a merge moves it), the open PR set, and the dependency the branch
+    /// updates.
+    Pull(String),
 }
 
 impl Pending {
@@ -570,6 +588,10 @@ impl Pending {
                 *group == Group::Row || package.as_ref().is_some_and(|p| names(p, group))
             }
             Reach::Package(package) => names(package, group),
+            Reach::Pull(branch) => match group {
+                Group::Row | Group::Branch(_) => true,
+                Group::Dependency(dep) => names(dep, &Group::Branch(branch.clone())),
+            },
         }
     }
     /// When a difference this event explains is past its bound.
@@ -765,6 +787,9 @@ struct Sim {
     start: i64,
     now: i64,
     rng: Rng,
+    /// Draws the config-adding events and their repositories, apart from
+    /// `rng`, so adding them leaves every other event as it was.
+    side: Rng,
     world: Arc<Mutex<World>>,
     repos: Vec<Repo>,
     github: Arc<FakeGitHub>,
@@ -917,12 +942,14 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         .filter(|r| r.configured())
         .map(|r| (r.name.clone(), Track::default()))
         .collect();
+    let side = Rng::new(config.seed ^ 0xc0f1_9add);
     let mut sim = Sim {
         bounds: Bounds::new(&settings, start),
         config,
         settings,
         start: start_ms,
         now: start_ms,
+        side,
         rng,
         world,
         repos,
@@ -1151,6 +1178,25 @@ impl Sim {
                     .max(usize::from(day == 0 && rate > 0.0));
                 for _ in 0..count {
                     let minute = 60 * self.rng.below(24) + 1 + self.rng.below(58);
+                    let at = self.start + i64::from(day) * DAY_MS + minute as i64 * 60_000;
+                    events.push((at, event));
+                }
+            }
+        }
+        // Config-adding pushes come from their own generator.
+        let unconfigured = self.repos.iter().filter(|r| !r.configured()).count() as f64;
+        let side = [
+            (Event::ConfigAdded, unconfigured * 0.1),
+            (Event::DroppedConfigAdded, unconfigured * 0.05),
+        ];
+        for day in 0..self.config.days {
+            for &(event, rate) in &side {
+                let count = self
+                    .side
+                    .poisson(rate)
+                    .max(usize::from(day == 0 && rate > 0.0));
+                for _ in 0..count {
+                    let minute = 60 * self.side.below(24) + 1 + self.side.below(58);
                     let at = self.start + i64::from(day) * DAY_MS + minute as i64 * 60_000;
                     events.push((at, event));
                 }
@@ -1551,6 +1597,11 @@ impl Sim {
                     self.merge_count_pull(r, number);
                 }
                 let pr = self.finish_pull(r, number, merge);
+                let reach = if event == Event::DroppedPrWebhook {
+                    Reach::Pull(pr["head"]["ref"].as_str().unwrap_or_default().to_owned())
+                } else {
+                    Reach::Repository
+                };
                 if event != Event::DroppedPrWebhook {
                     self.post_pull_closed(r, pr).await;
                     if merge {
@@ -1558,7 +1609,7 @@ impl Sim {
                     }
                     self.drain().await;
                 }
-                self.pend_reach(r, event, now, Reach::Repository);
+                self.pend_reach(r, event, now, reach);
                 vec![r]
             }
             Event::DashboardTick => {
@@ -1610,6 +1661,23 @@ impl Sim {
                     self.pend(*r, event, now, index);
                 }
                 readers
+            }
+            Event::ConfigAdded | Event::DroppedConfigAdded => {
+                let unconfigured: Vec<usize> = (0..self.repos.len())
+                    .filter(|r| !self.repos[*r].configured())
+                    .collect();
+                if unconfigured.is_empty() {
+                    *self.day().skipped.entry(event.name()).or_default() += 1;
+                    return;
+                }
+                let r = unconfigured[self.side.below(unconfigured.len())];
+                self.add_config(r);
+                if event == Event::ConfigAdded {
+                    self.post_push(r).await;
+                    self.drain().await;
+                }
+                self.pend_reach(r, event, now, Reach::Repository);
+                vec![r]
             }
             Event::Eligible => unreachable!("eligibility follows from a publish"),
         };
@@ -1680,6 +1748,19 @@ impl Sim {
         self.github
             .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
         moved
+    }
+
+    /// A person's push adding `patchula.pkl` to repository `r`, which had
+    /// none: from now on the Count writes its PRs and the oracle tracks it.
+    fn add_config(&mut self, r: usize) {
+        let world = self.world.lock().unwrap();
+        let repo = &mut self.repos[r];
+        repo.shape = fleet::Shape::Plain;
+        repo.pushes += 1;
+        let files = repo.files(&world);
+        self.github
+            .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
+        self.tracks.insert(repo.name.clone(), Track::default());
     }
 
     /// Posts one signed webhook delivery for repository `r` through the
@@ -2068,7 +2149,10 @@ fn open_pr_differences(
     }
     let expected: BTreeSet<&String> = planned.difference(closed).collect();
     let open_expected = expected.iter().filter(|b| open.contains(**b)).count();
-    if open_expected < expected.len().min(CONCURRENT) {
+    // A closed branch the Count reopened is not expected open, but it
+    // takes one of the limit's slots while it is.
+    let open_planned = planned.intersection(open).count();
+    if open_expected < expected.len() && open_planned < CONCURRENT {
         for branch in expected.iter().filter(|b| !open.contains(**b)) {
             groups.insert(
                 Group::Branch((*branch).clone()),
@@ -2465,6 +2549,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reopened_closed_branch_takes_a_slot_of_the_limit() {
+        // The limit's worth of planned PRs are open, one of them on a
+        // branch a person closed: the plan left out has no slot.
+        let planned: Vec<String> = (0..=CONCURRENT).map(|i| format!("p{i}")).collect();
+        let planned: BTreeSet<String> = planned.into_iter().collect();
+        let mut open: BTreeSet<String> = planned.iter().take(CONCURRENT).cloned().collect();
+        let closed = set(&["p0"]);
+        let groups = open_pr_differences(&open, &planned, &closed);
+        assert!(groups.is_empty(), "{groups:?}");
+        // With the reopened PR gone, the slot is free again.
+        open.remove("p0");
+        let groups = open_pr_differences(&open, &planned, &closed);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+    }
+
+    #[test]
     fn a_difference_that_heals_after_its_deadline_between_checks_is_a_violation() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
@@ -2511,5 +2611,30 @@ mod tests {
         let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other: diff"]);
+    }
+
+    #[test]
+    fn a_lost_pr_close_covers_its_branch_difference_until_the_catch_up() {
+        // A close changes no commit, so the row matches at once while the
+        // PR the server still thinks open differs. A difference in another
+        // package is not the close's to explain.
+        let mut track = Track::default();
+        track.pending.push(Pending::new(
+            &BOUNDS,
+            Event::DroppedPrWebhook,
+            0,
+            0,
+            Reach::Pull("patchula/acme-setup-1.x".to_owned()),
+        ));
+        let branch = Group::Branch("patchula/acme-other-2.x".to_owned());
+        let other = Group::Dependency("acme/other-lib".to_owned());
+        let groups = [branch.clone(), other];
+        assert!(observe(&mut track, 0, &groups).findings.is_empty());
+        let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
+        let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
+        assert_eq!(explained, vec!["dependency acme/other-lib: diff"]);
+        let Booked { absorbed, findings } = observe(&mut track, 6 * HOUR_MS, &[]);
+        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, 6 * HOUR_MS)]);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 }
