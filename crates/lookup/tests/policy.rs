@@ -2516,12 +2516,16 @@ fn flux_oci_repository_digest_proposals_follow_existing_digest_and_policy() {
     assert_eq!(pin.update_type, Update::Pin);
     assert_eq!(pin.new_digest.as_deref(), Some(old.as_str()));
     let bumps = eval.propose(unpinned, &versions).unwrap();
-    assert!(bumps.iter().all(|p| eval.needs_digest(unpinned, p)));
+    assert_eq!(bumps.len(), 1, "{bumps:?}");
+    assert_eq!(bumps[0].new_value.as_deref(), Some("6.7.1"));
+    assert!(eval.needs_digest(unpinned, &bumps[0]));
 
     // Turning `imageDigests` off suppresses pinning and digest resolution.
     cfg.defaults.image_digests = false;
     let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     assert!(eval.digest_proposal(unpinned, &old).unwrap().is_none());
     let bumps = eval.propose(unpinned, &versions).unwrap();
-    assert!(bumps.iter().all(|p| !eval.needs_digest(unpinned, p)));
+    assert_eq!(bumps.len(), 1, "{bumps:?}");
+    assert_eq!(bumps[0].new_value.as_deref(), Some("6.7.1"));
+    assert!(!eval.needs_digest(unpinned, &bumps[0]));
 }

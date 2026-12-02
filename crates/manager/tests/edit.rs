@@ -972,8 +972,11 @@ fn flux_oci_repository_edge_cases_for_existing_and_semver_refs() {
             "6.7.1",
             Some(&digest),
         );
-        assert_eq!(updated.matches("digest:").count(), 1, "{updated}");
-        assert!(updated.contains(&after), "{updated}");
+        assert_eq!(
+            updated,
+            text.replace("\"6.6.2\"", "\"6.7.1\"")
+                .replace(before, &after)
+        );
     }
 
     // Existing bare-empty or block-scalar `digest` is refused rather than duplicated.
