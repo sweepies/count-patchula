@@ -14,6 +14,8 @@ mod sweep;
 mod write;
 #[cfg(feature = "testing")]
 pub use write::rechecked;
+#[cfg(feature = "testing")]
+pub use sweep::{ReplayTime, replay_time, replaying};
 
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};

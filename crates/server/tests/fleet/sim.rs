@@ -192,6 +192,54 @@ struct Counting {
     hosts: Arc<Hosts>,
     on: AtomicBool,
     counts: Mutex<BTreeMap<String, u64>>,
+    /// GitHub requests by API, phase and endpoint class.
+    github: Mutex<BTreeMap<String, u64>>,
+    /// Requests quiet checks sent, by host.
+    replay: Mutex<BTreeMap<String, u64>>,
+    /// The poller is running, so what is sent is its.
+    polling: AtomicBool,
+}
+
+/// The endpoint class of a GitHub request, for the breakdown by cause.
+fn github_class(request: &reqwest::Request) -> &'static str {
+    let path = request.url().path();
+    let method = request.method().as_str();
+    if path == "/graphql" {
+        let body = request.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let query = value["query"].as_str().unwrap_or_default();
+        return if query.contains("FreshTagDigests") {
+            "digest:tags"
+        } else if query.contains("InventoryQuery") {
+            "inventory"
+        } else if query.contains("RepositoryHeadQuery") {
+            "head"
+        } else if query.contains("ClosedPulls") {
+            "pr-reads"
+        } else if query.starts_with("mutation") {
+            "writes"
+        } else if query.contains("releases(") {
+            "tag-catalogs"
+        } else if query.contains("GitObjectID") {
+            "files"
+        } else {
+            "graphql-other"
+        };
+    }
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match (method, segments.as_slice()) {
+        (_, ["app", ..]) => "tokens",
+        (_, ["installation", "repositories"]) => "discovery",
+        ("GET", ["repos", world::ACTIONS_OWNER, _, "git", "matching-refs", ..])
+        | ("GET", ["repos", world::ACTIONS_OWNER, _, "releases" | "tags", ..]) => "tag-catalogs",
+        ("GET", ["repos", world::ACTIONS_OWNER, _, "commits" | "git", ..]) => "digest:refs",
+        ("GET", ["repos", _, _]) | ("GET", ["repos", _, _, "branches", "main"]) => "head",
+        ("GET", ["repos", _, _, "branches"]) => "inventory",
+        ("GET", ["repos", _, _, "pulls" | "issues", ..]) => "pr-reads",
+        ("GET", ["repos", _, _, "git" | "commits" | "contents", ..]) => "git-reads",
+        ("GET", _) => "rest-other",
+        _ => "writes",
+    }
 }
 
 impl Transport for Counting {
@@ -209,6 +257,21 @@ impl Transport for Counting {
                 ("api.osv.dev", _) => "osv".to_owned(),
                 (host, _) => host.to_owned(),
             };
+            if label.starts_with("github") {
+                let phase = if self.polling.load(Ordering::SeqCst) {
+                    "poller"
+                } else if patchula_engine::replaying() {
+                    "replay"
+                } else {
+                    "run"
+                };
+                let api = if label == "github-graphql" { "graphql" } else { "rest" };
+                let key = format!("{api}\t{phase}\t{}", github_class(&request));
+                *self.github.lock().unwrap().entry(key).or_default() += 1;
+            }
+            if patchula_engine::replaying() {
+                *self.replay.lock().unwrap().entry(label.clone()).or_default() += 1;
+            }
             *self.counts.lock().unwrap().entry(label).or_default() += 1;
         }
         self.hosts.send(request)
@@ -238,6 +301,15 @@ pub struct Day {
     pub poll_sources: BTreeMap<String, usize>,
     /// Branches the server created, updated or rebased.
     pub branch_writes: usize,
+    /// GitHub requests by API, phase (poller, replay, run) and endpoint
+    /// class.
+    pub github: BTreeMap<String, u64>,
+    /// Requests quiet checks sent, by host.
+    pub replay_requests: BTreeMap<String, u64>,
+    /// Virtual milliseconds quiet checks took, and the share of it spent on
+    /// repositories that came out quiet.
+    pub replay_ms: u64,
+    pub quiet_replay_ms: u64,
 }
 
 /// A difference from the oracle that outlived its bound.
@@ -518,6 +590,8 @@ struct Sim {
     advisories: u32,
     /// `patchula_engine::rechecked` at the last drain.
     rechecked: u64,
+    /// `patchula_engine::replay_time` at the last drain.
+    replay: patchula_engine::ReplayTime,
 }
 
 /// The operator settings; `mirrored` installations read npm through
@@ -589,6 +663,9 @@ pub async fn run(config: Config) -> Outcome {
         hosts: hosts.clone(),
         on: AtomicBool::new(true),
         counts: Mutex::default(),
+        github: Mutex::default(),
+        replay: Mutex::default(),
+        polling: AtomicBool::new(false),
     });
     let pem = patchula_testkit::app_key::AppKey::generate().pkcs1_pem();
     let app = patchula_github::app::App::new(
@@ -649,9 +726,11 @@ pub async fn run(config: Config) -> Outcome {
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
+        replay: patchula_engine::replay_time(),
     };
     sim.walk().await;
     patchula_cache::clock::thaw();
+
     let watch = sim.server.cache().watch_summary().await.unwrap();
     let settle_micros = sim
         .server
@@ -764,7 +843,9 @@ impl Sim {
     /// between the walk's steps. Its requests are booked with the next
     /// drain's.
     async fn poll(&mut self) {
+        self.transport.polling.store(true, Ordering::SeqCst);
         let tick = self.server.poll(&self.settings).await.unwrap();
+        self.transport.polling.store(false, Ordering::SeqCst);
         let day = self.day();
         for (kind, count) in tick.polls {
             *day.polls.entry(kind.name()).or_default() += count;
@@ -828,10 +909,22 @@ impl Sim {
             }
         }
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());
+        let github = std::mem::take(&mut *self.transport.github.lock().unwrap());
+        let replayed = std::mem::take(&mut *self.transport.replay.lock().unwrap());
+        let replay = patchula_engine::replay_time();
+        let since_replay = std::mem::replace(&mut self.replay, replay);
         let rechecked = patchula_engine::rechecked();
         let since = std::mem::replace(&mut self.rechecked, rechecked);
         let day = self.day();
         day.rechecked += rechecked - since;
+        day.replay_ms += (replay.all - since_replay.all) / 1000;
+        day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
+        for (key, count) in github {
+            *day.github.entry(key).or_default() += count;
+        }
+        for (host, count) in replayed {
+            *day.replay_requests.entry(host).or_default() += count;
+        }
         day.branch_writes += writes;
         day.batches += batches.len();
         day.worker_ms += worker;
@@ -1352,6 +1445,44 @@ pub fn summary(outcome: &Outcome) -> String {
                 "\t{}",
                 day.poll_sources.get(*source).unwrap_or(&0)
             ));
+        }
+        out.push('\n');
+    }
+    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s");
+    let replay_hosts: BTreeSet<&String> = outcome
+        .days
+        .iter()
+        .flat_map(|d| d.replay_requests.keys())
+        .collect();
+    for host in &replay_hosts {
+        out.push_str(&format!("\treplay_req:{host}"));
+    }
+    out.push('\n');
+    for (index, day) in outcome.days.iter().enumerate() {
+        out.push_str(&format!(
+            "{index}\t{}\t{}\t{}",
+            day.replay_ms / 1000,
+            day.quiet_replay_ms / 1000,
+            (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000
+        ));
+        for host in &replay_hosts {
+            out.push_str(&format!(
+                "\t{}",
+                day.replay_requests.get(*host).unwrap_or(&0)
+            ));
+        }
+        out.push('\n');
+    }
+    let classes: BTreeSet<&String> = outcome.days.iter().flat_map(|d| d.github.keys()).collect();
+    out.push_str("\napi\tphase\tclass");
+    for index in 0..outcome.days.len() {
+        out.push_str(&format!("\tday{index}"));
+    }
+    out.push('\n');
+    for class in classes {
+        out.push_str(class);
+        for day in &outcome.days {
+            out.push_str(&format!("\t{}", day.github.get(class).unwrap_or(&0)));
         }
         out.push('\n');
     }
