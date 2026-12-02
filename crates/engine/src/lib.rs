@@ -220,6 +220,17 @@ struct Work {
     /// write reads the catalog of every version it writes from one of them
     /// again first.
     reused: BTreeMap<LookupKey, Arc<Listed>>,
+    /// The digest keys the repository's own dependencies asked for: all its
+    /// report reads, and the digests its inputs list.
+    digest_reads: DigestReads,
+}
+/// The digest keys one repository's evaluation asked for.
+#[derive(Debug, Default)]
+struct DigestReads {
+    /// Git refs and tags, forge tags included.
+    git: BTreeSet<DigestKey>,
+    /// Image tags.
+    images: BTreeSet<DigestKey>,
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with
@@ -240,6 +251,7 @@ impl Work {
             inputs: None,
             local: false,
             reused: BTreeMap::new(),
+            digest_reads: DigestReads::default(),
         }
     }
     /// A repository's work from its extraction: the report carries the
@@ -345,6 +357,40 @@ struct Lookups {
     image_listing: patchula_datasource::AdvisoryListing,
     image_found: patchula_lookup::images::Found,
     osv_failure: Option<String>,
+}
+impl Lookups {
+    /// The commit read for git ref `key`, as a report whose repository asked
+    /// for `reads` sees it: nothing for a key it did not ask for, whatever
+    /// the batch's prefetch or another repository read. Test builds log the
+    /// read for the completeness guard.
+    fn digest(
+        &self,
+        reads: &DigestReads,
+        key: &DigestKey,
+    ) -> Option<&std::result::Result<String, Failure>> {
+        if !reads.git.contains(key) {
+            return None;
+        }
+        inputs::read(|logged| {
+            logged.git.insert(key.clone());
+        });
+        self.digests.get(key)
+    }
+    /// The digest read for image tag `key`, as [`Lookups::digest`] reads a
+    /// ref.
+    fn image_digest(
+        &self,
+        reads: &DigestReads,
+        key: &DigestKey,
+    ) -> Option<&std::result::Result<String, Failure>> {
+        if !reads.images.contains(key) {
+            return None;
+        }
+        inputs::read(|logged| {
+            logged.images.insert(key.clone());
+        });
+        self.image_digests.get(key)
+    }
 }
 type ImageSboms =
     BTreeMap<(String, String, String), std::result::Result<patchula_datasource::ImageSbom, String>>;
@@ -486,25 +532,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 35;
+    const VERSION: u32 = 36;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 38;
+    const VERSION: u32 = 39;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 35;
+    const VERSION: u32 = 36;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }

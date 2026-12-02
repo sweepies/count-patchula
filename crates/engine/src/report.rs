@@ -9,6 +9,8 @@ use std::sync::Mutex;
 #[derive(Clone, Copy)]
 struct ReportCtx<'a> {
     eval: Option<&'a Evaluator>,
+    /// The digest keys the repository asked for, all its report reads.
+    reads: &'a DigestReads,
     config: Option<&'a Config>,
     lookups: &'a Lookups,
     sent: &'a Mutex<BTreeSet<Sent>>,
@@ -28,7 +30,23 @@ impl Engine {
         now: DateTime<Utc>,
     ) {
         for repo in work {
+            #[cfg(not(feature = "testing"))]
             self.assemble_repository(repo, lookups, sent, now).await;
+            // The completeness guard for the report: every digest a
+            // repository's report reads is one of its own inputs.
+            #[cfg(feature = "testing")]
+            {
+                let ((), reads) =
+                    crate::inputs::logged(self.assemble_repository(repo, lookups, sent, now)).await;
+                if let Some(inputs) = &repo.inputs {
+                    let missing = crate::inputs::uncovered(&reads, inputs.iter());
+                    assert!(
+                        missing.is_empty(),
+                        "{}'s report read what its inputs do not list: {missing:#?}",
+                        repo.report.repository
+                    );
+                }
+            }
         }
     }
 
@@ -48,6 +66,7 @@ impl Engine {
             .collect();
         let ctx = ReportCtx {
             eval: repo.evaluator.as_ref(),
+            reads: &repo.digest_reads,
             config: repo.config.as_ref(),
             lookups,
             sent,
@@ -96,6 +115,7 @@ impl Engine {
     ) -> (ReportDependency, Vec<ControllerFix>) {
         let ReportCtx {
             eval,
+            reads,
             config,
             lookups,
             sent,
@@ -118,10 +138,7 @@ impl Engine {
                 if eval.needs_digest(&dep.dependency, proposal)
                     && let Some(tag) = &proposal.new_version
                 {
-                    match lookups
-                        .image_digests
-                        .get(&(dep.package.clone(), tag.clone()))
-                    {
+                    match lookups.image_digest(reads, &(dep.package.clone(), tag.clone())) {
                         Some(Ok(digest)) => proposal.new_digest = Some(digest.clone()),
                         Some(Err(e)) => report.lookup_failures.push(lookup_failure(
                             &dep.dependency,
@@ -132,9 +149,8 @@ impl Engine {
                     }
                 }
             }
-            if let Some(result) = lookups
-                .image_digests
-                .get(&(dep.package.clone(), dep.current.clone()))
+            if let Some(result) =
+                lookups.image_digest(reads, &(dep.package.clone(), dep.current.clone()))
             {
                 match result {
                     Ok(digest) => match eval.digest_proposal(&dep.dependency, digest) {
@@ -161,10 +177,7 @@ impl Engine {
                         .as_deref()
                         .or(proposal.new_value.as_deref())
                 {
-                    match lookups
-                        .digests
-                        .get(&(dep.package.clone(), reference.to_owned()))
-                    {
+                    match lookups.digest(reads, &(dep.package.clone(), reference.to_owned())) {
                         Some(Ok(sha)) => proposal.new_digest = Some(sha.clone()),
                         Some(Err(e)) => {
                             proposal.new_digest = None;
@@ -179,9 +192,8 @@ impl Engine {
                 }
             }
             let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
-            if let Some(result) = lookups
-                .digests
-                .get(&(dep.package.clone(), reference.to_owned()))
+            if let Some(result) =
+                lookups.digest(reads, &(dep.package.clone(), reference.to_owned()))
             {
                 match result {
                     Ok(sha) => {
@@ -485,10 +497,7 @@ impl Engine {
                         // a tag no read touched keeps the catalog's commit.
                         .filter_map(|v| {
                             let reference = proposals_refs.get(&v.version)?;
-                            match lookups
-                                .digests
-                                .get(&(dep.package.clone(), reference.clone()))
-                            {
+                            match lookups.digest(reads, &(dep.package.clone(), reference.clone())) {
                                 Some(Ok(digest)) => Some(digest),
                                 Some(Err(_)) => None,
                                 None => v.digest.as_ref(),

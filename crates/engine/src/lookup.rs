@@ -95,9 +95,6 @@ pub(super) struct Wanted {
     pub(super) tags: BTreeSet<DigestKey>,
     /// Image tags, resolved through the registry.
     pub(super) images: BTreeSet<DigestKey>,
-    /// Every git ref evaluation wanted resolved, however it was answered,
-    /// except the forge refs only their tag catalog answers.
-    refs: BTreeSet<DigestKey>,
 }
 
 /// What the post-scan stages produced: the finished work, the lookups they
@@ -166,13 +163,6 @@ impl RepoHint {
             .filter(|(package, _)| self.packages.contains(package))
             .cloned()
             .collect()
-    }
-    /// Every git ref the repository's run read: its current refs and the
-    /// refs evaluation wanted for its packages.
-    pub(super) fn refs(&self, wanted: &Wanted) -> BTreeSet<DigestKey> {
-        let mut refs = self.own(&wanted.refs);
-        refs.extend(self.hint.digests.iter().cloned());
-        refs
     }
 }
 
@@ -651,7 +641,7 @@ impl Engine {
         // Test builds always build them, for the completeness guard.
         if record || cfg!(feature = "testing") {
             let sent = sent.lock().expect("sent packages").clone();
-            let mut inputs = self.run_inputs(&plan.hints, &work, &wanted, &lookups, &sent, now);
+            let mut inputs = self.run_inputs(&plan.hints, &work, &lookups, &sent, now);
             for work in &mut work {
                 work.inputs = inputs.remove(&work.report.repository);
             }
@@ -1148,6 +1138,9 @@ impl Engine {
         for repo in work.iter_mut() {
             let mut held = Some(BTreeSet::new());
             let eval = repo.evaluator.as_ref();
+            // What this repository's report reads: the digest keys its own
+            // dependencies asked for, and no other.
+            let mut reads = DigestReads::default();
             for dep in repo.dependencies.iter_mut() {
                 let mut evaluation = Evaluation::default();
                 if let Some(eval) = eval
@@ -1237,19 +1230,15 @@ impl Engine {
                             if eval.needs_digest(&dep.dependency, proposal)
                                 && let Some(tag) = &proposal.new_version
                             {
-                                flagged(
-                                    &mut keys.images,
-                                    (dep.package.clone(), tag.clone()),
-                                    dep.needs.revalidate,
-                                );
+                                let key = (dep.package.clone(), tag.clone());
+                                reads.images.insert(key.clone());
+                                flagged(&mut keys.images, key, dep.needs.revalidate);
                             }
                         }
                         if dep.needs.digest_policy {
-                            flagged(
-                                &mut keys.images,
-                                (dep.package.clone(), dep.current.clone()),
-                                dep.needs.revalidate,
-                            );
+                            let key = (dep.package.clone(), dep.current.clone());
+                            reads.images.insert(key.clone());
+                            flagged(&mut keys.images, key, dep.needs.revalidate);
                         }
                     }
                     if dep.proposing().pin.commit {
@@ -1260,11 +1249,9 @@ impl Engine {
                                     .as_deref()
                                     .or(proposal.new_value.as_deref())
                             {
-                                flagged(
-                                    &mut keys.digests,
-                                    (dep.package.clone(), reference.to_owned()),
-                                    dep.needs.revalidate,
-                                );
+                                let key = (dep.package.clone(), reference.to_owned());
+                                reads.git.insert(key.clone());
+                                flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }
                         }
                         if dep.digest.is_some() && dep.resolved.is_none() {
@@ -1277,17 +1264,21 @@ impl Engine {
                             // already carries; branch refs stay unpinned.
                             let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
                             if dep.needs.digest_policy {
-                                flagged(
-                                    &mut keys.digests,
-                                    (dep.package.clone(), reference.to_owned()),
-                                    dep.needs.revalidate,
-                                );
+                                let key = (dep.package.clone(), reference.to_owned());
+                                reads.git.insert(key.clone());
+                                flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }
                         }
                     }
                 }
+                // A current ref the plan read up front is read for the
+                // report too.
+                if let Some(reference) = &dep.needs.current_ref {
+                    reads.git.insert(reference.clone());
+                }
                 dep.evaluation = evaluation;
             }
+            repo.digest_reads = reads;
             held_targets.push(held);
         }
         let proposal_cpu_time = micros(started);
@@ -1383,7 +1374,6 @@ impl Engine {
             .filter(|(package, _)| github_tags(package))
             .cloned()
             .collect();
-        let wanted_refs: Vec<DigestKey> = keys.digests.keys().cloned().collect();
         // Every image key is next run's prefetch hint. A prefetched answer
         // stands unless a manual retry revalidates it; one this run no longer
         // wants is dropped, so the stage answers exactly the keys asked.
@@ -1400,12 +1390,6 @@ impl Engine {
         });
         // Forge refs resolve only through their tag catalog. A ref missing
         // from it is not sent to GitHub.
-        let forge =
-            |package: &str| catalogs(package).any(|(key, _)| key.1.source == Source::ForgeTags);
-        let wanted_git: BTreeSet<DigestKey> = wanted_refs
-            .into_iter()
-            .filter(|(package, _)| !forge(package))
-            .collect();
         keys.digests.retain(|(package, reference), _| {
             let Some(result) = catalogs(package)
                 .find_map(|(key, result)| (key.1.source == Source::ForgeTags).then_some(result))
@@ -1449,7 +1433,6 @@ impl Engine {
         Ok(Wanted {
             tags: hinted_tags,
             images: hinted_images,
-            refs: wanted_git,
         })
     }
 
@@ -1505,9 +1488,9 @@ impl Engine {
                 let Some(old) = dep.dependency.digest.as_ref() else {
                     continue;
                 };
+                let reads = &repo.digest_reads;
                 let current = lookups
-                    .image_digests
-                    .get(&(dep.package.clone(), dep.current.clone()))
+                    .image_digest(reads, &(dep.package.clone(), dep.current.clone()))
                     .and_then(|r| r.as_ref().ok())
                     .filter(|new| {
                         eval.digest_proposal(&dep.dependency, new)
@@ -1519,7 +1502,7 @@ impl Engine {
                     .iter()
                     .filter(|p| eval.needs_digest(&dep.dependency, p))
                     .filter_map(|p| p.new_version.clone())
-                    .filter_map(|tag| lookups.image_digests.get(&(dep.package.clone(), tag)))
+                    .filter_map(|tag| lookups.image_digest(reads, &(dep.package.clone(), tag)))
                     .filter_map(|r| r.as_ref().ok());
                 let mut digests = vec![old.clone()];
                 for new in current.into_iter().chain(tagged).filter(|new| *new != old) {
