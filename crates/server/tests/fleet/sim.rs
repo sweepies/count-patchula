@@ -695,7 +695,11 @@ impl Track {
         for p in active {
             // A delivered push is absorbed once the row names its commit;
             // it may still explain any difference, so it covers every group.
-            let open = if matches!(p.reach, Reach::Repository) {
+            // A lost PR delivery may change no commit (a close), so it is
+            // absorbed only once no difference remains.
+            let open = if p.event == Event::DroppedPrWebhook {
+                !groups.is_empty()
+            } else if matches!(p.reach, Reach::Repository) {
                 groups.contains_key(&Group::Row)
             } else {
                 groups.keys().any(|g| p.covers(g))
@@ -2579,5 +2583,30 @@ mod tests {
         let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other: diff"]);
+    }
+
+    #[test]
+    fn a_lost_pr_close_covers_its_branch_difference_until_the_catch_up() {
+        // A close changes no commit, so the row matches at once while the
+        // PR the server still thinks open differs.
+        let mut track = Track::default();
+        track.pending.push(Pending::new(
+            &BOUNDS,
+            Event::DroppedPrWebhook,
+            0,
+            0,
+            Reach::Repository,
+        ));
+        let branch = Group::Branch("patchula/acme-setup-1.x".to_owned());
+        assert!(
+            observe(&mut track, 0, std::slice::from_ref(&branch))
+                .findings
+                .is_empty()
+        );
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&branch)).findings;
+        assert!(findings.is_empty(), "{findings:?}");
+        let Booked { absorbed, findings } = observe(&mut track, 6 * HOUR_MS, &[]);
+        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, 6 * HOUR_MS)]);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 }
