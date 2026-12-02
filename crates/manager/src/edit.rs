@@ -41,21 +41,8 @@ pub fn edits(
         actions::replacement(dep, text, value, digest)?
     } else if dep.kind == DependencyKind::Runner {
         actions::runner_replacement(dep, text, value)?
-    } else if let EditForm::Image {
-        digest_pointer,
-        comment,
-        ..
-    } = &dep.form
-    {
-        return image_edits(
-            dep,
-            text,
-            raw,
-            value,
-            digest,
-            digest_pointer.as_deref(),
-            *comment,
-        );
+    } else if matches!(dep.form, EditForm::Image { .. }) {
+        return image_edits(dep, text, raw, value, digest);
     } else {
         let current = scalar(dep, raw)?;
         let target = match descriptor.declared_form(dep, &current, value)? {
@@ -193,9 +180,19 @@ fn image_edits(
     raw: &str,
     value: &str,
     digest: Option<&str>,
-    digest_pointer: Option<&str>,
-    comment: bool,
 ) -> Result<Vec<Edit>, String> {
+    let EditForm::Image {
+        digest_pointer,
+        insert_digest,
+        comment,
+        ..
+    } = &dep.form
+    else {
+        unreachable!("image_edits called for non-image edit form");
+    };
+    let digest_pointer = digest_pointer.as_deref();
+    let insert_digest = *insert_digest;
+    let comment = *comment;
     if value.is_empty()
         || value.len() > 128
         || !value
@@ -225,19 +222,86 @@ fn image_edits(
         if current != dep.current {
             return Err("image tag location mismatch".into());
         }
+        let tag_replacement = format!("{}{suffix}", quote(dep, literal, value)?);
         if let Some(digest) = digest {
-            let locations = crate::yaml_locations::parse(&crate::Lines::new(text))?;
-            let location = locations
-                .get(pointer)
-                .ok_or("adding a separate YAML digest field is not supported yet")?;
-            let old = text
-                .get(location.start..location.end)
-                .ok_or("invalid digest range")?;
-            out.push(Edit {
-                start: location.start,
-                end: location.end,
-                replacement: quote(dep, old, digest)?,
-            });
+            let parsed = crate::yaml_locations::parse_with_mappings(&crate::Lines::new(text))?;
+            if let Some(location) = parsed.locations.get(pointer) {
+                if location.start >= location.end {
+                    return Err("existing YAML digest field is not an editable scalar".into());
+                }
+                let old = text
+                    .get(location.start..location.end)
+                    .ok_or("invalid digest range")?;
+                out.push(Edit {
+                    start: location.start,
+                    end: location.end,
+                    replacement: quote(dep, old, digest)?,
+                });
+                out.push(Edit {
+                    start: dep.location.start,
+                    end: dep.location.end,
+                    replacement: tag_replacement,
+                });
+                return Ok(out);
+            }
+            if !insert_digest {
+                return Err("adding a separate YAML digest field is not supported yet".into());
+            }
+            let Some((digest_parent, digest_key)) = pointer.rsplit_once('/') else {
+                return Err("invalid YAML digest pointer".into());
+            };
+            let Some((tag_parent, tag_key)) = dep.location.pointer.rsplit_once('/') else {
+                return Err("invalid YAML tag pointer".into());
+            };
+            if digest_parent != tag_parent {
+                return Err("YAML digest field must share its tag's mapping".into());
+            }
+            let Some(mapping) = parsed.mappings.get(digest_parent) else {
+                return Err("cannot locate parent YAML mapping for digest field".into());
+            };
+            if mapping.keys.contains_key(digest_key) {
+                return Err("existing YAML digest field is not an editable scalar".into());
+            }
+            let digest_value = quote(dep, literal, digest)?;
+            if mapping.flow {
+                out.push(Edit {
+                    start: dep.location.start,
+                    end: dep.location.end,
+                    replacement: format!("{tag_replacement}, {digest_key}: {digest_value}"),
+                });
+            } else {
+                let Some(&key_start) = mapping.keys.get(tag_key) else {
+                    return Err("cannot locate YAML tag key for digest insertion".into());
+                };
+                let key_line_start = text[..key_start].rfind('\n').map_or(0, |n| n + 1);
+                let indent = &text[key_line_start..key_start];
+                if !indent.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+                    return Err("cannot determine indentation for YAML digest field".into());
+                }
+                let (line_end, newline) = match text[dep.location.end..].find('\n') {
+                    Some(n) => {
+                        let nl = dep.location.end + n;
+                        if nl > dep.location.end && text.as_bytes().get(nl - 1) == Some(&b'\r') {
+                            (nl - 1, "\r\n")
+                        } else {
+                            (nl, "\n")
+                        }
+                    }
+                    None => (
+                        text.len(),
+                        if text.contains("\r\n") { "\r\n" } else { "\n" },
+                    ),
+                };
+                let tail = &text[dep.location.end..line_end];
+                out.push(Edit {
+                    start: dep.location.start,
+                    end: line_end,
+                    replacement: format!(
+                        "{tag_replacement}{tail}{newline}{indent}{digest_key}: {digest_value}"
+                    ),
+                });
+            }
+            return Ok(out);
         }
         value.into()
     } else {

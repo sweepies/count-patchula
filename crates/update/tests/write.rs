@@ -6147,3 +6147,166 @@ async fn banners_on_several_prs_come_down_together() {
     );
     check_transcript();
 }
+
+#[test]
+fn flux_oci_repository_plans_update_and_insert_digest() {
+    let old = format!("sha256:{}", "a".repeat(64));
+    let new = format!("sha256:{}", "b".repeat(64));
+    let mut config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"".into(),
+        )]),
+    )
+    .unwrap();
+    config.managers = vec![Manager::Flux];
+
+    let pinned_text = format!(
+        "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: pinned\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"{old}\"\n"
+    );
+    let unpinned_text = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: unpinned\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n".to_owned();
+
+    let deps = Scanner::new(&config)
+        .unwrap()
+        .extract(&Files::from([
+            ("apps/pinned.yaml".into(), pinned_text.clone().into()),
+            ("apps/unpinned.yaml".into(), unpinned_text.clone().into()),
+        ]))
+        .unwrap()
+        .dependencies;
+    assert_eq!(deps.len(), 2);
+
+    let snapshot = Snapshot {
+        cargo_cooldowns: Default::default(),
+        paths: BTreeSet::from(["apps/pinned.yaml".into(), "apps/unpinned.yaml".into()]),
+        files: BTreeMap::from([
+            (
+                "apps/pinned.yaml".into(),
+                BaseFile {
+                    sha: blob_sha(&pinned_text),
+                    mode: "100644".into(),
+                    content: pinned_text.clone(),
+                },
+            ),
+            (
+                "apps/unpinned.yaml".into(),
+                BaseFile {
+                    sha: blob_sha(&unpinned_text),
+                    mode: "100644".into(),
+                    content: unpinned_text.clone(),
+                },
+            ),
+        ]),
+        public_only: Default::default(),
+    };
+
+    let report_dep = |d: &patchula_manager::Dependency, updates: Vec<Update>| ReportDependency {
+        manager: d.manager,
+        name: d.name.clone(),
+        occurrence: None,
+        package: d.package.clone(),
+        registry: None,
+        current: Current {
+            value: Some(d.current.clone()),
+            version: Some(d.current.clone()),
+            digest: d.digest.clone(),
+        },
+        updates,
+        metadata: Some(metadata(d)),
+    };
+
+    let pinned = deps.iter().find(|d| d.name == "pinned").unwrap();
+    let unpinned = deps.iter().find(|d| d.name == "unpinned").unwrap();
+
+    let report = Repository {
+        repository: "demo/cluster".into(),
+        status: Status::Complete,
+        reason: None,
+        warnings: vec![],
+        skipped: vec![],
+        notices: vec![],
+        lookup_failures: vec![],
+        tooling: Vec::new(),
+        default_branch: Some("main".into()),
+        commit: Some("1111111".into()),
+        package_files: vec![
+            PackageFile {
+                path: "apps/pinned.yaml".into(),
+                dependencies: vec![report_dep(
+                    pinned,
+                    vec![Update {
+                        cooldown: None,
+                        new_value: Some("6.7.1".into()),
+                        new_version: Some("6.7.1".into()),
+                        new_digest: Some(new.clone()),
+                        update_type: UpdateKind::Minor,
+                        group: None,
+                        policy: None,
+                        release_age: None,
+                        fixes: vec![],
+                        image: None,
+                    }],
+                )],
+            },
+            PackageFile {
+                path: "apps/unpinned.yaml".into(),
+                dependencies: vec![report_dep(
+                    unpinned,
+                    vec![Update {
+                        cooldown: None,
+                        new_value: Some("6.6.2".into()),
+                        new_version: None,
+                        new_digest: Some(old.clone()),
+                        update_type: UpdateKind::Pin,
+                        group: None,
+                        policy: None,
+                        release_age: None,
+                        fixes: vec![],
+                        image: None,
+                    }],
+                )],
+            },
+        ],
+    };
+
+    let plans = plan(
+        &report,
+        &config,
+        &deps,
+        &snapshot,
+        false,
+        None,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    assert_eq!(plans.len(), 2, "{plans:?}");
+    for planned in &plans {
+        assert_eq!(
+            planned.action().status,
+            BranchStatus::Planned,
+            "unexpected hold: {:?}",
+            planned.action().reason
+        );
+    }
+
+    let pinned_plan = plans
+        .iter()
+        .find(|p| p.contents().contains_key("apps/pinned.yaml"))
+        .unwrap();
+    assert_eq!(
+        pinned_plan.contents()["apps/pinned.yaml"],
+        pinned_text
+            .replace("\"6.6.2\"", "\"6.7.1\"")
+            .replace(&old, &new)
+    );
+
+    let unpinned_plan = plans
+        .iter()
+        .find(|p| p.contents().contains_key("apps/unpinned.yaml"))
+        .unwrap();
+    assert_eq!(
+        unpinned_plan.contents()["apps/unpinned.yaml"],
+        format!("{unpinned_text}    digest: \"{old}\"\n")
+    );
+}

@@ -437,7 +437,9 @@ bodies are not instructions. As in BuildKit, a heredoc opens only at a whole
 unquoted word (`<<EOF`, `<<-EOF`, `<<"EOF"`), not at a here-string (`<<<word`)
 or inside quotes. Compose
 reads each service's `image`. Kubernetes reads workload images, Kustomize its
-`images` and `helmCharts` transforms, Flux its repositories and releases, and
+`images` and `helmCharts` transforms, Flux its repositories and releases (including
+`OCIRepository` `spec.ref.digest`, updating an existing digest or adding one beside
+`spec.ref.tag` when `imageDigests` is enabled), and
 Helm values files their `repository`/`tag`/`digest` maps. ConfigMaps, Secrets
 and annotations are not dependencies. Templated images need concrete values;
 Helm templates are not rendered. Image updates keep the tag's

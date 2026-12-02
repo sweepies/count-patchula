@@ -739,6 +739,7 @@ fn a_separate_yaml_digest_field_that_is_not_there_is_refused() {
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
             digest_pointer: Some("/missing".into()),
+            insert_digest: false,
             comment: false,
         },
         "/image/tag",
@@ -749,4 +750,269 @@ fn a_separate_yaml_digest_field_that_is_not_there_is_refused() {
     let digest = format!("sha256:{}", "a".repeat(64));
     let error = edits(&dep, text, "2.0.0", Some(&digest)).unwrap_err();
     assert!(error.contains("not supported yet"), "{error}");
+}
+
+#[test]
+fn flux_oci_repository_updates_existing_digest_with_tag() {
+    let old = format!("sha256:{}", "a".repeat(64));
+    let new = format!("sha256:{}", "b".repeat(64));
+    let text = format!(
+        "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  interval: 5m\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"{old}\"\n"
+    );
+    let bumped = replace(
+        Manager::Flux,
+        "apps/podinfo.yaml",
+        &text,
+        "6.7.1",
+        Some(&new),
+    );
+    assert_eq!(
+        bumped,
+        text.replace("\"6.6.2\"", "\"6.7.1\"").replace(&old, &new)
+    );
+
+    // A digest-only refresh changes only `spec.ref.digest`.
+    let refreshed = replace(
+        Manager::Flux,
+        "apps/podinfo.yaml",
+        &text,
+        "6.6.2",
+        Some(&new),
+    );
+    assert_eq!(refreshed, text.replace(&old, &new));
+
+    // A pinned OCIRepository cannot bump `tag` without a replacement digest.
+    let deps = Scanner::new(&config(Manager::Flux))
+        .unwrap()
+        .extract(&read_files([("apps/podinfo.yaml".into(), text.clone())]))
+        .unwrap()
+        .dependencies;
+    let error = edits(&deps[0], &text, "6.7.1", None).unwrap_err();
+    assert!(error.contains("cannot change a pinned image"), "{error}");
+
+    // Mixed quoting and reversed key order keep each field's own quoting.
+    let reversed = format!(
+        "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    digest: '{old}'\n    tag: 6.6.2\n"
+    );
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            &reversed,
+            "6.7.1",
+            Some(&new)
+        ),
+        reversed.replace("6.6.2", "6.7.1").replace(&old, &new)
+    );
+}
+
+#[test]
+fn flux_oci_repository_inserts_missing_digest_field() {
+    let digest = format!("sha256:{}", "c".repeat(64));
+
+    // Bump + insert in a standard block mapping, matching tag quoting.
+    let quoted = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  interval: 5m\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            quoted,
+            "6.7.1",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  interval: 5m\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.7.1\"\n    digest: \"{digest}\"\n"
+        )
+    );
+
+    // Pin-only (same tag, new digest) inserts `digest` without changing `tag`.
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            quoted,
+            "6.6.2",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  interval: 5m\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n    digest: \"{digest}\"\n"
+        )
+    );
+
+    // With `digest = None` (e.g. `imageDigests = false`), only `tag` updates.
+    assert_eq!(
+        replace(Manager::Flux, "apps/podinfo.yaml", quoted, "6.7.1", None),
+        quoted.replace("\"6.6.2\"", "\"6.7.1\"")
+    );
+
+    // Inline comment on `tag`, CRLF endings, and no trailing newline at EOF.
+    let commented = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: '6.6.2' # pin\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            commented,
+            "6.7.1",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: '6.7.1' # pin\n    digest: '{digest}'\n"
+        )
+    );
+
+    let crlf = "apiVersion: source.toolkit.fluxcd.io/v1\r\nkind: OCIRepository\r\nmetadata:\r\n  name: podinfo\r\nspec:\r\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\r\n  ref:\r\n    tag: \"6.6.2\"\r\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            crlf,
+            "6.7.1",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\r\nkind: OCIRepository\r\nmetadata:\r\n  name: podinfo\r\nspec:\r\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\r\n  ref:\r\n    tag: \"6.7.1\"\r\n    digest: \"{digest}\"\r\n"
+        )
+    );
+
+    let no_eof_nl = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: 1.9";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            no_eof_nl,
+            "1.10",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"1.10\"\n    digest: {digest}"
+        )
+    );
+
+    // Multiline block entry aligns `digest` with the `tag` key, not its value.
+    let multiline = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag:\n      \"6.6.2\"\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            multiline,
+            "6.7.1",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag:\n      \"6.7.1\"\n    digest: \"{digest}\"\n"
+        )
+    );
+
+    // Flow mappings (with or without anchor, and updating an existing flow digest).
+    let flow = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref: &r { tag: \"6.6.2\" } # note\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            flow,
+            "6.7.1",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref: &r {{ tag: \"6.7.1\", digest: \"{digest}\" }} # note\n"
+        )
+    );
+
+    let old = format!("sha256:{}", "a".repeat(64));
+    let flow_existing = format!(
+        "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref: {{ tag: \"6.6.2\", digest: \"{old}\" }}\n"
+    );
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            &flow_existing,
+            "6.7.1",
+            Some(&digest)
+        ),
+        flow_existing
+            .replace("\"6.6.2\"", "\"6.7.1\"")
+            .replace(&old, &digest)
+    );
+
+    // Multi-document manifest: one tag-only, one already pinned.
+    let multi = format!(
+        "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: a\nspec:\n  url: oci://ghcr.io/example/a\n  ref:\n    tag: \"1.0.0\"\n---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: b\nspec:\n  url: oci://ghcr.io/example/b\n  ref:\n    tag: \"1.0.0\"\n    digest: \"{old}\"\n"
+    );
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/multi.yaml",
+            &multi,
+            "1.1.0",
+            Some(&digest)
+        ),
+        format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: a\nspec:\n  url: oci://ghcr.io/example/a\n  ref:\n    tag: \"1.1.0\"\n    digest: \"{digest}\"\n---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: b\nspec:\n  url: oci://ghcr.io/example/b\n  ref:\n    tag: \"1.1.0\"\n    digest: \"{digest}\"\n"
+        )
+    );
+}
+
+#[test]
+fn flux_oci_repository_edge_cases_for_existing_and_semver_refs() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+
+    // Empty quoted or null `digest` is replaced in place without duplicating the key.
+    for (before, after) in [
+        ("    digest: \"\"\n", format!("    digest: \"{digest}\"\n")),
+        ("    digest: null\n", format!("    digest: {digest}\n")),
+    ] {
+        let text = format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n{before}"
+        );
+        let updated = replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            &text,
+            "6.7.1",
+            Some(&digest),
+        );
+        assert_eq!(
+            updated,
+            text.replace("\"6.6.2\"", "\"6.7.1\"")
+                .replace(before, &after)
+        );
+    }
+
+    // Existing bare-empty or block-scalar `digest` is refused rather than duplicated.
+    for bad in ["    digest:\n", "    digest: |\n      sha256:abc\n"] {
+        let text = format!(
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n{bad}"
+        );
+        let deps = Scanner::new(&config(Manager::Flux))
+            .unwrap()
+            .extract(&read_files([("apps/podinfo.yaml".into(), text.clone())]))
+            .unwrap()
+            .dependencies;
+        let error = edits(&deps[0], &text, "6.7.1", Some(&digest)).unwrap_err();
+        assert!(error.contains("not an editable scalar"), "{error}");
+    }
+
+    // `spec.ref.semver` alone never gets a `digest:` inserted.
+    let semver = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    semver: \"6.x\"\n";
+    assert_eq!(
+        replace(
+            Manager::Flux,
+            "apps/podinfo.yaml",
+            semver,
+            "7.x",
+            Some(&digest)
+        ),
+        semver.replace("\"6.x\"", "\"7.x\"")
+    );
+
+    // Explicit YAML key `? tag` cannot determine clean indentation and is refused.
+    let explicit = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    ? tag\n    : \"6.6.2\"\n";
+    let deps = Scanner::new(&config(Manager::Flux))
+        .unwrap()
+        .extract(&read_files([("apps/podinfo.yaml".into(), explicit.into())]))
+        .unwrap()
+        .dependencies;
+    let error = edits(&deps[0], explicit, "6.7.1", Some(&digest)).unwrap_err();
+    assert!(error.contains("indentation"), "{error}");
 }

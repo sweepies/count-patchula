@@ -89,6 +89,27 @@ impl Scan<'_, '_> {
         version: &Value,
         pointer: &str,
     ) -> Result<(), String> {
+        self.chart_with(
+            name,
+            package,
+            source,
+            version,
+            pointer,
+            EditForm::Scalar(Syntax::Yaml),
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn chart_with(
+        &mut self,
+        name: &str,
+        package: String,
+        source: Source,
+        version: &Value,
+        pointer: &str,
+        form: EditForm,
+        digest: Option<String>,
+    ) -> Result<(), String> {
         let Some(current) = self.version(version, pointer)? else {
             return Ok(());
         };
@@ -98,13 +119,13 @@ impl Scan<'_, '_> {
             manager: self.manager,
             file: self.path.into(),
             location,
-            form: EditForm::Scalar(Syntax::Yaml),
+            form,
             name: name.into(),
             package,
             kind: DependencyKind::Chart,
             current,
             resolved: None,
-            digest: None,
+            digest,
             source,
             scheme: Scheme::Semver,
             extract: None,
@@ -313,18 +334,28 @@ pub(super) fn extract(
                         && let Some(reference) = doc.get("spec").and_then(|v| v.get("ref"))
                         && let Some(tag) = reference.get("tag").or_else(|| reference.get("semver"))
                     {
-                        let key = if reference.get("tag").is_some() {
-                            "tag"
-                        } else {
-                            "semver"
-                        };
+                        let is_tag = reference.get("tag").is_some();
+                        let key = if is_tag { "tag" } else { "semver" };
                         let name = get(&doc["metadata"], "name").unwrap_or_else(|| url.clone());
-                        scan.chart(
+                        let digest = get(reference, "digest").filter(|d| !d.is_empty());
+                        let form = if is_tag || digest.is_some() {
+                            EditForm::Image {
+                                syntax: Syntax::Yaml,
+                                digest_pointer: Some(format!("{pointer}/spec/ref/digest")),
+                                insert_digest: is_tag,
+                                comment: false,
+                            }
+                        } else {
+                            EditForm::Scalar(Syntax::Yaml)
+                        };
+                        scan.chart_with(
                             &name,
                             url.trim_start_matches("oci://").into(),
                             Source::Oci,
                             tag,
                             &format!("{pointer}/spec/ref/{key}"),
+                            form,
+                            digest,
                         )?;
                     }
                 } else if kind == "HelmRelease"
