@@ -141,6 +141,7 @@ async fn same_decisions(
             repo,
             config,
             &mut a_plans,
+            &Default::default(),
             Recheck::default(),
             None,
             a
@@ -152,6 +153,7 @@ async fn same_decisions(
             repo,
             config,
             &mut b_plans,
+            &Default::default(),
             Recheck::default(),
             None,
             b

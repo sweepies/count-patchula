@@ -11,7 +11,8 @@ use patchula_github::Client;
 use patchula_report::{BranchAction, BranchStatus, Repository};
 use patchula_testkit::github::FakeGitHub;
 use patchula_update::{
-    Inventory, RestoreOutcome, Snapshot, dashboard, restore_inventory, seed_receipts, tooling,
+    Inventory, Listing, RestoreOutcome, Snapshot, dashboard, restore_inventory, seed_receipts,
+    tooling,
 };
 use patchula_words::Recheck;
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ async fn decisions(
         repo,
         config,
         &mut plans,
+        &Default::default(),
         Recheck::default(),
         None,
         inventory,
@@ -241,13 +243,14 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
         )
         .await
         .unwrap(),
-        RestoreOutcome::Partial
+        RestoreOutcome::Partial(Listing::Inventory)
     );
     assert_eq!(
         restore_inventory(
@@ -255,6 +258,7 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &prefix
@@ -317,6 +321,7 @@ async fn a_prefix_flip_back_walks_everything_once() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
@@ -394,6 +399,7 @@ async fn a_plan_settles_alike_under_either_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
@@ -405,6 +411,7 @@ async fn a_plan_settles_alike_under_either_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &prefix

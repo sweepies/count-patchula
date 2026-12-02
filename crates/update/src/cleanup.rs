@@ -59,7 +59,7 @@ pub(crate) struct NotOursScope {
 }
 impl State for NotOurs {
     const NAMESPACE: &'static str = "not-ours";
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
     const CODE_VERSIONED: bool = true;
     type Scope = NotOursScope;
 }
@@ -129,14 +129,19 @@ enum Probe {
 /// Inspect all heads, regardless of naming, and remove obsolete owned branches
 /// with a lease on the branch head, once the default branch is confirmed not to
 /// have moved since it was read. `inventory` is the run's one GraphQL
-/// inventory: its copy of a ref's tip answers `owned`'s first step when the
-/// branch still points at the commit the inventory saw, and `not-ours` state
-/// answers heads seen before. The rest are probed eight at a time, while
-/// deletions stay in list order, one at a time, and stop at the first failed
-/// probe, so an error leaves every later branch in place. `inventory.actor` is the
-/// run's one viewer login, read with the inventory. A branch is a candidate
-/// only when `certain` proves what deleting it depends on, the lifecycle's
+/// inventory. With [`Listing::Inventory`] its refs are the branch list;
+/// otherwise the branches are listed over REST, and the inventory's copy of
+/// a ref's tip answers `owned`'s first step when the branch still points at
+/// the commit the inventory saw. `not-ours` state answers heads seen
+/// before. The rest are probed eight at a time. Only once a probe proves a
+/// branch the Count's are the repository metadata and the default branch's
+/// head read; deletions then go in list order, one at a time. A failed
+/// probe fails cleanup before any deletion. `inventory.actor` is the run's
+/// one viewer login, read with the inventory. A branch is a candidate only
+/// when `certain` proves what deleting it depends on, the lifecycle's
 /// [`crate::Lifecycle::certain_branch`] in a run. A dry run never gets here.
+///
+/// [`Listing::Inventory`]: crate::Listing::Inventory
 #[allow(clippy::too_many_arguments)]
 pub async fn cleanup(
     client: &Client,
@@ -146,38 +151,11 @@ pub async fn cleanup(
     default_branch: &str,
     plans: &[Plan],
     inventory: &Inventory,
+    listing: crate::Listing,
     certain: &(dyn Fn(&str) -> Option<crate::Certain> + Sync),
 ) -> Result<Vec<BranchAction>, Error> {
     let actor = inventory.actor.as_str();
-    let refs = client
-        .rest_pages::<BranchHead>(&format!("repos/{repo}/branches?per_page=100"), |_| false)
-        .await?;
-    let desired: BTreeSet<_> = plans.iter().map(|p| p.action().branch.as_str()).collect();
-    let candidates: Vec<_> = refs
-        .iter()
-        .filter(|r| r.name != default_branch && !desired.contains(r.name.as_str()))
-        .filter_map(|r| Some((r, certain(&r.name)?)))
-        .collect();
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let metadata = client
-        .get_fresh::<Repository>(&format!("repos/{repo}"))
-        .await?;
-    if metadata.default_branch != default_branch {
-        return Err(Error::Raced("default branch changed before cleanup; rerun"));
-    }
-    // The deletions don't lease the default branch, so check here that the
-    // plans still describe it; if it moved, the next run cleans up instead.
-    let current = client
-        .get_fresh::<GitRef>(&crate::write::ref_path(repo, default_branch))
-        .await?;
-    if current.object.sha != base {
-        return Ok(Vec::new());
-    }
-    // The inventory's view of each ref's tip. A head that moved since the
-    // inventory read, or a ref the inventory does not hold, misses this map
-    // and goes through `not-ours` state or a probe below.
+    // The inventory's view of each ref's tip.
     let tips: std::collections::BTreeMap<&str, &crate::receipts::RefCommit> = inventory
         .refs
         .items
@@ -188,40 +166,61 @@ pub async fn cleanup(
             _ => None,
         })
         .collect();
+    // Each branch's name and head commit. A ref of the inventory that
+    // points at no commit cannot be one the Count wrote.
+    let heads: Vec<(String, String)> = match listing {
+        crate::Listing::Inventory => tips
+            .iter()
+            .map(|(name, commit)| ((*name).to_owned(), commit.oid.clone()))
+            .collect(),
+        crate::Listing::Rest => client
+            .rest_pages::<BranchHead>(&format!("repos/{repo}/branches?per_page=100"), |_| false)
+            .await?
+            .into_iter()
+            .map(|r| (r.name, r.commit.sha))
+            .collect(),
+    };
+    let desired: BTreeSet<_> = plans.iter().map(|p| p.action().branch.as_str()).collect();
+    // A head that moved since the inventory read, or a ref the inventory
+    // does not hold, misses `tips` and goes through `not-ours` state or a
+    // full probe.
     let mut work = Vec::new();
-    for (r, proof) in candidates {
-        let head = r.commit.sha.as_str();
-        match tips.get(r.name.as_str()) {
-            Some(tip) if tip.oid == head => match recorded_base(&tip.message) {
+    for (name, head) in &heads {
+        if name == default_branch || desired.contains(name.as_str()) {
+            continue;
+        }
+        let Some(proof) = certain(name) else {
+            continue;
+        };
+        match tips.get(name.as_str()) {
+            Some(tip) if tip.oid == *head => match recorded_base(&tip.message) {
                 // The inventory's copy of this very commit carries no
                 // recorded base: `owned`'s first step answers "not ours"
                 // with no request.
                 None => continue,
-                Some(base) => work.push((r, Probe::Compare(base.to_owned()), proof)),
+                Some(base) => work.push((name, head, Probe::Compare(base.to_owned()), proof)),
             },
             _ => {
                 let scope = NotOursScope {
                     repository: repo.into(),
-                    oid: head.into(),
+                    oid: head.clone(),
                 };
                 if cache.state::<NotOurs>(&scope).await?.is_some() {
                     continue;
                 }
-                work.push((r, Probe::Full, proof));
+                work.push((name, head, Probe::Full, proof));
             }
         }
     }
-    let node = &metadata.node_id;
-    let mut actions = Vec::new();
     // Probe eight candidates at a time. The whole batch's requests are made
-    // together before the next batch starts, so a failed probe may overlap
-    // the rest of its batch but no deletion happens past it — the same
-    // deletions and the same error as sequential probes produce.
+    // together before the next batch starts, and the first failed probe
+    // fails cleanup before anything is deleted.
+    let mut owned = Vec::new();
     for chunk in work.chunks(8) {
         // Each result says whether the commit is the Count's, and whether a
         // negative answer came from the tip's message alone.
-        let results = join_all(chunk.iter().map(|(r, probe, _)| {
-            let head = r.commit.sha.as_str();
+        let results = join_all(chunk.iter().map(|(_, head, probe, _)| {
+            let head = head.as_str();
             async move {
                 match probe {
                     Probe::Compare(base) => (proven(client, repo, base, head, actor).await, false),
@@ -242,38 +241,57 @@ pub async fn cleanup(
             }
         }))
         .await;
-        for ((r, _, proof), (result, unrecorded)) in chunk.iter().zip(results) {
-            if !result? {
-                if unrecorded {
-                    cache
-                        .set_state::<NotOurs>(
-                            &NotOursScope {
-                                repository: repo.into(),
-                                oid: r.commit.sha.clone(),
-                            },
-                            &NotOurs,
-                        )
-                        .await?;
-                }
-                continue;
+        for ((name, head, _, proof), (result, unrecorded)) in chunk.iter().zip(results) {
+            if result? {
+                owned.push((*name, *head, proof));
+            } else if unrecorded {
+                cache
+                    .set_state::<NotOurs>(
+                        &NotOursScope {
+                            repository: repo.into(),
+                            oid: (*head).clone(),
+                        },
+                        &NotOurs,
+                    )
+                    .await?;
             }
-            let name = &r.name;
-            let head = &r.commit.sha;
-            delete_owned(client, node, default_branch, name, head, proof).await?;
-            actions.push(BranchAction {
-                repository: repo.into(),
-                branch: name.clone(),
-                base_commit: base.into(),
-                status: BranchStatus::Deleted,
-                reason: Some("obsolete patchula update".into()),
-                message: String::new(),
-                previous_commit: Some(head.clone()),
-                commit: None,
-                verified: Some(true),
-                lockfile_pending: false,
-                files: Vec::new(),
-            });
         }
+    }
+    if owned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let metadata = client
+        .get_fresh::<Repository>(&format!("repos/{repo}"))
+        .await?;
+    if metadata.default_branch != default_branch {
+        return Err(Error::Raced("default branch changed before cleanup; rerun"));
+    }
+    // The deletions don't lease the default branch, so check here, just
+    // before them, that the plans still describe it; if it moved, the next
+    // run cleans up instead.
+    let current = client
+        .get_fresh::<GitRef>(&crate::write::ref_path(repo, default_branch))
+        .await?;
+    if current.object.sha != base {
+        return Ok(Vec::new());
+    }
+    let node = &metadata.node_id;
+    let mut actions = Vec::new();
+    for (name, head, proof) in owned {
+        delete_owned(client, node, default_branch, name, head, proof).await?;
+        actions.push(BranchAction {
+            repository: repo.into(),
+            branch: name.clone(),
+            base_commit: base.into(),
+            status: BranchStatus::Deleted,
+            reason: Some("obsolete patchula update".into()),
+            message: String::new(),
+            previous_commit: Some(head.clone()),
+            commit: None,
+            verified: Some(true),
+            lockfile_pending: false,
+            files: Vec::new(),
+        });
     }
     Ok(actions)
 }
