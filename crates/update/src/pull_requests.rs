@@ -926,7 +926,11 @@ impl Lifecycle {
                 return Err(Error::Raced("base moved before obsolete PR closure; rerun"));
             }
             let text = closure(body(&fresh), Closure::Obsolete);
-            close_obsolete(client, repo, number, &text, proof).await?;
+            patchula_http::site::scope(
+                "obsolete",
+                close_obsolete(client, repo, number, &text, proof),
+            )
+            .await?;
             state.closed_obsolete.insert(name.clone(), depends.clone());
             pr.mark_closed(text);
             // The closure body carries no banner.

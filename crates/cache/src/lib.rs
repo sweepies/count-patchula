@@ -781,12 +781,15 @@ impl Cache {
         })
         .await?;
         let copy = Cache::open(path, Options::default()).await?;
-        let dropped: Vec<String> = dropped.iter().map(|name| format!("{name}@%")).collect();
+        // A namespace is the type's name, then `@` and its version: match
+        // that prefix exactly, with no pattern characters to escape.
+        let dropped: Vec<String> = dropped.iter().map(|name| format!("{name}@")).collect();
         copy.call(move |store| {
-            for pattern in &dropped {
-                store
-                    .conn
-                    .execute("DELETE FROM state WHERE namespace LIKE ?1", [pattern])?;
+            for prefix in &dropped {
+                store.conn.execute(
+                    "DELETE FROM state WHERE substr(namespace, 1, length(?1)) = ?1",
+                    [prefix],
+                )?;
             }
             Ok(())
         })

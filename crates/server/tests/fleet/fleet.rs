@@ -40,7 +40,8 @@ pub struct Repo {
     pub pushes: u32,
     /// The App installation the repository belongs to.
     pub installation: u64,
-    /// `prs.dashboard`: a quarter of the plain repositories keep one.
+    /// `prs.dashboard`: plain repositories at an index of 1 modulo 4 keep
+    /// one, 17 of the 77 plain ones in every hundred.
     pub dashboard: bool,
 }
 

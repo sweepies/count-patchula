@@ -132,7 +132,8 @@ with today's.
   settings allow for those installations alone. A tenth of the repositories have no
   `patchula.pkl`, and lockfile repositories are report-only, since a
   lockfile change needs a lockfile tool. Configured repositories wait 0, 2
-  or 24 hours, and a quarter of the plain ones keep a dashboard.
+  or 24 hours, and the plain ones at an index of 1 modulo 4 keep a
+  dashboard: 17 of the 77 plain repositories in every hundred (22%).
 - **Upstreams.** A state machine per package: versions, publish times,
   deprecations, digests and OSV advisories, served through `Hosts` (npm,
   the registry, OSV.dev, the npm mirror) and `FakeGitHub` (action tags and
@@ -159,8 +160,10 @@ with today's.
   of people, 0.3 merges and 0.05 closes of the Count's PRs, 4 completed
   check suites, 0.03 lost PR deliveries, and 0.4 dashboard ticks per
   repository with a dashboard. Most default-branch moves on active
-  repositories are merged PRs, and every push and PR update ends in several
-  check suites; `--github-pct 0` keeps only the upstream events and pushes.
+  repositories are merged PRs, and busy repositories see several completed
+  check suites a day; the simulation draws them as their own events at that
+  rate, apart from the pushes and PR updates. `--github-pct 0` keeps only
+  the upstream events and pushes.
 - **Server.** The real runtime through `patchula_server::testing`, which
   the crate's `testing` feature builds: the same engines, queue, webhook
   router, sweep enqueue and worker turn `serve` runs. The simulation
@@ -192,12 +195,12 @@ things for each configured repository:
   repository only when its replay hashes the same; the comparison clears
   the fields time alone fills, as the quiet sweep's hash does;
 - the open PR set: every PR the Count has open must be one the dry run
-  plans, and as many planned PRs must be open as `prs.concurrent` allows. A
-  dry run reads no PR inventory, so it cannot apply the limit itself, nor
-  see that a person closed a PR: a branch whose PR a person closed may be
-  open when planned but is never expected open again, and the limit counts
-  only the open PRs that are expected. That leaves a reopened plan for a
-  newer release unchecked.
+  plans, and as many planned PRs must be open as `prs.concurrent` allows.
+  A dry run reads no PR inventory, so it cannot apply the limit itself.
+  Nor can it see that a person closed a PR. So a branch whose PR a person
+  closed may be open when planned, but is never expected open, and the
+  limit counts only the open PRs that are expected. The cost: a plan
+  reopened on such a branch for a newer release goes unchecked.
 
 A difference is attributed to a dependency (by package), a PR branch (by
 the package it names) or the rest of the row (a package file's presence
@@ -309,7 +312,8 @@ status, repositories the quiet check skipped, worker seconds and requests
 by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
 the poller's polls by kind and how many found a change, and the catalogs
 read live again before a write;
-GitHub requests by API, phase (poller, quiet check, run), endpoint class,
+GitHub requests by API, phase (`poller`, `replay` for the quiet check,
+`run`), endpoint class,
 call site and answer (2xx, 304, other): 304s are apart because GitHub does
 not count them against the primary rate limit. Call sites come from
 `patchula_http::site::scope`, which the engine and update crates wrap
@@ -317,8 +321,8 @@ around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
 full runs by cause (the claim's priority, and for a sweep claim the quiet
-check's verdict: no stored answer, the six-hour bound, a due time, a
-changed answer) and how many of each wrote on GitHub; full runs by restore
+check's verdict: no stored answer, the six-hour bound, a due time, no
+stored config or extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
 outcome and reason (complete, or partial with the receipts' reason, the
 `obsolete`, `bannered` and `unsettled` flags and each plan's fallback
 reason), read from the debug events the quiet check and

@@ -33,8 +33,8 @@ pub fn replaying() -> bool {
 pub struct ReplayTime {
     /// Every quiet check's time.
     pub all: u64,
-    /// Each check's time shared out over its candidates, summed for those
-    /// that came out quiet.
+    /// Each check's time shared out over the batch's repositories, summed
+    /// for those that came out quiet.
     pub quiet: u64,
 }
 
@@ -298,7 +298,7 @@ impl Engine {
             if let Some(scanned) = self.quiet_work(repo, state).await? {
                 work.push(scanned);
             } else {
-                verdict(repo, "no-stored-extraction");
+                verdict(repo, "no-stored-config-or-extraction");
             }
         }
         if work.is_empty() {

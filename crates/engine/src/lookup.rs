@@ -402,14 +402,17 @@ impl Engine {
                             // flight, a rate-limit cooldown).
                             let beside = if read_controls {
                                 Some(
-                                    patchula_update::Inventory::beside(
-                                        &self.github,
-                                        &self.cache,
-                                        &repo,
-                                        overrides
-                                            .get(&repo)
-                                            .or(override_config)
-                                            .map(|config| config.prs.branch.as_str()),
+                                    patchula_http::site::scope(
+                                        "inventory",
+                                        patchula_update::Inventory::beside(
+                                            &self.github,
+                                            &self.cache,
+                                            &repo,
+                                            overrides
+                                                .get(&repo)
+                                                .or(override_config)
+                                                .map(|config| config.prs.branch.as_str()),
+                                        ),
                                     )
                                     .await,
                                 )

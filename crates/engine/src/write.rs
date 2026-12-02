@@ -516,8 +516,11 @@ impl Write<'_> {
             .filter_map(|key| Some((key.clone(), via?.clone())))
             .collect();
         #[cfg(feature = "testing")]
-        if !patchula_http::site::shadowed() {
-            RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        {
+            if !patchula_http::site::shadowed() {
+                RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            let _ = RUN_RECHECKS.try_with(|run| run.set(run.get() + keys.len() as u64));
         }
         let (fetched, sends) = self
             .engine
@@ -960,6 +963,25 @@ static RECHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 #[cfg(feature = "testing")]
 pub fn rechecked() -> u64 {
     RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "testing")]
+tokio::task_local! {
+    /// Catalogs the current [`rechecks_in`] scope read again.
+    static RUN_RECHECKS: std::cell::Cell<u64>;
+}
+
+/// Runs `work` and returns, with its output, how many catalogs it read
+/// again before a write: only its own, whatever else runs in the process.
+/// Test builds only; the server's differential uses it.
+#[cfg(feature = "testing")]
+pub async fn rechecks_in<F: std::future::Future>(work: F) -> (F::Output, u64) {
+    RUN_RECHECKS
+        .scope(std::cell::Cell::new(0), async {
+            let output = Box::pin(work).await;
+            (output, RUN_RECHECKS.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 /// Why `version`, about to be written, must not be: yanked or deprecated

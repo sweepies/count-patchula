@@ -645,29 +645,29 @@ impl Batch for Engines {
                 let mut slot = self.engine(id, settings).await?;
                 slot.engine().set_watch(Some(watch(id, settings)));
                 let at = now();
-                #[cfg(feature = "testing")]
-                let rechecked = patchula_engine::rechecked();
-                let result = slot
-                    .engine()
-                    .run_settled_at(
-                        patchula_engine::Options {
-                            repositories: repositories.clone(),
-                            ..patchula_engine::Options::default()
-                        },
-                        false,
-                        false,
-                        at,
-                    )
-                    .await;
-                slot.finish();
+                let run = slot.engine().run_settled_at(
+                    patchula_engine::Options {
+                        repositories: repositories.clone(),
+                        ..patchula_engine::Options::default()
+                    },
+                    false,
+                    false,
+                    at,
+                );
+                #[cfg(not(feature = "testing"))]
+                let result = run.await;
                 // Test builds check every settled repository is a fixpoint
-                // before anything else can change it.
+                // before anything else can change it, the slot still held.
                 #[cfg(feature = "testing")]
-                if let Ok((report, settled)) = &result {
-                    let rechecked = patchula_engine::rechecked() > rechecked;
-                    self.differential(id, settings, report, settled, at, rechecked)
-                        .await;
-                }
+                let result = {
+                    let (result, rechecks) = patchula_engine::rechecks_in(run).await;
+                    if let Ok((report, settled)) = &result {
+                        self.differential(id, settings, report, settled, at, rechecks > 0)
+                            .await;
+                    }
+                    result
+                };
+                slot.finish();
                 result
             };
             let (result, settled) = match result {

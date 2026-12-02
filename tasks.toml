@@ -54,7 +54,7 @@ flag "--latency-ms <n>" default="100" help="Latency charged per request, for wor
 flag "--pushes-pct <n>" default="50" help="Pushes straight to the default branch per hundred repositories a day"
 flag "--threads <n>" default="0" help="Threads the oracle's dry runs share; 0 means one per core. The summary is the same at any count"
 flag "--differential" help="Run the fixpoint differential after every server run, as the test suite does; off here for speed, and its requests are never counted"
-flag "--github-pct <n>" default="100" help="Rate of the other GitHub-side events (PR merges and closes, dashboard ticks, check events, lost PR deliveries), in percent of a busy fleet's"
+flag "--github-pct <n>" default="100" help="Rate of the other GitHub-side events (PR merges and closes, dashboard ticks, check events, lost PR deliveries), as a percentage of a busy fleet's rates"
 '''
 run = 'FLEET_THREADS="$usage_threads" FLEET_DIFFERENTIAL="$([ "$usage_differential" = true ] && echo 1 || echo 0)" FLEET_PUSHES_PCT="$usage_pushes_pct" FLEET_GITHUB_PCT="$usage_github_pct" FLEET_REPOS="$usage_repos" FLEET_INSTALLATIONS="$usage_installations" FLEET_MIRRORS="$usage_mirrors" FLEET_PACKAGES="$usage_packages" FLEET_HEAVY="$usage_heavy" FLEET_DAYS="$usage_days" FLEET_SEED="$usage_seed" FLEET_LATENCY_MS="$usage_latency_ms" cargo test --release --locked -p patchula-server --test fleet -- --ignored --exact fleet_benchmark --nocapture'
 

@@ -60,7 +60,8 @@ pub struct Config {
 
 /// Each GitHub-side event's rate per repository and day at
 /// `Config::github = 1.0`, a busy fleet: most default-branch moves are
-/// merged PRs, each push and PR update ends in several check suites, and a
+/// merged PRs, busy repositories see several completed check suites a day
+/// (drawn as events of their own, apart from pushes and PR updates), and a
 /// person merges or closes one of the Count's open PRs every few days.
 /// Dashboard ticks count over the repositories with a dashboard.
 pub const GITHUB_RATES: [(Event, f64); 6] = [

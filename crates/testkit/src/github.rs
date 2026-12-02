@@ -909,6 +909,9 @@ struct Ctx {
     pull: Option<u64>,
     /// `GET /repos/{repo}/pulls/{n}` — its `mutate` rules fire after read lag.
     pull_read: bool,
+    /// A shadow run's request (`site::UNCOUNTED`): answered without
+    /// spending read lag, applying pending heads or firing rules.
+    uncounted: bool,
     /// `PATCH /repos/{repo}/issues/{n}`.
     issue_patch: Option<u64>,
     /// `PUT /repos/{repo}/pulls/{n}/merge`.
@@ -1084,6 +1087,7 @@ impl Ctx {
             repo,
             pull,
             pull_read,
+            uncounted: false,
             issue_patch,
             pull_merge,
             mutation,
@@ -2181,6 +2185,9 @@ impl FakeGitHub {
     }
     fn pull_read(&self, ctx: &Ctx, full: &str, state: &mut State) -> Response {
         let n = ctx.pull.unwrap();
+        if ctx.uncounted {
+            return json(200, state.repositories[full].prs[&n].clone());
+        }
         if state.settings.pr_lag_reads > 0 {
             state.settings.pr_lag_reads -= 1;
         } else {
@@ -2729,7 +2736,8 @@ impl Transport for FakeGitHub {
                 .push((request.method().to_string(), path.clone(), body.clone()));
             transcripts::record(&request, &body);
         }
-        let ctx = Ctx::new(request.method().clone(), &path, &body);
+        let mut ctx = Ctx::new(request.method().clone(), &path, &body);
+        ctx.uncounted = uncounted;
         // `respond` answers before the handler — the request never happened.
         // `then_fail` arms now and swaps the status after it.
         let mut answer = None;
