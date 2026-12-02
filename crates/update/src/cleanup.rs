@@ -136,7 +136,9 @@ enum Probe {
 /// before. The rest are probed eight at a time. Only once a probe proves a
 /// branch the Count's are the repository metadata and the default branch's
 /// head read; deletions then go in list order, one at a time. A failed
-/// probe fails cleanup before any deletion. `inventory.actor` is the run's
+/// probe fails cleanup before any deletion. A deletion whose lease the
+/// branch's head no longer satisfies re-reads that head and leaves the
+/// branch when it is gone or no longer provably his. `inventory.actor` is the run's
 /// one viewer login, read with the inventory. A branch is a candidate only
 /// when `certain` proves what deleting it depends on, the lifecycle's
 /// [`crate::Lifecycle::certain_branch`] in a run. A dry run never gets here.
@@ -278,7 +280,32 @@ pub async fn cleanup(
     let node = &metadata.node_id;
     let mut actions = Vec::new();
     for (name, head, proof) in owned {
-        delete_owned(client, node, default_branch, name, head, proof).await?;
+        match delete_owned(client, node, default_branch, name, head, proof).await {
+            Ok(()) => {}
+            // The lease refused: the branch may have moved since its head
+            // was read. A branch that is gone, or whose new head is not
+            // provably his, is someone else's now and stays; one still his
+            // moved under the run, which a rerun settles.
+            Err(refused @ Error::Github(patchula_github::Error::Graphql(_))) => {
+                let current = match client
+                    .get_fresh::<GitRef>(&crate::write::ref_path(repo, name))
+                    .await
+                {
+                    Err(patchula_github::Error::Status(404)) => continue,
+                    current => current?.object.sha,
+                };
+                if current == **head {
+                    return Err(refused);
+                }
+                if !self::owned(client, repo, &current, actor).await? {
+                    continue;
+                }
+                return Err(Error::Raced(
+                    "obsolete branch moved before its deletion; rerun",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
         actions.push(BranchAction {
             repository: repo.into(),
             branch: name.clone(),

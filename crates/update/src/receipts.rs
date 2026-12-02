@@ -549,6 +549,28 @@ impl State for ReceiptsPrefix {
     const VERSION: u32 = 1;
     type Scope = RepositoryScope;
 }
+/// That a walk of every branch found nothing of the Count's outside
+/// `prefix`: no open PR of his on another branch and no other branch whose
+/// tip is one of his commits. Only while it names `config.prs.branch` may
+/// the refs walk narrow to the prefix, so a narrowed walk holds every
+/// branch and open PR of his that a REST listing would act on. The receipts
+/// path writes it from a walk of every branch and clears it whenever a
+/// narrowed walk cannot stand in, so the next read walks every branch and
+/// checks again.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct PrefixVerified {
+    prefix: String,
+    /// The branches under the prefix walks have returned since: a closed
+    /// receipt's branch among them that a narrowed walk no longer returns
+    /// may have been renamed out of the prefix. One no walk returned was
+    /// gone before this verdict, and its absence says nothing new.
+    seen: BTreeSet<String>,
+}
+impl State for PrefixVerified {
+    const NAMESPACE: &'static str = "receipts-prefix-verified";
+    const VERSION: u32 = 1;
+    type Scope = RepositoryScope;
+}
 fn receipts_scope(repo: &str, prefix: &str) -> ReceiptsScope {
     ReceiptsScope {
         repository: repo.into(),
@@ -710,10 +732,12 @@ pub enum RestoreOutcome {
 /// and branches from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listing {
-    /// The run's inventory: every ref decoded, every receipted branch
-    /// present in a narrowed walk, and every ref's open pull requests and
-    /// their labels read in full. It then holds every branch and open pull
-    /// request a REST listing would act on.
+    /// The run's inventory: every ref decoded, every ref's open pull
+    /// requests and their labels read in full, and the walk covered every
+    /// branch, or was narrowed to `prs.branch` after a walk of every branch
+    /// found nothing of the Count's outside it and still returns every
+    /// receipted branch that walk saw. It then holds every branch and open
+    /// pull request of his a REST listing would act on.
     Inventory,
     /// The REST listings, read again.
     Rest,
@@ -723,7 +747,8 @@ pub enum Listing {
 enum Gap {
     /// A ref node did not decode: it could hide a branch and its PRs.
     IncompleteRefs,
-    /// A narrowed walk did not return a receipted branch.
+    /// A narrowed walk did not return a write receipt's branch, or a
+    /// closed receipt's branch the verifying walk still saw.
     ReceiptedBranchMissing,
     /// A ref's open pull requests or their labels did not fit their page
     /// (see [`Inventory::unsettled`]).
@@ -801,11 +826,17 @@ pub struct Inventory {
     /// The default branch's head, for the freshness check and tooling.
     pub default_branch: DefaultBranch,
     /// The `refs(query:)` the walk ran with, if it narrowed the branch
-    /// list to a prefix: `Some` means `refs` may omit Count branches
-    /// whose names fall outside the prefix — a rename GitHub keeps an
-    /// open pull request on — so the receipts path must not settle around
-    /// a receipted branch it cannot see. `None` walked every branch.
+    /// list to a prefix: `Some` means `refs` omits every branch whose name
+    /// falls outside the prefix. A walk narrows only while a walk of every
+    /// branch found nothing of the Count's outside it ([`PrefixVerified`]);
+    /// a receipted branch it does not return may have been renamed out of
+    /// the prefix since, which GitHub's rename does with an open pull
+    /// request on it. `None` walked every branch.
     pub ref_filter: Option<String>,
+    /// For a narrowed walk, the branches under the prefix walks have
+    /// returned since the verifying walk of every branch (see
+    /// `PrefixVerified`).
+    pub seen: BTreeSet<String>,
     /// Branch names whose `associatedPullRequests` or their `labels` were
     /// not fully readable. Their PR view is incomplete, so the receipts
     /// fast path must not settle from this inventory.
@@ -844,16 +875,77 @@ impl Inventory {
         pulls.sort_by_key(|p| std::cmp::Reverse(p.pr.number));
         pulls
     }
-    /// The receipted branches a narrowed walk did not return: renamed out
-    /// of the prefix (GitHub's rename keeps an open pull request on it) or
-    /// deleted. Always empty for a walk that covered every branch.
-    fn missing_receipted<'a>(&'a self, receipts: &'a Receipts) -> impl Iterator<Item = &'a str> {
+    /// Whether the walk returned a ref named `branch`.
+    fn has_ref(&self, branch: &str) -> bool {
+        self.refs.items.iter().flatten().any(|r| r.name == branch)
+    }
+    /// The write receipts' branches a narrowed walk did not return: renamed
+    /// out of the prefix (GitHub's rename keeps an open pull request on it)
+    /// or deleted. Always empty for a walk that covered every branch.
+    fn missing_written<'a>(&'a self, receipts: &'a Receipts) -> impl Iterator<Item = &'a str> {
         receipts
             .writes
             .keys()
             .filter(|_| self.ref_filter.is_some())
-            .filter(|branch| !self.refs.items.iter().flatten().any(|r| r.name == **branch))
+            .filter(|branch| !self.has_ref(branch))
             .map(String::as_str)
+    }
+    /// The closed receipts' branches a narrowed walk did not return that
+    /// an earlier walk since the verdict did: they may have been renamed
+    /// out of the prefix since.
+    fn missing_closed<'a>(&'a self, receipts: &'a Receipts) -> impl Iterator<Item = &'a str> {
+        receipts
+            .closed
+            .keys()
+            .filter(|_| self.ref_filter.is_some())
+            .filter(|branch| self.seen.contains(*branch) && !self.has_ref(branch))
+            .map(String::as_str)
+    }
+    /// The names of the walked refs under `prefix`.
+    fn names_under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.refs
+            .items
+            .iter()
+            .flatten()
+            .filter(move |r| r.name.starts_with(prefix))
+            .map(|r| r.name.clone())
+    }
+    /// What a walk of every branch proves about the prefix: `Some` with
+    /// the branches it found under the prefix when nothing of the Count's
+    /// lies outside `prefix` — no open PR of his on another branch, and no
+    /// other branch but the default whose tip is a signed commit of his
+    /// carrying the Count's trailer — and `None` when something does, or
+    /// the walk was narrowed or cannot stand in.
+    fn verify(
+        &self,
+        receipts: &Receipts,
+        prefix: &str,
+        default_branch: Option<&str>,
+        repo: &str,
+    ) -> Option<BTreeSet<String>> {
+        if self.ref_filter.is_some() || self.gap(receipts).is_some() {
+            return None;
+        }
+        let actor = self.actor.as_str();
+        let outside = self.refs.items.iter().flatten().any(|r| {
+            let name = r.name.as_str();
+            if name.starts_with(prefix) || Some(name) == default_branch {
+                return false;
+            }
+            let his_pr = r
+                .associated_pull_requests
+                .items
+                .iter()
+                .flatten()
+                .filter_map(crate::pull_requests::tracked_pr)
+                .any(|p| crate::pull_requests::owned_pr(&p.pr, actor, repo));
+            let his_tip = matches!(&r.target, Some(RefTarget::Commit(c))
+                if c.author.as_ref().and_then(|a| a.user.as_ref()).is_some_and(|u| u.login == actor)
+                    && c.signature.as_ref().is_some_and(|s| s.is_valid)
+                    && crate::trailers::version(&c.message));
+            his_pr || his_tip
+        });
+        (!outside).then(|| self.names_under(prefix).collect())
     }
     /// Why this inventory cannot stand in for the REST listings of open
     /// pull requests and branches, or `None` when it can. The one
@@ -861,7 +953,9 @@ impl Inventory {
     fn gap(&self, receipts: &Receipts) -> Option<Gap> {
         if !self.refs.complete {
             Some(Gap::IncompleteRefs)
-        } else if self.missing_receipted(receipts).next().is_some() {
+        } else if self.missing_written(receipts).next().is_some()
+            || self.missing_closed(receipts).next().is_some()
+        {
             Some(Gap::ReceiptedBranchMissing)
         } else if !self.unsettled.is_empty() {
             Some(Gap::Unsettled)
@@ -1159,6 +1253,8 @@ struct Prepared {
     name: String,
     closed_ids: Vec<Value>,
     ref_query: Option<String>,
+    /// The branches under the prefix walks returned since the verdict.
+    seen: BTreeSet<String>,
     scope: ActorScope,
     hint: Option<String>,
 }
@@ -1185,9 +1281,20 @@ impl Prepared {
         // back — the walk covers every branch: that run is a
         // full write whose cleanup lists every branch itself and whose
         // restore marks the prefix again.
+        // And a walk of every branch must have found nothing of the
+        // Count's outside the prefix since (`PrefixVerified`), or a
+        // narrowed walk would hide an open PR or branch of his that a
+        // REST listing acts on — an obsolete PR left from before a
+        // `prs.branch` change, or a branch renamed out of the prefix.
+        let verified = cache
+            .state::<PrefixVerified>(&crate::repository_scope(repository))
+            .await?
+            .filter(|verified| verified.prefix == branch_prefix);
         let ref_query = (receipts.is_some()
+            && verified.is_some()
             && saved.is_some_and(|saved| saved.prefix == branch_prefix))
         .then(|| branch_prefix.to_owned());
+        let seen = verified.map(|verified| verified.seen).unwrap_or_default();
         let receipts = receipts.unwrap_or_default();
         let closed_ids: Vec<_> = receipts
             .closed
@@ -1208,6 +1315,7 @@ impl Prepared {
             name: name.to_owned(),
             closed_ids,
             ref_query,
+            seen,
             scope,
             hint,
         })
@@ -1236,6 +1344,9 @@ impl Prepared {
             .await
             {
                 Ok(mut inventory) => {
+                    if inventory.ref_filter.is_some() {
+                        inventory.seen.clone_from(&self.seen);
+                    }
                     inventory.finish(cache, &self.repository).await?;
                     return Ok(inventory);
                 }
@@ -1282,8 +1393,10 @@ struct Request<'a> {
     /// receipt exists for it — `None` sends no `query` argument at all.
     ref_query: Option<&'a str>,
 }
-/// The receipt set a full write leaves behind, emptied: enough state for
-/// the read to take the prefix walk without a real write. For tests and
+/// The receipt set a full write leaves behind, emptied, with a walk of
+/// every branch's verdict that nothing of the Count's lies outside the
+/// prefix: enough state for the read to take the prefix walk without a
+/// real write. For tests and
 /// benchmarks that seed a steady-state repository.
 #[cfg(feature = "testing")]
 pub async fn seed_receipts(cache: &Cache, repository: &str, config: &Config) -> Result<(), Error> {
@@ -1294,7 +1407,33 @@ pub async fn seed_receipts(cache: &Cache, repository: &str, config: &Config) -> 
         )
         .await
         .map_err(Error::Cache)?;
+    cache
+        .set_state(
+            &crate::repository_scope(repository),
+            &PrefixVerified {
+                prefix: config.prs.branch.clone(),
+                seen: BTreeSet::new(),
+            },
+        )
+        .await
+        .map_err(Error::Cache)?;
     mark_prefix(cache, repository, &config.prs.branch).await
+}
+/// Record that a walk of every branch found nothing of the Count's outside
+/// `prefix`, as the restore before a real full write would have: for tests
+/// that save receipts directly.
+#[cfg(feature = "testing")]
+pub async fn seed_verified(cache: &Cache, repository: &str, prefix: &str) -> Result<(), Error> {
+    cache
+        .set_state(
+            &crate::repository_scope(repository),
+            &PrefixVerified {
+                prefix: prefix.into(),
+                seen: BTreeSet::new(),
+            },
+        )
+        .await
+        .map_err(Error::Cache)
 }
 /// The write receipts `repository` holds under the branch `prefix`, as
 /// JSON. For tests that inspect what a run stored.
@@ -1367,6 +1506,7 @@ pub async fn restore_inventory(
     } else {
         Listing::Rest
     };
+    record_verified(cache, repository, config, &receipts, inventory, gap).await?;
     if !proven && pending {
         return Ok(not_restored(repository, plans, "missing-receipt", listing));
     }
@@ -1411,7 +1551,7 @@ pub async fn restore_inventory(
     // `missing-head` fails the restore on its own — take the full write
     // path, which lists every open pull request and branch over REST
     // exactly as an unfiltered run would.
-    if inventory.missing_receipted(&receipts).any(|branch| {
+    if inventory.missing_written(&receipts).any(|branch| {
         !plans.iter().any(|plan| {
             plan.action().status == BranchStatus::Planned && plan.action().branch == branch
         })
@@ -1514,6 +1654,55 @@ pub async fn restore_inventory(
     } else {
         RestoreOutcome::Partial(listing)
     })
+}
+
+/// Keep [`PrefixVerified`] in step with this run's walk: a walk of every
+/// branch stores what it proves (or clears what it disproves), and a
+/// narrowed walk that cannot stand in clears it, so the next read walks
+/// every branch. A narrowed walk that stands in leaves it as it is.
+async fn record_verified(
+    cache: &Cache,
+    repository: &Repository,
+    config: &Config,
+    receipts: &Receipts,
+    inventory: &Inventory,
+    gap: Option<Gap>,
+) -> Result<(), Error> {
+    let scope = crate::repository_scope(&repository.repository);
+    let prefix = config.prs.branch.as_str();
+    let verified = match inventory.ref_filter {
+        // A narrowed walk that stands in adds the branches it returned, so
+        // a closed receipt's branch it sees now is checked from here on.
+        Some(_) if gap.is_none() => {
+            let seen: BTreeSet<String> = inventory.names_under(prefix).collect();
+            if seen.is_subset(&inventory.seen) {
+                return Ok(());
+            }
+            Some(inventory.seen.union(&seen).cloned().collect())
+        }
+        Some(_) => None,
+        None => inventory.verify(
+            receipts,
+            prefix,
+            repository.default_branch.as_deref(),
+            &repository.repository,
+        ),
+    };
+    match verified {
+        Some(seen) => {
+            cache
+                .set_state(
+                    &scope,
+                    &PrefixVerified {
+                        prefix: prefix.into(),
+                        seen,
+                    },
+                )
+                .await?
+        }
+        None => cache.clear_state::<PrefixVerified>(&scope).await?,
+    }
+    Ok(())
 }
 
 /// What [`restore_held`] checks a held receipt against: the inventory's
@@ -1715,8 +1904,29 @@ pub async fn save_receipts(
     plans: &[Plan],
     lifecycle: &Lifecycle,
 ) -> Result<(), Error> {
+    let scope = receipts_scope(&repository.repository, &config.prs.branch);
+    // A plan restored from its closed receipt this run was held before
+    // admission, so the lifecycle names no suppressor for it: the receipt
+    // the restore just verified carries over.
+    let stored = cache.state::<Receipts>(&scope).await?.unwrap_or_default();
     let mut receipts = Receipts::default();
     for plan in plans {
+        if plan.held(&crate::plan::Hold::ClosedByOwner)
+            && lifecycle.closed_for(plan).is_none()
+            && let Some(receipt) = stored.closed.get(&plan.action().branch)
+            && receipt.actor == lifecycle.actor()
+            && receipt.intent
+                == intent(plan, config, lifecycle.recheck, lifecycle.server.as_deref())
+        {
+            receipts.closed.insert(
+                plan.action().branch.clone(),
+                ClosedReceipt {
+                    actor: receipt.actor.clone(),
+                    intent: receipt.intent.clone(),
+                    pr: receipt.pr.clone(),
+                },
+            );
+        }
         if plan.held(&crate::plan::Hold::Concurrent) {
             receipts.held.insert(
                 plan.action().branch.clone(),
@@ -1786,12 +1996,7 @@ pub async fn save_receipts(
             },
         );
     }
-    cache
-        .set_state(
-            &receipts_scope(&repository.repository, &config.prs.branch),
-            &receipts,
-        )
-        .await?;
+    cache.set_state(&scope, &receipts).await?;
     mark_prefix(cache, &repository.repository, &config.prs.branch).await?;
     tracing::debug!(target: "patchula_update::receipts", repo = %repository.repository,
         count = receipts.writes.len() + receipts.closed.len() + receipts.held.len(),

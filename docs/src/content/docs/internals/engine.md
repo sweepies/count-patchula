@@ -284,15 +284,26 @@ branch whose closed PRs cannot be read leaves its plan protected rather than
 recreating a PR its owner closed.
 
 The open PRs, and cleanup's branch list, come from the run's inventory when
-it stands in for the REST listings: every ref decoded, every receipted
-branch present when the walk was narrowed to `prs.branch`, and every ref's
-open PRs and their labels read in full (no `unsettled` ref). The receipts
-path settles only from an inventory that stands in, by the same test.
-Otherwise the full write lists the open PRs (`pulls?state=open`, paged
-newest first) and the branches over REST, as it always did. Either way, the
-fresh read of a PR just before its PATCH stays, so an edit made after the
-inventory is never written over, and so do the leases on every closure and
-deletion.
+it stands in for the REST listings: every ref decoded, every ref's open PRs
+and their labels read in full (no `unsettled` ref), and a walk that covers
+every branch of his. A walk of every branch does. The walk narrows to
+`prs.branch` only after a walk of every branch found nothing of his outside
+the prefix — no open PR of his on another branch, and no other branch but
+the default whose tip is a signed commit of his with the Count's trailer —
+and only while it still returns every write receipt's branch and every
+closed receipt's branch that walk saw. A narrowed walk that misses one
+clears that verdict, so the next run walks every branch again. An obsolete
+PR left on an old prefix after `prs.branch` changes therefore keeps every
+run walking every branch until it is closed and its branch deleted. The
+receipts path settles only from an inventory that stands in, by the same
+test. Otherwise the full write lists the open PRs (`pulls?state=open`,
+paged newest first) and the branches over REST. Either way, the fresh read
+of a PR just before its PATCH stays, so an edit made after the inventory is
+never written over, and so do the leases on every closure and deletion. A
+deletion whose lease the branch's head no longer satisfies — someone pushed
+to it after the inventory read — re-reads that head and leaves the branch
+when it is gone or no longer provably his; one still his moved under the
+run, which ends stale.
 PR lifecycle, labels and auto-merge
 are in [branches and PRs](/guide/pull-requests/) and
 [auto-merge](/guide/auto-merge/).

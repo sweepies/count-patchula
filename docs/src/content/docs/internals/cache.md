@@ -384,6 +384,14 @@ entry, written beside every save, names the repository's current
 `prs.branch`: a prefix flip away and back leaves the older prefix's receipts
 in place but no longer proves the other branches, so the run walks every
 branch once and the restore that verifies the receipts again marks them.
+The walk also narrows only while a `receipts-prefix-verified` entry names
+the prefix: a walk of every branch found no open PR of the Count's outside
+it and no other branch but the default whose tip is a signed Count commit,
+and recorded which closed receipts' branches were already gone. The
+receipts path writes it after every walk of every branch and clears it
+when a narrowed walk misses a receipted branch, so a branch renamed out of
+the prefix, or an obsolete PR left on an old prefix, keeps runs walking
+every branch until nothing of his remains outside.
 Every branch the receipts name must also appear in the answer — one that
 does not, renamed outside the prefix while its pull request stayed open or
 deleted, takes the full write path rather than settling around a branch it

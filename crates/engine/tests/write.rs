@@ -5079,3 +5079,183 @@ async fn a_plan_held_for_the_concurrent_limit_settles_from_receipts() {
     assert_ne!(open[0]["head"]["ref"], first_branch);
     check_transcript();
 }
+
+/// Whether this run's inventory walk was narrowed to `prefix`.
+fn narrowed(fake: &Sandbox, prefix: &str) -> bool {
+    fake.log().iter().any(|(_, path, body)| {
+        path == "/graphql"
+            && body["query"] == patchula_update::INVENTORY_QUERY
+            && body["variables"]["refQuery"] == prefix
+    })
+}
+
+/// After `prs.branch` changes, the Count's PR on the old prefix is
+/// obsolete. While closing it waits (here on a lookup that fails), every
+/// later run walks every branch, so the next run that can close it sees it
+/// and does; only then does the walk narrow to the new prefix.
+#[tokio::test(start_paused = true)]
+async fn an_obsolete_pr_left_outside_a_new_prefix_is_closed_by_a_later_run() {
+    let fake = sandbox(base_files(), None, vec![]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    let mut config = checkbox_config();
+    let now = "2026-10-15T12:00:00Z".parse().unwrap();
+    checkbox_run(&engine, &config, now).await;
+    let old = fake.state().repo().prs[&1]["head"]["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(old.starts_with("patchula/"), "{old}");
+    config.prs.branch = "deps/".into();
+    // The new prefix's first run: the lookup fails, so nothing is certain
+    // and the old PR stays open.
+    fake.fail_lookup
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    engine
+        .run_at(
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                config: Some(config.clone()),
+                ..Default::default()
+            },
+            false,
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fake.state().repo().prs[&1]["state"], "open");
+    fake.fail_lookup
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    // The next run still walks every branch, sees the old PR, and closes it.
+    fake.clear_log();
+    checkbox_run(&engine, &config, now).await;
+    assert!(!narrowed(&fake, "deps/"), "{:?}", fake.log());
+    {
+        let state = fake.state();
+        assert_eq!(state.repo().prs[&1]["state"], "closed");
+        assert!(!state.repo().refs.contains_key(&format!("refs/heads/{old}")));
+    }
+    // A walk of every branch now finds nothing of his outside `deps/`, and
+    // the walk after narrows.
+    checkbox_run(&engine, &config, now).await;
+    fake.clear_log();
+    checkbox_run(&engine, &config, now).await;
+    assert!(narrowed(&fake, "deps/"), "{:?}", fake.log());
+    check_transcript();
+}
+
+/// With the inventory standing in, cleanup takes its branch list from it
+/// and still deletes an obsolete branch of his, with no REST branch
+/// listing. A push to that branch after the inventory read makes the
+/// deletion's lease refuse: the branch is then re-read, found no longer
+/// his, and left alone, and the run completes.
+#[tokio::test(start_paused = true)]
+async fn cleanup_from_the_inventory_deletes_his_obsolete_branch_and_leaves_a_pushed_one() {
+    use github::Matcher;
+    let mut keep = Vec::new();
+    for pushed in [false, true] {
+        let fake = sandbox(base_files(), None, vec![]);
+        keep.push(fake.clone());
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false);
+        let config = checkbox_config();
+        let now = "2026-10-15T12:00:00Z".parse().unwrap();
+        checkbox_run(&engine, &config, now).await;
+        branch(&fake.github, "patchula/old", "old-sha");
+        if pushed {
+            fake.github
+                .on(Matcher::RefDelete)
+                .times(1)
+                .mutate(|state, _| {
+                    let repo = state.repo_mut();
+                    repo.commits.insert(
+                        "human".into(),
+                        json!({"sha":"human","tree":{"sha":"base-tree"},
+                               "message":"a person's commit","actor":"human",
+                               "author":{"login":"human"},"committer":{"login":"human"},
+                               "verification":{"verified":false}}),
+                    );
+                    repo.refs
+                        .insert("refs/heads/patchula/old".into(), "human".into());
+                });
+        }
+        fake.clear_log();
+        let report = checkbox_run(&engine, &config, now).await;
+        assert_eq!(listings(&fake), (0, 0), "{pushed}: {:?}", fake.log());
+        let deleted = report
+            .actions
+            .as_ref()
+            .unwrap()
+            .branches
+            .iter()
+            .any(|b| b.branch == "patchula/old" && b.status == BranchStatus::Deleted);
+        assert_eq!(deleted, !pushed, "{pushed}: {report:?}");
+        let refs = fake.state().repo().refs.clone();
+        if pushed {
+            assert_eq!(refs["refs/heads/patchula/old"], "human");
+        } else {
+            assert!(!refs.contains_key("refs/heads/patchula/old"));
+        }
+    }
+    check_transcript();
+}
+
+/// A plan restored from its closed receipt keeps that receipt when another
+/// plan sends the run down the full write path, so the run after settles
+/// from receipts again instead of reading the closed PRs anew.
+#[tokio::test(start_paused = true)]
+async fn a_closed_receipt_restored_on_a_full_write_is_kept() {
+    let mut files = base_files();
+    files.insert(
+        "package.json".into(),
+        "{\"dependencies\":{\"fixture\":\"1.0.0\",\"other\":\"1.0.0\"}}".into(),
+    );
+    let fake = sandbox(files, None, vec![]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    let config = checkbox_config();
+    let now = "2026-10-15T12:00:00Z".parse().unwrap();
+    checkbox_run(&engine, &config, now).await;
+    assert_eq!(open_prs(&fake).len(), 2);
+    // The owner closes one PR; the next run holds its plan and receipts it.
+    fake.state().repo_mut().prs.get_mut(&1).unwrap()["state"] = json!("closed");
+    checkbox_run(&engine, &config, now).await;
+    // The other PR's receipt no longer matches: a full write, on which the
+    // closed plan restores from its receipt.
+    fake.state().repo_mut().prs.get_mut(&2).unwrap()["title"] = json!("operator title");
+    checkbox_run(&engine, &config, now).await;
+    fake.clear_log();
+    fake.state().log.clear();
+    let report = checkbox_run(&engine, &config, now).await;
+    let log = fake.log();
+    assert_eq!(listings(&fake), (0, 0), "{log:?}");
+    assert!(
+        !log.iter().any(|(_, path, body)| path == "/graphql"
+            && body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("ClosedPulls"))),
+        "{log:?}"
+    );
+    assert!(fake.state().writes().is_empty(), "{log:?}");
+    assert!(
+        report
+            .actions
+            .as_ref()
+            .unwrap()
+            .branches
+            .iter()
+            .any(|b| b.status == BranchStatus::Skipped
+                && b.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("closed-by-owner"))),
+        "{report:?}"
+    );
+    check_transcript();
+}

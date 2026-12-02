@@ -1455,6 +1455,9 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
         )
         .await
         .unwrap();
+        patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
+            .await
+            .unwrap();
         let (next, _) = make_plan(if case == "plan" { "22.1.0" } else { "22.0.0" });
         let mut draft = Draft::from(next);
         if case == "notes" {
@@ -1679,6 +1682,9 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
     assert!(reads.load(Ordering::SeqCst) > 0);
     let unsettled = body();
     patchula_update::save_receipts(&cache, &repo, &config, std::slice::from_ref(&p), &lifecycle)
+        .await
+        .unwrap();
+    patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
         .await
         .unwrap();
     // Run 2: nothing else changed; the registry no longer knows the
@@ -1961,6 +1967,9 @@ async fn receipts_save_verified_branches_despite_unrelated_pr_errors_and_skips()
     patchula_update::save_receipts(&cache, &repo, &config, &plans, &lifecycle)
         .await
         .unwrap();
+    patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
+        .await
+        .unwrap();
     let receipts = patchula_update::stored_receipts(&cache, &repo.repository, &config.prs.branch)
         .await
         .unwrap()
@@ -2025,6 +2034,9 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
         .unwrap();
         assert_eq!(next.action().status, BranchStatus::Skipped);
         patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
+            .await
+            .unwrap();
+        patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
             .await
             .unwrap();
         {
@@ -2120,6 +2132,9 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
     .unwrap();
     assert_eq!(next.action().status, BranchStatus::Skipped);
     patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
+        .await
+        .unwrap();
+    patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
         .await
         .unwrap();
     // One ref a page: the walk's first page still reports the pull request
@@ -5105,6 +5120,9 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
         )
         .await
         .unwrap();
+        patchula_update::seed_verified(&cache, &repo.repository, &config.prs.branch)
+            .await
+            .unwrap();
         {
             let mut s = server.state();
             let mut other = s.repo().prs.get(&1).unwrap().clone();
