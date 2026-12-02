@@ -560,6 +560,10 @@ impl State for ReceiptsPrefix {
 #[derive(Serialize, Deserialize, PartialEq)]
 struct PrefixVerified {
     prefix: String,
+    /// The viewer login the verdict is about: what lies outside the prefix
+    /// is the Count's only for the identity that walked it. A run as
+    /// another identity walks every branch.
+    actor: String,
     /// The branches under the prefix walks have returned since: a closed
     /// receipt's branch among them that a narrowed walk no longer returns
     /// may have been renamed out of the prefix. One no walk returned was
@@ -1253,6 +1257,8 @@ struct Prepared {
     name: String,
     closed_ids: Vec<Value>,
     ref_query: Option<String>,
+    /// The viewer login the prefix verdict is about.
+    verified_actor: Option<String>,
     /// The branches under the prefix walks returned since the verdict.
     seen: BTreeSet<String>,
     scope: ActorScope,
@@ -1286,6 +1292,10 @@ impl Prepared {
         // narrowed walk would hide an open PR or branch of his that a
         // REST listing acts on — an obsolete PR left from before a
         // `prs.branch` change, or a branch renamed out of the prefix.
+        let scope = ActorScope {
+            credential_scope: client.credential_scope().into(),
+        };
+        let hint = cache.state::<ActorHint>(&scope).await?.map(|hint| hint.0);
         let verified = cache
             .state::<PrefixVerified>(&crate::repository_scope(repository))
             .await?
@@ -1294,7 +1304,9 @@ impl Prepared {
             && verified.is_some()
             && saved.is_some_and(|saved| saved.prefix == branch_prefix))
         .then(|| branch_prefix.to_owned());
-        let seen = verified.map(|verified| verified.seen).unwrap_or_default();
+        let (verified_actor, seen) = verified
+            .map(|verified| (Some(verified.actor), verified.seen))
+            .unwrap_or_default();
         let receipts = receipts.unwrap_or_default();
         let closed_ids: Vec<_> = receipts
             .closed
@@ -1305,16 +1317,13 @@ impl Prepared {
         let (owner, name) = repository
             .split_once('/')
             .ok_or(Error::Refused("invalid repository".into()))?;
-        let scope = ActorScope {
-            credential_scope: client.credential_scope().into(),
-        };
-        let hint = cache.state::<ActorHint>(&scope).await?.map(|hint| hint.0);
         Ok(Self {
             repository: repository.to_owned(),
             owner: owner.to_owned(),
             name: name.to_owned(),
             closed_ids,
             ref_query,
+            verified_actor,
             seen,
             scope,
             hint,
@@ -1327,6 +1336,7 @@ impl Prepared {
         head: Head<'_>,
     ) -> Result<Inventory, Error> {
         let mut hint = self.hint.as_deref();
+        let mut ref_query = self.ref_query.as_deref();
         for _ in 0..2 {
             match Inventory::walk(
                 client,
@@ -1338,11 +1348,22 @@ impl Prepared {
                     name: &self.name,
                     closed_ids: &self.closed_ids,
                     actor: hint,
-                    ref_query: self.ref_query.as_deref(),
+                    ref_query,
                 },
             )
             .await
             {
+                // The prefix verdict holds only for the identity that
+                // earned it: what lies outside the prefix is the Count's
+                // only for that viewer. A walk as another identity, which
+                // its `viewer.login` proves, walks every branch again.
+                Ok(inventory)
+                    if inventory.ref_filter.is_some()
+                        && self.verified_actor.as_deref() != Some(inventory.actor.as_str()) =>
+                {
+                    hint = None;
+                    ref_query = None;
+                }
                 Ok(mut inventory) => {
                     if inventory.ref_filter.is_some() {
                         inventory.seen.clone_from(&self.seen);
@@ -1350,7 +1371,12 @@ impl Prepared {
                     inventory.finish(cache, &self.repository).await?;
                     return Ok(inventory);
                 }
-                Err(ReadFailure::WrongActor) => hint = None,
+                // Another identity than the one the prefix verdict is
+                // about: walk every branch.
+                Err(ReadFailure::WrongActor) => {
+                    hint = None;
+                    ref_query = None;
+                }
                 Err(ReadFailure::Error(error)) => return Err(error),
             }
         }
@@ -1394,12 +1420,17 @@ struct Request<'a> {
     ref_query: Option<&'a str>,
 }
 /// The receipt set a full write leaves behind, emptied, with a walk of
-/// every branch's verdict that nothing of the Count's lies outside the
-/// prefix: enough state for the read to take the prefix walk without a
+/// every branch's verdict, as `actor`, that nothing of the Count's lies
+/// outside the prefix: enough state for the read to take the prefix walk without a
 /// real write. For tests and
 /// benchmarks that seed a steady-state repository.
 #[cfg(feature = "testing")]
-pub async fn seed_receipts(cache: &Cache, repository: &str, config: &Config) -> Result<(), Error> {
+pub async fn seed_receipts(
+    cache: &Cache,
+    repository: &str,
+    config: &Config,
+    actor: &str,
+) -> Result<(), Error> {
     cache
         .set_state(
             &receipts_scope(repository, &config.prs.branch),
@@ -1412,6 +1443,7 @@ pub async fn seed_receipts(cache: &Cache, repository: &str, config: &Config) -> 
             &crate::repository_scope(repository),
             &PrefixVerified {
                 prefix: config.prs.branch.clone(),
+                actor: actor.into(),
                 seen: BTreeSet::new(),
             },
         )
@@ -1419,16 +1451,22 @@ pub async fn seed_receipts(cache: &Cache, repository: &str, config: &Config) -> 
         .map_err(Error::Cache)?;
     mark_prefix(cache, repository, &config.prs.branch).await
 }
-/// Record that a walk of every branch found nothing of the Count's outside
-/// `prefix`, as the restore before a real full write would have: for tests
-/// that save receipts directly.
+/// Record that a walk of every branch as `actor` found nothing of the
+/// Count's outside `prefix`, as the restore before a real full write would
+/// have: for tests that save receipts directly.
 #[cfg(feature = "testing")]
-pub async fn seed_verified(cache: &Cache, repository: &str, prefix: &str) -> Result<(), Error> {
+pub async fn seed_verified(
+    cache: &Cache,
+    repository: &str,
+    prefix: &str,
+    actor: &str,
+) -> Result<(), Error> {
     cache
         .set_state(
             &crate::repository_scope(repository),
             &PrefixVerified {
                 prefix: prefix.into(),
+                actor: actor.into(),
                 seen: BTreeSet::new(),
             },
         )
@@ -1580,16 +1618,16 @@ pub async fn restore_inventory(
     // those on a branch a plan wants. They all count against
     // `prs.concurrent` whatever else the lifecycle does.
     let kept = match gap {
-        None => inventory
+        None if !receipts.held.is_empty() => inventory
             .pull_requests(&repository.repository)
             .iter()
             .filter(|p| desired.contains(crate::pull_requests::branch(&p.pr)))
             .count(),
-        Some(_) => 0,
+        _ => 0,
     };
     let held = Held {
         inventory,
-        open: (gap.is_none()).then(|| inventory.listed_pulls()),
+        open: (gap.is_none() && !receipts.held.is_empty()).then(|| inventory.listed_pulls()),
         kept,
         controls,
         repository: &repository.repository,
@@ -1695,6 +1733,7 @@ async fn record_verified(
                     &scope,
                     &PrefixVerified {
                         prefix: prefix.into(),
+                        actor: inventory.actor.clone(),
                         seen,
                     },
                 )
