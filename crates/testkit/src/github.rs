@@ -231,6 +231,10 @@ pub struct Settings {
     pub label_next_page: Option<u64>,
     /// The branch whose `associatedPullRequests` reports a second page.
     pub pr_next_page: Option<String>,
+    /// REST reads answer an `ETag` of their body and a 304 to a request
+    /// whose `If-None-Match` names it, as GitHub does; off unless a test
+    /// counts revalidations (the fleet simulation).
+    pub etags: bool,
 }
 
 /// The merge surfaces a repository answers, identical on REST
@@ -2771,6 +2775,29 @@ impl Transport for FakeGitHub {
                 reply
             }
         };
+        let mut reply = reply;
+        if state.settings.etags
+            && request.method() == Method::GET
+            && path != "/graphql"
+            && reply.status == StatusCode::OK
+            // A route that answers its own validators keeps them.
+            && !reply.headers.contains_key(reqwest::header::ETAG)
+        {
+            let etag = format!("\"{}\"", blob_sha(&String::from_utf8_lossy(&reply.body)));
+            let matched = request
+                .headers()
+                .get(reqwest::header::IF_NONE_MATCH)
+                .and_then(|value| value.to_str().ok())
+                == Some(etag.as_str());
+            if matched {
+                reply.status = StatusCode::NOT_MODIFIED;
+                reply.body.clear();
+            }
+            reply.headers.insert(
+                reqwest::header::ETAG,
+                reqwest::header::HeaderValue::from_str(&etag).expect("an ETag value"),
+            );
+        }
         let route = format!(
             "{} {}{}",
             request.method(),

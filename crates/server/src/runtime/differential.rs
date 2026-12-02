@@ -88,12 +88,28 @@ pub fn checked() -> (u64, u64) {
 /// write, noting it.
 struct Shadow {
     inner: Arc<dyn Transport>,
-    writes: std::sync::Mutex<Vec<String>>,
+    writes: std::sync::Mutex<Vec<Write>>,
+}
+
+/// A refused write: what it was, and the text that names its repository
+/// (the REST path, or the GraphQL body's variables).
+struct Write {
+    what: String,
+    names: String,
+}
+
+impl Write {
+    /// Whether the write is to `repo`.
+    fn to(&self, repo: &str) -> bool {
+        let names = self.names.to_ascii_lowercase();
+        let repo = repo.to_ascii_lowercase();
+        names.starts_with(&format!("/repos/{repo}/")) || names.contains(&format!("\"{repo}"))
+    }
 }
 
 /// The write `request` would make on GitHub, if it is one. Token mints are
 /// not repository writes; other hosts' POSTs (OSV's batch query) are reads.
-fn write(request: &reqwest::Request) -> Option<String> {
+fn write(request: &reqwest::Request) -> Option<Write> {
     if request.url().host_str() != Some("api.github.com") {
         return None;
     }
@@ -105,15 +121,19 @@ fn write(request: &reqwest::Request) -> Option<String> {
             .unwrap_or_default();
         let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         let query = value["query"].as_str().unwrap_or_default().trim_start();
-        return query
-            .starts_with("mutation")
-            .then(|| format!("GraphQL {}", query.lines().next().unwrap_or_default()));
+        return query.starts_with("mutation").then(|| Write {
+            what: format!("GraphQL {}", query.lines().next().unwrap_or_default()),
+            names: value["variables"].to_string(),
+        });
     }
     let method = request.method();
     (method != reqwest::Method::GET
         && method != reqwest::Method::HEAD
         && !path.starts_with("/app/"))
-    .then(|| format!("{method} {path}"))
+    .then(|| Write {
+        what: format!("{method} {path}"),
+        names: path.to_owned(),
+    })
 }
 
 impl Transport for Shadow {
@@ -262,7 +282,14 @@ impl Engines {
                 panic!("the differential: {repo} is missing from a report");
             };
             let mut failed = Vec::new();
-            if !writes.is_empty() {
+            // A write that names none of the run's repositories counts
+            // against each of them.
+            let mine: Vec<&str> = writes
+                .iter()
+                .filter(|write| write.to(repo) || !repositories.iter().any(|r| write.to(r)))
+                .map(|write| write.what.as_str())
+                .collect();
+            if !mine.is_empty() {
                 failed.push("would write");
             }
             if cold_row.status != Status::Complete {
@@ -288,7 +315,7 @@ impl Engines {
                 )
                 .collect();
             findings.push(format!(
-                "{repo}: {}; proposals that differ: {differ:?}\nwrites: {writes:#?}\nthe server's branches: {:#?}\nthe cold run's branches: {:#?}\nsettled: {settled:#?}\ncold: {cold_row:#?}",
+                "{repo}: {}; proposals that differ: {differ:?}\nwrites: {mine:#?}\nthe server's branches: {:#?}\nthe cold run's branches: {:#?}\nsettled: {settled:#?}\ncold: {cold_row:#?}",
                 failed.join(", "),
                 branches(report),
                 branches(&cold),

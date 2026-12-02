@@ -137,9 +137,9 @@ with today's.
   deprecations, digests and OSV advisories, served through `Hosts` (npm,
   the registry, OSV.dev, the npm mirror) and `FakeGitHub` (action tags and
   releases), whose `installation/repositories` lists each installation's
-  own repositories to its token. npm
-  and the registry answer ETags and 304s, so revalidations count as the
-  requests they are.
+  own repositories to its token. npm, the registry and GitHub's REST reads
+  answer ETags and 304s (the fake's `settings.etags`, which only the
+  simulation turns on), so revalidations count as the requests they are.
 - **Events.** A seeded schedule over the simulated days. Upstream:
   publishes and prereleases, releases reaching a repository's `waitHours`,
   deprecations of a repository's current version, advisories (on a direct

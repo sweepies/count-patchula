@@ -829,6 +829,9 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
     let installations: Vec<u64> = (1..=config.size.installations as u64).collect();
     let github = Arc::new(FakeGitHub::new(&repos[0].name));
     github.state().installations = installations.clone();
+    // Conditional reads revalidate as they would on GitHub, so 304s count
+    // apart from 2xx.
+    github.state().settings.etags = true;
     for repo in &repos[1..] {
         github.add_repository(&repo.name, true);
     }
