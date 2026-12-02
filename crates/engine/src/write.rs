@@ -129,14 +129,14 @@ impl Write<'_> {
             .iter()
             .filter_map(|dep| {
                 let key = dep.needs.catalog_key.as_ref()?;
-                let listed = work.reused.get(key)?.clone();
+                let evaluated = work.reused.get(key)?.clone();
                 Some(Reused {
                     file: dep.file.clone(),
                     source: dep.source,
                     package: dep.package.clone(),
                     registry: dep.registry.as_ref().map(|r| r.recorded().to_owned()),
                     key: key.clone(),
-                    listed,
+                    evaluated,
                 })
             })
             .collect();
@@ -283,12 +283,43 @@ impl Write<'_> {
             );
             None
         };
-        // A proposal read from a stored view could have been yanked,
-        // deprecated or removed since; the catalogs of the ones about to be
-        // written are read live first.
+        // A catalog read from a stored view could have changed since; the
+        // catalogs of the versions about to be written are read live first.
+        // When one differs from what the run evaluated, nothing derived from
+        // it is written or settled: the repository is stale, its next run
+        // reads those catalogs live, and the server runs it again at once.
         if inventory.is_some() && !reused.is_empty() {
-            patchula_http::site::scope("recheck", self.recheck(&mut plans, &reused, via.as_ref()))
-                .await;
+            let changed =
+                patchula_http::site::scope("recheck", self.recheck(&plans, &reused, via.as_ref()))
+                    .await;
+            if !changed.is_empty() {
+                #[cfg(feature = "testing")]
+                if !patchula_http::site::shadowed() {
+                    RECHECK_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Err(error) = self
+                    .engine
+                    .remember_changed(&repo.repository, &changed)
+                    .await
+                {
+                    repo.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("changed catalogs not remembered: {error}"),
+                    ));
+                }
+                let names: Vec<&str> = changed.iter().map(|key| key.1.name.as_str()).collect();
+                stale(
+                    repo,
+                    format!(
+                        "the catalog of {} changed after the run read it",
+                        names.join(", ")
+                    ),
+                );
+                if let Some(state) = lifecycle.as_mut() {
+                    written.pull_requests.append(&mut state.actions);
+                }
+                return Ok(written);
+            }
         }
         // The release-notes fetch fills the notes client's caches; the
         // bodies rendered later are unchanged. It runs beside lockfile
@@ -460,28 +491,28 @@ impl Write<'_> {
 
     /// Reads live the catalog of every version a plan about to be written
     /// carries (a proposal or an approved batch target), where the lookup
-    /// served that catalog from a stored view, and holds a plan whose
-    /// version is now yanked or deprecated, or gone when the catalog the
-    /// run used listed it. Only planned writes are checked: an unchanged PR
-    /// settled from its receipt, or a held plan, sends nothing. The fresh
-    /// views are stored when they can be; the check reads what was fetched
-    /// either way. A catalog that cannot be read again, or only from a
-    /// registry's quota fallback, leaves its plan as it was.
+    /// served that catalog from a stored view, and returns the ones that
+    /// differ from the catalog the run evaluated. Only planned writes are
+    /// checked: an unchanged PR settled from its receipt, or a held plan,
+    /// sends nothing. The fresh views are stored when they can be; the
+    /// comparison reads what was fetched either way. A catalog that cannot
+    /// be read again, or only from a registry's quota fallback, counts as
+    /// unchanged.
     async fn recheck(
         &self,
-        plans: &mut [Plan],
+        plans: &[Plan],
         reused: &[Reused],
         via: Option<&patchula_datasource::MiseRepository>,
-    ) {
-        let mut targets = Vec::new();
-        for (index, plan) in plans.iter().enumerate() {
+    ) -> std::collections::BTreeSet<super::LookupKey> {
+        let mut evaluated = std::collections::BTreeMap::new();
+        for plan in plans {
             if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
                 continue;
             }
             for change in plan.changes() {
-                let Some(version) = &change.version else {
+                if change.version.is_none() {
                     continue;
-                };
+                }
                 for entry in reused.iter().filter(|entry| {
                     change.touches(
                         &entry.file,
@@ -490,20 +521,16 @@ impl Write<'_> {
                         entry.registry.as_deref(),
                     )
                 }) {
-                    targets.push((
-                        index,
-                        entry.key.clone(),
-                        version.clone(),
-                        entry.listed.contains(version),
-                    ));
+                    evaluated.insert(entry.key.clone(), entry.evaluated.clone());
                 }
             }
         }
-        if targets.is_empty() {
-            return;
+        let mut changed = std::collections::BTreeSet::new();
+        if evaluated.is_empty() {
+            return changed;
         }
         let keys: std::collections::BTreeSet<super::LookupKey> =
-            targets.iter().map(|(_, key, ..)| key.clone()).collect();
+            evaluated.keys().cloned().collect();
         let mut candidates = super::CatalogCandidates::new();
         for key in &keys {
             if let Ok(Some(view)) = self.engine.stored_view(key).await {
@@ -516,11 +543,8 @@ impl Write<'_> {
             .filter_map(|key| Some((key.clone(), via?.clone())))
             .collect();
         #[cfg(feature = "testing")]
-        {
-            if !patchula_http::site::shadowed() {
-                RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            }
-            let _ = RUN_RECHECKS.try_with(|run| run.set(run.get() + keys.len() as u64));
+        if !patchula_http::site::shadowed() {
+            RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
         let (fetched, sends) = self
             .engine
@@ -531,8 +555,8 @@ impl Write<'_> {
                 &candidates,
             )
             .await;
-        // Storing the fresh views is best effort; the check below reads
-        // what was fetched either way.
+        // Storing the fresh views is best effort; the comparison below
+        // reads what was fetched either way.
         if let Err(error) = self
             .engine
             .store_views(&fetched, sends, &candidates, self.now, false)
@@ -540,25 +564,21 @@ impl Write<'_> {
         {
             tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");
         }
-        // Only a catalog read fresh counts: a registry quota fallback is an
-        // older snapshot, which says nothing about what changed since.
-        let mut read = std::collections::BTreeSet::new();
         for (key, result) in &fetched {
-            if result.is_ok() && self.engine.read_fresh(key).await {
-                read.insert(key.clone());
-            }
-        }
-        for (index, key, version, was_listed) in targets {
-            let Some(Ok(fresh)) = fetched.get(&key).filter(|_| read.contains(&key)) else {
+            // Only a catalog read fresh counts: a registry quota fallback is
+            // an older snapshot, which says nothing about what changed since.
+            let Ok(fresh) = result else {
                 continue;
             };
-            if let Some(change) = since(fresh, &version, was_listed) {
-                plans[index].hold(Hold::Blocked(format!(
-                    "{} {version} was {change} after its catalog was last read",
-                    key.1.name
-                )));
+            if !self.engine.read_fresh(key).await {
+                continue;
+            }
+            let content = patchula_manager::hash_json(fresh).ok();
+            if content.as_deref() != evaluated.get(key).map(|hash| &**hash) {
+                changed.insert(key.clone());
             }
         }
+        changed
     }
 
     /// The run's schedule turn for every repository that stayed complete,
@@ -579,6 +599,14 @@ impl Write<'_> {
                     ));
                 }
                 continue;
+            }
+            if work.forced_read
+                && let Err(error) = self.engine.forget_changed(&work.report.repository).await
+            {
+                failed(
+                    &mut work.report,
+                    StepFailure::Warning(format!("changed catalogs cache: {error}")),
+                );
             }
             if let Err(error) = self
                 .engine
@@ -951,8 +979,59 @@ struct Reused {
     package: String,
     registry: Option<String>,
     key: super::LookupKey,
-    /// The versions the catalog the run used listed.
-    listed: std::sync::Arc<super::Listed>,
+    /// The content hash of the catalog the run evaluated.
+    evaluated: std::sync::Arc<str>,
+}
+
+/// The catalogs, as [`crate::inputs::catalog_key`]s, a pre-write re-read
+/// found changed from the ones the run evaluated. The repository's next run
+/// reads them live, so its own re-read has nothing of them left to find; a
+/// complete run clears the row.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct ChangedCatalogs(std::collections::BTreeSet<String>);
+
+impl patchula_cache::State for ChangedCatalogs {
+    const NAMESPACE: &'static str = "changed-catalogs";
+    const VERSION: u32 = 1;
+    type Scope = super::CredentialScope;
+}
+
+impl Engine {
+    /// The catalogs an earlier run's pre-write re-read found changed for
+    /// `repo`, which this run's lookup reads live.
+    pub(super) async fn changed_catalogs(
+        &self,
+        repo: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        Ok(self
+            .cache
+            .state::<ChangedCatalogs>(&self.credential_scope(repo))
+            .await?
+            .unwrap_or_default()
+            .0)
+    }
+
+    /// Adds `keys` to the catalogs `repo`'s next run reads live.
+    async fn remember_changed(
+        &self,
+        repo: &str,
+        keys: &std::collections::BTreeSet<super::LookupKey>,
+    ) -> Result<()> {
+        let mut changed = self.changed_catalogs(repo).await?;
+        changed.extend(keys.iter().map(crate::inputs::catalog_key));
+        self.cache
+            .set_state(&self.credential_scope(repo), &ChangedCatalogs(changed))
+            .await?;
+        Ok(())
+    }
+
+    /// Forgets the catalogs `repo`'s runs read live, once one completed.
+    async fn forget_changed(&self, repo: &str) -> Result<()> {
+        self.cache
+            .clear_state::<ChangedCatalogs>(&self.credential_scope(repo))
+            .await?;
+        Ok(())
+    }
 }
 
 /// Catalogs read again before a write, counted for the fleet simulation.
@@ -965,39 +1044,13 @@ pub fn rechecked() -> u64 {
     RECHECKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Runs a changed re-read left stale, counted for the fleet simulation.
 #[cfg(feature = "testing")]
-tokio::task_local! {
-    /// Catalogs the current [`rechecks_in`] scope read again.
-    static RUN_RECHECKS: std::cell::Cell<u64>;
-}
+static RECHECK_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Runs `work` and returns, with its output, how many catalogs it read
-/// again before a write: only its own, whatever else runs in the process.
-/// Test builds only; the server's differential uses it.
+/// How many repository runs in this process a pre-write re-read left stale
+/// because a catalog had changed.
 #[cfg(feature = "testing")]
-pub async fn rechecks_in<F: std::future::Future>(work: F) -> (F::Output, u64) {
-    RUN_RECHECKS
-        .scope(std::cell::Cell::new(0), async {
-            let output = Box::pin(work).await;
-            (output, RUN_RECHECKS.with(std::cell::Cell::get))
-        })
-        .await
-}
-
-/// Why `version`, about to be written, must not be: yanked or deprecated
-/// in the live catalog `after`, or gone from it when the catalog the run
-/// used (`was_listed`) listed it. A version that catalog did not list under
-/// the same string, such as a batch target whose spelling differs, is held
-/// only for a flag. `None` when nothing holds the write.
-fn since(
-    after: &patchula_datasource::Catalog,
-    version: &str,
-    was_listed: bool,
-) -> Option<&'static str> {
-    match after.versions.iter().find(|v| v.version == version) {
-        None => was_listed.then_some("removed"),
-        Some(now) if now.yanked => Some("yanked"),
-        Some(now) if now.deprecated => Some("deprecated"),
-        Some(_) => None,
-    }
+pub fn recheck_changes() -> u64 {
+    RECHECK_CHANGES.load(std::sync::atomic::Ordering::Relaxed)
 }

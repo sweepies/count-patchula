@@ -7,7 +7,7 @@ use crate::world::{self, Advisory, Kind, Package, Version, World};
 use patchula_cache::Cache;
 use patchula_config::settings::Settings;
 use patchula_http::{Exchange, Transport};
-use patchula_server::testing::{KnownFailure, Server, Tick};
+use patchula_server::testing::{Server, Tick};
 use patchula_testkit::github::{FakeGitHub, Hosts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -190,6 +190,18 @@ impl Harness {
         for batch in self.server.drain(&self.settings).await.unwrap() {
             assert!(!batch.failed, "{batch:?}");
         }
+    }
+
+    /// Moves the clock past the requeue delay and runs what is due: the
+    /// repositories a run left stale run again. Returns how many batches
+    /// ran.
+    async fn requeued(&mut self) -> usize {
+        self.at(self.now + patchula_cache::queue::RETRY_MS);
+        let batches = self.server.drain(&self.settings).await.unwrap();
+        for batch in &batches {
+            assert!(!batch.failed, "{batch:?}");
+        }
+        batches.len()
     }
 
     async fn poll(&self) -> Tick {
@@ -432,34 +444,42 @@ async fn a_failing_poll_keeps_the_content_and_backs_off_to_the_bound() {
 }
 
 /// A release deprecated after the poller's last read is not written: the
-/// write reads its catalog live first and holds the PR.
+/// write reads its catalog live first, finds it changed, writes and settles
+/// nothing, and the repository runs again at once. The rerun reads the
+/// catalog live in its lookup, so it has nothing left to re-read, settles
+/// the deprecation and writes no PR.
 #[tokio::test(start_paused = true)]
 async fn a_release_deprecated_after_the_last_poll_is_not_written() {
-    let _known = KnownFailure::new(RECHECK_SETTLES_STALE);
-    deprecated_after_the_last_poll(false).await;
+    let _turn = TURN.lock().await;
+    let mut h = deprecated_after_the_last_poll(false).await;
+    let rechecked = patchula_engine::rechecked();
+    assert_eq!(h.requeued().await, 1, "the stale repository runs again");
+    assert_eq!(patchula_engine::rechecked(), rechecked, "nothing re-read");
+    let sent = h.sent();
+    assert_eq!(
+        count(&sent, "registry.npmjs.org"),
+        1,
+        "the lookup's live read"
+    );
+    assert!(h.open_pulls("a").is_empty(), "{:?}", h.open_pulls("a"));
+    // Settled: nothing is left to run again.
+    assert_eq!(h.requeued().await, 0);
+    patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// Why the differential fails the two scenarios below: the live re-read
-/// before a write holds a plan whose release is now deprecated and stores
-/// the fresh catalog, but the run still settles the row it computed from
-/// the stale one, so a cold run straight after reaches another answer (and
-/// for a batch, writes another batch). The next sweep's quiet check finds
-/// the changed answer and runs the repository again. A fix changes what the
-/// run settles, which this measurement change does not.
-const RECHECK_SETTLES_STALE: &str =
-    "a live recheck that holds a plan does not re-evaluate the row it settles";
-
-/// The same, when the fresh view cannot be stored: the write still checks
+/// The same, when the fresh view cannot be stored: the write still compares
 /// the catalog it read.
 #[tokio::test(start_paused = true)]
 async fn a_failed_store_does_not_skip_the_live_check() {
-    deprecated_after_the_last_poll(true).await;
+    let _turn = TURN.lock().await;
+    let _h = deprecated_after_the_last_poll(true).await;
+    patchula_testkit::transcripts::check(&transcripts());
 }
 
 /// Polls a release, deprecates it, and sweeps; with `broken_store`, every
-/// `catalog` state write fails from the sweep on.
-async fn deprecated_after_the_last_poll(broken_store: bool) {
-    let _turn = TURN.lock().await;
+/// `catalog` state write fails from the sweep on. The sweep's run reads the
+/// catalog live before writing and leaves the repository stale.
+async fn deprecated_after_the_last_poll(broken_store: bool) -> Harness {
     let mut world = World::default();
     let pad = world.add(npm("left-pad", &["1.0.0"]));
     let repos = [repo("a", 1, 0, &[(pad, "1.0.0")])];
@@ -495,7 +515,76 @@ async fn deprecated_after_the_last_poll(broken_store: bool) {
     let sent = h.sent();
     assert_eq!(count(&sent, "registry.npmjs.org"), 1, "the live read alone");
     assert!(h.open_pulls("a").is_empty(), "{:?}", h.open_pulls("a"));
+    assert!(
+        !sent
+            .iter()
+            .any(|s| s.host == "api.github.com" && s.path.contains("/issues")),
+        "no dashboard write: {sent:?}"
+    );
+    h
+}
+
+/// A newer release the re-read finds means no PR at the stale version: the
+/// run proposes `pkg-1` 4.3.1 from the polled view, the live read before
+/// the write lists 4.3.2, and the run writes nothing. The rerun writes the
+/// PR at 4.3.2, as a cold run would.
+#[tokio::test(start_paused = true)]
+async fn a_release_published_after_the_last_poll_is_written_at_the_new_version() {
+    assert_eq!(released_after_the_last_poll(0).await, "4.3.2");
+}
+
+/// The same with a release-age wait: the rerun holds 4.3.2 back, so its
+/// row lists it held back and the PR stays at 4.3.1.
+#[tokio::test(start_paused = true)]
+async fn a_release_held_back_after_the_last_poll_is_settled_held_back() {
+    assert_eq!(released_after_the_last_poll(24).await, "4.3.1");
+}
+
+/// Publishes `pkg-1` 4.3.1 (two days old) for a repository that waits
+/// `wait` hours, polls it, publishes 4.3.2 and sweeps: the sweep's run
+/// reads the catalog again before writing, finds 4.3.2 and writes nothing.
+/// Returns the version the rerun's PR names.
+async fn released_after_the_last_poll(wait: u32) -> &'static str {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pkg = world.add(npm("pkg-1", &["4.3.0"]));
+    let repos = [repo("a", 1, wait, &[(pkg, "4.3.0")])];
+    let mut h = Harness::new(world, &repos, "").await;
+    h.sweep().await;
+    let publish = |h: &Harness, version: &str, published: i64| {
+        let mut world = h.world.lock().unwrap();
+        let mut release = npm("x", &[version]).versions.remove(0);
+        release.published = published;
+        world.packages[pkg].versions.push(release);
+    };
+    // Due for a poll by then, whatever the wait.
+    h.at(start() + 23 * HOUR_MS);
+    publish(&h, "4.3.1", start() - 48 * HOUR_MS);
+    h.poll().await;
+    publish(&h, "4.3.2", h.now);
+    let rechecked = patchula_engine::rechecked();
+    h.sweep().await;
+    assert_eq!(patchula_engine::rechecked() - rechecked, 1);
+    assert!(h.open_pulls("a").is_empty(), "{:?}", h.open_pulls("a"));
+    assert_eq!(h.requeued().await, 1, "the stale repository runs again");
+    assert_eq!(
+        patchula_engine::rechecked() - rechecked,
+        1,
+        "nothing re-read"
+    );
+    let titles: Vec<String> = h.github.state().repositories[&format!("{OWNER}/a")]
+        .prs
+        .values()
+        .filter(|pr| pr["state"] == "open")
+        .filter_map(|pr| pr["title"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(titles.len(), 1, "{titles:?}");
+    assert_eq!(h.requeued().await, 0, "settled");
     patchula_testkit::transcripts::check(&transcripts());
+    ["4.3.1", "4.3.2"]
+        .into_iter()
+        .find(|version| titles[0].contains(version))
+        .unwrap_or_else(|| panic!("{titles:?}"))
 }
 
 /// Updating one PR reads only its own catalog again: an unchanged PR
@@ -533,14 +622,13 @@ async fn a_pr_update_reads_only_the_written_catalogs_again() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// An approved batch target the run no longer proposes is still read live
-/// before the batch is written: one deprecated after the last poll keeps
-/// the batch from being written. Without the deprecation, the same steps
-/// write the batch.
+/// A batch target is read live before the batch is written: one deprecated
+/// after the last poll leaves the run stale, and the rerun, which reads the
+/// catalog live, holds the batch on the deprecated target. Without the
+/// deprecation, the same steps write the batch.
 #[tokio::test(start_paused = true)]
 async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     let _turn = TURN.lock().await;
-    let _known = KnownFailure::new(RECHECK_SETTLES_STALE);
     let (written, _control) = batch_after_the_last_poll(false).await;
     assert!(written, "the batch is written");
     let (written, _held) = batch_after_the_last_poll(true).await;
@@ -548,10 +636,10 @@ async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// Opens a PR for `left-pad` 1.1.0, publishes 1.2.0, polls, ticks the PR's
-/// batch box and, when `deprecate`, deprecates 1.1.0; then sweeps. Whether
-/// a batch PR is open after, and the harness, kept until the caller checks
-/// the transcript.
+/// Opens a PR for `left-pad` 1.1.0, polls past the sweep's six-hour bound,
+/// ticks the PR's batch box and, when `deprecate`, deprecates 1.1.0; then
+/// sweeps, and runs what the sweep left stale. Whether a batch PR is open
+/// after, and the harness, kept until the caller checks the transcript.
 async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let mut world = World::default();
     let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
@@ -559,14 +647,7 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let mut h = Harness::new(world, &repos, "").await;
     h.sweep().await;
     assert_eq!(h.open_pulls("a").len(), 1, "{:?}", h.open_pulls("a"));
-    h.at(start() + HOUR_MS / 2);
-    {
-        let mut world = h.world.lock().unwrap();
-        let mut release = npm("x", &["1.2.0"]).versions.remove(0);
-        release.published = h.now;
-        world.packages[pad].versions.push(release);
-    }
-    h.at(start() + HOUR_MS);
+    h.at(start() + 7 * HOUR_MS);
     h.poll().await;
     {
         let mut state = h.github.state();
@@ -592,7 +673,11 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .unwrap()
             .deprecated = true;
     }
+    let rechecked = patchula_engine::rechecked();
     h.sweep().await;
+    assert_eq!(patchula_engine::rechecked() - rechecked, 1);
+    assert_eq!(h.requeued().await, usize::from(deprecate));
+    assert_eq!(h.requeued().await, 0, "settled");
     let batched = h.open_pulls("a").contains("patchula/batch");
     (batched, h)
 }

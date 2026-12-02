@@ -68,9 +68,10 @@ update; version 3 added an image rebuild's `image` check.
 A `complete` repository with no package files had nothing the Count supports.
 
 A `stale` repository is one that changed under the run — its default branch
-moved, a pull request it was reconciling changed, or its write inventory
-disagreed with what the run read — so the run stopped before writing against
-the stale view rather than report a failure. Only a real run reports it: the
+moved, a pull request it was reconciling changed, its write inventory
+disagreed with what the run read, or a catalog it served from the cache
+changed before the write read it again — so the run stopped before writing
+against the stale view rather than report a failure. Only a real run reports it: the
 report carries `actions` and is never a dry run. The server runs the
 repository again, and `run` exits 5 when a repository went stale and none
 errored.

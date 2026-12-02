@@ -625,9 +625,9 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
-        // The catalogs that came from a stored view, with the versions each
-        // listed, for the write's live read; shared across the batch.
-        let mut listed: BTreeMap<&LookupKey, Arc<crate::Listed>> = BTreeMap::new();
+        // The catalogs that came from a stored view, with the content hash
+        // of each, for the write's live read; shared across the batch.
+        let mut hashed: BTreeMap<&LookupKey, Option<Arc<str>>> = BTreeMap::new();
         for repo in &mut work {
             let mut reused = BTreeMap::new();
             for key in repo
@@ -638,16 +638,30 @@ impl Engine {
                 if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
                     continue;
                 }
-                let Some(Ok(catalog)) = lookups.catalogs.get(key) else {
+                let Some((key, Ok(catalog))) = lookups.catalogs.get_key_value(key) else {
                     continue;
                 };
-                let versions = listed
-                    .entry(lookups.catalogs.get_key_value(key).expect("present").0)
-                    .or_insert_with(|| Arc::new(crate::Listed::of(catalog)))
+                let content = hashed
+                    .entry(key)
+                    .or_insert_with(|| patchula_manager::hash_json(catalog).ok().map(Arc::from))
                     .clone();
-                reused.insert(key.clone(), versions);
+                if let Some(content) = content {
+                    reused.insert(key.clone(), content);
+                }
             }
             repo.reused = reused;
+            // A forced catalog read fresh has this run's evidence; a quota
+            // fallback leaves none, and the catalog stays forced.
+            repo.forced_read = !repo.forced_catalogs.is_empty()
+                && repo
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
+                    .filter(|key| {
+                        repo.forced_catalogs
+                            .contains(&crate::inputs::catalog_key(key))
+                    })
+                    .all(|key| lookups.evidence.get(key).is_some_and(|e| !e.reused));
         }
         // Test builds always build them, for the completeness guard.
         if record || cfg!(feature = "testing") {
@@ -772,6 +786,7 @@ impl Engine {
         let mut plan = Plan::default();
         for repo in work.iter_mut() {
             let retried = self.retried(repo).await?;
+            repo.forced_catalogs = self.changed_catalogs(&repo.report.repository).await?;
             repo.evaluator = repo
                 .config
                 .as_ref()
@@ -805,8 +820,13 @@ impl Engine {
             let mut queries = BTreeSet::new();
             for dep in &repo.dependencies {
                 if let Some(key) = &dep.needs.catalog_key {
-                    // A retry re-reads the dependency's catalog.
-                    if dep.needs.revalidate {
+                    // A retry re-reads the dependency's catalog, as does
+                    // a run after a pre-write re-read found it changed.
+                    if dep.needs.revalidate
+                        || repo
+                            .forced_catalogs
+                            .contains(&crate::inputs::catalog_key(key))
+                    {
                         plan.forced.insert(key.clone());
                     }
                     plan.keys.insert(key.clone());

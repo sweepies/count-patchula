@@ -71,9 +71,12 @@ serves a catalog from its stored view, whatever the key's wait, when the
 watch row, under the scope it was read from, within its bound, and the view
 covers the versions the run needs; otherwise it reads through as the CLI
 does. A writing run reads the
-catalog of each proposal it is about to write live first, where the lookup
-served it from a stored view, and holds a version that has since been
-yanked, deprecated or removed.
+catalog of each version it is about to write live first, where the lookup
+served it from a stored view; when one has changed since, it writes and
+settles nothing derived from it (closing obsolete PRs comes before the
+read), and the repository ends `stale` and runs again,
+reading those catalogs live ([the live read before a
+write](/internals/scheduler/#the-live-read-before-a-write)).
 A run that will write reads its control and write inventory beside the
 head check as well: that read anchors its per-page checks on its own
 first page and is kept only when its default branch, head commit and

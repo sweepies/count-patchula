@@ -130,22 +130,43 @@ of every row it read.
 
 ## The live read before a write
 
-A version read from a stored view may have been yanked, deprecated or
-removed since. Before a PR is opened or updated, the write reads live the
-catalog of every version a planned write carries (a proposal, or an approved
-batch target the run no longer proposes) where the lookup served that
-catalog from a stored view. It holds the plan (a blocked skip, with the
-reason in the report) when the version is yanked or deprecated in the live
-catalog, or gone from it when the catalog the run used listed it. The run
-keeps, per reused catalog, the hashes of the versions it listed for that
-comparison, so the write never compares against a view the poller replaced
-meanwhile. The fresh view is stored when it can be; the check reads what
-was fetched either way. Only plans about to be written are checked: an
-unchanged PR settled from its receipt, a held plan or a dry run sends
-nothing. A catalog that cannot be read again, or only from a registry's
-quota fallback, leaves its plan as it was. This applies to every writing
-run, the CLI's included; a catalog the run itself just read is not read
-again.
+A catalog read from a stored view may have changed since: a release
+published, yanked, deprecated or removed. Before a PR is opened or
+updated, the write reads live the catalog of every version a planned
+write carries (a proposal, or a batch target) where the lookup served that
+catalog from a stored view, and compares it with the catalog the run
+evaluated, by the same content hash a watch row keeps. The run keeps that
+hash per reused catalog, so the write never compares against a view the
+poller replaced meanwhile.
+
+When any of them differs, the run settles and writes nothing derived from
+the stale catalog: the repository's write stops there and it ends
+[`stale`](/reference/report/#repositories), naming the catalogs that
+changed. A stale repository records no schedule turn and no stored answer
+for the sweep, and the server runs it again after a minute, as it does for
+any other race. The fresh views are stored when they can be, and the
+catalogs that changed are remembered for the repository (`changed-catalogs`
+state): its next run reads them live in its lookup, as a manual retry
+does, so its own re-read has nothing of them left to find, and a run that
+completes having read them all fresh, not from a registry's quota
+fallback, forgets them. A catalog found changed therefore costs one extra
+run: each rerun reads live every catalog an earlier re-read found changed,
+and the set only grows until a run completes. A different catalog that
+changes before the rerun's write costs another. After three requeues the
+claim fails instead (`requeue-limit`) and retries with the failure backoff,
+so a repository whose catalogs keep changing never retries every minute.
+
+Only plans about to be written are checked: an unchanged PR settled from
+its receipt, a held plan or a dry run sends nothing. A catalog that cannot
+be read again, or only from a registry's quota fallback, counts as
+unchanged. This applies to every writing run, the CLI's included, where
+`run` then exits 5; a catalog the run itself just read is not read again.
+The one write before the re-read is closing obsolete PRs, those on
+branches no plan of the run wants.
+
+A batch target the run's catalog lists as yanked or deprecated holds the
+batch, whether the catalog was read live or served from a stored view;
+proposals never name such a release.
 
 ## Bounds
 
