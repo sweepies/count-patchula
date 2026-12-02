@@ -139,6 +139,47 @@ fn without_tools(lock: &Value) -> Value {
     lock
 }
 
+/// The backends whose `package-pins` row the committed lock keeps and the
+/// generated one dropped because a selected tool's new entry now names that
+/// pin's repository itself: mise writes a kept pin only while every entry of
+/// its package lacks one (`package_pins_to_write` in mise's source).
+fn carried_pins(before: &Value, after: &Value, selected: &BTreeSet<String>) -> BTreeSet<String> {
+    let empty = serde_json::Map::new();
+    let kept = after["package-pins"].as_object().unwrap_or(&empty);
+    before["package-pins"]
+        .as_object()
+        .unwrap_or(&empty)
+        .iter()
+        .filter(|(backend, pin)| {
+            !kept.contains_key(*backend)
+                && selected
+                    .iter()
+                    .filter_map(|key| after["tools"][key].as_array())
+                    .flatten()
+                    .any(|entry| {
+                        entry["backend"].as_str() == Some(backend.as_str())
+                            && entry["provenance"] == **pin
+                    })
+        })
+        .map(|(backend, _)| backend.clone())
+        .collect()
+}
+
+/// `lock` without the `package-pins` rows of `backends`, and without the
+/// table once it is empty, as mise writes it.
+fn without_pins(lock: &Value, backends: &BTreeSet<String>) -> Value {
+    let mut lock = lock.clone();
+    if let Some(top) = lock.as_object_mut()
+        && let Some(pins) = top.get_mut("package-pins").and_then(Value::as_object_mut)
+    {
+        pins.retain(|backend, _| !backends.contains(backend));
+        if pins.is_empty() {
+            top.remove("package-pins");
+        }
+    }
+    lock
+}
+
 /// Whether `after` is `before` with nothing changed but table keys left out,
 /// as a mise that does not know a field writes an entry back. Arrays keep
 /// their length and scalars their value.
@@ -161,9 +202,11 @@ fn omits_only(before: &Value, after: &Value) -> bool {
 }
 
 /// One table section of a lockfile: its header line through the line before
-/// the next header, and the `tools` entry it belongs to, if any.
+/// the next header, the `tools` entry it belongs to, if any, and the backend
+/// of the `package-pins` row it holds, if it is one.
 struct Section<'a> {
     tool: Option<String>,
+    pin: Option<String>,
     text: &'a str,
 }
 
@@ -191,27 +234,42 @@ fn sections(text: &str) -> Result<(&str, Vec<Section<'_>>), String> {
                 [tools, tool, ..] if tools.get() == "tools" => Some(tool.get().to_owned()),
                 _ => None,
             };
-            starts.push((offset, tool));
+            let pin = match keys.as_slice() {
+                [pins, backend] if pins.get() == "package-pins" => Some(backend.get().to_owned()),
+                _ => None,
+            };
+            starts.push((offset, tool, pin));
         }
         offset += line.len();
     }
-    let preamble = &text[..starts.first().map_or(text.len(), |(start, _)| *start)];
+    let preamble = &text[..starts.first().map_or(text.len(), |(start, ..)| *start)];
     let sections = starts
         .iter()
         .enumerate()
-        .map(|(i, (start, tool))| Section {
+        .map(|(i, (start, tool, pin))| Section {
             tool: tool.clone(),
-            text: &text[*start..starts.get(i + 1).map_or(text.len(), |(next, _)| *next)],
+            pin: pin.clone(),
+            text: &text[*start..starts.get(i + 1).map_or(text.len(), |(next, ..)| *next)],
         })
         .collect();
     Ok((preamble, sections))
 }
 
 /// The committed lockfile with each `take` tool's sections replaced by the
-/// generated lockfile's, every other byte kept. A taken tool the committed
-/// lock lacks is inserted before the first tool that sorts after it.
-fn graft(original: &str, generated: &str, take: &BTreeSet<String>) -> Result<String, String> {
+/// generated lockfile's and the `package-pins` rows of `unpin` removed, every
+/// other byte kept. A taken tool the committed lock lacks is inserted before
+/// the first tool that sorts after it.
+fn graft(
+    original: &str,
+    generated: &str,
+    take: &BTreeSet<String>,
+    unpin: &BTreeSet<String>,
+) -> Result<String, String> {
     let (preamble, committed) = sections(original)?;
+    let rows: BTreeSet<&str> = committed.iter().filter_map(|s| s.pin.as_deref()).collect();
+    if unpin.iter().any(|backend| !rows.contains(backend.as_str())) {
+        return Err("mise lock dropped a package pin in a form the Count cannot graft".into());
+    }
     let (_, fresh) = sections(generated)?;
     let mut blocks: BTreeMap<&str, String> = BTreeMap::new();
     for section in &fresh {
@@ -237,6 +295,13 @@ fn graft(original: &str, generated: &str, take: &BTreeSet<String>) -> Result<Str
     let mut out = String::from(preamble);
     let mut emitted = BTreeSet::new();
     for section in &committed {
+        if section
+            .pin
+            .as_ref()
+            .is_some_and(|backend| unpin.contains(backend))
+        {
+            continue;
+        }
         if let Some(tool) = section.tool.as_deref() {
             while inserts.last().is_some_and(|insert| *insert < tool) {
                 out.push_str(&blocks[inserts.pop().unwrap()]);
@@ -902,11 +967,14 @@ impl Runner {
         }
         // Everything outside `tools` is the lockfile's own metadata and
         // sections a tool entry may refer to: any change, a lost key
-        // included, holds.
-        if without_tools(&before) != without_tools(&after) {
+        // included, holds, but for a package pin a selected tool's new entry
+        // took over.
+        let unpin = carried_pins(&before, &after, &selected);
+        let kept = without_pins(&without_tools(&before), &unpin);
+        if kept != without_tools(&after) {
             return Err(format!(
                 "mise lock changed lockfile metadata: {}",
-                changed(&without_tools(&before), &without_tools(&after)).join(", ")
+                changed(&kept, &without_tools(&after)).join(", ")
             )
             .into());
         }
@@ -935,11 +1003,11 @@ impl Runner {
             )
             .into());
         }
-        let grafted = graft(original, &generated, &take)?;
+        let grafted = graft(original, &generated, &take, &unpin)?;
         // The grafted text must read as the committed lock with exactly the
-        // taken entries replaced by mise's.
+        // taken entries replaced by mise's and the carried pins removed.
         let written = parsed(&grafted)?;
-        let mut expected = before.clone();
+        let mut expected = without_pins(&before, &unpin);
         for key in &take {
             expected["tools"][key] = after["tools"][key].clone();
         }

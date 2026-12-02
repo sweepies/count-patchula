@@ -2553,6 +2553,24 @@ impl Executor for MiseFixture {
             if self.fault == "mismatch" {
                 lock = lock.replace("version = \"24.0.0\"", "version = \"24.0.1\"");
             }
+            // A kept package pin is written only while no entry of its
+            // package names a repository: the new entry carries it.
+            if let Some(repository) = match self.fault {
+                "pin-carried" => Some(Some(SKILLS_REPOSITORY)),
+                "pin-elsewhere" => Some(Some("github.com/example/elsewhere")),
+                "pin-lost" => Some(None),
+                _ => None,
+            } {
+                lock = lock.replace(&skills_pin(), "");
+                if let Some(repository) = repository {
+                    lock = lock.replace(
+                        "backend = \"npm:skills\"\n",
+                        &format!(
+                            "backend = \"npm:skills\"\nprovenance = {{ repository = \"{repository}\" }}\n"
+                        ),
+                    );
+                }
+            }
             // An npm tool keeps its dependency graph in a sidecar beside the
             // lockfile: mise writes the new version's and removes the old.
             if lock.contains("aube = ") {
@@ -2800,7 +2818,7 @@ fn sidecar_repository(dir: &str, root: &str) -> BTreeMap<String, String> {
 
 /// A targeted update of `npm:skills` from 22.0.0 to 24.0.0 in `dir`'s
 /// `mise.toml`, with the fake mise applying `fault`.
-async fn mise_sidecar_update(
+async fn mise_skills_update(
     files: BTreeMap<String, String>,
     dir: &str,
     fault: &'static str,
@@ -2858,7 +2876,7 @@ async fn mise_sidecar_update(
 async fn mise_lock_moves_the_dependency_sidecar_with_its_entry() {
     for (dir, root) in [("", ".mise/locks"), (".config", "mise/locks")] {
         let files = sidecar_repository(dir, root);
-        let p = mise_sidecar_update(files, dir, "").await;
+        let p = mise_skills_update(files, dir, "").await;
         assert_eq!(
             p.action().status,
             BranchStatus::Planned,
@@ -2902,7 +2920,7 @@ async fn mise_lock_holds_sidecars_it_cannot_account_for() {
         "sidecar-keep-old",
         "sidecar-stray",
     ] {
-        let p = mise_sidecar_update(sidecar_repository("", ".mise/locks"), "", fault).await;
+        let p = mise_skills_update(sidecar_repository("", ".mise/locks"), "", fault).await;
         assert_eq!(
             p.action().status,
             BranchStatus::Error,
@@ -2925,13 +2943,82 @@ async fn mise_lock_refuses_sidecar_pointers_it_does_not_follow() {
         let mut files = sidecar_repository("", ".mise/locks");
         let lock = files["mise.lock"].replace(".mise/locks/npm-skills/22.0.0", path);
         files.insert("mise.lock".into(), lock);
-        let p = mise_sidecar_update(files, "", "").await;
+        let p = mise_skills_update(files, "", "").await;
         assert_eq!(
             p.action().status,
             BranchStatus::Error,
             "{path}: {:?}",
             p.action()
         );
+    }
+}
+
+const SKILLS_REPOSITORY: &str = "github.com/example/skills";
+
+/// The `package-pins` row a revision 5 lock keeps for `npm:skills` while its
+/// entries name no repository.
+fn skills_pin() -> String {
+    format!("[package-pins.\"npm:skills\"]\nrepository = \"{SKILLS_REPOSITORY}\"\n\n")
+}
+
+/// A repository pinning `npm:skills` 22.0.0 and `npm:other` in a revision 5
+/// lock that keeps a package pin for `npm:skills`, and for `npm:other` when
+/// `other_pin`.
+fn pinned_repository(other_pin: bool) -> BTreeMap<String, String> {
+    let other = if other_pin {
+        "[package-pins.\"npm:other\"]\nrepository = \"github.com/example/other\"\n\n"
+    } else {
+        ""
+    };
+    let lock = format!(
+        "lockfile_version = 5\n\n{other}{skills}\
+         [[tools.\"npm:other\"]]\nversion = \"1.0.0\"\n\
+         backend = \"npm:other\"\nspecifiers = [\"1.0.0\"]\n\n\
+         [[tools.\"npm:skills\"]]\nversion = \"22.0.0\"\n\
+         backend = \"npm:skills\"\nspecifiers = [\"22.0.0\"]\n",
+        skills = skills_pin(),
+    );
+    BTreeMap::from([
+        (
+            "mise.toml".into(),
+            "[tools]\n\"npm:skills\" = \"22.0.0\"\n\"npm:other\" = \"1.0.0\"\n".into(),
+        ),
+        ("mise.lock".into(), lock),
+    ])
+}
+
+/// A package pin the updated tool's new entry names itself leaves the lock
+/// with the update; another package's pin stays as committed.
+#[tokio::test]
+async fn mise_lock_drops_a_package_pin_the_new_entry_carries() {
+    for other_pin in [true, false] {
+        let files = pinned_repository(other_pin);
+        let committed = files["mise.lock"].clone();
+        let p = mise_skills_update(files, "", "pin-carried").await;
+        assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+        let expected = committed.replace(&skills_pin(), "").replace(
+            "version = \"22.0.0\"\nbackend = \"npm:skills\"\nspecifiers = [\"22.0.0\"]\n",
+            &format!(
+                "version = \"24.0.0\"\nbackend = \"npm:skills\"\nprovenance = {{ repository = \"{SKILLS_REPOSITORY}\" }}\nspecifiers = [\"24.0.0\"]\n"
+            ),
+        );
+        assert_eq!(p.contents()["mise.lock"], expected);
+    }
+}
+
+/// A package pin dropped while the new entry names no repository, or
+/// another one, holds the update.
+#[tokio::test]
+async fn mise_lock_holds_a_package_pin_dropped_without_its_repository() {
+    for fault in ["pin-lost", "pin-elsewhere"] {
+        let p = mise_skills_update(pinned_repository(true), "", fault).await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Error,
+            "{fault}: {:?}",
+            p.action()
+        );
+        assert!(!p.contents().contains_key("mise.lock"), "{fault}");
     }
 }
 

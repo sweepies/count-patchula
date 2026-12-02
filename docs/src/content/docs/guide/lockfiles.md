@@ -60,7 +60,10 @@ updated tools' entries are written. Every other entry keeps its committed bytes,
 including fields a newer mise wrote that the Count's mise does not know. Any
 other change mise makes fails the update with the entries it changed: another
 tool's entry, an entry added or removed, or the lockfile's own metadata such as
-`lockfile_version`.
+`lockfile_version`. One metadata change is part of an update: mise removes an
+npm package's `[package-pins]` row once the updated tool's new entry records
+that same repository as its provenance, and the Count removes it with the
+entry.
 
 mise keeps the dependency graph of an `npm:` or `pipx:` tool in a sidecar
 directory beside the lockfile (`.mise/locks/<tool>/<version>/`, or
