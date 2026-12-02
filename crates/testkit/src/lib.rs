@@ -56,6 +56,7 @@ impl Body {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedRequest {
     pub method: String,
     pub url: String,
@@ -64,6 +65,7 @@ pub struct RecordedRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedResponse {
     pub status: u16,
     pub headers: Headers,
@@ -71,6 +73,7 @@ pub struct RecordedResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interaction {
     pub request: RecordedRequest,
     pub response: RecordedResponse,
@@ -78,6 +81,7 @@ pub struct Interaction {
 
 /// Provenance is either a real endpoint recording or explicitly simulated.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Cassette {
     pub schema_version: u32,
     pub provenance: String,
@@ -315,9 +319,9 @@ impl Transport for Recorder {
             let blobs = blobs::take(&key, &mut body);
             if blobs
                 .iter()
-                .any(|(_, content)| self.redactor.has_literal(content))
+                .any(|(_, content)| self.redactor.has_credential(content))
             {
-                panic!("a recorded Git blob holds one of the recording's credentials");
+                panic!("a recorded Git blob holds a credential, which redacting would break");
             }
             self.redactor.body(&mut body);
             blobs::put(&mut body, blobs);
@@ -444,11 +448,11 @@ fn write_fixture(
 
 impl Cassette {
     /// Fails when `redactor` finds a possible secret in the cassette. Git
-    /// blob contents, kept as GitHub served them, are checked only for the
-    /// redactor's literal credentials.
+    /// blob contents, kept as GitHub served them, are checked for literals and
+    /// token shapes, not for URL credentials.
     pub fn check(&self, redactor: &Redactor) -> Result<(), Error> {
         let (interactions, blobs) = blobs::without(&self.interactions);
-        if blobs.iter().any(|content| redactor.has_literal(content)) {
+        if blobs.iter().any(|content| redactor.has_credential(content)) {
             return Err(failure("possible secret in a cassette's Git blob"));
         }
         let scanned = Self {

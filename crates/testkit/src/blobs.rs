@@ -2,8 +2,8 @@
 //! its bytes hash to the SHA it asked for, so a recording keeps them as GitHub
 //! served them: redacting a URL inside a workflow file would make the replayed
 //! blob fail that check. Only content that hashes to the SHA its request named
-//! is a blob here; it came from the repository, not from the recording's
-//! credentials, which it is still checked for.
+//! is a blob here; it came from the repository. It is still checked for the
+//! recording's literals and for token shapes, only not rewritten.
 use crate::{Body, Interaction, RecordedRequest};
 use serde_json::Value;
 use sha1::{Digest, Sha1};

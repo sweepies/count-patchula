@@ -284,13 +284,18 @@ async fn recording_keeps_git_blob_contents_as_served() {
     assert_eq!(check_directory(directory.path(), &redactor).unwrap(), 2);
 }
 
-/// A blob holding one of the recording's literal credentials is refused, by
-/// the recorder and by the scans.
+/// A blob holding one of the recording's literals or a token shape is
+/// refused, by the recorder and by the scans.
 #[tokio::test]
-async fn a_git_blob_holding_a_recording_credential_is_refused() {
+async fn a_git_blob_holding_a_credential_is_refused() {
+    for content in ["token: custom-private-value\n", "token: ghp_abc123\n"] {
+        refused(content).await;
+    }
+}
+
+async fn refused(content: &'static str) {
     let redactor = Redactor::default().with_literals(["custom-private-value".into()]);
     let directory = tempfile::tempdir().unwrap();
-    let content = "token: custom-private-value\n";
     let url = format!(
         "https://api.github.com/repos/o/n/git/blobs/{}",
         blob_sha(content)
@@ -317,4 +322,17 @@ async fn a_git_blob_holding_a_recording_credential_is_refused() {
     std::fs::write(&path, cassette.to_string()).unwrap();
     assert!(check_directory(directory.path(), &redactor).is_err());
     assert!(Replay::open(&path, redactor).is_err());
+}
+
+/// A cassette field the scanner does not know fails rather than going
+/// unscanned.
+#[test]
+fn a_cassette_with_an_unknown_field_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("extra.json"),
+        r#"{"schema_version":1,"provenance":"Simulated","interactions":[],"note":"anything"}"#,
+    )
+    .unwrap();
+    assert!(check_directory(directory.path(), &Redactor::default()).is_err());
 }

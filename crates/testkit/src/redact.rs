@@ -104,11 +104,10 @@ impl Redactor {
         text
     }
 
-    /// Whether `text` holds one of the literal credentials.
-    pub(crate) fn has_literal(&self, text: &str) -> bool {
-        self.literals
-            .iter()
-            .any(|literal| text.contains(literal.as_str()))
+    /// Whether `text` holds a credential: one of the literals or a token
+    /// shape. URLs are not rewritten, so a URL's userinfo is not one.
+    pub(crate) fn has_credential(&self, text: &str) -> bool {
+        self.pattern_text(text) != text
     }
 
     pub fn field(&self, name: &str, value: &str) -> String {
