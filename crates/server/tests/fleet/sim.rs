@@ -779,8 +779,12 @@ struct Sim {
     staleness: BTreeMap<&'static str, Vec<i64>>,
     violations: Vec<Violation>,
     checks: (usize, usize),
-    /// Each repository's report row from its last full run.
+    /// Each repository's report row from its last full run that was not
+    /// stale: a stale run settled nothing.
     rows: BTreeMap<String, patchula_report::Repository>,
+    /// Repositories a run left stale, which the server runs again once the
+    /// requeue delay passes, and when that is.
+    requeued: (BTreeSet<String>, Option<i64>),
     moves: u32,
     advisories: u32,
     /// `patchula_engine::rechecked` at the last drain.
@@ -935,6 +939,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         violations: Vec::new(),
         checks: (0, 0),
         rows: BTreeMap::new(),
+        requeued: (BTreeSet::new(), None),
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
@@ -1166,6 +1171,25 @@ impl Sim {
             .timestamp_millis();
         loop {
             let next_event = events.peek().map(|(at, _)| *at);
+            // The server's workers claim a requeued repository as soon as
+            // its delay passes; the walk wakes for it as for an event.
+            if let Some(at) = self.requeued.1
+                && next_event.is_none_or(|next| at <= next)
+                && at < next_sweep
+            {
+                self.set_clock(at);
+                self.poll().await;
+                let names: Vec<String> = std::mem::take(&mut self.requeued.0)
+                    .into_iter()
+                    .filter(|name| self.tracks.contains_key(name))
+                    .collect();
+                self.requeued.1 = None;
+                self.drain().await;
+                if !names.is_empty() {
+                    self.check(&names).await;
+                }
+                continue;
+            }
             if next_event.is_none_or(|at| at >= next_sweep) {
                 if next_sweep >= end {
                     break;
@@ -1329,7 +1353,14 @@ impl Sim {
                             .unwrap_or_else(|| "none".to_owned()),
                     )
                     .or_default() += 1;
-                self.rows.insert(row.repository.clone(), row);
+                if row.status == patchula_report::Status::Stale {
+                    self.requeued.0.insert(row.repository.clone());
+                    self.requeued.1.get_or_insert(
+                        self.clock().timestamp_millis() + patchula_cache::queue::RETRY_MS,
+                    );
+                } else {
+                    self.rows.insert(row.repository.clone(), row);
+                }
             }
         }
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());

@@ -171,7 +171,10 @@ with today's.
   deliveries through the router, and drains the queue. Before each sweep
   and each event it runs the [poller](/internals/scheduler/) over every
   watch row due at that instant, as the poller's task would have between
-  the walk's steps; its requests count with the rest.
+  the walk's steps; its requests count with the rest. A run that leaves a
+  repository stale wakes the walk once the requeue delay passes, as a
+  worker would claim it then, and the oracle keeps comparing against the
+  repository's last row that was not stale.
 - **Clock.** Every wall-clock read on the server's path, the cache's, the
   HTTP freshness rules' and the datasources' goes through
   `patchula_cache::clock`; the GitHub client keeps the system clock, so
