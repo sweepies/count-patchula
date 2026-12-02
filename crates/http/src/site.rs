@@ -22,7 +22,7 @@ tokio::task_local! {
 /// test-build counters outside the request path leave it out too.
 pub async fn shadow<F: std::future::Future>(work: F) -> F::Output {
     #[cfg(feature = "sites")]
-    return SHADOW.scope((), work).await;
+    return SHADOW.scope((), Box::pin(work)).await;
     #[cfg(not(feature = "sites"))]
     work.await
 }
@@ -35,10 +35,12 @@ pub fn shadowed() -> bool {
     false
 }
 
-/// Runs `work` booked under `name`.
+/// Runs `work` booked under `name`. Test builds box it: a scope keeps the
+/// stage's future, and the write path's are large enough that an unboxed
+/// copy in every scope overflows a test thread's stack.
 pub async fn scope<F: std::future::Future>(name: &'static str, work: F) -> F::Output {
     #[cfg(feature = "sites")]
-    return SITE.scope(name, work).await;
+    return SITE.scope(name, Box::pin(work)).await;
     #[cfg(not(feature = "sites"))]
     {
         let _ = name;
