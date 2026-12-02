@@ -60,6 +60,7 @@ impl Batch for Recording {
     }
 }
 
+pub use super::differential::{Collect, KnownFailure, checked as differentials};
 pub use crate::poller::Tick;
 
 /// A server over `transport` and `cache`, acting as `app`.

@@ -45,7 +45,29 @@ pub struct Config {
     /// operator mirror; always one fewer than the installations at most,
     /// so a single installation reads npm itself.
     pub mirrors: usize,
+    /// Pushes a person makes straight to a repository's default branch,
+    /// per repository and day, delivered or not.
+    pub pushes: f64,
+    /// The rate of the other GitHub-side events (PR merges and closes,
+    /// dashboard ticks, check events, dropped PR webhooks), as a share of
+    /// [`GITHUB_RATES`]: 1.0 is the busy fleet those rates describe, 0.0
+    /// turns them off.
+    pub github: f64,
 }
+
+/// Each GitHub-side event's rate per repository and day at
+/// `Config::github = 1.0`, a busy fleet: most default-branch moves are
+/// merged PRs, each push and PR update ends in several check suites, and a
+/// person merges or closes one of the Count's open PRs every few days.
+/// Dashboard ticks count over the repositories with a dashboard.
+pub const GITHUB_RATES: [(Event, f64); 6] = [
+    (Event::PersonMerge, 1.5),
+    (Event::CountMerge, 0.3),
+    (Event::CountClose, 0.05),
+    (Event::DashboardTick, 0.4),
+    (Event::CheckCompleted, 4.0),
+    (Event::DroppedPrWebhook, 0.03),
+];
 
 /// An input change the event schedule makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,10 +92,24 @@ pub enum Event {
     ActionTagMove,
     /// An image tag moved to another digest.
     ImageTagMove,
+    /// A person merged someone's PR: a push to the default branch, and a
+    /// `pull_request` delivery the server ignores.
+    PersonMerge,
+    /// A person merged one of the Count's PRs.
+    CountMerge,
+    /// A person closed one of the Count's PRs unmerged.
+    CountClose,
+    /// A person ticked the dashboard's re-check box.
+    DashboardTick,
+    /// A check suite completed on a PR: the Count's or someone else's.
+    CheckCompleted,
+    /// A merge or close of one of the Count's PRs whose deliveries were
+    /// all lost, its push's included.
+    DroppedPrWebhook,
 }
 
 impl Event {
-    pub const ALL: [Event; 10] = [
+    pub const ALL: [Event; 16] = [
         Event::Publish,
         Event::Prerelease,
         Event::Eligible,
@@ -84,6 +120,12 @@ impl Event {
         Event::DroppedPush,
         Event::ActionTagMove,
         Event::ImageTagMove,
+        Event::PersonMerge,
+        Event::CountMerge,
+        Event::CountClose,
+        Event::DashboardTick,
+        Event::CheckCompleted,
+        Event::DroppedPrWebhook,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -97,6 +139,12 @@ impl Event {
             Event::DroppedPush => "dropped-push",
             Event::ActionTagMove => "action-tag-move",
             Event::ImageTagMove => "image-tag-move",
+            Event::PersonMerge => "person-pr-merge",
+            Event::CountMerge => "count-pr-merge",
+            Event::CountClose => "count-pr-close",
+            Event::DashboardTick => "dashboard-tick",
+            Event::CheckCompleted => "check-completed",
+            Event::DroppedPrWebhook => "dropped-pr-webhook",
         }
     }
 }
@@ -148,10 +196,17 @@ impl Bounds {
                 Event::Eligible => self.sweep,
                 // The OSV listing expires, then the next sweep reads it.
                 Event::Advisory | Event::LockAdvisory => self.advisory + self.sweep,
-                Event::Push => 0,
+                // A delivered webhook runs the repository at once.
+                Event::Push
+                | Event::PersonMerge
+                | Event::CountMerge
+                | Event::CountClose
+                | Event::DashboardTick
+                | Event::CheckCompleted => 0,
                 // The quiet check makes no head check: the six-hour full
-                // run, at the sweep after it, is what sees the push.
-                Event::DroppedPush => FULL_RUN_MS + self.sweep,
+                // run (the catch-up), at the sweep after it, is what sees
+                // the push, merge or close.
+                Event::DroppedPush | Event::DroppedPrWebhook => FULL_RUN_MS + self.sweep,
                 // Hinted digests are read again on every sweep.
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
@@ -164,8 +219,15 @@ impl Bounds {
             }
             Event::Eligible => "sweep + slack",
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + sweep + slack",
-            Event::Push => "slack",
-            Event::DroppedPush => "FULL_RUN (6 h) + sweep + slack",
+            Event::Push
+            | Event::PersonMerge
+            | Event::CountMerge
+            | Event::CountClose
+            | Event::DashboardTick
+            | Event::CheckCompleted => "slack",
+            Event::DroppedPush | Event::DroppedPrWebhook => {
+                "catch-up (FULL_RUN, 6 h) + sweep + slack"
+            }
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
         };
         Event::ALL
@@ -188,16 +250,62 @@ fn minutes(ms: i64) -> String {
 }
 
 /// Counts requests by host while the server, not the oracle, sends them.
+/// The differential's shadow requests are forwarded uncounted.
 struct Counting {
     hosts: Arc<Hosts>,
     on: AtomicBool,
     counts: Mutex<BTreeMap<String, u64>>,
-    /// GitHub requests by API, phase and endpoint class.
+    /// GitHub requests by API, phase, endpoint class, call site and answer
+    /// (`2xx`, `304`, `other`).
     github: Mutex<BTreeMap<String, u64>>,
     /// Requests quiet checks sent, by host.
     replay: Mutex<BTreeMap<String, u64>>,
     /// The poller is running, so what is sent is its.
     polling: AtomicBool,
+    /// Repositories a GitHub write named since the last drain.
+    wrote: Mutex<BTreeSet<String>>,
+}
+
+/// The fleet repository a GitHub write names: by its REST path, or by the
+/// `fleet/repo-NNN` a GraphQL mutation's variables carry.
+fn written_repository(request: &reqwest::Request) -> Option<String> {
+    let path = request.url().path();
+    if path == "/graphql" {
+        let body = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(body);
+        let prefix = format!("{}/repo-", fleet::OWNER);
+        let at = text.find(&prefix)?;
+        let digits: String = text[at + prefix.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        return Some(format!("{prefix}{digits}"));
+    }
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match segments.as_slice() {
+        ["repos", owner, name, ..] if *owner == fleet::OWNER => Some(format!("{owner}/{name}")),
+        _ => None,
+    }
+}
+
+/// Whether `request` writes on GitHub.
+fn github_write(request: &reqwest::Request) -> bool {
+    if request.url().path() == "/graphql" {
+        let body = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        return value["query"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_start()
+            .starts_with("mutation");
+    }
+    request.method() != reqwest::Method::GET && !request.url().path().starts_with("/app/")
 }
 
 /// The endpoint class of a GitHub request, for the breakdown by cause.
@@ -205,7 +313,10 @@ fn github_class(request: &reqwest::Request) -> &'static str {
     let path = request.url().path();
     let method = request.method().as_str();
     if path == "/graphql" {
-        let body = request.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+        let body = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .unwrap_or_default();
         let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         let query = value["query"].as_str().unwrap_or_default();
         return if query.contains("FreshTagDigests") {
@@ -233,10 +344,28 @@ fn github_class(request: &reqwest::Request) -> &'static str {
         ("GET", ["repos", world::ACTIONS_OWNER, _, "git", "matching-refs", ..])
         | ("GET", ["repos", world::ACTIONS_OWNER, _, "releases" | "tags", ..]) => "tag-catalogs",
         ("GET", ["repos", world::ACTIONS_OWNER, _, "commits" | "git", ..]) => "digest:refs",
-        ("GET", ["repos", _, _]) | ("GET", ["repos", _, _, "branches", "main"]) => "head",
-        ("GET", ["repos", _, _, "branches"]) => "inventory",
-        ("GET", ["repos", _, _, "pulls" | "issues", ..]) => "pr-reads",
-        ("GET", ["repos", _, _, "git" | "commits" | "contents", ..]) => "git-reads",
+        ("GET", ["repos", _, _]) => "head:repository",
+        ("GET", ["repos", _, _, "branches", _]) => "head:branch",
+        ("GET", ["repos", _, _, "branches"]) => "inventory:branch-list",
+        ("GET", ["repos", _, _, "pulls"]) => {
+            let query: BTreeMap<_, _> = request.url().query_pairs().collect();
+            if query.get("state").is_some_and(|state| state == "all") {
+                "pr-reads:list-all"
+            } else if query.get("page").is_some_and(|page| page != "1") {
+                "pr-reads:list-open-later-page"
+            } else {
+                "pr-reads:list-open"
+            }
+        }
+        ("GET", ["repos", _, _, "pulls", _]) => "pr-reads:pull",
+        ("GET", ["repos", _, _, "issues", ..]) => "pr-reads:issue",
+        ("GET", ["repos", _, _, "pulls", ..]) => "pr-reads:other",
+        ("GET", ["repos", _, _, "git", "ref" | "refs" | "matching-refs", ..]) => "git-reads:ref",
+        ("GET", ["repos", _, _, "git", "commits", ..]) => "git-reads:commit",
+        ("GET", ["repos", _, _, "git", "trees", ..]) => "git-reads:tree",
+        ("GET", ["repos", _, _, "git", "blobs", ..]) => "git-reads:blob",
+        ("GET", ["repos", _, _, "compare", ..]) => "git-reads:compare",
+        ("GET", ["repos", _, _, "commits" | "contents" | "git", ..]) => "git-reads:other",
         ("GET", _) => "rest-other",
         _ => "writes",
     }
@@ -244,6 +373,10 @@ fn github_class(request: &reqwest::Request) -> &'static str {
 
 impl Transport for Counting {
     fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        if patchula_http::site::uncounted(&request) {
+            return self.hosts.send(request);
+        }
+        let mut booked = None;
         if self.on.load(Ordering::SeqCst) {
             let label = match (
                 request.url().host_str().unwrap_or_default(),
@@ -265,16 +398,51 @@ impl Transport for Counting {
                 } else {
                     "run"
                 };
-                let api = if label == "github-graphql" { "graphql" } else { "rest" };
-                let key = format!("{api}\t{phase}\t{}", github_class(&request));
-                *self.github.lock().unwrap().entry(key).or_default() += 1;
+                let api = if label == "github-graphql" {
+                    "graphql"
+                } else {
+                    "rest"
+                };
+                let site = patchula_http::site::current().unwrap_or("-");
+                booked = Some(format!(
+                    "{api}\t{phase}\t{}\t{site}",
+                    github_class(&request)
+                ));
+                if phase == "run"
+                    && github_write(&request)
+                    && let Some(repo) = written_repository(&request)
+                {
+                    self.wrote.lock().unwrap().insert(repo);
+                }
             }
             if patchula_engine::replaying() {
-                *self.replay.lock().unwrap().entry(label.clone()).or_default() += 1;
+                *self
+                    .replay
+                    .lock()
+                    .unwrap()
+                    .entry(label.clone())
+                    .or_default() += 1;
             }
             *self.counts.lock().unwrap().entry(label).or_default() += 1;
         }
-        self.hosts.send(request)
+        let exchange = self.hosts.send(request);
+        Box::pin(async move {
+            let response = exchange.await;
+            if let Some(key) = booked {
+                let answer = match &response {
+                    Ok(r) if r.status == reqwest::StatusCode::NOT_MODIFIED => "304",
+                    Ok(r) if r.status.is_success() => "2xx",
+                    _ => "other",
+                };
+                *self
+                    .github
+                    .lock()
+                    .unwrap()
+                    .entry(format!("{key}\t{answer}"))
+                    .or_default() += 1;
+            }
+            response
+        })
     }
 }
 
@@ -310,6 +478,18 @@ pub struct Day {
     /// repositories that came out quiet.
     pub replay_ms: u64,
     pub quiet_replay_ms: u64,
+    /// Full runs by cause: the claim's priority, and for a sweep claim the
+    /// quiet check's verdict.
+    pub causes: BTreeMap<String, usize>,
+    /// Full runs that wrote on GitHub, by cause.
+    pub wrote: BTreeMap<String, usize>,
+    /// Full runs by restore outcome and reason.
+    pub restores: BTreeMap<String, usize>,
+    /// Plans the receipts did not settle, by reason.
+    pub fallbacks: BTreeMap<String, usize>,
+    /// Scheduled events that found nothing to act on (no open Count PR to
+    /// merge, no dashboard to tick).
+    pub skipped: BTreeMap<&'static str, usize>,
 }
 
 /// A difference from the oracle that outlived its bound.
@@ -336,6 +516,12 @@ pub struct Outcome {
     pub watch: patchula_cache::watch::Summary,
     /// Microseconds each repository's settle took.
     pub settle_micros: Vec<u64>,
+    /// The differential's cold runs after the server's runs, and the
+    /// settled repositories they checked.
+    pub differentials: (u64, u64),
+    /// The differential's findings: the simulation collects them, and
+    /// reports them with its numbers, instead of stopping at the first.
+    pub findings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -437,6 +623,9 @@ struct Track {
     reported: BTreeSet<Group>,
     /// The previous observation's instant.
     last: i64,
+    /// Every event that reached the repository, as `instant event`, for a
+    /// violation's detail.
+    history: Vec<String>,
 }
 
 impl Track {
@@ -592,6 +781,15 @@ struct Sim {
     rechecked: u64,
     /// `patchula_engine::replay_time` at the last drain.
     replay: patchula_engine::ReplayTime,
+    /// The debug events full runs are booked from.
+    capture: crate::capture::Capture,
+    /// `(repository, branch)` of every Count PR a person closed unmerged.
+    closed: BTreeSet<(String, String)>,
+    /// Webhook deliveries posted so far, for their ids.
+    deliveries: u64,
+    /// Each repository's latest oracle row and planned branches, for a
+    /// violation's dump.
+    oracle: BTreeMap<String, (Option<patchula_report::Repository>, BTreeSet<String>)>,
 }
 
 /// The operator settings; `mirrored` installations read npm through
@@ -620,7 +818,7 @@ fn settings(reports: &std::path::Path, mirrored: &[u64]) -> Settings {
     Settings::load(&path).unwrap()
 }
 
-pub async fn run(config: Config) -> Outcome {
+pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
     let start = chrono::DateTime::parse_from_rfc3339(START)
         .unwrap()
         .with_timezone(&chrono::Utc);
@@ -666,6 +864,7 @@ pub async fn run(config: Config) -> Outcome {
         github: Mutex::default(),
         replay: Mutex::default(),
         polling: AtomicBool::new(false),
+        wrote: Mutex::default(),
     });
     let pem = patchula_testkit::app_key::AppKey::generate().pkcs1_pem();
     let app = patchula_github::app::App::new(
@@ -727,9 +926,21 @@ pub async fn run(config: Config) -> Outcome {
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
         replay: patchula_engine::replay_time(),
+        capture,
+        closed: BTreeSet::new(),
+        deliveries: 0,
+        oracle: BTreeMap::new(),
     };
+    let differentials = testing::differentials();
+    let collect = testing::Collect::start();
     sim.walk().await;
     patchula_cache::clock::thaw();
+    let after = testing::differentials();
+    let findings = collect.take();
+    drop(collect);
+    for finding in &findings {
+        dump(&format!("differential finding: {finding}\n"));
+    }
 
     let watch = sim.server.cache().watch_summary().await.unwrap();
     let settle_micros = sim
@@ -747,6 +958,8 @@ pub async fn run(config: Config) -> Outcome {
         )
         .unwrap() as u64;
     Outcome {
+        differentials: (after.0 - differentials.0, after.1 - differentials.1),
+        findings,
         catalog_rows,
         watch,
         settle_micros,
@@ -779,25 +992,38 @@ impl Sim {
     /// The event schedule: each kind's count per day, at minute-rounded
     /// instants that never land on a sweep's hour.
     fn schedule(&mut self) -> Vec<(i64, Event)> {
-        let n = self.config.size.repos as f64;
+        let n = self.repos.len() as f64;
+        let dashboards = self.repos.iter().filter(|r| r.dashboard).count() as f64;
         let p = self.world.lock().unwrap().packages.len() as f64;
-        let rates = [
+        let mut rates = vec![
             (Event::Publish, p * 0.06),
             (Event::Prerelease, p * 0.01),
             (Event::Deprecation, 0.5),
             (Event::Advisory, 1.0),
             (Event::LockAdvisory, 0.5),
-            (Event::Push, n * 0.3),
+            (Event::Push, n * self.config.pushes),
             (Event::DroppedPush, n * 0.04),
             (Event::ActionTagMove, 0.5),
             (Event::ImageTagMove, 0.5),
         ];
+        for (event, rate) in GITHUB_RATES {
+            let over = if event == Event::DashboardTick {
+                dashboards
+            } else {
+                n
+            };
+            rates.push((event, over * rate * self.config.github));
+        }
         let mut events = Vec::new();
         for day in 0..self.config.days {
-            for (event, rate) in rates {
-                // Every kind fires at least once on the first day, so even
-                // the smallest configuration exercises each bound.
-                let count = self.rng.poisson(rate).max(usize::from(day == 0));
+            for &(event, rate) in &rates {
+                // Every kind with a rate fires at least once on the first
+                // day, so even the smallest configuration exercises each
+                // bound.
+                let count = self
+                    .rng
+                    .poisson(rate)
+                    .max(usize::from(day == 0 && rate > 0.0));
                 for _ in 0..count {
                     let minute = 60 * self.rng.below(24) + 1 + self.rng.below(58);
                     let at = self.start + i64::from(day) * DAY_MS + minute as i64 * 60_000;
@@ -880,7 +1106,63 @@ impl Sim {
             claimed += batch.work.iter().filter(|w| !w.repo.is_empty()).count();
             worker += batch.elapsed.as_millis();
         }
+        // Each claimed repository's priority, the strongest when it was
+        // claimed more than once.
+        let mut priorities: BTreeMap<String, patchula_cache::queue::Priority> = BTreeMap::new();
+        for work in batches.iter().flat_map(|batch| &batch.work) {
+            if !work.repo.is_empty() {
+                let entry = priorities.entry(work.repo.clone()).or_insert(work.priority);
+                *entry = (*entry).min(work.priority);
+            }
+        }
+        let mut verdicts: BTreeMap<String, String> = BTreeMap::new();
+        let mut restores: BTreeMap<String, String> = BTreeMap::new();
+        let mut fallbacks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for event in self.capture.take() {
+            let Some(repo) = event.field("repo").map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            match event.message.as_str() {
+                "quiet check" => {
+                    verdicts.insert(repo, event.field("verdict").unwrap_or("?").to_owned());
+                }
+                "write receipt verification fallback" => {
+                    fallbacks
+                        .entry(repo)
+                        .or_default()
+                        .push(event.field("reason").unwrap_or("?").to_owned());
+                }
+                "write receipts restored" => {
+                    let outcome = if event.field("complete") == Some("true") {
+                        "complete".to_owned()
+                    } else if let Some(reason) = event.field("reason") {
+                        format!("partial:{reason}")
+                    } else {
+                        let mut why = Vec::new();
+                        for flag in ["obsolete", "bannered"] {
+                            if event.field(flag) == Some("true") {
+                                why.push(flag.to_owned());
+                            }
+                        }
+                        if event.field("unsettled").is_some_and(|n| n != "0") {
+                            why.push("unsettled".to_owned());
+                        }
+                        let mut plans = fallbacks.get(&repo).cloned().unwrap_or_default();
+                        plans.sort();
+                        plans.dedup();
+                        why.extend(plans.into_iter().map(|reason| format!("plan:{reason}")));
+                        format!("partial:{}", why.join("+"))
+                    };
+                    restores.insert(repo, outcome);
+                }
+                _ => {}
+            }
+        }
+        let wrote = std::mem::take(&mut *self.transport.wrote.lock().unwrap());
         let mut runs: BTreeMap<String, usize> = BTreeMap::new();
+        let mut causes: BTreeMap<String, usize> = BTreeMap::new();
+        let mut wrote_by_cause: BTreeMap<String, usize> = BTreeMap::new();
+        let mut restored: BTreeMap<String, usize> = BTreeMap::new();
         let mut rows = 0;
         let mut writes = 0;
         for entry in std::fs::read_dir(self.reports.path()).unwrap() {
@@ -905,6 +1187,28 @@ impl Sim {
                 *runs
                     .entry(status.as_str().unwrap_or("?").to_owned())
                     .or_default() += 1;
+                let repo = row.repository.to_ascii_lowercase();
+                let cause = match priorities.get(&repo) {
+                    Some(patchula_cache::queue::Priority::Person) => "person".to_owned(),
+                    Some(patchula_cache::queue::Priority::Check) => "check".to_owned(),
+                    Some(patchula_cache::queue::Priority::Sweep) => format!(
+                        "sweep:{}",
+                        verdicts.get(&repo).map_or("no-quiet-check", String::as_str)
+                    ),
+                    None => "unclaimed".to_owned(),
+                };
+                if wrote.contains(&repo) {
+                    *wrote_by_cause.entry(cause.clone()).or_default() += 1;
+                }
+                *causes.entry(cause).or_default() += 1;
+                *restored
+                    .entry(
+                        restores
+                            .get(&repo)
+                            .cloned()
+                            .unwrap_or_else(|| "none".to_owned()),
+                    )
+                    .or_default() += 1;
                 self.rows.insert(row.repository.clone(), row);
             }
         }
@@ -926,6 +1230,18 @@ impl Sim {
             *day.replay_requests.entry(host).or_default() += count;
         }
         day.branch_writes += writes;
+        for (cause, count) in causes {
+            *day.causes.entry(cause).or_default() += count;
+        }
+        for (cause, count) in wrote_by_cause {
+            *day.wrote.entry(cause).or_default() += count;
+        }
+        for (outcome, count) in restored {
+            *day.restores.entry(outcome).or_default() += count;
+        }
+        for reason in fallbacks.into_values().flatten() {
+            *day.fallbacks.entry(reason).or_default() += 1;
+        }
         day.batches += batches.len();
         day.worker_ms += worker;
         day.quiet += claimed.saturating_sub(rows);
@@ -959,6 +1275,9 @@ impl Sim {
         let pending = Pending::new(&self.bounds, event, wait, at, reach);
         if let Some(track) = self.tracks.get_mut(&self.repos[repo].name) {
             track.pending.push(pending);
+            track
+                .history
+                .push(format!("{} {}", world::iso(at), event.name()));
         }
     }
 
@@ -1044,12 +1363,71 @@ impl Sim {
                 let r = self.rng.below(self.repos.len());
                 let moved = self.push(r).map(|index| self.name(index));
                 let reach = if event == Event::Push {
-                    self.deliver(r).await;
+                    self.post_push(r).await;
+                    self.drain().await;
                     Reach::Repository
                 } else {
                     Reach::Push(moved)
                 };
                 self.pend_reach(r, event, now, reach);
+                vec![r]
+            }
+            Event::PersonMerge => {
+                let r = self.rng.below(self.repos.len());
+                let number = self.person_pull(r);
+                self.push(r);
+                let pr = self.finish_pull(r, number, true);
+                self.post_pull_closed(r, pr).await;
+                self.post_push(r).await;
+                self.drain().await;
+                self.pend_reach(r, event, now, Reach::Repository);
+                vec![r]
+            }
+            Event::CountMerge | Event::CountClose | Event::DroppedPrWebhook => {
+                let Some((r, number)) = self.count_pull(None) else {
+                    *self.day().skipped.entry(event.name()).or_default() += 1;
+                    return;
+                };
+                let merge = match event {
+                    Event::CountMerge => true,
+                    Event::CountClose => false,
+                    _ => self.rng.chance(0.7),
+                };
+                if merge {
+                    self.merge_count_pull(r, number);
+                }
+                let pr = self.finish_pull(r, number, merge);
+                if event != Event::DroppedPrWebhook {
+                    self.post_pull_closed(r, pr).await;
+                    if merge {
+                        self.post_push(r).await;
+                    }
+                    self.drain().await;
+                }
+                self.pend_reach(r, event, now, Reach::Repository);
+                vec![r]
+            }
+            Event::DashboardTick => {
+                let Some(r) = self.tick_dashboard().await else {
+                    *self.day().skipped.entry(event.name()).or_default() += 1;
+                    return;
+                };
+                self.drain().await;
+                self.pend_reach(r, event, now, Reach::Repository);
+                vec![r]
+            }
+            Event::CheckCompleted => {
+                let r = self.rng.below(self.repos.len());
+                // Half land on one of the Count's PRs when there is one,
+                // the rest on someone else's.
+                let number = match self.rng.chance(0.5) {
+                    true => self.count_pull(Some(r)).map(|(_, number)| number),
+                    false => None,
+                }
+                .unwrap_or_else(|| self.person_pull(r));
+                self.post_check(r, number).await;
+                self.drain().await;
+                self.pend_reach(r, event, now, Reach::Repository);
                 vec![r]
             }
             Event::ActionTagMove | Event::ImageTagMove => {
@@ -1150,15 +1528,19 @@ impl Sim {
         moved
     }
 
-    async fn deliver(&mut self, r: usize) {
+    /// Posts one signed webhook delivery for repository `r` through the
+    /// server's router; the caller drains the queue.
+    async fn post(&mut self, r: usize, event: &str, mut body: serde_json::Value) {
         use hmac::{KeyInit, Mac};
         let repo = &self.repos[r];
-        let body = serde_json::to_vec(&serde_json::json!({
-            "ref": "refs/heads/main", "after": repo.head(),
-            "installation": {"id": repo.installation}, "sender": {"login": "octo-dev"},
-            "repository": {"id": r + 100, "full_name": repo.name, "default_branch": "main", "private": false},
-        }))
-        .unwrap();
+        body["installation"] = serde_json::json!({"id": repo.installation});
+        body["repository"] = serde_json::json!({
+            "id": r + 100, "full_name": repo.name, "default_branch": "main", "private": false,
+        });
+        if body.get("sender").is_none() {
+            body["sender"] = serde_json::json!({"login": "octo-dev"});
+        }
+        let body = serde_json::to_vec(&body).unwrap();
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(SECRET).unwrap();
         mac.update(&body);
         let signature: String = mac
@@ -1167,19 +1549,234 @@ impl Sim {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        self.deliveries += 1;
         let request = axum::http::Request::post("/webhook")
             .header("x-hub-signature-256", format!("sha256={signature}"))
-            .header("x-github-event", "push")
+            .header("x-github-event", event)
             .header(
                 "x-github-delivery",
-                world::digest(&format!("{}@{}", repo.name, repo.pushes), 32),
+                world::digest(&format!("delivery-{}", self.deliveries), 32),
             )
             .header("content-type", "application/json")
             .body(axum::body::Body::from(body))
             .unwrap();
         let status = self.server.deliver(request).await;
-        assert!(status.is_success(), "push delivery answered {status}");
-        self.drain().await;
+        assert!(status.is_success(), "{event} delivery answered {status}");
+    }
+
+    async fn post_push(&mut self, r: usize) {
+        let after = self.repos[r].head();
+        self.post(
+            r,
+            "push",
+            serde_json::json!({"ref": "refs/heads/main", "after": after}),
+        )
+        .await;
+    }
+
+    async fn post_pull_closed(&mut self, r: usize, pr: serde_json::Value) {
+        let number = pr["number"].clone();
+        self.post(
+            r,
+            "pull_request",
+            serde_json::json!({"action": "closed", "number": number, "pull_request": pr}),
+        )
+        .await;
+    }
+
+    async fn post_check(&mut self, r: usize, number: u64) {
+        let side = serde_json::json!({"repo": {"id": r + 100, "full_name": self.repos[r].name}});
+        self.post(
+            r,
+            "check_suite",
+            serde_json::json!({
+                "action": "completed",
+                "sender": {"login": "octo-ci"},
+                "check_suite": {"pull_requests": [{"number": number, "head": side, "base": side}]},
+            }),
+        )
+        .await;
+    }
+
+    /// An open PR someone other than the Count has on repository `r`,
+    /// opened on its head when there is none.
+    fn person_pull(&mut self, r: usize) -> u64 {
+        let name = self.repos[r].name.clone();
+        let head = self.repos[r].head();
+        let mut state = self.github.state();
+        let repo = state.repositories.get_mut(&name).unwrap();
+        if let Some(number) = repo
+            .prs
+            .values()
+            .find(|pr| pr["state"] == "open" && pr["user"]["login"] == "octo-dev")
+            .and_then(|pr| pr["number"].as_u64())
+        {
+            return number;
+        }
+        let number = repo.prs.len() as u64 + 1;
+        let created = world::iso(self.now);
+        repo.prs.insert(
+            number,
+            serde_json::json!({"number": number, "node_id": format!("pr-{number}"),
+                "html_url": format!("https://github.com/{name}/pull/{number}"),
+                "state": "open", "title": format!("change {number}"), "body": "",
+                "head": {"ref": format!("topic/change-{number}"), "sha": head, "repo": {"full_name": name}},
+                "base": {"ref": "main", "repo": {"full_name": name}},
+                "user": {"login": "octo-dev"}, "labels": [], "auto_merge": null,
+                "merged_at": null, "created_at": created, "draft": false,
+                "mergeable": true, "mergeable_state": "clean"}),
+        );
+        number
+    }
+
+    /// One of the Count's open PRs, on repository `r` or on any, drawn at
+    /// random: its repository and number.
+    fn count_pull(&mut self, r: Option<usize>) -> Option<(usize, u64)> {
+        let open: Vec<(usize, u64)> = {
+            let state = self.github.state();
+            (0..self.repos.len())
+                .filter(|index| r.is_none_or(|r| r == *index))
+                .flat_map(|index| {
+                    state.repositories[&self.repos[index].name]
+                        .prs
+                        .values()
+                        .filter(|pr| pr["state"] == "open" && pr["user"]["login"] == BOT)
+                        .filter_map(|pr| pr["number"].as_u64())
+                        .map(move |number| (index, number))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        (!open.is_empty()).then(|| open[self.rng.below(open.len())])
+    }
+
+    /// Closes PR `number` on repository `r`, merged or not, as a person
+    /// does: a merged head branch is deleted, an unmerged one stays.
+    /// Returns the PR as its `pull_request` delivery carries it.
+    fn finish_pull(&mut self, r: usize, number: u64, merged: bool) -> serde_json::Value {
+        let name = self.repos[r].name.clone();
+        let at = world::iso(self.now);
+        let mut state = self.github.state();
+        let repo = state.repositories.get_mut(&name).unwrap();
+        let pr = repo.prs.get_mut(&number).unwrap();
+        pr["state"] = serde_json::json!("closed");
+        pr["closed_at"] = serde_json::json!(at);
+        pr["merged"] = serde_json::json!(merged);
+        let branch = pr["head"]["ref"].as_str().unwrap_or_default().to_owned();
+        let bot = pr["user"]["login"] == BOT;
+        if merged {
+            pr["merged_at"] = serde_json::json!(at);
+        }
+        let pr = pr.clone();
+        if merged {
+            repo.refs.remove(&format!("refs/heads/{branch}"));
+        }
+        drop(state);
+        if bot && !merged {
+            self.closed.insert((name, branch));
+        } else if bot {
+            self.closed.remove(&(name, branch));
+        }
+        pr
+    }
+
+    /// Merges the Count's PR `number` on repository `r` into its default
+    /// branch: what the PR's tip changed against its parent is applied to
+    /// the repository's current files, as a merge commit would.
+    fn merge_count_pull(&mut self, r: usize, number: u64) {
+        let name = self.repos[r].name.clone();
+        let (head, base) = {
+            let state = self.github.state();
+            let repo = &state.repositories[&name];
+            let branch = repo.prs[&number]["head"]["ref"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let files = |commit: Option<&str>| -> BTreeMap<String, String> {
+                let Some(tree) = commit
+                    .and_then(|sha| repo.commits.get(sha))
+                    .and_then(|commit| commit["tree"]["sha"].as_str())
+                    .and_then(|tree| repo.trees.get(tree))
+                    .and_then(serde_json::Value::as_array)
+                else {
+                    return BTreeMap::new();
+                };
+                tree.iter()
+                    .filter_map(|entry| {
+                        let path = entry["path"].as_str()?;
+                        let blob = repo.blobs.get(entry["sha"].as_str()?)?;
+                        Some((path.to_owned(), blob.clone()))
+                    })
+                    .collect()
+            };
+            let tip = repo.refs.get(&format!("refs/heads/{branch}")).cloned();
+            let parent = tip
+                .as_deref()
+                .and_then(|tip| repo.commits.get(tip))
+                .and_then(|commit| commit["parents"][0]["sha"].as_str())
+                .map(str::to_owned);
+            (files(tip.as_deref()), files(parent.as_deref()))
+        };
+        let (new, old) = (fleet::pinned(&head), fleet::pinned(&base));
+        let world = self.world.lock().unwrap();
+        let repo = &mut self.repos[r];
+        for (package, value) in &new {
+            if old.get(package) == Some(value) {
+                continue;
+            }
+            let Some(index) = world.packages.iter().position(|p| &p.name == package) else {
+                continue;
+            };
+            if !repo.deps.contains_key(&index) {
+                continue;
+            }
+            repo.deps.insert(index, value.0.clone());
+            if let Some(pin) = &value.1 {
+                repo.pins.insert(index, pin.clone());
+            }
+        }
+        repo.pushes += 1;
+        let files = repo.files(&world);
+        self.github
+            .seed_files_on(&repo.name, "main", &repo.head(), &files, vec![]);
+    }
+
+    /// Ticks the re-check box on a dashboard the Count keeps, posts the
+    /// `issues` delivery and returns the repository; `None` when no
+    /// repository has a dashboard yet.
+    async fn tick_dashboard(&mut self) -> Option<usize> {
+        let with: Vec<usize> = (0..self.repos.len())
+            .filter(|r| self.repos[*r].dashboard)
+            .collect();
+        if with.is_empty() {
+            return None;
+        }
+        let r = with[self.rng.below(with.len())];
+        let ticked = {
+            let mut state = self.github.state();
+            let repo = state.repositories.get_mut(&self.repos[r].name).unwrap();
+            repo.issues.values_mut().find_map(|issue| {
+                let before = issue["body"].as_str()?.to_owned();
+                let line = before
+                    .lines()
+                    .find(|line| line.starts_with("- [ ] ") && line.contains("\"recheck\""))?;
+                let after = before.replacen(line, &line.replacen("- [ ]", "- [x]", 1), 1);
+                issue["body"] = serde_json::json!(after);
+                Some((issue["number"].clone(), before, after))
+            })
+        };
+        let (number, before, after) = ticked?;
+        self.post(
+            r,
+            "issues",
+            serde_json::json!({
+                "action": "edited",
+                "issue": {"number": number, "body": after, "user": {"login": BOT}},
+                "changes": {"body": {"from": before}},
+            }),
+        )
+        .await;
+        Some(r)
     }
 
     /// Compares each of `repos` with the oracle's fresh answer: a dry run
@@ -1256,8 +1853,16 @@ impl Sim {
             for branch in open.difference(&planned) {
                 groups.insert(Group::Branch(branch.clone()), "open, not planned".into());
             }
-            if open.len() < planned.len().min(CONCURRENT) {
-                for branch in planned.difference(&open) {
+            // A PR a person closed stays closed while its plan stands, and
+            // the dry run cannot tell whether it does: those branches may be
+            // open when planned, and are never expected open.
+            let expected: BTreeSet<String> = planned
+                .iter()
+                .filter(|branch| !self.closed.contains(&(repo.clone(), (*branch).clone())))
+                .cloned()
+                .collect();
+            if open.len() < expected.len().min(CONCURRENT) {
+                for branch in expected.difference(&open) {
                     groups.insert(
                         Group::Branch(branch.clone()),
                         format!(
@@ -1267,6 +1872,8 @@ impl Sim {
                     );
                 }
             }
+            self.oracle
+                .insert(repo.clone(), (oracle.cloned(), planned.clone()));
             verdicts.push((repo.clone(), groups));
         }
         self.transport.on.store(true, Ordering::SeqCst);
@@ -1297,7 +1904,38 @@ impl Sim {
         for (event, age) in booked.absorbed {
             self.staleness.entry(event.name()).or_default().push(age);
         }
-        self.violations.extend(booked.findings);
+        let recent = track.history[track.history.len().saturating_sub(8)..].join(", ");
+        if !booked.findings.is_empty() {
+            let (oracle, planned) = self.oracle.get(repo).cloned().unwrap_or_default();
+            dump(&format!(
+                "violation {repo} at {}: {:#?}\nrecent events: {recent}\nopen: {:?}\nplanned: {planned:?}\nsettled: {}\noracle: {}\n",
+                world::iso(self.now),
+                booked.findings,
+                self.open_pulls(repo),
+                serde_json::to_string_pretty(&self.rows.get(repo)).unwrap(),
+                serde_json::to_string_pretty(&oracle).unwrap(),
+            ));
+        }
+        self.violations
+            .extend(booked.findings.into_iter().map(|mut violation| {
+                violation.detail = format!("{}; recent events: {recent}", violation.detail);
+                violation
+            }));
+    }
+}
+
+/// Appends `text` to the file `FLEET_FINDINGS_FILE` names, when it names
+/// one: the full detail of each violation and differential finding, which
+/// the summary gives a line each.
+fn dump(text: &str) {
+    use std::io::Write;
+    if let Ok(path) = std::env::var("FLEET_FINDINGS_FILE") {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("the findings file");
+        file.write_all(text.as_bytes()).expect("the findings file");
     }
 }
 
@@ -1328,9 +1966,10 @@ fn differences(
     fn rest(row: &patchula_report::Repository) -> serde_json::Value {
         let mut row = row.clone();
         row.tooling.clear();
-        for file in &mut row.package_files {
-            file.dependencies.clear();
-        }
+        // A file is listed when it has dependencies, which are compared
+        // one by one: a lockfile whose first vulnerable package appears is
+        // that package's difference, not the row's.
+        row.package_files.clear();
         let mut value = serde_json::to_value(row).unwrap();
         timeless(&mut value);
         value
@@ -1474,7 +2113,7 @@ pub fn summary(outcome: &Outcome) -> String {
         out.push('\n');
     }
     let classes: BTreeSet<&String> = outcome.days.iter().flat_map(|d| d.github.keys()).collect();
-    out.push_str("\napi\tphase\tclass");
+    out.push_str("\napi\tphase\tclass\tsite\tanswer");
     for index in 0..outcome.days.len() {
         out.push_str(&format!("\tday{index}"));
     }
@@ -1485,6 +2124,64 @@ pub fn summary(outcome: &Outcome) -> String {
             out.push_str(&format!("\t{}", day.github.get(class).unwrap_or(&0)));
         }
         out.push('\n');
+    }
+    // A table of `name → count per day` maps, one row per name.
+    let per_day = |out: &mut String, title: &str, of: &dyn Fn(&Day) -> BTreeMap<String, usize>| {
+        let maps: Vec<BTreeMap<String, usize>> = outcome.days.iter().map(of).collect();
+        let names: BTreeSet<&String> = maps.iter().flat_map(|m| m.keys()).collect();
+        out.push_str(&format!("\n{title}"));
+        for index in 0..maps.len() {
+            out.push_str(&format!("\tday{index}"));
+        }
+        out.push('\n');
+        for name in names {
+            out.push_str(name);
+            for map in &maps {
+                out.push_str(&format!("\t{}", map.get(name).unwrap_or(&0)));
+            }
+            out.push('\n');
+        }
+    };
+    per_day(&mut out, "full_run_cause", &|d| d.causes.clone());
+    per_day(&mut out, "wrote_by_cause", &|d| d.wrote.clone());
+    per_day(&mut out, "restore", &|d| d.restores.clone());
+    per_day(&mut out, "plan_fallback", &|d| d.fallbacks.clone());
+    per_day(&mut out, "skipped_event", &|d| {
+        d.skipped
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), *v))
+            .collect()
+    });
+    // PR reads per run that took the full write path, by call site and
+    // answer, over every day.
+    let write_path: usize = outcome
+        .days
+        .iter()
+        .flat_map(|d| &d.restores)
+        .filter(|(outcome, _)| outcome.starts_with("partial"))
+        .map(|(_, count)| count)
+        .sum();
+    let mut reads: BTreeMap<String, u64> = BTreeMap::new();
+    for day in &outcome.days {
+        for (key, count) in &day.github {
+            let fields: Vec<&str> = key.split('\t').collect();
+            if let [_, "run", class, site, answer] = fields.as_slice()
+                && class.starts_with("pr-reads")
+            {
+                *reads
+                    .entry(format!("{site}\t{class}\t{answer}"))
+                    .or_default() += count;
+            }
+        }
+    }
+    out.push_str(&format!(
+        "\nwrite_path_runs\t{write_path}\npr_reads_site\tclass\tanswer\treads\tper_write_path_run\n"
+    ));
+    for (key, count) in &reads {
+        out.push_str(&format!(
+            "{key}\t{count}\t{:.2}\n",
+            *count as f64 / write_path.max(1) as f64
+        ));
     }
     out.push_str("\nevent\tcount\tmedian_min\tmax_min\n");
     for event in Event::ALL {
@@ -1532,6 +2229,18 @@ pub fn summary(outcome: &Outcome) -> String {
         at(50),
         at(99),
     ));
+    out.push_str(&format!(
+        "\ndifferential_runs\t{}\tdifferential_repositories\t{}\tdifferential_findings\t{}\n",
+        outcome.differentials.0,
+        outcome.differentials.1,
+        outcome.findings.len(),
+    ));
+    for finding in &outcome.findings {
+        out.push_str(&format!(
+            "differential\t{}\n",
+            finding.lines().next().unwrap_or_default()
+        ));
+    }
     out.push_str(&format!(
         "\nchecks\t{}\tmatched\t{}\tviolations\t{}\n",
         outcome.checks.0,

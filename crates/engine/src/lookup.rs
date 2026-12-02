@@ -416,15 +416,20 @@ impl Engine {
                             } else {
                                 None
                             };
-                            let early = beside.map(|beside| async move {
-                                let beside = beside?;
-                                let inventory = beside.read(&self.github, &self.cache).await?;
-                                Ok::<_, patchula_update::Error>((
-                                    inventory,
-                                    beside.prefix().to_owned(),
-                                ))
+                            let early = beside.map(|beside| {
+                                patchula_http::site::scope("inventory", async move {
+                                    let beside = beside?;
+                                    let inventory = beside.read(&self.github, &self.cache).await?;
+                                    Ok::<_, patchula_update::Error>((
+                                        inventory,
+                                        beside.prefix().to_owned(),
+                                    ))
+                                })
                             });
-                            let scan = self.scan(&repo, overrides.get(&repo).or(override_config));
+                            let scan = patchula_http::site::scope(
+                                "scan",
+                                self.scan(&repo, overrides.get(&repo).or(override_config)),
+                            );
                             match early {
                                 Some(early) => {
                                     tokio::pin!(scan);
@@ -495,11 +500,14 @@ impl Engine {
                                 Ok(inventory)
                             }
                             _ => {
-                                patchula_update::Inventory::read(
-                                    &self.github,
-                                    &self.cache,
-                                    &work.report,
-                                    config,
+                                patchula_http::site::scope(
+                                    "inventory",
+                                    patchula_update::Inventory::read(
+                                        &self.github,
+                                        &self.cache,
+                                        &work.report,
+                                        config,
+                                    ),
                                 )
                                 .await
                             }

@@ -862,7 +862,9 @@ impl Lifecycle {
             };
             let name = branch(&pr.pr).to_owned();
             let sha = pr.pr.head.sha.clone();
-            if !crate::owned(client, repo, &sha, actor).await? {
+            if !patchula_http::site::scope("obsolete", crate::owned(client, repo, &sha, actor))
+                .await?
+            {
                 state.actions.push(action(
                     repo,
                     &name,
@@ -874,9 +876,11 @@ impl Lifecycle {
             }
             // Refresh the pull immediately before editing to catch user changes.
             let number = pr.pr.number;
-            let fresh = client
-                .get_fresh::<model::PullRequest>(&format!("repos/{repo}/pulls/{number}"))
-                .await?;
+            let fresh = patchula_http::site::scope(
+                "obsolete",
+                client.get_fresh::<model::PullRequest>(&format!("repos/{repo}/pulls/{number}")),
+            )
+            .await?;
             if !owned_pr(&fresh, actor, repo) || fresh.head.sha != sha {
                 return Err(Error::Raced("obsolete PR changed during inspection; rerun"));
             }
@@ -896,9 +900,11 @@ impl Lifecycle {
             // change between pulls, so it is fetched once for them all.
             if meta.is_none() {
                 meta = Some(
-                    client
-                        .get_fresh::<model::Repository>(&format!("repos/{repo}"))
-                        .await?,
+                    patchula_http::site::scope(
+                        "obsolete",
+                        client.get_fresh::<model::Repository>(&format!("repos/{repo}")),
+                    )
+                    .await?,
                 );
             }
             let meta = meta.as_ref().unwrap();
@@ -909,9 +915,13 @@ impl Lifecycle {
             }
             // The default branch's head is a lease on each closure: a base
             // that moved while earlier PRs closed must stop the next one.
-            let head = client
-                .get_fresh::<model::BranchHead>(&format!("repos/{repo}/branches/{default_branch}"))
-                .await?;
+            let head = patchula_http::site::scope(
+                "obsolete",
+                client.get_fresh::<model::BranchHead>(&format!(
+                    "repos/{repo}/branches/{default_branch}"
+                )),
+            )
+            .await?;
             if head.commit.sha != base {
                 return Err(Error::Raced("base moved before obsolete PR closure; rerun"));
             }
@@ -1284,9 +1294,11 @@ impl Lifecycle {
             let number = pr.pr.number;
             let mut attempt = 0;
             let fresh = loop {
-                let fresh = client
-                    .get_fresh::<model::PullRequest>(&format!("{path}/{number}"))
-                    .await?;
+                let fresh = patchula_http::site::scope(
+                    "pr-fresh",
+                    client.get_fresh::<model::PullRequest>(&format!("{path}/{number}")),
+                )
+                .await?;
                 if !owned_pr(&fresh, &self.actor, &self.repo)
                     || branch(&fresh) != plan.action().branch
                     || !same_owner(body(&fresh), body(&pr.pr))

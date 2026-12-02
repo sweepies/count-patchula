@@ -39,12 +39,30 @@ pub struct ReplayTime {
 }
 
 #[cfg(feature = "testing")]
-static REPLAY_TIME: std::sync::Mutex<ReplayTime> = std::sync::Mutex::new(ReplayTime { all: 0, quiet: 0 });
+static REPLAY_TIME: std::sync::Mutex<ReplayTime> =
+    std::sync::Mutex::new(ReplayTime { all: 0, quiet: 0 });
 
 /// The quiet checks' time so far. Test builds only.
 #[cfg(feature = "testing")]
 pub fn replay_time() -> ReplayTime {
     *REPLAY_TIME.lock().expect("replay time")
+}
+
+/// The state namespace of the stored answers the sweep skips with. Test
+/// builds only: the server's differential drops them from its cache copy.
+#[cfg(feature = "testing")]
+pub const QUIET_RUN: &str = <QuietRun as State>::NAMESPACE;
+
+/// [`hash`] of a report row, as the sweep compares it. Test builds only.
+#[cfg(feature = "testing")]
+pub fn report_hash(repo: &Repository) -> String {
+    hash(repo).expect("a report row serializes")
+}
+
+/// Why the quiet check ran a repository in full, or that it skipped it, at
+/// debug level: a simulation counts full runs by cause from it.
+fn verdict(repo: &str, verdict: &'static str) {
+    tracing::debug!(target: "patchula_engine::sweep", repo, verdict, "quiet check");
 }
 
 /// The answer a complete run stored for the sweep to reproduce.
@@ -251,11 +269,15 @@ impl Engine {
         for repo in repositories {
             let scope = self.credential_scope(repo);
             let Some(state) = self.cache.state::<QuietRun>(&scope).await? else {
+                verdict(repo, "no-stored-answer");
                 continue;
             };
-            if now_ms - state.ran_at >= FULL_RUN.num_milliseconds()
-                || state.next_due.is_some_and(|due| now_ms >= due)
-            {
+            if now_ms - state.ran_at >= FULL_RUN.num_milliseconds() {
+                verdict(repo, "full-run-bound");
+                continue;
+            }
+            if state.next_due.is_some_and(|due| now_ms >= due) {
+                verdict(repo, "next-due");
                 continue;
             }
             candidates.push((repo.clone(), state));
@@ -275,6 +297,8 @@ impl Engine {
         for (repo, state) in &candidates {
             if let Some(scanned) = self.quiet_work(repo, state).await? {
                 work.push(scanned);
+            } else {
+                verdict(repo, "no-stored-extraction");
             }
         }
         if work.is_empty() {
@@ -295,7 +319,10 @@ impl Engine {
             if let Some((_, state)) = candidates.iter().find(|(repo, _)| repo == name)
                 && work.lookup_hash == state.report_hash
             {
+                verdict(name, "quiet");
                 quiet.insert(name.clone());
+            } else {
+                verdict(name, "answer-changed");
             }
         }
         Ok(quiet)

@@ -766,6 +766,33 @@ impl Cache {
         self.call(move |store| store.clear_state(&namespace, &scope))
             .await
     }
+
+    /// A separate cache at `path` holding a copy of this one's rows, minus
+    /// every state row of the state types named in `dropped`. Writes to
+    /// either never reach the other. Test builds only: the server's
+    /// differential runs a shadow run against it. The caller removes the
+    /// file once the copy is dropped.
+    #[cfg(feature = "testing")]
+    pub async fn copy_without(&self, path: &Path, dropped: &[&str]) -> Result<Cache> {
+        let target = path.to_string_lossy().into_owned();
+        self.call(move |store| {
+            store.conn.execute("VACUUM INTO ?1", [&target])?;
+            Ok(())
+        })
+        .await?;
+        let copy = Cache::open(path, Options::default()).await?;
+        let dropped: Vec<String> = dropped.iter().map(|name| format!("{name}@%")).collect();
+        copy.call(move |store| {
+            for pattern in &dropped {
+                store
+                    .conn
+                    .execute("DELETE FROM state WHERE namespace LIKE ?1", [pattern])?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(copy)
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@
 //! test binary. It runs only on demand, through `mise run benchmarks:fleet`;
 //! the normal suite runs the oracle's own unit tests and the poller's
 //! scenarios, which take turns with the clock.
+mod capture;
 mod fleet;
 mod rng;
 mod scenarios;
@@ -34,18 +35,28 @@ fn knob(name: &str, default: u64) -> u64 {
 async fn fleet_benchmark() {
     // The scenarios freeze the same clock.
     let _turn = scenarios::TURN.lock().await;
-    let outcome = sim::run(sim::Config {
-        size: fleet::Size {
-            repos: knob("FLEET_REPOS", 100) as usize,
-            installations: knob("FLEET_INSTALLATIONS", 1).max(1) as usize,
-            packages: knob("FLEET_PACKAGES", 500) as usize,
-            heavy: knob("FLEET_HEAVY", 300) as usize,
+    let capture = capture::Capture::default();
+    let _subscriber = {
+        use tracing_subscriber::layer::SubscriberExt;
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()))
+    };
+    let outcome = sim::run(
+        sim::Config {
+            size: fleet::Size {
+                repos: knob("FLEET_REPOS", 100) as usize,
+                installations: knob("FLEET_INSTALLATIONS", 1).max(1) as usize,
+                packages: knob("FLEET_PACKAGES", 500) as usize,
+                heavy: knob("FLEET_HEAVY", 300) as usize,
+            },
+            days: knob("FLEET_DAYS", 2) as u32,
+            seed: knob("FLEET_SEED", 1),
+            latency: Duration::from_millis(knob("FLEET_LATENCY_MS", 100)),
+            mirrors: knob("FLEET_MIRRORS", 1) as usize,
+            pushes: knob("FLEET_PUSHES_PCT", 50) as f64 / 100.0,
+            github: knob("FLEET_GITHUB_PCT", 100) as f64 / 100.0,
         },
-        days: knob("FLEET_DAYS", 2) as u32,
-        seed: knob("FLEET_SEED", 1),
-        latency: Duration::from_millis(knob("FLEET_LATENCY_MS", 100)),
-        mirrors: knob("FLEET_MIRRORS", 1) as usize,
-    })
+        capture,
+    )
     .await;
     println!("{}", sim::summary(&outcome));
     assert!(

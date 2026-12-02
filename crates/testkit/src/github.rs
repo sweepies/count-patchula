@@ -613,6 +613,10 @@ struct Rule {
 }
 
 impl Rule {
+    /// Whether the next match would fire, without counting it.
+    fn armed(&self) -> bool {
+        self.after == 0 && self.times != Some(0)
+    }
     /// `true` when this match is spent on the `after` window or when `times`
     /// is exhausted; otherwise counts the match down and fires.
     fn consume(&mut self) -> bool {
@@ -2705,12 +2709,22 @@ impl Transport for FakeGitHub {
             .and_then(|b| b.as_bytes())
             .and_then(|b| serde_json::from_slice(b).ok())
             .unwrap_or(Value::Null);
+        // A shadow run's request (`site::UNCOUNTED`) is answered from the
+        // same state and rules, but never logged, booked, charged latency or
+        // allowed to spend a rule or fire a mutation.
+        let uncounted = patchula_http::site::uncounted(&request);
         let mut state = self.state.lock().unwrap();
-        let latency = state.settings.latency;
-        state
-            .log
-            .push((request.method().to_string(), path.clone(), body.clone()));
-        transcripts::record(&request, &body);
+        let latency = if uncounted {
+            Duration::ZERO
+        } else {
+            state.settings.latency
+        };
+        if !uncounted {
+            state
+                .log
+                .push((request.method().to_string(), path.clone(), body.clone()));
+            transcripts::record(&request, &body);
+        }
         let ctx = Ctx::new(request.method().clone(), &path, &body);
         // `respond` answers before the handler — the request never happened.
         // `then_fail` arms now and swaps the status after it.
@@ -2727,7 +2741,11 @@ impl Transport for FakeGitHub {
                     // handler.
                     continue;
                 }
-                if !rule.consume() {
+                if !(if uncounted {
+                    rule.armed()
+                } else {
+                    rule.consume()
+                }) {
                     continue;
                 }
                 match &rule.action {
@@ -2743,7 +2761,7 @@ impl Transport for FakeGitHub {
         let reply = match answer {
             Some((status, body)) => json(status, body),
             None => {
-                if !ctx.pull_read {
+                if !ctx.pull_read && !uncounted {
                     self.fire_mutates(&ctx, &mut state);
                 }
                 let mut reply = self.dispatch(&request, &body, &ctx, &mut state);
@@ -2763,9 +2781,11 @@ impl Transport for FakeGitHub {
                 .map(|query| format!("?{query}"))
                 .unwrap_or_default()
         );
-        let route = state.traffic.entry(route).or_default();
-        route.requests += 1;
-        route.bytes += reply.body.len();
+        if !uncounted {
+            let route = state.traffic.entry(route).or_default();
+            route.requests += 1;
+            route.bytes += reply.body.len();
+        }
         Box::pin(async move {
             if !latency.is_zero() {
                 tokio::time::sleep(latency).await;
@@ -2857,10 +2877,14 @@ impl Transport for Hosts {
             .and_then(|b| b.as_bytes())
             .and_then(|b| serde_json::from_slice(b).ok())
             .unwrap_or(Value::Null);
-        self.log
-            .lock()
-            .unwrap()
-            .push((request.method().to_string(), path.clone(), body.clone()));
+        let uncounted = patchula_http::site::uncounted(&request);
+        if !uncounted {
+            self.log.lock().unwrap().push((
+                request.method().to_string(),
+                path.clone(),
+                body.clone(),
+            ));
+        }
         if host == "api.github.com" {
             return self.github.send(request);
         }
@@ -2868,7 +2892,9 @@ impl Transport for Hosts {
             !request.headers().contains_key("authorization"),
             "authorization never leaves api.github.com"
         );
-        transcripts::record(&request, &body);
+        if !uncounted {
+            transcripts::record(&request, &body);
+        }
         let route = self
             .routes
             .lock()
@@ -2876,7 +2902,11 @@ impl Transport for Hosts {
             .get(&host)
             .cloned()
             .unwrap_or_else(|| panic!("unscripted host {host} {path}"));
-        let latency = *self.latency.lock().unwrap();
+        let latency = if uncounted {
+            Duration::ZERO
+        } else {
+            *self.latency.lock().unwrap()
+        };
         let reply = route(&request, &body);
         Box::pin(async move {
             if !latency.is_zero() {

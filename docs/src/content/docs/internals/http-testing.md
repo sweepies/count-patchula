@@ -132,7 +132,7 @@ with today's.
   settings allow for those installations alone. A tenth of the repositories have no
   `patchula.pkl`, and lockfile repositories are report-only, since a
   lockfile change needs a lockfile tool. Configured repositories wait 0, 2
-  or 24 hours.
+  or 24 hours, and a quarter of the plain ones keep a dashboard.
 - **Upstreams.** A state machine per package: versions, publish times,
   deprecations, digests and OSV advisories, served through `Hosts` (npm,
   the registry, OSV.dev, the npm mirror) and `FakeGitHub` (action tags and
@@ -140,11 +140,27 @@ with today's.
   own repositories to its token. npm
   and the registry answer ETags and 304s, so revalidations count as the
   requests they are.
-- **Events.** A seeded schedule over the simulated days: publishes and
-  prereleases, releases reaching a repository's `waitHours`, deprecations
-  of a repository's current version, advisories (on a direct and on a
-  lockfile-only package), pushes with and without their webhook, moved
-  action tags and moved image tags.
+- **Events.** A seeded schedule over the simulated days. Upstream:
+  publishes and prereleases, releases reaching a repository's `waitHours`,
+  deprecations of a repository's current version, advisories (on a direct
+  and on a lockfile-only package), moved action tags and moved image tags.
+  GitHub-side: pushes with and without their webhook, a person's merge of
+  someone's PR (a push plus a `pull_request` delivery the server ignores),
+  a person's merge or close of one of the Count's PRs, a tick of the
+  dashboard's re-check box, a completed check suite on the Count's PR or
+  someone else's, and a merge or close of the Count's PR whose deliveries
+  were all lost. A push or merge moves one of the repository's npm
+  dependencies to its newest release three times in ten, so it touches
+  `package.json`, not only the README; merging the Count's PR applies what
+  its tip changed against its parent to the current files. The push rate
+  (`--pushes-pct`, 50 a day per hundred repositories) and the other
+  GitHub-side rates (`--github-pct`, 100 by default) are knobs. At 100 the
+  rates per repository and day are those of a busy fleet: 1.5 merged PRs
+  of people, 0.3 merges and 0.05 closes of the Count's PRs, 4 completed
+  check suites, 0.03 lost PR deliveries, and 0.4 dashboard ticks per
+  repository with a dashboard. Most default-branch moves on active
+  repositories are merged PRs, and every push and PR update ends in several
+  check suites; `--github-pct 0` keeps only the upstream events and pushes.
 - **Server.** The real runtime through `patchula_server::testing`, which
   the crate's `testing` feature builds: the same engines, queue, webhook
   router, sweep enqueue and worker turn `serve` runs. The simulation
@@ -175,12 +191,16 @@ things for each configured repository:
   which is the answer the server settled on, since a quiet sweep finishes a
   repository only when its replay hashes the same; the comparison clears
   the fields time alone fills, as the quiet sweep's hash does;
-- the PRs: every PR the Count has open must be one the dry run plans, and
-  as many planned PRs must be open as `prs.concurrent` allows. A dry run
-  reads no PR inventory, so it cannot apply the limit itself.
+- the open PR set: every PR the Count has open must be one the dry run
+  plans, and as many planned PRs must be open as `prs.concurrent` allows. A
+  dry run reads no PR inventory, so it cannot apply the limit itself, nor
+  see that a person closed a PR: a branch whose PR a person closed may be
+  open when planned but is never expected open again, which leaves a
+  reopened plan for a newer release unchecked.
 
 A difference is attributed to a dependency (by package), a PR branch (by
-the package it names) or the rest of the row, and each event covers the
+the package it names) or the rest of the row (a package file's presence
+follows from its dependencies and is not part of it), and each event covers the
 differences its package can explain. A push with its webhook covers
 everything; one without covers the rest of the row (its commit) and the
 package it moved, if it moved one. A
@@ -204,6 +224,34 @@ The bounds, from the code and the default settings:
 | Push with webhook | slack |
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
 | Moved action tag, moved image tag | sweep + slack |
+| A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
+| Merge or close of the Count's PR with every delivery lost | catch-up: `FULL_RUN` (6 h) + sweep + slack |
+
+A delivered GitHub-side event, and a lost one, covers every difference in
+its repository. `FULL_RUN` is the catch-up: the full run with a live head
+and inventory every repository gets at least that often, which is what a
+lost delivery waits for.
+
+### The differential
+
+Every server run in a test build passes a fixpoint check
+(`crates/server/src/runtime/differential.rs`): straight after the run, a
+cold full run of the repositories it settled, at the same instant, must
+reach the same report hash (the quiet sweep's) and attempt no write. The
+cold run is a fresh engine over a copy of the server's cache with the
+stored answers the sweep skips with (`quiet-run`) dropped, so nothing it
+does can heal what it looks for, and it sends through a transport that
+refuses every GitHub write and marks every read with
+`x-patchula-uncounted`. The fakes answer a marked request from the same
+state and rules without logging it, adding it to the transcript, charging
+latency, spending a rule or firing a mutation, and the simulation's
+counters skip it, so the check changes no transcript, depth or count. It
+sits where `inputs::logged` guards input completeness, so it covers every
+test that drives the runtime (`crates/server/src/runtime/tests.rs`, the
+fleet scenarios and the simulation) without cases of its own. A finding
+fails the test. A test whose finding is known and out of its scope holds a
+`KnownFailure` naming the reason; it collects the findings instead, and
+fails once there are none, so the mark goes with the fix.
 
 `reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
@@ -236,6 +284,7 @@ its bound:
 mise run benchmarks:fleet
 mise run benchmarks:fleet --repos 200 --days 3 --seed 2
 mise run benchmarks:fleet --installations 2 --mirrors 1
+mise run benchmarks:fleet --pushes-pct 30 --github-pct 0
 ```
 
 It prints TSV tables: per day, sweeps, batches, full runs by report
@@ -243,6 +292,22 @@ status, repositories the quiet check skipped, worker seconds and requests
 by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
 the poller's polls by kind and how many found a change, and the catalogs
 read live again before a write;
+GitHub requests by API, phase (poller, quiet check, run), endpoint class,
+call site and answer (2xx, 304, other): 304s are apart because GitHub does
+not count them against the primary rate limit. Call sites come from
+`patchula_http::site::scope`, which the engine and update crates wrap
+around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
+`publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
+`check-candidate`, `record`, …) and which only test builds keep. Per day,
+full runs by cause (the claim's priority, and for a sweep claim the quiet
+check's verdict: no stored answer, the six-hour bound, a due time, a
+changed answer) and how many of each wrote on GitHub; full runs by restore
+outcome and reason (complete, or partial with the receipts' reason, the
+`obsolete`, `bannered` and `unsettled` flags and each plan's fallback
+reason), read from the debug events the quiet check and
+`restore_inventory` log; and PR reads per run that took the full write
+path, by call site. Then the differential's cold runs and the settled
+repositories they checked;
 per event kind, how many were absorbed and their median and maximum
 staleness in minutes; the bound table; the `catalog` state rows the
 server's cache holds at the end; the watch rows by kind, the input rows and
