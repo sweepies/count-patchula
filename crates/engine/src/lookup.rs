@@ -1250,7 +1250,7 @@ impl Engine {
                                     .or(proposal.new_value.as_deref())
                             {
                                 let key = (dep.package.clone(), reference.to_owned());
-                                reads.git.insert(key.clone());
+                                reads.ask(key.clone(), dep);
                                 flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }
                         }
@@ -1265,7 +1265,7 @@ impl Engine {
                             let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
                             if dep.needs.digest_policy {
                                 let key = (dep.package.clone(), reference.to_owned());
-                                reads.git.insert(key.clone());
+                                reads.ask(key.clone(), dep);
                                 flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }
                         }
@@ -1273,8 +1273,8 @@ impl Engine {
                 }
                 // A current ref the plan read up front is read for the
                 // report too.
-                if let Some(reference) = &dep.needs.current_ref {
-                    reads.git.insert(reference.clone());
+                if let Some(reference) = dep.needs.current_ref.clone() {
+                    reads.ask(reference, dep);
                 }
                 dep.evaluation = evaluation;
             }

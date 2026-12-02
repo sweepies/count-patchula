@@ -243,35 +243,27 @@ impl Engine {
                     }
                 };
             // Exactly the digests the repository's own dependencies asked
-            // for, which are all its report reads (`Lookups::digest`). A
-            // git key is a mutable tag when the repository's own run may
-            // reuse the package's GitHub tag catalog under its wait, so its
-            // next run reads the tag through the batched tag read; a forge
-            // ref, answered from its forge's tag catalog, is a ref.
-            for key in &repo.digest_reads.git {
-                let catalogs: Vec<(Source, u32)> = repo
-                    .dependencies
+            // for, which are all its report reads (`Lookups::digest`). A git
+            // key is a mutable tag when every dependency that asked for it
+            // reads a GitHub tag catalog this repository's run may reuse
+            // under its wait, so its next run reads the tag through the
+            // batched tag read; a forge ref, answered from its forge's tag
+            // catalog, is a ref. Dependencies that only share the package
+            // name, from another source, have no say.
+            for (key, askers) in &repo.digest_reads.git {
+                let tag = askers
                     .iter()
-                    .filter(|dep| dep.package == key.0)
-                    .filter_map(|dep| {
-                        Some((
-                            dep.needs.catalog_key.as_ref()?.1.source,
-                            dep.needs.wait_hours,
-                        ))
-                    })
-                    .collect();
-                let tag = catalogs
-                    .iter()
-                    .all(|(source, _)| *source == Source::GithubTags)
-                    && catalogs
+                    .all(|asker| asker.catalog == Some(Source::GithubTags))
+                    && askers
                         .iter()
-                        .map(|(_, wait)| *wait)
+                        .map(|asker| asker.wait_hours)
                         .min()
                         .and_then(crate::catalogs::reuse_hours)
                         .is_some();
-                let source = catalogs
-                    .first()
-                    .map_or("github", |(source, _)| source.as_str());
+                let source = askers
+                    .iter()
+                    .find_map(|asker| asker.catalog)
+                    .map_or("github", Source::as_str);
                 rows.push(digest(
                     if tag { Kind::Tag } else { Kind::Ref },
                     Some(scope.clone()),

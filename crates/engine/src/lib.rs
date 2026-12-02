@@ -227,10 +227,33 @@ struct Work {
 /// The digest keys one repository's evaluation asked for.
 #[derive(Debug, Default)]
 struct DigestReads {
-    /// Git refs and tags, forge tags included.
-    git: BTreeSet<DigestKey>,
+    /// Git refs and tags, forge tags included, each with the dependencies
+    /// that asked for it.
+    git: BTreeMap<DigestKey, Vec<Asker>>,
     /// Image tags.
     images: BTreeSet<DigestKey>,
+}
+/// A dependency that asked for a git digest: the source of the catalog it
+/// reads, if it reads one, and its wait for that catalog. What kind of input
+/// the digest is follows from these, never from another dependency that
+/// merely shares the package name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asker {
+    catalog: Option<Source>,
+    wait_hours: u32,
+}
+impl DigestReads {
+    /// Records that `dep` asked for git digest `key`.
+    fn ask(&mut self, key: DigestKey, dep: &Dep) {
+        let asker = Asker {
+            catalog: dep.needs.catalog_key.as_ref().map(|key| key.1.source),
+            wait_hours: dep.needs.wait_hours,
+        };
+        let askers = self.git.entry(key).or_default();
+        if !askers.contains(&asker) {
+            askers.push(asker);
+        }
+    }
 }
 impl Work {
     /// A repository's work before extraction: its report and config, with
@@ -368,7 +391,7 @@ impl Lookups {
         reads: &DigestReads,
         key: &DigestKey,
     ) -> Option<&std::result::Result<String, Failure>> {
-        if !reads.git.contains(key) {
+        if !reads.git.contains_key(key) {
             return None;
         }
         inputs::read(|logged| {
