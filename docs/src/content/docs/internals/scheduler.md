@@ -149,9 +149,12 @@ catalogs that changed are remembered for the repository (`changed-catalogs`
 state): its next run reads them live in its lookup, as a manual retry
 does, so its own re-read has nothing of them left to find, and a run that
 completes having read them all fresh, not from a registry's quota
-fallback, forgets them. A catalog that keeps changing therefore costs one
-extra run, never a loop: each rerun reads live every catalog an earlier
-re-read found changed, and the set only grows until a run completes.
+fallback, forgets them. A catalog found changed therefore costs one extra
+run: each rerun reads live every catalog an earlier re-read found changed,
+and the set only grows until a run completes. A different catalog that
+changes before the rerun's write costs another. After three requeues the
+claim fails instead (`requeue-limit`) and retries with the failure backoff,
+so a repository whose catalogs keep changing never retries every minute.
 
 Only plans about to be written are checked: an unchanged PR settled from
 its receipt, a held plan or a dry run sends nothing. A catalog that cannot
