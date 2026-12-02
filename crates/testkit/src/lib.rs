@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app_key;
+mod blobs;
 pub mod derived;
 pub mod github;
 mod mise;
@@ -30,7 +31,12 @@ use sha2::Digest as _;
 type Headers = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "format", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "format",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Body {
     Json(serde_json::Value),
     Text(String),
@@ -55,6 +61,7 @@ impl Body {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedRequest {
     pub method: String,
     pub url: String,
@@ -63,6 +70,7 @@ pub struct RecordedRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedResponse {
     pub status: u16,
     pub headers: Headers,
@@ -70,6 +78,7 @@ pub struct RecordedResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interaction {
     pub request: RecordedRequest,
     pub response: RecordedResponse,
@@ -77,6 +86,7 @@ pub struct Interaction {
 
 /// Provenance is either a real endpoint recording or explicitly simulated.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Cassette {
     pub schema_version: u32,
     pub provenance: String,
@@ -169,8 +179,8 @@ impl Replay {
                 path.display()
             ))
         })?;
-        redactor.check(&bytes)?;
         let cassette = Cassette::parse(&bytes)?;
+        cassette.check(&redactor)?;
         // A malformed recorded response fails here, not mid-replay.
         for interaction in &cassette.interactions {
             respond(&interaction.response)?;
@@ -302,11 +312,24 @@ impl Transport for Recorder {
                     .collect();
                 addressed.contains(&hex)
             };
+            // So is a Git blob GitHub answered raw, even one holding JSON.
             let mut body = match String::from_utf8(response.body.to_vec()) {
-                Ok(text) if verbatim => Body::Text(text),
+                Ok(text) if verbatim || blobs::sha(text.as_bytes()) == blob_oid(&key) => {
+                    Body::Text(text)
+                }
                 _ => Body::read(&response.body).unwrap_or_else(|error| panic!("{error}")),
             };
+            // A blob's content is the repository's, kept as GitHub served it;
+            // everything around it is redacted.
+            let blobs = blobs::take(&key, &mut body);
+            if blobs
+                .iter()
+                .any(|(_, content)| self.redactor.has_credential(content))
+            {
+                panic!("a recorded Git blob holds a credential, which redacting would break");
+            }
             self.redactor.body(&mut body);
+            blobs::put(&mut body, blobs);
             undate_token(&key.url, &mut body);
             let interaction = Interaction {
                 request: key,
@@ -325,6 +348,21 @@ impl Transport for Recorder {
             Ok(response)
         })
     }
+}
+
+/// The blob SHA a `GET …/git/blobs/{sha}` request names, or an empty string.
+fn blob_oid(request: &RecordedRequest) -> String {
+    reqwest::Url::parse(&request.url)
+        .ok()
+        .filter(|_| request.method == "GET")
+        .and_then(|url| {
+            let segments: Vec<&str> = url.path_segments()?.collect();
+            match segments.as_slice() {
+                [.., "git", "blobs", oid] => Some((*oid).to_owned()),
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `url` is an OCI/Docker registry token endpoint (`*/token` or
@@ -384,16 +422,20 @@ pub fn from_env(
 }
 
 pub fn save(path: &Path, cassette: &Cassette, redactor: &Redactor) -> Result<(), Error> {
-    write_fixture(path, cassette, redactor)
+    write_fixture(path, cassette, |_| cassette.check(redactor))
 }
 
-/// Write `fixture` to `path` as pretty JSON once `redactor` finds no secret
-/// in it: a temporary file in the same directory, renamed over the
+/// Write `fixture` to `path` as pretty JSON once `check` finds no secret in
+/// its bytes: a temporary file in the same directory, renamed over the
 /// fixture, so a stopped recording never leaves half a file.
-fn write_fixture(path: &Path, fixture: &impl Serialize, redactor: &Redactor) -> Result<(), Error> {
+fn write_fixture(
+    path: &Path,
+    fixture: &impl Serialize,
+    check: impl FnOnce(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut bytes =
         serde_json::to_vec_pretty(fixture).map_err(|_| failure("cannot serialize fixture"))?;
-    redactor.check(&bytes)?;
+    check(&bytes)?;
     bytes.push(b'\n');
     let parent = path
         .parent()
@@ -410,6 +452,23 @@ fn write_fixture(path: &Path, fixture: &impl Serialize, redactor: &Redactor) -> 
 }
 
 impl Cassette {
+    /// Fails when `redactor` finds a possible secret in the cassette. Git
+    /// blob contents, kept as GitHub served them, are checked for literals and
+    /// tokens as files hold them, not for URL credentials.
+    pub fn check(&self, redactor: &Redactor) -> Result<(), Error> {
+        let (interactions, blobs) = blobs::without(&self.interactions);
+        if blobs.iter().any(|content| redactor.has_credential(content)) {
+            return Err(failure("possible secret in a cassette's Git blob"));
+        }
+        let scanned = Self {
+            schema_version: self.schema_version,
+            provenance: self.provenance.clone(),
+            interactions,
+        };
+        redactor
+            .check(&serde_json::to_vec(&scanned).map_err(|_| failure("cannot serialize cassette"))?)
+    }
+
     fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let cassette: Self =
             serde_json::from_slice(bytes).map_err(|_| failure("invalid cassette JSON"))?;
@@ -436,14 +495,16 @@ pub fn check_directory(path: &Path, redactor: &Redactor) -> Result<usize, Error>
             .is_some_and(|extension| extension == "json")
         {
             let bytes = std::fs::read(&path).map_err(|_| failure("cannot read fixture"))?;
-            redactor
-                .check(&bytes)
-                .map_err(|_| failure(format!("possible secret in cassette {}", path.display())))?;
-            let parsed = if path
+            let mise = path
                 .parent()
                 .and_then(Path::file_name)
-                .is_some_and(|dir| dir == "mise")
-            {
+                .is_some_and(|dir| dir == "mise");
+            match Cassette::parse(&bytes) {
+                Ok(cassette) if !mise => cassette.check(redactor),
+                _ => redactor.check(&bytes),
+            }
+            .map_err(|_| failure(format!("possible secret in cassette {}", path.display())))?;
+            let parsed = if mise {
                 mise::parse(&bytes).map(drop)
             } else {
                 Cassette::parse(&bytes).map(drop)

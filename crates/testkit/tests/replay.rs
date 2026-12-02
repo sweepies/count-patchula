@@ -182,3 +182,167 @@ fn a_url_with_nothing_to_redact_keeps_its_bytes_however_it_serializes() {
         "https://example.com/a?x=a+b&token=%5BREDACTED%5D"
     );
 }
+
+/// Answers every request with `body`.
+struct Fixed(&'static str);
+impl Transport for Fixed {
+    fn send(&self, _request: Request) -> Exchange<'_> {
+        Box::pin(async move {
+            Ok(Response {
+                status: reqwest::StatusCode::OK,
+                headers: Default::default(),
+                body: self.0.as_bytes().to_vec(),
+                stale: None,
+            })
+        })
+    }
+}
+
+fn blob_sha(content: &str) -> String {
+    use sha1::Digest;
+    let mut digest = sha1::Sha1::new();
+    digest.update(format!("blob {}\0", content.len()));
+    digest.update(content);
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A workflow line a public repository holds: a URL with credentials in it,
+/// which redaction would rewrite.
+const WORKFLOW: &str = "# basic auth, then a bearer token\nenv:\n  npm_config_cache: ~/.npm\nrun: git remote set-url origin \"https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}\"\n";
+
+async fn record(path: &Path, redactor: &Redactor, request: Request, body: &'static str) {
+    Recorder::new(
+        path,
+        redactor.clone(),
+        Arc::new(Fixed(body)),
+        "Simulated blob test".into(),
+    )
+    .send(request)
+    .await
+    .unwrap();
+}
+
+/// A Git blob's content is recorded as GitHub served it, so it still hashes to
+/// its SHA on replay, and the scans accept it; text around it, and content
+/// that does not hash to the SHA its request named, is redacted.
+#[tokio::test]
+async fn recording_keeps_git_blob_contents_as_served() {
+    let redactor = Redactor::default().with_literals(["custom-private-value".into()]);
+    let directory = tempfile::tempdir().unwrap();
+    // A GraphQL batch: `b0` is the blob `$o0` names, `b1` is not `$o1`.
+    let graphql = directory.path().join("graphql.json");
+    let mut request = Request::new(
+        Method::POST,
+        "https://api.github.com/graphql".parse().unwrap(),
+    );
+    *request.body_mut() = Some(
+        format!(
+            r#"{{"query":"q","variables":{{"owner":"o","name":"n","o0":"{}","o1":"{}"}}}}"#,
+            blob_sha(WORKFLOW),
+            blob_sha("something else"),
+        )
+        .into(),
+    );
+    let answer = serde_json::json!({
+        "data": {"repository": {
+            "b0": {"text": WORKFLOW, "isBinary": false, "isTruncated": false},
+            "b1": {"text": WORKFLOW, "isBinary": false, "isTruncated": false},
+        }},
+        "url": "https://user:password@offline.invalid/", // betterleaks:allow
+    })
+    .to_string();
+    record(
+        &graphql,
+        &redactor,
+        request.try_clone().unwrap(),
+        answer.leak(),
+    )
+    .await;
+    let replay = Replay::open(&graphql, redactor.clone()).unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&replay.send(request).await.unwrap().body).unwrap();
+    assert_eq!(body["data"]["repository"]["b0"]["text"], WORKFLOW);
+    let b1 = body["data"]["repository"]["b1"]["text"].as_str().unwrap();
+    assert!(!b1.contains("x-access-token"), "{b1}");
+    assert!(!body["url"].as_str().unwrap().contains("password"));
+    // REST's raw bytes, JSON among them, keep every byte.
+    let raw = directory.path().join("raw.json");
+    let content: &'static str =
+        "{\n  \"repository\": \"https://x-access-token:${T}@github.com/a/b\"\n}\n";
+    let url = format!(
+        "https://api.github.com/repos/o/n/git/blobs/{}",
+        blob_sha(content)
+    );
+    let request = Request::new(Method::GET, url.parse().unwrap());
+    record(&raw, &redactor, request.try_clone().unwrap(), content).await;
+    let replay = Replay::open(&raw, redactor.clone()).unwrap();
+    assert_eq!(replay.send(request).await.unwrap().body, content.as_bytes());
+    assert_eq!(check_directory(directory.path(), &redactor).unwrap(), 2);
+}
+
+/// A blob holding one of the recording's literals or a token is refused, by
+/// the recorder and by the scans.
+#[tokio::test]
+async fn a_git_blob_holding_a_credential_is_refused() {
+    for content in [
+        "token: custom-private-value\n",
+        "token: ghp_0123456789abcdefghijABCDEFGHIJ012345\n", // betterleaks:allow
+        "npm: npm_0123456789abcdefghijABCDEFGHIJ012345\n",   // betterleaks:allow
+    ] {
+        refused(content).await;
+    }
+}
+
+async fn refused(content: &'static str) {
+    let redactor = Redactor::default().with_literals(["custom-private-value".into()]);
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "https://api.github.com/repos/o/n/git/blobs/{}",
+        blob_sha(content)
+    );
+    let path = directory.path().join("raw.json");
+    let recorder = Recorder::new(
+        &path,
+        redactor.clone(),
+        Arc::new(Fixed(content)),
+        "Simulated".into(),
+    );
+    let request = Request::new(Method::GET, url.parse().unwrap());
+    let recorded = tokio::spawn(async move { recorder.send(request).await.map(drop) });
+    assert!(recorded.await.is_err(), "the recorder kept a credential");
+    assert!(!path.exists());
+    let cassette = serde_json::json!({
+        "schema_version": 1,
+        "provenance": "Simulated",
+        "interactions": [{
+            "request": {"method": "GET", "url": url, "headers": {}, "body": {"format": "text", "value": ""}},
+            "response": {"status": 200, "headers": {}, "body": {"format": "text", "value": content}},
+        }],
+    });
+    std::fs::write(&path, cassette.to_string()).unwrap();
+    assert!(check_directory(directory.path(), &redactor).is_err());
+    assert!(Replay::open(&path, redactor).is_err());
+}
+
+/// A cassette field the scanner does not know fails rather than going
+/// unscanned.
+#[test]
+fn a_cassette_with_an_unknown_field_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("extra.json"),
+        r#"{"schema_version":1,"provenance":"Simulated","interactions":[],"note":"anything"}"#,
+    )
+    .unwrap();
+    assert!(check_directory(directory.path(), &Redactor::default()).is_err());
+    std::fs::write(
+        directory.path().join("extra.json"),
+        r#"{"schema_version":1,"provenance":"Simulated","interactions":[{"request":{"method":"GET","url":"https://offline.invalid/","headers":{},"body":{"format":"text","value":"","note":"anything"}},"response":{"status":200,"headers":{},"body":{"format":"text","value":""}}}]}"#,
+    )
+    .unwrap();
+    assert!(check_directory(directory.path(), &Redactor::default()).is_err());
+}

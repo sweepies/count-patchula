@@ -9,6 +9,11 @@ const MARKER: &str = "[REDACTED]";
 #[derive(Clone)]
 pub struct Redactor {
     patterns: Vec<Regex>,
+    /// The token shapes as they occur in a repository's files, where
+    /// `npm_config_cache` and "basic auth" are ordinary text: a prefix
+    /// followed by a run of at least 20 letters and digits, which every
+    /// token of those shapes has and identifiers and prose do not.
+    file_patterns: Vec<Regex>,
     literals: Vec<String>,
 }
 
@@ -30,6 +35,11 @@ impl Default for Redactor {
                 Regex::new(r"v1\.[A-Za-z0-9_]{20,}").expect("static token regex"),
                 Regex::new(r"(?i)(?:bearer|basic)\s+[A-Za-z0-9+/_-]+(?:\.[A-Za-z0-9+/_=-]+)*")
                     .expect("static authorization regex"),
+            ],
+            file_patterns: vec![
+                Regex::new(&format!(r"\b(?:{shapes})[A-Za-z0-9_\-]*?[A-Za-z0-9]{{20}}"))
+                    .expect("static token regex"),
+                Regex::new(r"\bv1\.[A-Za-z0-9]{20}").expect("static token regex"),
             ],
             literals: Vec::new(),
         }
@@ -102,6 +112,19 @@ impl Redactor {
                 .into_owned();
         }
         text
+    }
+
+    /// Whether `text`, a repository file, holds a credential: one of the
+    /// literals or a token by [`Self::file_patterns`]. A URL's userinfo is
+    /// not one: files hold placeholders there.
+    pub(crate) fn has_credential(&self, text: &str) -> bool {
+        self.literals
+            .iter()
+            .any(|literal| text.contains(literal.as_str()))
+            || self
+                .file_patterns
+                .iter()
+                .any(|pattern| pattern.is_match(text))
     }
 
     pub fn field(&self, name: &str, value: &str) -> String {
