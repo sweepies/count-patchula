@@ -73,7 +73,8 @@ covers the versions the run needs; otherwise it reads through as the CLI
 does. A writing run reads the
 catalog of each version it is about to write live first, where the lookup
 served it from a stored view; when one has changed since, it writes and
-settles nothing for the repository, which ends `stale` and runs again,
+settles nothing derived from it (closing obsolete PRs comes before the
+read), and the repository ends `stale` and runs again,
 reading those catalogs live ([the live read before a
 write](/internals/scheduler/#the-live-read-before-a-write)).
 A run that will write reads its control and write inventory beside the

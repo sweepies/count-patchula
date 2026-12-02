@@ -201,6 +201,10 @@ struct Work {
     /// re-read found changed: the lookup reads them live, and a complete
     /// run forgets them.
     forced_catalogs: BTreeSet<String>,
+    /// The lookup read every forced catalog the repository depends on
+    /// fresh, not from a registry's quota fallback: only then does a
+    /// complete run forget them.
+    forced_read: bool,
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
@@ -256,6 +260,7 @@ impl Work {
             local: false,
             reused: BTreeMap::new(),
             forced_catalogs: BTreeSet::new(),
+            forced_read: false,
             digest_reads: DigestReads::default(),
         }
     }

@@ -650,6 +650,18 @@ impl Engine {
                 }
             }
             repo.reused = reused;
+            // A forced catalog read fresh has this run's evidence; a quota
+            // fallback leaves none, and the catalog stays forced.
+            repo.forced_read = !repo.forced_catalogs.is_empty()
+                && repo
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
+                    .filter(|key| {
+                        repo.forced_catalogs
+                            .contains(&crate::inputs::catalog_key(key))
+                    })
+                    .all(|key| lookups.evidence.get(key).is_some_and(|e| !e.reused));
         }
         // Test builds always build them, for the completeness guard.
         if record || cfg!(feature = "testing") {

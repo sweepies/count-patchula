@@ -148,7 +148,8 @@ any other race. The fresh views are stored when they can be, and the
 catalogs that changed are remembered for the repository (`changed-catalogs`
 state): its next run reads them live in its lookup, as a manual retry
 does, so its own re-read has nothing of them left to find, and a run that
-completes forgets them. A catalog that keeps changing therefore costs one
+completes having read them all fresh, not from a registry's quota
+fallback, forgets them. A catalog that keeps changing therefore costs one
 extra run, never a loop: each rerun reads live every catalog an earlier
 re-read found changed, and the set only grows until a run completes.
 

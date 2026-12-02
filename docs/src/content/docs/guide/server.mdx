@@ -216,8 +216,10 @@ release-age wait can take up to `pollSecs` plus one sweep to show up (two
 hours at the defaults, one before the poller); a fix for a known advisory
 is still read on every sweep. Before a PR is opened or
 updated, the catalog of each version it proposes is read live once more;
-when it changed since, the repository writes nothing and runs again a
-minute later, reading that catalog live.
+when it changed since, the repository writes and settles nothing derived
+from it (only closing obsolete PRs happens before that read) and runs
+again a minute later, reading that catalog live. A batch whose reviewed
+target is yanked or deprecated is held.
 Remote runs and manual retries always read live. A poller that stops
 stops the server. How it works is in the [poller
 internals](/internals/scheduler/).

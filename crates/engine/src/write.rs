@@ -600,7 +600,7 @@ impl Write<'_> {
                 }
                 continue;
             }
-            if !work.forced_catalogs.is_empty()
+            if work.forced_read
                 && let Err(error) = self.engine.forget_changed(&work.report.repository).await
             {
                 failed(
