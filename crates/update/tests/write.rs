@@ -1042,6 +1042,7 @@ async fn migration_deletes_owned_hash_branch_with_a_lease_and_preserves_human_wo
         "main",
         &[p],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -1327,7 +1328,11 @@ async fn merging_cycle(
         chrono::Utc::now(),
         patchula_words::Recheck::NextRun,
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(repo),
     )
     .await
@@ -1422,7 +1427,11 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -1443,6 +1452,15 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             &config,
             std::slice::from_ref(&p),
             &lifecycle,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        patchula_update::seed_verified(
+            &cache,
+            &repo.repository,
+            &config.prs.branch,
+            "patchula[bot]",
         )
         .await
         .unwrap();
@@ -1533,6 +1551,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             &repo,
             &config,
             std::slice::from_mut(&mut next),
+            &Default::default(),
             Default::default(),
             None,
             &inventory,
@@ -1647,7 +1666,11 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -1664,9 +1687,24 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
     publish(&mut lifecycle, &github, std::slice::from_mut(&mut p)).await;
     assert!(reads.load(Ordering::SeqCst) > 0);
     let unsettled = body();
-    patchula_update::save_receipts(&cache, &repo, &config, std::slice::from_ref(&p), &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        std::slice::from_ref(&p),
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    patchula_update::seed_verified(
+        &cache,
+        &repo.repository,
+        &config.prs.branch,
+        "patchula[bot]",
+    )
+    .await
+    .unwrap();
     // Run 2: nothing else changed; the registry no longer knows the
     // package, a lasting answer.
     status.store(404, Ordering::SeqCst);
@@ -1681,6 +1719,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         &repo,
         &config,
         std::slice::from_mut(&mut next),
+        &Default::default(),
         Default::default(),
         None,
         &inventory,
@@ -1697,7 +1736,11 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -1767,7 +1810,11 @@ async fn published_pr_heads_wait_for_our_old_head_but_reject_foreign_commits() {
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -1905,7 +1952,11 @@ async fn receipts_save_verified_branches_despite_unrelated_pr_errors_and_skips()
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -1931,9 +1982,24 @@ async fn receipts_save_verified_branches_despite_unrelated_pr_errors_and_skips()
         reason: Some("unrelated publication failure".into()),
     });
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    patchula_update::save_receipts(&cache, &repo, &config, &plans, &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        &plans,
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    patchula_update::seed_verified(
+        &cache,
+        &repo.repository,
+        &config.prs.branch,
+        "patchula[bot]",
+    )
+    .await
+    .unwrap();
     let receipts = patchula_update::stored_receipts(&cache, &repo.repository, &config.prs.branch)
         .await
         .unwrap()
@@ -1987,15 +2053,34 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
         .unwrap();
         assert_eq!(next.action().status, BranchStatus::Skipped);
-        patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
-            .await
-            .unwrap();
+        patchula_update::save_receipts(
+            &cache,
+            &repo,
+            &config,
+            &[next],
+            &lifecycle,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        patchula_update::seed_verified(
+            &cache,
+            &repo.repository,
+            &config.prs.branch,
+            "patchula[bot]",
+        )
+        .await
+        .unwrap();
         {
             let mut s = server.state();
             match case {
@@ -2024,6 +2109,7 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
             &repo,
             &config,
             std::slice::from_mut(&mut warm),
+            &Default::default(),
             Default::default(),
             None,
             &inventory,
@@ -2077,15 +2163,34 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
     .unwrap();
     assert_eq!(next.action().status, BranchStatus::Skipped);
-    patchula_update::save_receipts(&cache, &repo, &config, &[next], &lifecycle)
-        .await
-        .unwrap();
+    patchula_update::save_receipts(
+        &cache,
+        &repo,
+        &config,
+        &[next],
+        &lifecycle,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    patchula_update::seed_verified(
+        &cache,
+        &repo.repository,
+        &config.prs.branch,
+        "patchula[bot]",
+    )
+    .await
+    .unwrap();
     // One ref a page: the walk's first page still reports the pull request
     // closed and the second page's request point reopens it. A second
     // in-prefix branch, not the Count's, keeps the prefix-narrowed walk at
@@ -2119,13 +2224,17 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
         &repo,
         &config,
         std::slice::from_mut(&mut warm),
+        &Default::default(),
         Default::default(),
         None,
         &inventory,
     )
     .await
     .unwrap();
-    assert_eq!(outcome, patchula_update::RestoreOutcome::Partial);
+    assert_eq!(
+        outcome,
+        patchula_update::RestoreOutcome::Partial(patchula_update::Listing::Inventory)
+    );
     assert_eq!(warm.action().status, BranchStatus::Planned);
     // Two paged requests, then the closing re-read; a one-page walk stays
     // one request.
@@ -2435,7 +2544,11 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -2460,6 +2573,7 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
             "main",
             &[],
             &inventory,
+            patchula_update::Listing::Rest,
             &certain,
         )
         .await
@@ -2668,7 +2782,11 @@ async fn a_lockfile_rebuild_shows_the_banner_until_it_ends_either_way() {
             chrono::Utc::now(),
             patchula_words::Recheck::NextRun,
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -2783,7 +2901,11 @@ async fn a_banner_comes_down_when_the_pr_closes_mid_rebuild_or_the_run_stops() {
             chrono::Utc::now(),
             patchula_words::Recheck::NextRun,
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -2867,7 +2989,11 @@ async fn an_obsolete_bannered_pr_never_keeps_its_banner_however_it_closes() {
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -2952,7 +3078,11 @@ async fn a_ticked_recheck_shows_the_banner_and_a_plain_rebuild_never_does() {
             chrono::Utc::now(),
             patchula_words::Recheck::NextRun,
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -3110,7 +3240,11 @@ async fn release_notes_are_bounded_deduplicated_cached_and_policy_controlled() {
         chrono::Utc::now(),
         patchula_words::Recheck::Now,
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -3335,7 +3469,11 @@ async fn obsolete_under(
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -3350,6 +3488,7 @@ async fn obsolete_under(
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &|name| state.certain_branch(name),
     )
     .await
@@ -4170,6 +4309,7 @@ async fn no_ref_update_names_the_default_branch() {
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4221,6 +4361,7 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4253,6 +4394,7 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4278,6 +4420,7 @@ async fn cleanup_deletes_nothing_once_the_default_branch_moves() {
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4460,6 +4603,7 @@ async fn cleanup_deletes_the_same_branches_probing_only_heads_the_inventory_miss
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4477,6 +4621,7 @@ async fn cleanup_deletes_the_same_branches_probing_only_heads_the_inventory_miss
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4486,7 +4631,7 @@ async fn cleanup_deletes_the_same_branches_probing_only_heads_the_inventory_miss
     check_transcript();
 }
 #[tokio::test(start_paused = true)]
-async fn a_probe_error_stops_cleanup_after_the_deletions_before_it() {
+async fn a_probe_error_fails_cleanup_before_any_deletion() {
     let (_, _, _, snapshot) = setup("22.0.0", false);
     let seed = |moved: &str| {
         let server = fake(&snapshot);
@@ -4540,8 +4685,9 @@ async fn a_probe_error_stops_cleanup_after_the_deletions_before_it() {
     let refs = || before_server.state().repo().refs.clone();
     assert!(refs().contains_key("refs/heads/patchula/z-owned"));
     assert!(!refs().contains_key("refs/heads/patchula/a-owned"));
-    // Now: the same error after the same deletion, with the inventory
-    // holding the head the branch moved from.
+    // Now: the same error, with the inventory holding the head the branch
+    // moved from, and no deletion: every probe ends before the first
+    // delete.
     let server = seed("m-old");
     let github = client(server.clone()).await;
     let cache = github.cache();
@@ -4559,6 +4705,7 @@ async fn a_probe_error_stops_cleanup_after_the_deletions_before_it() {
         "main",
         &[],
         &inventory,
+        patchula_update::Listing::Rest,
         &certain,
     )
     .await
@@ -4567,7 +4714,7 @@ async fn a_probe_error_stops_cleanup_after_the_deletions_before_it() {
     assert_eq!(failure, before);
     let refs = || server.state().repo().refs.clone();
     assert!(refs().contains_key("refs/heads/patchula/z-owned"));
-    assert!(!refs().contains_key("refs/heads/patchula/a-owned"));
+    assert!(refs().contains_key("refs/heads/patchula/a-owned"));
     check_transcript();
 }
 
@@ -4946,7 +5093,11 @@ async fn obsolete_prs_fetch_repository_metadata_once() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -4995,7 +5146,11 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             chrono::Utc::now(),
             Default::default(),
             &Default::default(),
-            "patchula[bot]",
+            &patchula_update::Inventory {
+                actor: "patchula[bot]".into(),
+                ..Default::default()
+            },
+            patchula_update::Listing::Rest,
             &patchula_update::Evidence::of(&repo),
         )
         .await
@@ -5016,6 +5171,15 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             &config,
             std::slice::from_ref(&p),
             &lifecycle,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        patchula_update::seed_verified(
+            &cache,
+            &repo.repository,
+            &config.prs.branch,
+            "patchula[bot]",
         )
         .await
         .unwrap();
@@ -5055,6 +5219,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             &repo,
             &config,
             std::slice::from_mut(&mut next),
+            &Default::default(),
             Default::default(),
             None,
             &inventory,
@@ -5063,7 +5228,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
         .unwrap();
         assert_eq!(
             outcome,
-            patchula_update::RestoreOutcome::Partial,
+            patchula_update::RestoreOutcome::Partial(patchula_update::Listing::Rest),
             "{paginated}"
         );
     }
@@ -5377,7 +5542,11 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
             batched: BTreeSet::from(["f".repeat(64)]),
             ..Default::default()
         },
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5604,7 +5773,11 @@ async fn an_overfull_tail_drops_the_controls_but_keeps_ownership() {
             branch_permits: BTreeMap::from([(branch, permits)]),
             ..Default::default()
         },
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5692,13 +5865,65 @@ async fn a_marked_ref_outside_the_prefix_counts_as_obsolete_work() {
         &repo,
         &config,
         &mut [],
+        &Default::default(),
         Default::default(),
         None,
         &inventory,
     )
     .await
     .unwrap();
-    assert_eq!(outcome, patchula_update::RestoreOutcome::Partial);
+    assert_eq!(
+        outcome,
+        patchula_update::RestoreOutcome::Partial(patchula_update::Listing::Inventory)
+    );
+}
+
+/// An inventory with an undecoded ref, or a ref whose open PRs did not fit
+/// their page, cannot stand in for the REST listings: the full write path
+/// lists open pulls and branches again.
+#[tokio::test]
+async fn an_incomplete_or_unsettled_inventory_sends_the_write_path_to_the_listings() {
+    let (config, repo) = pr_config();
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let incomplete = patchula_update::Inventory {
+        actor: "patchula[bot]".into(),
+        refs: patchula_update::Page {
+            items: vec![None],
+            complete: false,
+        },
+        ..Default::default()
+    };
+    let unsettled = patchula_update::Inventory {
+        actor: "patchula[bot]".into(),
+        refs: patchula_update::Page::of(Vec::new()),
+        unsettled: ["patchula/other".to_owned()].into(),
+        ..Default::default()
+    };
+    let complete = patchula_update::Inventory {
+        actor: "patchula[bot]".into(),
+        refs: patchula_update::Page::of(Vec::new()),
+        ..Default::default()
+    };
+    for (inventory, listing) in [
+        (&incomplete, patchula_update::Listing::Rest),
+        (&unsettled, patchula_update::Listing::Rest),
+        (&complete, patchula_update::Listing::Inventory),
+    ] {
+        let (mut plan, _) = make_plan("22.0.0");
+        let outcome = patchula_update::restore_inventory(
+            &cache,
+            &repo,
+            &config,
+            std::slice::from_mut(&mut plan),
+            &Default::default(),
+            Default::default(),
+            None,
+            inventory,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, patchula_update::RestoreOutcome::Partial(listing));
+    }
 }
 
 /// A closed pull request on the plan's branch, as `ClosedPulls` returns
@@ -5757,7 +5982,11 @@ async fn a_hundred_pulls_of_history_narrow_to_open_and_planned_reads() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5811,7 +6040,11 @@ async fn a_closed_pull_on_a_deleted_head_repository_does_not_suppress() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5866,7 +6099,11 @@ async fn a_branchs_closed_pulls_page_on_their_own() {
         now,
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5916,7 +6153,11 @@ async fn a_null_closed_pull_node_protects_the_plan() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -5954,7 +6195,11 @@ async fn a_pull_merged_within_the_hour_counts_against_per_hour() {
         now,
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -6010,7 +6255,11 @@ async fn an_unreadable_closed_branch_protects_its_plan_only() {
         chrono::Utc::now(),
         Default::default(),
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&repo),
     )
     .await
@@ -6127,7 +6376,11 @@ async fn banners_on_several_prs_come_down_together() {
         chrono::Utc::now(),
         patchula_words::Recheck::NextRun,
         &Default::default(),
-        "patchula[bot]",
+        &patchula_update::Inventory {
+            actor: "patchula[bot]".into(),
+            ..Default::default()
+        },
+        patchula_update::Listing::Rest,
         &patchula_update::Evidence::of(&warned),
     )
     .await

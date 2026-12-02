@@ -20,10 +20,10 @@ pub use error::{Error, PlanError};
 pub use evidence::{Certain, Depends, Evidence};
 pub use receipts::{
     DefaultBranch, DefaultCommit, INVENTORY_LAST_QUERY, INVENTORY_NEXT_QUERY, INVENTORY_QUERY,
-    Inventory, Issue, Page, RestoreOutcome, restore_inventory, save_receipts,
+    Inventory, Issue, Listing, Page, RestoreOutcome, restore_inventory, save_receipts,
 };
 #[cfg(feature = "testing")]
-pub use receipts::{seed_receipts, stored_receipts};
+pub use receipts::{seed_receipts, seed_verified, stored_receipts};
 pub use settle::{Settlement, settle};
 mod plan;
 mod pr;

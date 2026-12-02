@@ -200,8 +200,11 @@ and a `beforeOid` lease on each branch. Unlike REST's unconditional force
 update, this atomically refuses a concurrent human push. The default branch is
 not leased: the writer checks the base head when it reads it, and a branch left
 behind by a base that moves afterwards is handled by `prs.rebase` on the next
-run. Cleanup rereads the default head just before deleting obsolete branches
-and deletes nothing if it moved. The ref
+run. Cleanup first proves that a branch is the Count's, with the compare
+and signature checks below. Only once it has such a branch to delete does
+it read the repository metadata, and before each deletion it reads the
+default head again; once that has moved, it deletes nothing more. A failed
+ownership probe fails cleanup before any deletion. The ref
 update never names the default branch, because a no-op update of it is rejected
 by rulesets that require pull requests. A rejected update reports GitHub's
 GraphQL error messages. Writes never enter the read cache, and transport or server
@@ -268,13 +271,39 @@ locks.
 
 **Warm writes.** Warm runs check [write receipts](/internals/cache/#write-receipts)
 against a fresh GraphQL inventory of heads and PRs, and an exact match skips
-history, tree and PR reads and tool runs. A full write reads only the pull
-requests each decision needs: the open PRs, paged newest first; the PRs
-created in the last hour when `prs.perHour` is set, the same listing walked
-until a page ends older than the hour; and the closed PRs of exactly the
-branches a planned update could publish on, batched into GraphQL
-`pullRequests` reads paged per branch. A branch whose closed PRs cannot be
-read leaves its plan protected rather than recreating a PR its owner closed.
+history, tree and PR reads and tool runs. A plan the lifecycle held for
+`prs.concurrent` has a held receipt: it settles held again while its plan is
+unchanged, no PR is open on its branch, nothing lets it skip the limit, and
+the open PRs of his on branches a plan wants already reach the limit. A full
+write reads only the pull requests each decision needs: the open PRs; the
+PRs created in the last hour when `prs.perHour` is set, the REST listing of
+every pull request walked newest first until a page ends older than the
+hour; and the closed PRs of exactly the branches a planned update could
+publish on, batched into GraphQL `pullRequests` reads paged per branch. A
+branch whose closed PRs cannot be read leaves its plan protected rather than
+recreating a PR its owner closed.
+
+The open PRs, and cleanup's branch list, come from the run's inventory when
+it stands in for the REST listings: every ref decoded, every ref's open PRs
+and their labels read in full (no `unsettled` ref), and a walk that covers
+every branch of his. A walk of every branch does. The walk narrows to
+`prs.branch` only after a walk of every branch found nothing of his outside
+the prefix — no open PR of his on another branch, and no other branch but
+the default whose tip is a signed commit of his with the Count's trailer —
+and only while it still returns every write receipt's branch and every
+closed receipt's branch that walk saw. A narrowed walk that misses one
+clears that verdict, so the next run walks every branch again. An obsolete
+PR left on an old prefix after `prs.branch` changes therefore keeps every
+run walking every branch until it is closed and its branch deleted. The
+receipts path settles only from an inventory that stands in, by the same
+test. Otherwise the full write lists the open PRs (`pulls?state=open`,
+paged newest first) and the branches over REST. Either way, the fresh read
+of a PR just before its PATCH stays, so an edit made after the inventory is
+never written over, and so do the leases on every closure and deletion. A
+deletion whose lease the branch's head no longer satisfies — someone pushed
+to it after the inventory read — re-reads that head and leaves the branch
+when it is gone or no longer provably his; one still his moved under the
+run, which ends stale.
 PR lifecycle, labels and auto-merge
 are in [branches and PRs](/guide/pull-requests/) and
 [auto-merge](/guide/auto-merge/).

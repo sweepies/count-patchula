@@ -372,7 +372,9 @@ A successful branch and PR reconciliation stores a `verified-write-receipts`
 state entry per repository and branch prefix: the commit and tree OIDs, the
 base, the planned update and
 the canonical PR state (a line-ending-normalised body hash, labels and the
-auto-merge flag), never credentials. Warm runs read a fresh GraphQL inventory
+auto-merge flag), never credentials. A plan held for `prs.concurrent`, which
+was never written, gets a held receipt instead: the actor and the planned
+update. Warm runs read a fresh GraphQL inventory
 of heads and open PRs, and an exact match skips history, tree and PR reads.
 A stored receipt is proof every branch the Count wrote shared the prefix, so
 the refs walk passes it as `refs(query:)`: GitHub's filter is a
@@ -382,14 +384,27 @@ entry, written beside every save, names the repository's current
 `prs.branch`: a prefix flip away and back leaves the older prefix's receipts
 in place but no longer proves the other branches, so the run walks every
 branch once and the restore that verifies the receipts again marks them.
+The walk also narrows only while a `receipts-prefix-verified` entry names
+the prefix and the identity the run's `viewer.login` proves: a walk of
+every branch as that identity found no open PR of his outside the prefix
+and no other branch but the default whose tip is a signed Count commit. The
+entry keeps a `seen` set: the branches under the prefix that walk returned,
+joined by those each later narrowed walk returns. A narrowed walk that no
+longer returns a write receipt's branch, or a closed receipt's branch in
+`seen`, clears the entry; a closed receipt's branch never in `seen` was gone
+before and says nothing new. The receipts path writes the entry after every
+walk of every branch, so a branch renamed out of the prefix, or an obsolete
+PR left on an old prefix, keeps runs walking every branch until nothing of
+his remains outside.
 Every branch the receipts name must also appear in the answer — one that
 does not, renamed outside the prefix while its pull request stayed open or
 deleted, takes the full write path rather than settling around a branch it
 cannot see. No receipt — a first run, a cold cache or a changed prefix —
 walks every branch as before, and that run is a full write whose cleanup
-lists every branch itself. One consequence remains: a copy of a Count branch
+sees every branch. One consequence remains: a copy of a Count branch
 under a name outside the prefix has no receipt, so it is invisible to a warm
-run and is deleted by the next full write instead.
+run, full writes included, and is deleted by the next run that walks every
+branch instead.
 Any mismatch, or unknown or incomplete inventory data, falls back to full
 reconciliation. In behind mode a base move invalidates the receipt. At `-vv`,
 diagnostics report save and restore counts and the first failed condition per

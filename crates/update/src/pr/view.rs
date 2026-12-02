@@ -182,6 +182,19 @@ fn counted<'a>(
     })
 }
 
+/// Whether `plan` skips the `prs.concurrent` and `prs.perHour` limits: a
+/// dashboard tick to create or recreate it, or it is the batch PR or a
+/// security update. Security updates never queue behind ordinary ones. Nor
+/// does the batch PR: it replaces the open PRs it carries, which still
+/// count until it exists, so holding it would keep them open for good.
+pub(crate) fn bypasses(plan: &Plan, controls: &Controls) -> bool {
+    let key = plan.update_key();
+    controls.create.contains(&key)
+        || controls.recreate.contains(&key)
+        || plan.batch_items().is_some()
+        || plan.changes().iter().any(|c| !c.advisories.is_empty())
+}
+
 /// The lifecycle's admission decisions over the view: whether each planned
 /// plan may publish this run. The view is the only thing read; the plans
 /// are the only thing written — holds, protections and retry flags.
@@ -250,13 +263,7 @@ pub(crate) fn admit(
             }
             continue;
         }
-        // Security updates never queue behind ordinary ones. Nor does the
-        // batch PR: it replaces the open PRs it carries, which still count
-        // until it exists, so holding it would keep them open for good.
-        let bypass = controls.create.contains(&key)
-            || controls.recreate.contains(&key)
-            || plan.batch_items().is_some()
-            || plan.changes().iter().any(|c| !c.advisories.is_empty());
+        let bypass = bypasses(plan, controls);
         if !bypass && config.prs.concurrent.is_some_and(|n| active >= n) {
             plan.hold(Hold::Concurrent);
             continue;

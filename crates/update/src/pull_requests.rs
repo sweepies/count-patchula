@@ -694,6 +694,10 @@ impl Lifecycle {
     pub fn certain_branch(&self, branch: &str) -> Option<crate::Certain> {
         self.evidence.certain(&self.depends_of(branch))
     }
+    /// The run's one viewer login.
+    pub(crate) fn actor(&self) -> &str {
+        &self.actor
+    }
     pub fn set_advertised_server(&mut self, url: Option<String>) {
         self.server = url;
     }
@@ -728,7 +732,11 @@ impl Lifecycle {
     }
     /// Authoritative inventory includes closed history and all pages. No cached
     /// decisions can suppress a newly closed PR or permit an over-budget create.
-    /// `actor` is the run's one viewer login, read with the inventory.
+    /// The open pull requests come from `inventory` when the receipts path
+    /// found it [`Listing::Inventory`], and from the REST listing otherwise.
+    /// `inventory.actor` is the run's one viewer login.
+    ///
+    /// [`Listing::Inventory`]: crate::Listing::Inventory
     #[allow(clippy::too_many_arguments)]
     pub async fn prepare_with_controls(
         client: &Client,
@@ -738,9 +746,11 @@ impl Lifecycle {
         now: DateTime<Utc>,
         recheck: Recheck,
         controls: &crate::dashboard::Controls,
-        actor: &str,
+        inventory: &crate::Inventory,
+        listing: crate::Listing,
         evidence: &crate::Evidence,
     ) -> Result<Self, Error> {
+        let actor = inventory.actor.as_str();
         let repo = repository.repository.as_str();
         let base = repository
             .commit
@@ -750,25 +760,36 @@ impl Lifecycle {
             .default_branch
             .as_deref()
             .ok_or(Error::Refused("missing default branch".into()))?;
-        // The open listing decodes element-wise: a PR that fails stays out
-        // of `items` and marks the set incomplete — see `complete`.
-        let page = model::Page::<model::PullRequest>::decode(
-            client
-                .rest_pages(
-                    &format!(
-                        "repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=100"
-                    ),
-                    |_| false,
+        let (prs, complete) = match listing {
+            // Every ref decoded, every open PR and label read in full: the
+            // inventory already holds what the listing would act on.
+            crate::Listing::Inventory => (inventory.listed_pulls(), true),
+            // The open listing decodes element-wise: a PR that fails stays
+            // out of `items` and marks the set incomplete — see `complete`.
+            crate::Listing::Rest => {
+                let page = model::Page::<model::PullRequest>::decode(
+                    client
+                        .rest_pages(
+                            &format!(
+                                "repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=100"
+                            ),
+                            |_| false,
+                        )
+                        .await?,
+                );
+                (
+                    page.items.into_iter().map(Tracked::from).collect(),
+                    page.complete,
                 )
-                .await?,
-        );
+            }
+        };
         let mut state = Self {
             repo: repo.into(),
             actor: actor.into(),
             base: default_branch.into(),
-            prs: page.items.into_iter().map(Tracked::from).collect(),
+            prs,
             suppressors: BTreeMap::new(),
-            complete: page.complete,
+            complete,
             actions: Vec::new(),
             notes: BTreeMap::new(),
             unsettled: BTreeSet::new(),

@@ -8,7 +8,9 @@ use patchula_report::{
     Warning,
 };
 use patchula_update::dashboard::Controls;
-use patchula_update::{Evidence, Hold, Inventory, Lifecycle, Plan, RestoreOutcome, Settlement};
+use patchula_update::{
+    Evidence, Hold, Inventory, Lifecycle, Listing, Plan, RestoreOutcome, Settlement,
+};
 
 /// One run's write context: what every repository's pipeline shares. All of
 /// it is read-only or internally synchronised — the notes client's memoised
@@ -180,6 +182,9 @@ impl Write<'_> {
                 }
             }
         };
+        // Where the full write path reads open pull requests and branches
+        // from; the receipts path decides it, and a dry run never lists.
+        let mut listing = Listing::Rest;
         if let Some(inventory) = inventory {
             if let Err(failure) = self
                 .controls(
@@ -198,7 +203,10 @@ impl Write<'_> {
                 return Ok(written);
             }
             self.tooling(repo, &config, &snapshot, inventory, &mut plans);
-            match self.restore(repo, &config, &mut plans, inventory).await {
+            match self
+                .restore(repo, &config, &mut plans, &controls, inventory)
+                .await
+            {
                 Ok(RestoreOutcome::Complete) => {
                     let settlement = self
                         .settle(repo, &config, inventory, &mut plans, None, &evidence)
@@ -247,7 +255,7 @@ impl Write<'_> {
                         .extend(plans.into_iter().map(|p| p.into_action()));
                     return Ok(written);
                 }
-                Ok(RestoreOutcome::Partial) => {}
+                Ok(RestoreOutcome::Partial(found)) => listing = found,
                 Err(failure) => {
                     failed(repo, failure);
                     return Ok(written);
@@ -256,7 +264,9 @@ impl Write<'_> {
         }
         let mut lifecycle = if let Some(inventory) = inventory {
             match self
-                .lifecycle(repo, &config, &mut plans, &controls, inventory, &evidence)
+                .lifecycle(
+                    repo, &config, &mut plans, &controls, inventory, listing, &evidence,
+                )
                 .await
             {
                 Ok(state) => Some(state),
@@ -360,7 +370,7 @@ impl Write<'_> {
         // obsolete closure used.
         let cleanup = match (lifecycle.as_ref(), inventory) {
             (Some(state), Some(inventory)) if state.may_clean_up() => {
-                self.cleanup(repo, &plans, inventory, &|branch| {
+                self.cleanup(repo, &plans, inventory, listing, &|branch| {
                     state.certain_branch(branch)
                 })
                 .await
@@ -741,6 +751,7 @@ impl Write<'_> {
         repo: &Repository,
         config: &Config,
         plans: &mut [Plan],
+        controls: &Controls,
         inventory: &Inventory,
     ) -> std::result::Result<RestoreOutcome, StepFailure> {
         patchula_update::restore_inventory(
@@ -748,6 +759,7 @@ impl Write<'_> {
             repo,
             config,
             plans,
+            controls,
             self.engine.recheck,
             self.engine.advertised_server.as_deref(),
             inventory,
@@ -756,8 +768,10 @@ impl Write<'_> {
         .map_err(StepFailure::from)
     }
 
-    /// The REST lifecycle view for a full write: every open and closed pull
-    /// request, prepared against the plans.
+    /// The lifecycle view for a full write: every open pull request, from
+    /// the inventory or the REST listing as `listing` says, and the closed
+    /// ones admission asks about, prepared against the plans.
+    #[allow(clippy::too_many_arguments)]
     async fn lifecycle(
         &self,
         repo: &Repository,
@@ -765,6 +779,7 @@ impl Write<'_> {
         plans: &mut [Plan],
         controls: &Controls,
         inventory: &Inventory,
+        listing: Listing,
         evidence: &Evidence,
     ) -> std::result::Result<Lifecycle, StepFailure> {
         let mut state = patchula_http::site::scope(
@@ -777,7 +792,8 @@ impl Write<'_> {
                 self.now,
                 self.engine.recheck,
                 controls,
-                &inventory.actor,
+                inventory,
+                listing,
                 evidence,
             ),
         )
@@ -828,6 +844,7 @@ impl Write<'_> {
         repo: &Repository,
         plans: &[Plan],
         inventory: &Inventory,
+        listing: Listing,
         certain: &(dyn Fn(&str) -> Option<patchula_update::Certain> + Sync),
     ) -> std::result::Result<Vec<BranchAction>, StepFailure> {
         patchula_http::site::scope(
@@ -840,6 +857,7 @@ impl Write<'_> {
                 repo.default_branch.as_deref().expect("configured branch"),
                 plans,
                 inventory,
+                listing,
                 certain,
             ),
         )

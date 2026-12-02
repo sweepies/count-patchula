@@ -214,8 +214,8 @@ pull request open at the new name — the run takes the full write path,
 which lists every branch and open pull request itself and handles the
 renamed copy as before. A branch a person made by copying one of the
 Count's to a name outside the prefix has no receipt, so it stays invisible
-to a warm run: it is deleted by the next full write — a first run, a cold
-cache or a run after the prefix changed — which reads every branch itself.
+to a warm run: it is deleted by the next run that reads every branch — a
+first run, a cold cache or a run after the prefix changed.
 
 ## Limits and holds
 

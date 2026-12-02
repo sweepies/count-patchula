@@ -11,7 +11,8 @@ use patchula_github::Client;
 use patchula_report::{BranchAction, BranchStatus, Repository};
 use patchula_testkit::github::FakeGitHub;
 use patchula_update::{
-    Inventory, RestoreOutcome, Snapshot, dashboard, restore_inventory, seed_receipts, tooling,
+    Inventory, Listing, RestoreOutcome, Snapshot, dashboard, restore_inventory, seed_receipts,
+    tooling,
 };
 use patchula_words::Recheck;
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ async fn decisions(
         repo,
         config,
         &mut plans,
+        &Default::default(),
         Recheck::default(),
         None,
         inventory,
@@ -177,7 +179,9 @@ async fn many_foreign_branches_decide_alike() {
         .await
         .unwrap();
     assert_eq!(full.refs.items.len(), 353);
-    seed_receipts(&cache, "demo/app", &config).await.unwrap();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
     // The prefix walk: the receipt narrows `refs` to the branch prefix.
     let prefix = Inventory::read(&github, &cache, &repo, &config)
         .await
@@ -229,7 +233,9 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
     let full = Inventory::read(&github, &cache, &repo, &config)
         .await
         .unwrap();
-    seed_receipts(&cache, "demo/app", &config).await.unwrap();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
     let prefix = Inventory::read(&github, &cache, &repo, &config)
         .await
         .unwrap();
@@ -241,13 +247,14 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
         )
         .await
         .unwrap(),
-        RestoreOutcome::Partial
+        RestoreOutcome::Partial(Listing::Inventory)
     );
     assert_eq!(
         restore_inventory(
@@ -255,6 +262,7 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &prefix
@@ -301,8 +309,12 @@ async fn a_prefix_flip_back_walks_everything_once() {
     let repo = repository();
     // Receipts saved under `patchula/`; the config then spent a run on
     // `deps/`, which left its own receipts and moved the marker.
-    seed_receipts(&cache, "demo/app", &config).await.unwrap();
-    seed_receipts(&cache, "demo/app", &flipped).await.unwrap();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
+    seed_receipts(&cache, "demo/app", &flipped, "patchula[bot]")
+        .await
+        .unwrap();
     // Back on `patchula/` the older receipts stay, but the marker names
     // `deps/`: the read walks every branch once.
     let full = Inventory::read(&github, &cache, &repo, &config)
@@ -317,6 +329,7 @@ async fn a_prefix_flip_back_walks_everything_once() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
@@ -363,7 +376,9 @@ async fn a_plan_settles_alike_under_either_walk() {
     let full = Inventory::read(&github, &cache, &repo, &config)
         .await
         .unwrap();
-    seed_receipts(&cache, "demo/app", &config).await.unwrap();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
     let prefix = Inventory::read(&github, &cache, &repo, &config)
         .await
         .unwrap();
@@ -394,6 +409,7 @@ async fn a_plan_settles_alike_under_either_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &full
@@ -405,6 +421,7 @@ async fn a_plan_settles_alike_under_either_walk() {
             &repo,
             &config,
             &mut plans,
+            &Default::default(),
             Recheck::default(),
             None,
             &prefix
@@ -416,5 +433,36 @@ async fn a_plan_settles_alike_under_either_walk() {
         decisions(&cache, &repo, &config, &full).await,
         decisions(&cache, &repo, &config, &prefix).await
     );
+    check_transcript();
+}
+
+/// The prefix verdict is about the identity that walked every branch: a
+/// run as another Count identity, whose own work outside the prefix the
+/// verdict says nothing about, walks every branch again. The answer's
+/// `viewer.login` proves the identity, so the switch costs one more walk.
+#[tokio::test]
+async fn a_prefix_verdict_narrows_only_the_identity_that_earned_it() {
+    let server = fake();
+    seed_branch(&server, "patchula/mine", "mine", true);
+    seed_branch(&server, "other/theirs", "theirs", false);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let github = client(&cache, server.clone());
+    let config = config();
+    let repo = repository();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
+    let same = Inventory::read(&github, &cache, &repo, &config)
+        .await
+        .unwrap();
+    assert_eq!(same.ref_filter.as_deref(), Some("patchula/"));
+    assert_eq!(names(&same), vec!["patchula/mine".to_owned()]);
+    server.state().actor = "other-count[bot]".into();
+    let other = Inventory::read(&github, &cache, &repo, &config)
+        .await
+        .unwrap();
+    assert_eq!(other.actor, "other-count[bot]");
+    assert_eq!(other.ref_filter, None);
+    assert!(names(&other).contains(&"other/theirs".to_owned()));
     check_transcript();
 }
