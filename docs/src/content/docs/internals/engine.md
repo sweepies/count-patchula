@@ -98,14 +98,19 @@ first one goes up, so a run that stops partway through leaves nothing for
 the sweep to skip over. The server's
 quiet sweep check runs only
 for batches the sweep alone claimed: candidates are rebuilt from the cached
-config and extraction without a head check, the hinted digests are
-prefetched — the only requests a quiet repository makes while the poller
-keeps its catalogs and OSV listings fresh — and the report is re-evaluated
-off the same catalogs. A
+config and extraction without a head check and replayed through the lookup
+stages on an engine whose transport refuses every request, in every build.
+The replay prefetches nothing: it takes catalog views, OSV listings and
+digests only from the store the [poller](/internals/scheduler/#quiet-checks-replay-from-the-store)
+keeps fresh, and a piece the store does not hold fresh fails rather than
+being read, so a quiet repository makes no request. A
 repository stays in the quiet set when its rebuilt report hashes the same,
-its `next_due` has not passed and its last full run is under six hours old;
-any missing state, failed reconstruction, passed due or hash mismatch runs
-it in full — the check fails open toward running, never skipping.
+every input the replay read is one its last settle listed, unchanged and
+inside its bound, its `next_due` has not passed and its last full run is
+under six hours old; any missing state, failed reconstruction, stale or
+unwatched input, passed due or hash mismatch runs it in full — the check
+fails open toward running, never skipping. A full run reads its digests
+live, so a pin is only ever written from a digest read in that run.
 
 ## Report and exit codes
 

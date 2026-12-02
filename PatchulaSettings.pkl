@@ -88,9 +88,9 @@ class Server {
   /// Installations whose batches run at once, each one batch at a time. Read
   /// at start.
   workers: Int = 4
-  /// How stale a catalog with no release-age wait may be, 60 to 86400: the
-  /// poller re-reads each such catalog once for every repository within this
-  /// many seconds.
+  /// How stale a catalog with no release-age wait, or a digest, may be, 60 to
+  /// 86400: the poller re-reads each such catalog and digest once for every
+  /// repository within this many seconds.
   pollSecs: Int = 3600
   /// null emits the versioned report as a structured log event.
   reportDirectory: String? = null

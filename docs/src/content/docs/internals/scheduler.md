@@ -1,17 +1,19 @@
 ---
 title: "Poller"
-description: "How the server re-reads watched catalogs and OSV queries once for the fleet, and how runs read them from the store."
+description: "How the server re-reads watched catalogs, OSV queries and digests once for the fleet, how runs read them from the store, and how a quiet check replays from it without a request."
 ---
-`patchula serve` keeps one row per catalog and OSV query any repository's
-answer was computed from (the [watch and input
-rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each row
-once for the whole fleet, at the freshness the Count already promises, and
-writes what it read to the same `catalog` and `osv-listing` state a run
-would. Runs and quiet checks then serve fresh inputs from the store, and read
-through when a row is past its bound or its view lacks the versions a run
-needs. The sweep still runs on
-`sweepCron`; a change the poller finds only updates its row, and nothing is
-woken by it yet.
+`patchula serve` keeps one row per catalog, OSV query, git ref, mutable
+tag and image tag any repository's answer was computed from (the [watch and
+input rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each
+row once for the whole fleet, at the freshness the Count already promises,
+and writes what it read to the same `catalog` and `osv-listing` state a run
+would, or, for a digest, to the row itself. Runs serve fresh catalogs and
+OSV listings from the store, and read through when a row is past its bound
+or its view lacks the versions a run needs. A quiet check replays only from
+the store, under a transport that refuses every request: a quiet
+repository makes no request at all. The sweep still runs on `sweepCron`; a
+change the poller finds only updates its row, and nothing is woken by it
+yet.
 
 The CLI and the Action have no poller. They keep the reuse rules in [catalog
 views](/internals/cache/#catalog-views-and-release-age) and the OSV
@@ -24,8 +26,8 @@ listing's freshness window, and write no watch rows.
 | Catalog with a release-age wait | yes | `reuse_hours(wait)`: `clamp(waitHours - 1, 1, 24)` hours |
 | Catalog with no wait | yes | one poll interval, `server.pollSecs` (an hour by default) |
 | OSV query (direct, lockfile and SBOM packages) | yes | `http.advisoryFreshnessSecs` |
+| Git refs, mutable tags, image tags | yes | one poll interval, `server.pollSecs` |
 | mise listings and flake inputs | no | — |
-| Git refs, mutable tags, image tags | no | — |
 
 A row's bound, `max_age_ms`, is the shortest among its dependents: each
 input row carries the bound its own repository's run promises (for a
@@ -36,10 +38,14 @@ relaxes the bound at its next complete run, and removing a repository or
 its installation relaxes it at once.
 
 mise listings and flake inputs run tools under a repository's token; they
-stay unwatched (a bound of 0), as do digests, which every run reads live.
-An unwatched input is read by runs as it was before the poller: its row is
-never polled, and a run never serves it from the store. An OSV query is
-unwatched too when `advisoryFreshnessSecs` is 0.
+stay unwatched (a bound of 0). An unwatched input is read by runs as it was
+before the poller: its row is never polled, a run never serves it from the
+store, and a quiet check never replays a repository that reads one. An OSV
+query is unwatched too when `advisoryFreshnessSecs` is 0.
+
+A digest is small enough to be its row's content: the commit a ref or tag
+points at, or an image tag's digest. Runs still read every digest they use
+live; the store only lets a quiet check tell whether one moved.
 
 ## Polling
 
@@ -56,8 +62,14 @@ scope, and re-reads each group:
   way. A row with no stored view to describe is left to the runs.
 - **OSV queries** go out in one `querybatch` per group (1,000 queries a
   request), through `advisory_listing`, and store `osv-listing` rows.
+- **Git refs and mutable tags** go through the batched tag read
+  (`FreshTagDigests`), a few GraphQL requests for a whole installation's
+  rows, falling back to a REST commit read only for a ref the query leaves
+  unresolved. They are always scoped: the installation token reads them.
+- **Image tags** are read from their registry, one manifest `HEAD` each,
+  the way a run reads them.
 
-Both read through the HTTP cache revalidating, as a manual retry does: the
+All read through the HTTP cache revalidating, as a manual retry does: the
 poller is what keeps rows fresh now, so a freshness floor never answers it,
 though a `304` still saves the body.
 
@@ -96,6 +108,14 @@ model](/internals/threat-model/):
   runs, which read under the new scope. A row is never read through another
   installation's engine.
 
+An image digest follows the catalog rule: public when the read sent no
+credential and no operator entry covered the manifest URL it asked for
+(an anonymous Docker Hub or GHCR pull token is no credential). A public
+image row is polled anonymously and shared; a poll that sent a credential
+fails. Git refs and tags are never public in this version: sharing public
+GitHub tags across installations needs a token that proves the repository
+public.
+
 ## Runs read the store
 
 On the server, a queued batch's run (full or quiet) serves a catalog from
@@ -119,7 +139,10 @@ is the row's bound, so a run that finds the listing inside
 the run posts the query as before.
 
 Manual retries (rechecks, ticked boxes, dashboard controls), the
-vulnerable-dependency second pass and remote runs still read live.
+vulnerable-dependency second pass and remote runs still read live, and
+every run reads its digests live: a pin is written only from a digest read
+in that run. Store digests decide whether a repository runs, not what it
+pins.
 
 A settle moves a watch row only on a newer observation than the row holds:
 a run that read the store, or an older view, leaves what the poller wrote.
@@ -127,6 +150,39 @@ Likewise a poll's result is dropped for a row a run observed after the poll
 started. A row the orphan pass stopped polling is scheduled again when a run
 lists it, and removing a repository or an installation recomputes the bound
 of every row it read.
+
+## Quiet checks replay from the store
+
+A batch the sweep alone claimed first replays each candidate (a repository
+with a stored answer, not due, and run in full within six hours) from its
+cached extraction, as the [batch engine](/internals/engine/) describes. The
+replay runs on an engine of its own over the same cache and scope: its
+transport refuses every request, in every build, its GitHub credentials
+never yield a token and it has no tool runner. It reads only:
+
+- catalog views the store holds fresh (the rule [above](#runs-read-the-store));
+  a catalog it does not hold fresh fails without a lookup;
+- OSV listings stored inside `advisoryFreshnessSecs`, asking OSV nothing;
+- digests from the candidates' own input rows, confirmed within the bound;
+  a public image row only where no operator entry covers its manifest URL.
+
+So the replay never reads through: a missing piece makes the lookup that
+needed it fail, and the repository's answer differ. A candidate is quiet
+when its rebuilt report row hashes as the stored one, and every input the
+replay built for it is a row its last settle listed, holding the same
+content, confirmed within the shorter of the row's bound and the input's.
+An input past its bound, unwatched (a mise listing, a flake input, an OSV
+query with `advisoryFreshnessSecs` at 0), a failed read or one its last
+run did not list runs the repository in full. A repository with a known
+vulnerability always runs in full, since the second pass reads its catalog
+live.
+
+Test builds check the replay with the run's completeness guard: what the
+replay takes from the store is logged as a run's reads are, and a replay
+whose repositories' inputs miss one panics. Every poller scenario follows
+each complete run with a replay that must come out quiet with no request
+and no refused read, except where the scenario names why not (a known
+vulnerability, or a store a later read changed).
 
 ## The live read before a write
 
@@ -145,7 +201,7 @@ unchanged PR settled from its receipt, a held plan or a dry run sends
 nothing. A catalog that cannot be read again, or only from a registry's
 quota fallback, leaves its plan as it was. This applies to every writing
 run, the CLI's included; a catalog the run itself just read is not read
-again.
+again. Digests need no such check: a run never serves one from the store.
 
 ## Bounds
 
@@ -164,15 +220,22 @@ before. Advisory listings keep their bound, `advisoryFreshnessSecs` plus one
 sweep, which is what runs before the poller had, and catalogs with a wait
 keep `reuse_hours(wait)` plus one sweep.
 
-Once a changed row wakes the repositories that read it, the no-wait bound
-comes back to about one poll interval plus the wake delay.
+A moved tag or image digest has the same interim bound. A run before
+the poller's digests read every hinted digest on each sweep, so a move was
+seen within one sweep. Now the replay sees what the poller confirmed within
+`pollSecs`, and the change waits for the next sweep: up to `pollSecs` plus
+one sweep, two hours at the defaults.
+
+Once a changed row wakes the repositories that read it, the no-wait and
+digest bounds come back to about one poll interval plus the wake delay.
 
 ## Not yet
 
-- Digests (refs, mutable tags, image tags) are read by every run.
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep, and a no-wait catalog's bound is
-  `pollSecs` plus one sweep (see [bounds](#bounds)).
+  change is acted on at the next sweep, and a no-wait catalog's or a
+  digest's bound is `pollSecs` plus one sweep (see [bounds](#bounds)).
+- Every repository still runs in full every six hours (`FULL_RUN`), and one
+  without a config on every sweep.
 - With the sweep still hourly, a run reads through any row past its bound.
   The guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.

@@ -203,7 +203,7 @@ The bounds, from the code and the default settings:
 | Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
-| Moved action tag, moved image tag | sweep + slack |
+| Moved action tag, moved image tag | `pollSecs` + sweep + slack |
 
 `reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
@@ -211,11 +211,12 @@ hour by default; `pollSecs` is an hour by default; slack is five minutes,
 for the minute rounding of event times. The simulation prints the table
 with its values.
 
-The no-wait catalog bound is interim. A run serves a catalog the poller
-confirmed within `pollSecs`, so a release published just after the last
-poll is seen by the next poll and acted on at the sweep after it: up to
-two hours at the defaults, where a run reading the catalog every sweep
-took one. Once a changed row wakes the repositories that read it, the
+The no-wait catalog bound and the digest bound are interim. A run serves
+a catalog the poller confirmed within `pollSecs`, so a release published
+just after the last poll is seen by the next poll and acted on at the
+sweep after it: up to two hours at the defaults, where a run reading the
+catalog every sweep took one. A quiet check replays digests the poller
+confirmed within `pollSecs` the same way. Once a changed row wakes the repositories that read it, the
 bound returns to about one poll interval plus the wake delay
 ([poller](/internals/scheduler/#bounds)).
 
@@ -225,7 +226,10 @@ The simulation is excluded from the normal suite and from CI; the rest of
 the suite runs there as usual, the oracle's pure unit tests included, and
 so do the poller's scenarios (`crates/server/tests/fleet/scenarios.rs`):
 small hand-made worlds on the same upstreams, each pinning the requests a
-poll or a sweep sends, which take turns since each freezes the clock. The
+poll or a sweep sends, which take turns since each freezes the clock.
+Every scenario's sweep is followed by a quiet check of each repository,
+which must come out quiet with no request and no refused read unless the
+scenario says why not. The
 simulation runs on demand, as an ignored test, and a PR
 that changes the scheduler, the cache or how catalogs are read runs it and
 reports the numbers. It discards its transcript as it goes and reports
@@ -242,7 +246,13 @@ It prints TSV tables: per day, sweeps, batches, full runs by report
 status, repositories the quiet check skipped, worker seconds and requests
 by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
 the poller's polls by kind and how many found a change, and the catalogs
-read live again before a write;
+read live again before a write; per day, the repositories quiet checks
+replayed and found quiet, the requests their refusing transport refused,
+and the worker seconds replays took, the share spent on repositories that
+came out quiet and the rest of the batches' time; GitHub requests by API,
+phase (poller, replay, run) and endpoint class (tokens, discovery, head
+checks, file reads, inventory, PR reads, git reads, writes, digest reads,
+tag catalogs);
 per event kind, how many were absorbed and their median and maximum
 staleness in minutes; the bound table; the `catalog` state rows the
 server's cache holds at the end; the watch rows by kind, the input rows and

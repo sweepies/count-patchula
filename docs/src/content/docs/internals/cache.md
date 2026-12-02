@@ -461,8 +461,9 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 The server records what each repository's answer was computed from, in two
 tables (migration 021, which rebuilt 020's with the poller's columns). Only
 the server writes them; the CLI and the Action write none. The
-[poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
-read their freshness.
+[poller](/internals/scheduler/) re-reads the catalog, OSV and digest rows;
+runs read their freshness, and a quiet check's replay reads only what a
+repository's input rows list.
 
 - `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
   an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
@@ -473,8 +474,9 @@ read their freshness.
   rule: the read sent no credential and no operator entry of the run's,
   with or without credentials, or a mirror covers a URL it was read from
   (for a catalog, a public view; for OSV, the batch and record URLs). An
-  image tag is public when its reads sent no credential: no mirror stands in
-  for a registry, and an entry that sends none reads what anyone would.
+  image tag follows the same rule: its reads sent no credential (an
+  anonymous pull token is none) and no operator entry or mirror covers the
+  URLs they asked for. A digest row's content is the digest itself.
   Everything else is scoped to the owning installation and a digest of the
   credential scope and operator registry entries it was read under; git
   refs and tags, read with the installation token, always are.
@@ -501,7 +503,9 @@ only a complete one settles. Test builds enforce completeness: every
 catalog lookup, OSV query, ref, tag and image digest read the lookup stages
 send to a source is logged, and a run whose repositories' inputs miss one
 panics, whichever repositories failed, which fails every engine and server
-scenario test that makes such a read. The speculative digest prefetch, which reads what
+scenario test that makes such a read. A quiet check's replay is held to the
+same guard: the catalogs, digests and OSV listings it takes from the store
+are logged as its reads. The speculative digest prefetch, which reads what
 the last run's hint named before the run knows what it needs, is not
 logged, and reads keyed by a digest or advisory ID an input names (SBOMs,
 advisory records) are covered by that input.

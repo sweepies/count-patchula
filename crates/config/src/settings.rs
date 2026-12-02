@@ -256,7 +256,8 @@ pub struct Server {
     pub coalescing_ms: u64,
     /// Installations whose batches run at once, each one batch at a time.
     pub workers: usize,
-    /// How stale a catalog with no release-age wait may be, in seconds.
+    /// How stale a catalog with no release-age wait, or a digest, may be, in
+    /// seconds.
     pub poll_secs: u64,
     pub report_directory: Option<PathBuf>,
     /// Batch reports `report_directory` keeps; older ones are deleted.

@@ -1,9 +1,12 @@
 //! The quiet sweep: a batch the schedule alone enqueued may finish a
-//! repository whose stored answer still stands without a GitHub request of
-//! its own. The repository's lookup runs from the extraction the last
-//! complete run cached — no head check, no inventory — and the row it
-//! produces is hashed the way the stored one was. A match means nothing
-//! changed; anything unknown, due or stale fails toward running in full.
+//! repository whose stored answer still stands without a request of its
+//! own. The repository's lookup is replayed from the extraction the last
+//! complete run cached — no head check, no inventory — on an engine whose
+//! transport refuses every request, reading only what the server's store
+//! holds fresh, and the row it produces is hashed the way the stored one
+//! was. A match, with every input still the one the last run settled,
+//! means nothing changed; anything unknown, due or stale fails toward
+//! running in full.
 use super::lookup::Scanned;
 use super::*;
 use chrono::{DateTime, Utc};
@@ -373,10 +376,13 @@ fn next_due(
 
 impl Engine {
     /// The repositories of a sweep batch whose stored answer still stands.
-    /// Each candidate ran its lookup from the extraction the last complete
-    /// run cached — no head check, no inventory — and a repository whose
-    /// new row hashes to the stored hash is quiet. Missing or stale state,
-    /// a due time that has passed, the six-hour bound or a changed hash all
+    /// Each candidate's lookup is replayed from the extraction the last
+    /// complete run cached — no head check, no inventory — on a replay
+    /// engine, which sends no request; a repository whose new
+    /// row hashes to the stored hash and whose inputs all stand is quiet.
+    /// An engine without a [`Watch`] has no store to replay from, and finds
+    /// nothing quiet. Missing or stale state, a stale or unwatched input, a
+    /// due time that has passed, the six-hour bound or a changed hash all
     /// keep the repository running in full.
     pub async fn sweep_quiet(
         &self,
