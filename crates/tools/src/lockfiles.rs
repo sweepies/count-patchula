@@ -331,6 +331,8 @@ impl Runner {
         // itself: the tree goes back to what the other jobs left, and the
         // failure fails the branch only when nothing else changed.
         let mut relock_failure = None;
+        // The mise sidecar files a mise lock update wrote or removed.
+        let mut sidecars = BTreeSet::new();
         for (ecosystem, directory) in groups {
             let tool = descriptor(ecosystem);
             let versions = versions(tool, &baseline, &directory)?;
@@ -367,7 +369,7 @@ impl Runner {
                 }
                 Ecosystem::Go => self.go_locks(context, &jobs).await?,
                 Ecosystem::Terraform => self.terraform_lock(context).await?,
-                Ecosystem::Mise => self.mise_lock(context, &jobs).await?,
+                Ecosystem::Mise => sidecars.extend(self.mise_lock(context, &jobs).await?),
                 Ecosystem::Python => self.python_locks(context, &jobs).await?,
                 Ecosystem::GradleWrapper => self.gradle_wrapper(context).await?,
                 Ecosystem::Dotnet => return Err(dotnet::refused(context.directory)),
@@ -418,6 +420,9 @@ impl Runner {
                     .any(|j| j.ecosystem == Ecosystem::Mise && j.directory == directory(&path))
             {
                 return Err(format!("tool modified unexpected mise lockfile {path}").into());
+            }
+            if patchula_manager::mise_sidecar(&path) && !sidecars.contains(&path) {
+                return Err(format!("tool modified unexpected mise sidecar {path}").into());
             }
             files.insert(
                 path,
@@ -924,6 +929,12 @@ fn write(root: &Path, path: &str, content: &str) -> Result<(), String> {
     let target = root.join(path);
     std::fs::create_dir_all(target.parent().ok_or("missing parent")?).map_err(|e| e.to_string())?;
     std::fs::write(target, content).map_err(|e| e.to_string())
+}
+fn remove(root: &Path, path: &str) -> Result<(), String> {
+    if !safe_path(path) {
+        return Err("unsafe repository path".into());
+    }
+    std::fs::remove_file(root.join(path)).map_err(|e| e.to_string())
 }
 /// Put the tree back to `files`, a `collect` of it: every file whose text
 /// differs is rewritten, and every file not in `files` removed.

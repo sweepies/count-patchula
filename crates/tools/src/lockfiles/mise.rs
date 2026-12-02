@@ -139,6 +139,47 @@ fn without_tools(lock: &Value) -> Value {
     lock
 }
 
+/// The backends whose `package-pins` row the committed lock keeps and the
+/// generated one dropped because a selected tool's new entry now names that
+/// pin's repository itself: mise writes a kept pin only while every entry of
+/// its package lacks one (`package_pins_to_write` in mise's source).
+fn carried_pins(before: &Value, after: &Value, selected: &BTreeSet<String>) -> BTreeSet<String> {
+    let empty = serde_json::Map::new();
+    let kept = after["package-pins"].as_object().unwrap_or(&empty);
+    before["package-pins"]
+        .as_object()
+        .unwrap_or(&empty)
+        .iter()
+        .filter(|(backend, pin)| {
+            !kept.contains_key(*backend)
+                && selected
+                    .iter()
+                    .filter_map(|key| after["tools"][key].as_array())
+                    .flatten()
+                    .any(|entry| {
+                        entry["backend"].as_str() == Some(backend.as_str())
+                            && entry["provenance"] == **pin
+                    })
+        })
+        .map(|(backend, _)| backend.clone())
+        .collect()
+}
+
+/// `lock` without the `package-pins` rows of `backends`, and without the
+/// table once it is empty, as mise writes it.
+fn without_pins(lock: &Value, backends: &BTreeSet<String>) -> Value {
+    let mut lock = lock.clone();
+    if let Some(top) = lock.as_object_mut()
+        && let Some(pins) = top.get_mut("package-pins").and_then(Value::as_object_mut)
+    {
+        pins.retain(|backend, _| !backends.contains(backend));
+        if pins.is_empty() {
+            top.remove("package-pins");
+        }
+    }
+    lock
+}
+
 /// Whether `after` is `before` with nothing changed but table keys left out,
 /// as a mise that does not know a field writes an entry back. Arrays keep
 /// their length and scalars their value.
@@ -161,9 +202,11 @@ fn omits_only(before: &Value, after: &Value) -> bool {
 }
 
 /// One table section of a lockfile: its header line through the line before
-/// the next header, and the `tools` entry it belongs to, if any.
+/// the next header, the `tools` entry it belongs to, if any, and the backend
+/// of the `package-pins` row it holds, if it is one.
 struct Section<'a> {
     tool: Option<String>,
+    pin: Option<String>,
     text: &'a str,
 }
 
@@ -191,27 +234,42 @@ fn sections(text: &str) -> Result<(&str, Vec<Section<'_>>), String> {
                 [tools, tool, ..] if tools.get() == "tools" => Some(tool.get().to_owned()),
                 _ => None,
             };
-            starts.push((offset, tool));
+            let pin = match keys.as_slice() {
+                [pins, backend] if pins.get() == "package-pins" => Some(backend.get().to_owned()),
+                _ => None,
+            };
+            starts.push((offset, tool, pin));
         }
         offset += line.len();
     }
-    let preamble = &text[..starts.first().map_or(text.len(), |(start, _)| *start)];
+    let preamble = &text[..starts.first().map_or(text.len(), |(start, ..)| *start)];
     let sections = starts
         .iter()
         .enumerate()
-        .map(|(i, (start, tool))| Section {
+        .map(|(i, (start, tool, pin))| Section {
             tool: tool.clone(),
-            text: &text[*start..starts.get(i + 1).map_or(text.len(), |(next, _)| *next)],
+            pin: pin.clone(),
+            text: &text[*start..starts.get(i + 1).map_or(text.len(), |(next, ..)| *next)],
         })
         .collect();
     Ok((preamble, sections))
 }
 
 /// The committed lockfile with each `take` tool's sections replaced by the
-/// generated lockfile's, every other byte kept. A taken tool the committed
-/// lock lacks is inserted before the first tool that sorts after it.
-fn graft(original: &str, generated: &str, take: &BTreeSet<String>) -> Result<String, String> {
+/// generated lockfile's and the `package-pins` rows of `unpin` removed, every
+/// other byte kept. A taken tool the committed lock lacks is inserted before
+/// the first tool that sorts after it.
+fn graft(
+    original: &str,
+    generated: &str,
+    take: &BTreeSet<String>,
+    unpin: &BTreeSet<String>,
+) -> Result<String, String> {
     let (preamble, committed) = sections(original)?;
+    let rows: BTreeSet<&str> = committed.iter().filter_map(|s| s.pin.as_deref()).collect();
+    if unpin.iter().any(|backend| !rows.contains(backend.as_str())) {
+        return Err("mise lock dropped a package pin in a form the Count cannot graft".into());
+    }
     let (_, fresh) = sections(generated)?;
     let mut blocks: BTreeMap<&str, String> = BTreeMap::new();
     for section in &fresh {
@@ -237,6 +295,13 @@ fn graft(original: &str, generated: &str, take: &BTreeSet<String>) -> Result<Str
     let mut out = String::from(preamble);
     let mut emitted = BTreeSet::new();
     for section in &committed {
+        if section
+            .pin
+            .as_ref()
+            .is_some_and(|backend| unpin.contains(backend))
+        {
+            continue;
+        }
         if let Some(tool) = section.tool.as_deref() {
             while inserts.last().is_some_and(|insert| *insert < tool) {
                 out.push_str(&blocks[inserts.pop().unwrap()]);
@@ -285,6 +350,100 @@ fn platforms(entries: &Value) -> BTreeSet<String> {
                     }
                 })
         })
+        .collect()
+}
+
+/// The dependency graphs a `mise.lock` entry can hold, each with the file
+/// mise digests in its sidecar directory (`GRAPH_FILE` in mise's
+/// `src/lockfile/graph.rs`).
+const GRAPHS: [(&str, &str); 2] = [("aube", "aube-lock.yaml"), ("uv", "uv.lock")];
+
+/// A dependency graph an entry keeps in a sidecar directory:
+/// `aube = { path = ".mise/locks/npm-x/1.0.0", digest = "sha256:…" }`.
+struct Sidecar {
+    graph: &'static str,
+    /// The file in the directory the digest covers.
+    file: &'static str,
+    /// The directory, relative to the lockfile's.
+    path: String,
+    digest: String,
+}
+
+/// The sidecars `entry` points at. A graph written inline, as mise did
+/// before sidecars, points at none. A path mise would not write (absolute,
+/// `.`, `..`, empty segments, a backslash) is refused.
+fn sidecars(entry: &Value) -> Result<Vec<Sidecar>, String> {
+    let mut out = Vec::new();
+    for (graph, file) in GRAPHS {
+        let Some(path) = entry.get(graph).and_then(|value| value.get("path")) else {
+            continue;
+        };
+        let path = path
+            .as_str()
+            .filter(|path| {
+                !path.contains('\\')
+                    && path
+                        .split('/')
+                        .all(|segment| !matches!(segment, "" | "." | ".."))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "mise.lock points a dependency graph at {path}, which the Count does not follow"
+                )
+            })?;
+        let digest = entry[graph]["digest"]
+            .as_str()
+            .ok_or("mise.lock points at a dependency graph without its digest")?;
+        out.push(Sidecar {
+            graph,
+            file,
+            path: path.to_owned(),
+            digest: digest.to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+/// The graph kinds any of `entries` holds, inline or in a sidecar.
+fn graph_kinds(entries: &Value) -> BTreeSet<&'static str> {
+    GRAPHS
+        .iter()
+        .map(|(graph, _)| *graph)
+        .filter(|graph| {
+            entries
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|entry| entry.get(*graph).is_some())
+        })
+        .collect()
+}
+
+/// The digest mise records for a graph file: SHA-256 of its text with CRLF
+/// line endings made LF (`digest_text` in mise's `src/lockfile/graph.rs`).
+pub(super) fn graph_digest(text: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(text.replace("\r\n", "\n").as_bytes());
+    format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+/// The committed files below the repository directory `dir`, by their path
+/// below it.
+fn files_below<'a>(
+    baseline: &'a BTreeMap<String, BaseFile>,
+    dir: &str,
+) -> BTreeMap<&'a str, &'a str> {
+    let prefix = format!("{dir}/");
+    baseline
+        .range(prefix.clone()..)
+        .take_while(|(path, _)| path.starts_with(&prefix))
+        .map(|(path, file)| (&path[prefix.len()..], file.content.as_str()))
         .collect()
 }
 
@@ -453,7 +612,7 @@ impl Runner {
         &self,
         context: context::Context<'_>,
         jobs: &[&Job],
-    ) -> Result<(), Failure> {
+    ) -> Result<BTreeSet<String>, Failure> {
         let context::Context {
             driver,
             root,
@@ -484,7 +643,22 @@ impl Runner {
                 .collect()
         };
         let work = driver.join(format!("mise-lock-{}", hash(directory.as_bytes())));
-        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        // mise places a lockfile's sidecars by the names of its directory
+        // and that directory's parent (`.config`, `.mise`), and the entries
+        // point at them relative to the lockfile. mise runs in a directory
+        // ending in the same two names, so the paths it writes are the
+        // repository's.
+        let tail = directory
+            .rsplit('/')
+            .filter(|segment| !segment.is_empty())
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("/");
+        let cwd = work.join(&tail);
+        std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
         let mut tools = toml_edit::Table::new();
         let mut task_tools = Vec::new();
         let mut includes: Vec<&str> = Vec::new();
@@ -608,8 +782,42 @@ impl Runner {
         if sanitized.contains("{{") {
             return Err("mise lock tool configuration contains a template".into());
         }
-        std::fs::write(work.join("mise.toml"), &sanitized).map_err(|e| e.to_string())?;
-        std::fs::write(work.join("mise.lock"), original).map_err(|e| e.to_string())?;
+        std::fs::write(cwd.join("mise.toml"), &sanitized).map_err(|e| e.to_string())?;
+        std::fs::write(cwd.join("mise.lock"), original).map_err(|e| e.to_string())?;
+        // The selected tools' committed sidecars go with the lockfile; any
+        // other entry's sidecar is missing, which mise keeps as it is. A
+        // sidecar two entries share could not be replaced for one of them.
+        let mut selected_dirs = BTreeSet::new();
+        let mut other_dirs = BTreeSet::new();
+        for (key, entries) in old_tools {
+            for entry in entries.as_array().into_iter().flatten() {
+                for sidecar in sidecars(entry)? {
+                    if selected.contains(key) {
+                        selected_dirs.insert(sidecar.path);
+                    } else {
+                        other_dirs.insert(sidecar.path);
+                    }
+                }
+            }
+        }
+        if let Some(shared) = selected_dirs.intersection(&other_dirs).next() {
+            return Err(format!(
+                "mise.lock points a selected tool and another at one dependency sidecar, {shared}"
+            )
+            .into());
+        }
+        for dir in &selected_dirs {
+            let repository = context::join(directory, dir);
+            if !patchula_manager::mise_sidecar(&repository) {
+                return Err(format!(
+                    "mise.lock keeps a dependency graph at {repository}, outside mise's sidecar directory"
+                )
+                .into());
+            }
+            for (path, text) in files_below(baseline, &repository) {
+                write(&cwd, &format!("{dir}/{path}"), text)?;
+            }
+        }
         let mut existing_platforms: BTreeSet<_> = selected
             .iter()
             .flat_map(|name| platforms(&before["tools"][name]))
@@ -621,7 +829,7 @@ impl Runner {
         }
         let mut args = vec![
             "--cd".into(),
-            work.to_string_lossy().into_owned(),
+            cwd.to_string_lossy().into_owned(),
             "lock".into(),
         ];
         // A lockfile without any platform entry has none to preserve.
@@ -657,13 +865,15 @@ impl Runner {
             },
         )
         .await?;
-        if std::fs::read_to_string(work.join("mise.toml")).map_err(|e| e.to_string())? != sanitized
-        {
+        if std::fs::read_to_string(cwd.join("mise.toml")).map_err(|e| e.to_string())? != sanitized {
             return Err("mise lock modified the requested tool declarations".into());
         }
         let generated =
-            std::fs::read_to_string(work.join("mise.lock")).map_err(|e| e.to_string())?;
+            std::fs::read_to_string(cwd.join("mise.lock")).map_err(|e| e.to_string())?;
         let after = parsed(&generated)?;
+        // Each sidecar directory the selected tools' new entries point at,
+        // with its tool.
+        let mut fresh_dirs: BTreeMap<String, String> = BTreeMap::new();
         for key in &selected {
             let name = &manifest[key];
             let entries = after["tools"][key]
@@ -697,6 +907,49 @@ impl Runner {
             if !platforms(&before["tools"][key]).is_subset(&platforms(&after["tools"][key])) {
                 return Err(format!("mise lock dropped an existing platform for {name}").into());
             }
+            // mise writes an entry without its graph when it cannot resolve
+            // one, and removes the old graph's sidecar.
+            if !graph_kinds(&before["tools"][key]).is_subset(&graph_kinds(&after["tools"][key])) {
+                return Err(format!("mise lock dropped the dependency graph of {name}").into());
+            }
+            for entry in entries {
+                for sidecar in sidecars(entry)? {
+                    let repository = context::join(directory, &sidecar.path);
+                    if !patchula_manager::mise_sidecar(&repository) {
+                        return Err(format!(
+                            "mise lock kept the dependency graph of {name} at {repository}, outside mise's sidecar directory"
+                        )
+                        .into());
+                    }
+                    // A version locked again with the same options keeps
+                    // its directory; mise moves one it found elsewhere.
+                    let moved = old_tools[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|old| {
+                            old["version"] == entry["version"] && old["options"] == entry["options"]
+                        })
+                        .flat_map(|old| old[sidecar.graph]["path"].as_str())
+                        .any(|path| path != sidecar.path);
+                    if moved {
+                        return Err(
+                            format!("mise lock moved the dependency sidecar of {name}").into()
+                        );
+                    }
+                    let text = std::fs::read_to_string(cwd.join(&sidecar.path).join(sidecar.file))
+                        .map_err(|_| {
+                            format!("mise lock left out the dependency sidecar of {name}")
+                        })?;
+                    if graph_digest(&text) != sidecar.digest {
+                        return Err(format!(
+                            "the dependency sidecar mise lock wrote for {name} does not match its digest"
+                        )
+                        .into());
+                    }
+                    fresh_dirs.insert(sidecar.path, key.clone());
+                }
+            }
             for job in jobs
                 .iter()
                 .filter(|job| job.package().map(lock_key).as_ref() == Some(key))
@@ -714,11 +967,14 @@ impl Runner {
         }
         // Everything outside `tools` is the lockfile's own metadata and
         // sections a tool entry may refer to: any change, a lost key
-        // included, holds.
-        if without_tools(&before) != without_tools(&after) {
+        // included, holds, but for a package pin a selected tool's new entry
+        // took over.
+        let unpin = carried_pins(&before, &after, &selected);
+        let kept = without_pins(&without_tools(&before), &unpin);
+        if kept != without_tools(&after) {
             return Err(format!(
                 "mise lock changed lockfile metadata: {}",
-                changed(&without_tools(&before), &without_tools(&after)).join(", ")
+                changed(&kept, &without_tools(&after)).join(", ")
             )
             .into());
         }
@@ -747,24 +1003,94 @@ impl Runner {
             )
             .into());
         }
-        let grafted = graft(original, &generated, &take)?;
+        let grafted = graft(original, &generated, &take, &unpin)?;
         // The grafted text must read as the committed lock with exactly the
-        // taken entries replaced by mise's.
+        // taken entries replaced by mise's and the carried pins removed.
         let written = parsed(&grafted)?;
-        let mut expected = before.clone();
+        let mut expected = without_pins(&before, &unpin);
         for key in &take {
             expected["tools"][key] = after["tools"][key].clone();
         }
         if written != expected {
             return Err("the grafted mise.lock does not read back as planned".into());
         }
-        if collect(&work)?
-            .keys()
-            .any(|path| !matches!(path.as_str(), "mise.toml" | "mise.lock"))
-        {
-            return Err("mise lock produced unsupported sidecar files".into());
+        // mise's scratch directory holds the configuration, the lockfile
+        // and the sidecars the selected tools' entries point at, nothing
+        // else: an unreferenced one, such as the old version's, is removed.
+        let mut fresh: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for (path, text) in collect(&work)? {
+            let inside = if tail.is_empty() {
+                Some(path.as_str())
+            } else {
+                path.strip_prefix(tail.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            let Some(inside) = inside else {
+                return Err("mise lock produced unsupported sidecar files".into());
+            };
+            if matches!(inside, "mise.toml" | "mise.lock") {
+                continue;
+            }
+            let (dir, below) = fresh_dirs
+                .keys()
+                .find_map(|dir| Some((dir, inside.strip_prefix(dir.as_str())?.strip_prefix('/')?)))
+                .ok_or("mise lock produced unsupported sidecar files")?;
+            fresh
+                .entry(dir.clone())
+                .or_default()
+                .insert(below.to_owned(), text);
         }
-        write(root, &lock_path, &grafted).map_err(Failure::from)
+        write(root, &lock_path, &grafted)?;
+        // The repository's sidecars follow: a taken tool's directories are
+        // written as mise left them, and its old ones it no longer points at
+        // are removed. The paths written or removed are the only sidecar
+        // changes the run may make.
+        let mut changed = BTreeSet::new();
+        let empty = BTreeMap::new();
+        for (dir, key) in &fresh_dirs {
+            let repository = context::join(directory, dir);
+            let committed = files_below(baseline, &repository);
+            let written = fresh.get(dir).unwrap_or(&empty);
+            let same = committed.len() == written.len()
+                && committed
+                    .iter()
+                    .all(|(path, text)| written.get(*path).is_some_and(|new| new == text));
+            if same {
+                continue;
+            }
+            if !take.contains(key) {
+                return Err(format!(
+                    "mise lock changed the dependency sidecar of {} but not its entry",
+                    manifest[key]
+                )
+                .into());
+            }
+            for (path, text) in written {
+                let path = format!("{repository}/{path}");
+                write(root, &path, text)?;
+                changed.insert(path);
+            }
+            for path in committed
+                .keys()
+                .filter(|path| !written.contains_key(**path))
+            {
+                let path = format!("{repository}/{path}");
+                remove(root, &path)?;
+                changed.insert(path);
+            }
+        }
+        for dir in selected_dirs
+            .iter()
+            .filter(|dir| !fresh_dirs.contains_key(*dir))
+        {
+            let repository = context::join(directory, dir);
+            for path in files_below(baseline, &repository).keys() {
+                let path = format!("{repository}/{path}");
+                remove(root, &path)?;
+                changed.insert(path);
+            }
+        }
+        Ok(changed)
     }
 }
 
