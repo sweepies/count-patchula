@@ -195,10 +195,12 @@ async fn a_raced_run_exits_five_and_completes_when_it_settles() {
     let (github, hosts) = github();
     let directory = tempfile::tempdir().unwrap();
     let cache_path = directory.path().join("cache");
-    // The lifecycle's closed-PR read, the one query that selects
-    // `createdAt`, after the inventory and before the branch write.
+    // The lifecycle's closed-PR read (`ClosedPulls`), after the inventory
+    // and before the branch write.
     github
-        .on(patchula_testkit::github::Matcher::Graphql("createdAt"))
+        .on(patchula_testkit::github::Matcher::GraphqlOperation(
+            "ClosedPulls",
+        ))
         .times(1)
         .mutate(|state, _| state.repo_mut().move_base("moved"));
     let args: Vec<_> = [

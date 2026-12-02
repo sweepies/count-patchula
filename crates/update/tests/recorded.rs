@@ -46,7 +46,7 @@ fn repository() -> Repository {
     serde_json::from_value(json!({"repository":"renovatebot/github-action",
         "status":"complete","reason":null,"packageFiles":[],
         "defaultBranch":"main",
-        "commit":"9e4cad21de6d039b080dc3bd7c651788b7dd72a9"}))
+        "commit":"6e4b56e5e3a1df567ebce0856cc02922dcae0d90"}))
     .unwrap()
 }
 

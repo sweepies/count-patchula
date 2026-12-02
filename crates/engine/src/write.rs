@@ -32,6 +32,9 @@ pub(super) struct Write<'a> {
 pub(super) struct Written {
     pub(super) branches: Vec<BranchAction>,
     pub(super) pull_requests: Vec<PullRequestAction>,
+    /// The open PRs of his the write left, when what it holds names every
+    /// one (`patchula_update::open`); `None` after a step failed.
+    pub(super) open: Option<Vec<patchula_github::model::PullRequest>>,
 }
 
 /// A write step's failure, with the severity the report gives it declared
@@ -250,6 +253,11 @@ impl Write<'_> {
                             }),
                     );
                     written.pull_requests.extend(settlement.merge_actions);
+                    written.open = Some(patchula_update::open::restored(
+                        inventory,
+                        &repo.repository,
+                        &plans,
+                    ));
                     written
                         .branches
                         .extend(plans.into_iter().map(|p| p.into_action()));
@@ -453,6 +461,7 @@ impl Write<'_> {
                 );
             }
             written.pull_requests.append(&mut state.actions);
+            written.open = patchula_update::open::written(state, inventory);
         }
         // A `prs.perHour` hold lifts as the PRs its count covered leave
         // the hour window — the oldest counted `created_at`, or the run's

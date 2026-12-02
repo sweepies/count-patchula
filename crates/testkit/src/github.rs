@@ -195,6 +195,15 @@ fn pull_node(pr: &Value, state: &State) -> Value {
     "state":pull_state(pr),
     "merged":!pr["merged_at"].is_null(),
     "createdAt":pr["created_at"],
+    // The stored REST fields, as GitHub's GraphQL spells them: a seed that
+    // leaves one out answers null, as its REST read does.
+    "isDraft":pr["draft"],"updatedAt":pr["updated_at"],
+    "mergeable":match pr["mergeable"].as_bool() {
+        Some(true) => json!("MERGEABLE"),
+        Some(false) => json!("CONFLICTING"),
+        None => Value::Null,
+    },
+    "mergeStateStatus":pr["mergeable_state"].as_str().map_or(Value::Null, |state| json!(state.to_ascii_uppercase())),
     "headRefName":pr["head"]["ref"],"headRefOid":pr["head"]["sha"],
     "baseRefName":pr["base"]["ref"],"author":graphql_author(pr),
     "headRepository":pull_repo(&pr["head"]["repo"]),
@@ -594,6 +603,9 @@ pub enum Matcher {
     /// `"updateRefs"` for the mutation, `"statusCheckRollup"` for the
     /// checks query, `"associatedPullRequests"` for the write inventory.
     Graphql(&'static str),
+    /// A GraphQL document with an operation of this name — `"ClosedPulls"`
+    /// for the lifecycle's closed-PR read.
+    GraphqlOperation(&'static str),
     /// An `updateRefs` mutation that deletes a ref (`afterOid` zero).
     RefDelete,
 }
@@ -920,6 +932,8 @@ struct Ctx {
     mutation: bool,
     /// Every unaliased field name in the GraphQL document.
     names: BTreeSet<String>,
+    /// The GraphQL document's operation names.
+    operations: BTreeSet<String>,
     /// An `updateRefs` mutation carrying a deletion.
     ref_deletion: bool,
     ops: Vec<GqlOp>,
@@ -1031,6 +1045,7 @@ impl Ctx {
             }
         }
         let mut names = BTreeSet::new();
+        let mut operations = BTreeSet::new();
         let mut mutation = false;
         let mut ref_deletion = false;
         let mut ops = Vec::new();
@@ -1040,9 +1055,11 @@ impl Ctx {
             for def in &doc.definitions {
                 let (set, is_mutation) = match def {
                     Definition::Operation(OperationDefinition::Query(operation)) => {
+                        operations.extend(operation.name.map(str::to_owned));
                         (&operation.selection_set, false)
                     }
                     Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                        operations.extend(operation.name.map(str::to_owned));
                         (&operation.selection_set, true)
                     }
                     Definition::Operation(OperationDefinition::SelectionSet(set)) => (set, false),
@@ -1092,6 +1109,7 @@ impl Ctx {
             pull_merge,
             mutation,
             names,
+            operations,
             ref_deletion,
             ops,
         }
@@ -1127,6 +1145,7 @@ impl Ctx {
             }
             Matcher::Route { method, path } => self.method == *method && self.path == *path,
             Matcher::Graphql(field) => self.names.contains(*field),
+            Matcher::GraphqlOperation(name) => self.operations.contains(*name),
             Matcher::RefDelete => self.ref_deletion,
         }
     }
@@ -1979,7 +1998,13 @@ impl FakeGitHub {
         for pr in repo.prs.values_mut() {
             for r in updates {
                 if r["name"] == format!("refs/heads/{}", pr["head"]["ref"].as_str().unwrap()) {
-                    if lag {
+                    // GitHub closes an open PR whose head branch is
+                    // deleted, and keeps its last head.
+                    if r["afterOid"] == zero {
+                        if pr["state"] == "open" {
+                            pr["state"] = json!("closed");
+                        }
+                    } else if lag {
                         pending.insert(pr["number"].as_u64().unwrap(), r["afterOid"].clone());
                     } else {
                         pr["head"]["sha"].clone_from(&r["afterOid"]);
@@ -2163,7 +2188,23 @@ impl FakeGitHub {
             prs.reverse();
         }
         let total = prs.len();
-        let prs: Vec<Value> = prs.into_iter().skip((page - 1) * size).take(size).collect();
+        // GitHub's list endpoint answers `null` for mergeability; only the
+        // single-PR read carries it.
+        let prs: Vec<Value> = prs
+            .into_iter()
+            .skip((page - 1) * size)
+            .take(size)
+            .map(|mut pr| {
+                if let Some(fields) = pr.as_object_mut() {
+                    for field in ["mergeable", "mergeable_state"] {
+                        if fields.contains_key(field) {
+                            fields.insert(field.into(), Value::Null);
+                        }
+                    }
+                }
+                pr
+            })
+            .collect();
         let mut reply = json(200, json!(prs));
         if page * size < total {
             // GitHub's `next` link repeats the request's whole query with

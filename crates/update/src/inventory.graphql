@@ -137,6 +137,11 @@ query InventoryQuery(
                         headRefName
                         headRefOid
                         baseRefName
+                        isDraft
+                        createdAt
+                        updatedAt
+                        mergeable
+                        mergeStateStatus
                         author {
                             __typename
                             login

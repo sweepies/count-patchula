@@ -3790,11 +3790,10 @@ async fn races_under_the_run_are_stale_never_errors_and_the_rerun_completes() {
     // and the branch write, so `prepare` refuses the whole plan set.
     let fake = sandbox(base_files(), None, vec![]);
     let (engine, cache) = raced_engine(&fake).await;
-    // The lifecycle's closed-PR read (`ClosedPulls`, the one query that
-    // selects `createdAt`), after the inventory and before the branch
-    // write.
+    // The lifecycle's closed-PR read (`ClosedPulls`), after the inventory
+    // and before the branch write.
     fake.github
-        .on(Matcher::Graphql("createdAt"))
+        .on(Matcher::GraphqlOperation("ClosedPulls"))
         .times(1)
         .mutate(|state, _| state.repo_mut().move_base("moved"));
     assert_stale_then_completes(
@@ -4122,9 +4121,9 @@ async fn a_stale_run_keeps_the_schedule_window_for_its_rerun() {
         ..Default::default()
     };
     let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap().to_utc();
-    // The lifecycle's closed-PR read, which alone selects `createdAt`.
+    // The lifecycle's closed-PR read (`ClosedPulls`).
     fake.github
-        .on(Matcher::Graphql("createdAt"))
+        .on(Matcher::GraphqlOperation("ClosedPulls"))
         .times(1)
         .mutate(|state, _| state.repo_mut().move_base("moved"));
     let report = engine
