@@ -450,7 +450,6 @@ impl Client {
         access: &OsvAccess<'_>,
     ) -> Result<(AdvisoryListing, Observed)> {
         let (mut answered, mut observed, missing) = self.stored_listings(queries, access).await?;
-        let reading = &access.reading();
         let mut pending: Vec<(&AdvisoryQuery, Option<String>)> =
             missing.into_iter().map(|query| (query, None)).collect();
         // Batches go out in query order, whatever order the reads finished in.

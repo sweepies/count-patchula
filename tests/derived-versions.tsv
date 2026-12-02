@@ -37,12 +37,12 @@ packagist-p2	4	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.
 rubygems-versions	4	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	c9318fc91d172168f7f1a11952af581234f40cd69aa3f017034af2aaca046d29
 forge-gitlab-tags	4	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	2d3e7d52ec0a3deb8057001d6d8bfb7a4d5964aace17c1f2d1b40e6f864c8a6b
 forge-gitea-tags	4	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	2d3e7d52ec0a3deb8057001d6d8bfb7a4d5964aace17c1f2d1b40e6f864c8a6b
-oci-config-notes	8	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2	b4a2d76c58666461030b99012f1e2ddf3e9715a96428a9675b82c829c0909a92
-oci-tags	8	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	e25626d286b0e34a8e5ebfec443a0663ce9e4c66f82daad6583fa648419095a7
+oci-config-notes	7	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2	427da6f1ef8e7896a3301e87fd22611b34612bc51e0aa022592fb025f4373e1e
+oci-tags	7	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	40b06bc658830254bb8e51542006487b2c3cbd220a7e227dd10f301cd702b618
 image-platform	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429
 sbom-os	9	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2	2f6ea55f281fed2a592b3cdbf6a60eedb084a9145c9b5797473560d0fa601429
-github-release-head	16	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	204bd4d45eacb52c38b9d54ee55aa9a134b2287ec5909295c7aa419fa8592e1c
-anonymous-registry-pull-token	8	crates/datasource/src/docker.rs	chrono,serde,serde_json	9e741d7707054e8a612f8f95abe2e8a7b029c2427a5fc7f7c2f55cc0449b4879
+github-release-head	17	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	c69cda7caa686dc2b0195be2d0d10981c42bcd77b999ad8a1dca3783458eed57
+anonymous-registry-pull-token	7	crates/datasource/src/docker.rs	chrono,serde,serde_json	608097146de8de3c8a0b1f91dc98712b4129e7fb357daa7abc4e3e1dee705129
 notes-adapter-listing	15	crates/notes/src/adapters.rs,crates/http/src/derive.rs	serde,serde_json	4e7ac3953415ae9e4a1d09e7102bd0bb6f593dac7de214e59dfc4a42fa5fc83b
 parsed-postgres-sgml	15	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json	7c61573be2293bb5b8e0f1eb38b768094ced3d84b20cebd5cecf57a87222a3f0
 parsed-go-history	15	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json	7c61573be2293bb5b8e0f1eb38b768094ced3d84b20cebd5cecf57a87222a3f0

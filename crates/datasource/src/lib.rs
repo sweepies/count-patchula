@@ -16,7 +16,6 @@ mod dates;
 #[cfg(test)]
 mod derive_parity;
 mod docker;
-pub use docker::manifest_url;
 mod forge;
 mod github;
 mod helm;
@@ -248,6 +247,23 @@ impl std::fmt::Display for StaleKey {
 /// the catalog writes `_` where the reference has `+`.
 fn oci_tag(tag: &str) -> String {
     tag.replace('+', "_")
+}
+
+/// The URL an image tag's digest is read from, before any operator mirror
+/// stands in: what decides whether an operator entry covers the read.
+pub fn manifest_url(package: &str, tag: &str) -> Option<String> {
+    if tag.is_empty()
+        || !tag
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"._-+:".contains(&v))
+    {
+        return None;
+    }
+    let (host, path) = docker::identity(package).ok()?;
+    Some(format!(
+        "https://{host}/v2/{path}/manifests/{}",
+        oci_tag(tag)
+    ))
 }
 
 /// A package name that cannot escape its place in a registry URL path: no

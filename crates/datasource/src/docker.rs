@@ -69,7 +69,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 8, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 7, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -200,7 +200,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 8);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 7);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -224,7 +224,7 @@ fn compact_tags(
     serde_json::to_vec(&page).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 8, compact_tags);
+    patchula_http::Derived::new("oci-tags", 7, compact_tags);
 
 /// Whether `response` is the content `digest` addresses: a manifest's bytes
 /// hash to it, and a blob's derived body names it as its `sha256`.
@@ -245,17 +245,6 @@ fn holds(response: &patchula_http::Response, read: Read, digest: &str) -> bool {
     digest
         .strip_prefix("sha256:")
         .is_some_and(|hex| hex.eq_ignore_ascii_case(&sha256))
-}
-
-/// The URL an image tag's digest is read from, before any operator mirror
-/// stands in: what decides whether an operator entry covers the read.
-pub fn manifest_url(package: &str, tag: &str) -> Option<String> {
-    validate_tag(tag).ok()?;
-    let (host, path) = identity(package).ok()?;
-    Some(format!(
-        "https://{host}/v2/{path}/manifests/{}",
-        oci_tag(tag)
-    ))
 }
 
 pub(crate) fn identity(package: &str) -> Result<(String, String)> {
