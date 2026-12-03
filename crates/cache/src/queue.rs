@@ -498,6 +498,7 @@ impl Cache {
                                     &claim.work.repo,
                                     inputs,
                                     now,
+                                    coalesce_ms,
                                 )?);
                             }
                             if let Some(update) = &settle.update {

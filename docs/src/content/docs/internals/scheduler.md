@@ -170,8 +170,13 @@ a PR pins.
 Manual retries (rechecks, ticked boxes, dashboard controls) and remote runs
 still read live.
 
-A settle moves a watch row only on a newer observation than the row holds:
-a run that read the store, or an older view, leaves what the poller wrote.
+A settle moves a watch row only on an observation at least as new as the
+row's: a run that read the store, or an older view, leaves what the poller
+wrote. An observation from the same instant as the row's was stored after
+it, so it is what the store holds. A settle that moves a row to new content
+wakes, after coalescing, every other repository that read something else
+from it, as a poll would: the next poll finds the row as the run left it
+and wakes nobody.
 Likewise a poll's result is dropped for a row a run observed after the poll
 started. A row the orphan pass stopped polling is scheduled again when a run
 lists it, and removing a repository or an installation recomputes the bound
@@ -236,6 +241,13 @@ and the set only grows until a run completes. A different catalog that
 changes before the rerun's write costs another. After three requeues the
 claim fails instead (`requeue-limit`) and retries with the failure backoff,
 so a repository whose catalogs keep changing never retries every minute.
+
+The change is recorded on the watch rows the repository reads, as a poll
+that found it would: each row takes the new content and wakes, after
+coalescing, every other repository that read the old content. Every other
+repository of the same batch that read one of those catalogs ends `stale`
+too, for the same reason, so no answer is settled from a catalog the batch
+already knew changed.
 
 Only plans about to be written are checked: an unchanged PR settled from
 its receipt, a held plan or a dry run sends nothing. A catalog that cannot

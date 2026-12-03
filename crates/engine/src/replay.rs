@@ -270,7 +270,32 @@ pub(crate) fn not_standing(
                             || row.row.fresh(now, input.max_age_ms.min(row.max_age_ms)))
                 }))
         })
-        .map(|input| format!("{} {}", input.kind.name(), input.key))
+        .map(|input| {
+            let scope = scope_column(installation, input.scope.as_deref());
+            let row = listed
+                .iter()
+                .find(|row| row.kind == input.kind && row.scope == scope && row.key == input.key);
+            let why = match row {
+                None => "not listed".to_owned(),
+                Some(row) if row.row.content != input.content => {
+                    format!(
+                        "content {:?} observed {:?} ms ago / row {:?} observed {:?} ms ago",
+                        input.content,
+                        input.observed_at.map(|at| now - at),
+                        row.row.content,
+                        row.row.observed_at.map(|at| now - at)
+                    )
+                }
+                Some(row) => format!(
+                    "confirmed {:?} ms ago, bounds input {} / settled {} / row {}",
+                    row.row.observed_at.map(|at| now - at),
+                    input.max_age_ms,
+                    row.max_age_ms,
+                    row.row.max_age_ms
+                ),
+            };
+            format!("{} {} ({why})", input.kind.name(), input.key)
+        })
         .collect()
 }
 

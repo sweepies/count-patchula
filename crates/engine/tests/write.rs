@@ -3350,6 +3350,7 @@ fn watched(mut engine: Engine) -> Engine {
         installation: 1,
         fresh_ms: 6 * 3_600_000,
         spread_ms: 0,
+        coalesce_ms: 0,
     }));
     engine
 }

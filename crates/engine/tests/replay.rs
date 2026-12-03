@@ -44,6 +44,7 @@ async fn engine(fake: Arc<Sandbox>) -> Engine {
         installation: 1,
         fresh_ms: FRESH_MS,
         spread_ms: 0,
+        coalesce_ms: 0,
     }));
     engine
 }

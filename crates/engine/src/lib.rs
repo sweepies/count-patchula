@@ -159,6 +159,9 @@ pub struct Watch {
     /// `server.windowSpreadSecs` in milliseconds: how far past a schedule
     /// window's opening a repository's own start may lie.
     pub spread_ms: i64,
+    /// `server.coalescingMs`: how long a repository a changed watch row
+    /// wakes waits for more changes before it runs.
+    pub coalesce_ms: i64,
 }
 /// The freshness interval outside a server: the default
 /// `server.freshnessSecs`.
@@ -1158,10 +1161,36 @@ impl Engine {
             .collect()
             .await;
         finished.sort_by(|a, b| a.0.cmp(&b.0));
-        let written: Vec<(Work, write::Written)> = finished
+        let mut written: Vec<(Work, write::Written)> = finished
             .into_iter()
             .map(|(_, done)| done)
             .collect::<Result<_>>()?;
+        // A catalog one repository's write found changed was read stale by
+        // every repository of the batch that read it: none settles an
+        // answer from it, each runs again and reads it live, as the one
+        // that found it does.
+        let changed: BTreeSet<LookupKey> = written
+            .iter()
+            .flat_map(|(_, done)| done.changed.iter().cloned())
+            .collect();
+        if !changed.is_empty() {
+            for (w, _) in &mut written {
+                let read: Vec<&str> = w
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
+                    .filter(|key| changed.contains(*key))
+                    .map(|key| key.1.name.as_str())
+                    .collect();
+                if !read.is_empty() {
+                    let reason = format!(
+                        "the catalog of {} changed after the run read it",
+                        read.join(", ")
+                    );
+                    stale(&mut w.report, reason);
+                }
+            }
+        }
         let mut work = Vec::with_capacity(written.len());
         let mut branches = Vec::new();
         let mut pull_requests = Vec::new();

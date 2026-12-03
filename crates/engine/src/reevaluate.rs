@@ -28,20 +28,33 @@ struct Replayed {
     why: String,
 }
 
-/// Tokio time replays took, in microseconds, since the process started.
+/// What replays took since the process started: tokio time and wall
+/// time in microseconds, and the repositories they re-evaluated. A replay
+/// reads only the store, so under a paused clock its tokio time is what
+/// its few store waits took and its wall time is its CPU.
 #[cfg(feature = "testing")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplayTime {
-    /// Every replay's time.
+    /// Every replay's tokio time.
     pub all: u64,
-    /// Each replay's time shared out over the batch's repositories, summed
-    /// for those that settled without a run.
+    /// Each replay's tokio time shared out over the batch's repositories,
+    /// summed for those that settled without a run.
     pub quiet: u64,
+    /// Every replay's wall time.
+    pub wall: u64,
+    /// Repositories re-evaluated, and those that settled without a run.
+    pub repositories: u64,
+    pub settled: u64,
 }
 
 #[cfg(feature = "testing")]
-static REPLAY_TIME: std::sync::Mutex<ReplayTime> =
-    std::sync::Mutex::new(ReplayTime { all: 0, quiet: 0 });
+static REPLAY_TIME: std::sync::Mutex<ReplayTime> = std::sync::Mutex::new(ReplayTime {
+    all: 0,
+    quiet: 0,
+    wall: 0,
+    repositories: 0,
+    settled: 0,
+});
 
 /// The replays' time so far. Test builds only.
 #[cfg(feature = "testing")]
@@ -401,6 +414,7 @@ impl Engine {
         #[cfg(feature = "testing")]
         {
             let started = tokio::time::Instant::now();
+            let wall = std::time::Instant::now();
             let verdicts = self
                 .replay(repositories, fired, now, Some(fingerprint))
                 .await
@@ -408,6 +422,8 @@ impl Engine {
             let micros = started.elapsed().as_micros() as u64;
             let mut time = REPLAY_TIME.lock().expect("replay time");
             time.all += micros;
+            time.wall += wall.elapsed().as_micros() as u64;
+            time.repositories += repositories.len() as u64;
             if let Ok(verdicts) = &verdicts
                 && !repositories.is_empty()
             {
@@ -415,6 +431,7 @@ impl Engine {
                     .values()
                     .filter(|v| matches!(v, Verdict::Settled(_)))
                     .count();
+                time.settled += settled as u64;
                 time.quiet += micros * settled as u64 / repositories.len() as u64;
             }
             verdicts
