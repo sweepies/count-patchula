@@ -663,14 +663,17 @@ impl Batch for Engines {
                 }
             }
             let started = now();
-            let ran_at = now();
+            // The instant the run evaluates at, taken once it holds its
+            // repositories and the engine slot.
+            let ran_at;
             let result = {
                 // Held before the engine, so an acknowledgement never waits
                 // on the slot while holding a repository a run wants.
                 let _held = self.hold(id, &repositories).await;
                 let mut slot = self.engine(id, settings).await?;
                 slot.engine().set_watch(Some(watch(id, settings)));
-                let at = ran_at;
+                let at = now();
+                ran_at = at;
                 let run = slot.engine().run_settled_at(
                     patchula_engine::Options {
                         repositories: repositories.clone(),

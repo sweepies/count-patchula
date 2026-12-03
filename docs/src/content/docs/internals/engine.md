@@ -124,7 +124,9 @@ OSV listings, advisory records and digests inside their bounds, SBOMs
 cached within one poll interval, with no prefetch and no request, so a quiet repository makes none at all. A
 repository stays in the quiet set when its rebuilt report hashes the same,
 the replay missed nothing it read and every input it read is one its last
-settle listed with the same content inside its bound, its `next_due` has
+settle listed with the same content inside its bound (a forge ref, which
+has no bound of its own, on the same content alone: its forge's tag
+catalog supplies it and carries the bound), its `next_due` has
 not passed and its last full run is under six hours old; any missing
 state, failed reconstruction, store miss, passed due or hash mismatch runs
 it in full — the check fails open toward running, never skipping. A

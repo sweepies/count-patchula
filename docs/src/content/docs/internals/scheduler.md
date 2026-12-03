@@ -189,7 +189,10 @@ A miss — a row past its bound, a row with no content (a failed read), a
 key no settle listed, a manual retry
 — makes every candidate whose inputs name it not quiet, and it runs in full.
 A miss is not an error. So is a candidate whose replay read an input its
-last settle did not list with the same content inside its bound. A miss no
+last settle did not list with the same content inside its bound. A forge
+ref is the exception: it has no bound of its own, and it stands on the
+same content alone, since its forge's tag catalog supplies it and that
+catalog's row carries the bound. A miss no
 candidate's inputs account for runs all of them. The replay writes nothing:
 no hint, no catalog view, no checkbox state.
 
