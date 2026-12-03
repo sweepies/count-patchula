@@ -218,8 +218,8 @@ impl Bounds {
             | Event::Prerelease
             | Event::Deprecation
             | Event::ActionTagMove
-            | Event::ImageTagMove => "freshnessSecs + slack (dashboard-only: + freshnessSecs)",
-            Event::Eligible => "slack (dashboard-only: + freshnessSecs)",
+            | Event::ImageTagMove => "freshnessSecs + slack",
+            Event::Eligible => "slack",
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + slack",
             Event::Push
             | Event::PersonMerge
@@ -579,9 +579,7 @@ impl Pending {
             Reach::Package(package) => names(package, group),
             Reach::Pull(branch) => match group {
                 Group::Row | Group::Branch(_) => true,
-                Group::Dependency(dep) | Group::Dashboard(dep) => {
-                    names(dep, &Group::Branch(branch.clone()))
-                }
+                Group::Dependency(dep) => names(dep, &Group::Branch(branch.clone())),
             },
         }
     }
@@ -594,9 +592,7 @@ impl Pending {
 /// Whether `group` is a difference in `package`'s entry or PR.
 fn names(package: &str, group: &Group) -> bool {
     match group {
-        Group::Dependency(dep) | Group::Dashboard(dep) => {
-            dep == package || dep.ends_with(&format!("/{package}"))
-        }
+        Group::Dependency(dep) => dep == package || dep.ends_with(&format!("/{package}")),
         Group::Branch(branch) => {
             let slug = package.replace(['/', '.'], "-");
             branch.contains(&format!("/{slug}-")) || branch.contains(&format!("-{slug}-"))
@@ -610,11 +606,6 @@ fn names(package: &str, group: &Group) -> bool {
 enum Group {
     /// A dependency's report entry, by package.
     Dependency(String),
-    /// A dependency's entry that differs only in what the dashboard alone
-    /// shows (`metadata.heldBack`), by package. The replay that notices it
-    /// settles with the repository due within F, so it may take F longer
-    /// than its event's bound.
-    Dashboard(String),
     /// A PR the Count should have open and has not, or the reverse.
     Branch(String),
     /// Anything else in the report row: the commit, warnings, failures.
@@ -625,7 +616,6 @@ impl std::fmt::Display for Group {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Group::Dependency(dep) => write!(f, "dependency {dep}"),
-            Group::Dashboard(dep) => write!(f, "dashboard entry of {dep}"),
             Group::Branch(branch) => write!(f, "PR {branch}"),
             Group::Row => f.write_str("row"),
         }
@@ -758,18 +748,11 @@ fn judge(
     bounds: &Bounds,
     reported: bool,
 ) -> Option<Violation> {
-    // The replay brings a dashboard-only difference up to date within F of
-    // noticing it, so it has F beyond the event's own bound.
-    let lag = match group {
-        Group::Dashboard(_) => bounds.poll,
-        _ => 0,
-    };
-    let deadline = lag
-        + covering
-            .iter()
-            .map(|p| p.deadline())
-            .max()
-            .unwrap_or(since + bounds.sweep + SLACK_MS);
+    let deadline = covering
+        .iter()
+        .map(|p| p.deadline())
+        .max()
+        .unwrap_or(since + bounds.sweep + SLACK_MS);
     if reported || now <= deadline {
         return None;
     }
@@ -1440,6 +1423,11 @@ impl Sim {
                     self.rows.insert(row.repository.clone(), row);
                 }
             }
+        }
+        // A replay that settled a new answer holds it without a run: the
+        // oracle compares against that row from now on.
+        for (repo, row) in patchula_engine::take_replayed_rows() {
+            self.rows.insert(repo, row);
         }
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());
         let github = std::mem::take(&mut *self.transport.github.lock().unwrap());
@@ -2302,25 +2290,8 @@ fn differences(
         .map(|key| {
             let (old, new) = (old_deps.get(key), new_deps.get(key));
             let package = old.or(new).unwrap().0.clone();
-            let dashboard_only = match (old, new) {
-                (Some(old), Some(new)) => {
-                    let without = |value: &serde_json::Value| {
-                        let mut value = value.clone();
-                        if let Some(metadata) = value["metadata"].as_object_mut() {
-                            metadata.remove("heldBack");
-                        }
-                        value
-                    };
-                    without(&old.1) == without(&new.1)
-                }
-                _ => false,
-            };
             (
-                if dashboard_only {
-                    Group::Dashboard(package)
-                } else {
-                    Group::Dependency(package)
-                },
+                Group::Dependency(package),
                 format!(
                     "settled {} / oracle {}",
                     old.map_or("-".into(), |d| d.1.to_string()),

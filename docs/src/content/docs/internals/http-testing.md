@@ -228,9 +228,7 @@ things for each configured repository:
   open it still takes one of the limit's slots. The cost: a plan
   reopened on such a branch for a newer release goes unchecked.
 
-A difference is attributed to a dependency (by package), a dependency's
-dashboard entry (by package, when the entry differs only in
-`metadata.heldBack`, which only the dashboard shows), a PR branch (by
+A difference is attributed to a dependency (by package), a PR branch (by
 the package it names) or the rest of the row (a package file's presence
 follows from its dependencies and is not part of it), and each event covers the
 differences its package can explain. A push with its webhook covers
@@ -260,9 +258,6 @@ The bounds, from the code and the default settings:
 | Merge or close of the Count's PR with every delivery lost | catch-up probe (`freshnessSecs`) + slack |
 | Push adding `patchula.pkl`, with webhook | slack |
 | Push adding `patchula.pkl`, without webhook | catch-up probe (`freshnessSecs`) + slack |
-
-A dashboard-entry difference has `freshnessSecs` beyond its event's bound:
-the replay that notices it settles with the repository due within F.
 
 A delivered GitHub-side event covers every difference in its repository,
 as does a push adding a config. A lost merge or close of the Count's PR

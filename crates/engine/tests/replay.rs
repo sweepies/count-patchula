@@ -344,13 +344,14 @@ async fn a_changed_answer_that_asks_for_nothing_settles() {
     changed_answer_asking_for_nothing(false).await;
 }
 
+/// With a dashboard, which lists the held release, the replay runs the
+/// repository at once: the poll already took up to the freshness interval
+/// to notice the release.
 #[tokio::test]
-async fn a_changed_answer_that_moves_the_dashboard_runs_within_the_interval() {
+async fn a_changed_answer_that_moves_the_dashboard_runs_at_once() {
     changed_answer_asking_for_nothing(true).await;
 }
 
-/// With a dashboard, which lists the held release, a run brings the
-/// dashboard up to date within the freshness interval instead.
 async fn changed_answer_asking_for_nothing(dashboard: bool) {
     {
         let config = WAITING.replace(
@@ -376,22 +377,12 @@ async fn changed_answer_asking_for_nothing(dashboard: bool) {
         );
         // Past the catalog's reuse window, the replay reads the release.
         let verdict = replay(&engine, "2026-10-15T01:10:00Z").await;
-        let Verdict::Settled(Some((_, Some((due, reason))))) = verdict else {
-            panic!("dashboard={dashboard}: {verdict:?}");
-        };
         if dashboard {
-            assert_eq!(reason, DueReason::Dashboard);
-            assert_eq!(
-                due,
-                at("2026-10-15T01:10:00Z").timestamp_millis() + FRESH_MS
-            );
-            // Settled until then, and at the due instant the dashboard runs.
-            assert!(settled(&replay(&engine, "2026-10-15T02:09:00Z").await));
-            assert_eq!(
-                replay(&engine, "2026-10-15T02:10:00Z").await,
-                Verdict::Run("next-due")
-            );
+            assert_eq!(verdict, Verdict::Run("dashboard-changed"));
         } else {
+            let Verdict::Settled(Some((_, Some((due, reason))))) = verdict else {
+                panic!("{verdict:?}");
+            };
             assert_eq!(reason, DueReason::ReleaseAge);
             assert_eq!(due, at("2026-10-15T02:20:00Z").timestamp_millis());
         }

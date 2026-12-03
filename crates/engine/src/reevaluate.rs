@@ -56,6 +56,21 @@ static REPLAY_TIME: std::sync::Mutex<ReplayTime> = std::sync::Mutex::new(ReplayT
     settled: 0,
 });
 
+/// The report row each replay settled a new answer with, by repository,
+/// since the last [`take_replayed_rows`]: the answer the server now holds
+/// for it, which no run wrote. Test builds only.
+#[cfg(feature = "testing")]
+static REPLAYED_ROWS: std::sync::Mutex<BTreeMap<String, patchula_report::Repository>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Takes the report rows replays settled since the last call: the fleet
+/// oracle compares a repository settled without a run against the answer
+/// its replay settled, not its last run's. Test builds only.
+#[cfg(feature = "testing")]
+pub fn take_replayed_rows() -> BTreeMap<String, patchula_report::Repository> {
+    std::mem::take(&mut *REPLAYED_ROWS.lock().expect("replayed rows"))
+}
+
 /// The replays' time so far. Test builds only.
 #[cfg(feature = "testing")]
 pub fn replay_time() -> ReplayTime {
@@ -519,11 +534,7 @@ impl Engine {
                 }
                 Some(true) => match (&row.evaluated, &row.head, &row.branch) {
                     (Some(_), Some(_), Some(_))
-                        if due
-                            && matches!(
-                                due_reason,
-                                Some(DueReason::Dashboard | DueReason::PerHour)
-                            ) =>
+                        if due && matches!(due_reason, Some(DueReason::PerHour)) =>
                     {
                         run(&mut verdicts, repo, "next-due");
                     }
@@ -622,7 +633,6 @@ impl Engine {
                 },
             );
         }
-        let fresh_ms = self.fresh_ms();
         let write = write::Write::new(self, now, true, false);
         for work in tail.work {
             let name = work.report.repository.clone();
@@ -669,6 +679,20 @@ impl Engine {
                 run(&mut verdicts, &name, why);
                 continue;
             }
+            // A dashboard whose content moved since the last run runs now:
+            // the poll that woke the repository noticed the change within
+            // the freshness interval, so the dashboard shows it within F.
+            let dashboard = dashboard_hash(
+                &work.report,
+                config,
+                &plans,
+                self.recheck,
+                self.advertised_server.as_deref(),
+            );
+            if dashboard.is_some() && dashboard != row.dashboard {
+                run(&mut verdicts, &name, "dashboard-changed");
+                continue;
+            }
             let maintenance_success = self.maintenance_success(&name, config).await?;
             let per_hour = row
                 .per_hour_due
@@ -678,31 +702,21 @@ impl Engine {
                 .cache
                 .reads_unwatched(watch.installation, &name)
                 .await?;
-            let mut next = next_due(
+            let next = next_due(
                 &work.report,
                 config,
                 maintenance_success,
                 per_hour,
                 &self.timing(&name, now, unwatched),
             );
-            // A dashboard whose content moved since the last run is brought
-            // up to date by a run within the freshness interval.
-            let dashboard = dashboard_hash(
-                &work.report,
-                config,
-                &plans,
-                self.recheck,
-                self.advertised_server.as_deref(),
-            );
-            if dashboard.is_some() && dashboard != row.dashboard {
-                let at = match (row.due_reason, row.due_at) {
-                    (Some(DueReason::Dashboard), Some(at)) if at > now_ms => at,
-                    _ => now_ms + fresh_ms,
-                };
-                let candidate = (at, DueReason::Dashboard);
-                next = Some(next.map_or(candidate, |due| due.min(candidate)));
-            }
             verdict(&name, "idle");
+            #[cfg(feature = "testing")]
+            if fingerprint.is_some() {
+                REPLAYED_ROWS
+                    .lock()
+                    .expect("replayed rows")
+                    .insert(name.clone(), work.report.clone());
+            }
             self.record_turn(&name, now).await;
             verdicts.insert(name, Verdict::Settled(Some((evaluated, next))));
         }

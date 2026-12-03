@@ -863,6 +863,42 @@ mod tests {
         Ok(())
     }
 
+    /// Migration 023 makes a row held for the retired dashboard due reason
+    /// due at once and moves the settings reason down into its place.
+    #[tokio::test]
+    async fn migration_023_retires_the_dashboard_due_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite");
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        cache
+            .call(|store| {
+                rewind(store, 22)?;
+                store.conn.execute_batch(
+                    "INSERT INTO server_repositories (repo,installation,private) \
+                     VALUES ('acme/board',1,0),('acme/moved',1,0),('acme/aged',1,0); \
+                     UPDATE fleet_settled SET due_at=500,due_reason=8 WHERE repo='acme/board'; \
+                     UPDATE fleet_settled SET due_at=600,due_reason=9 WHERE repo='acme/moved'; \
+                     UPDATE fleet_settled SET due_at=700,due_reason=2 WHERE repo='acme/aged';",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(cache);
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        let rows = cache
+            .read(|store| {
+                let mut statement = store
+                    .conn
+                    .prepare("SELECT due_at,due_reason FROM fleet_settled ORDER BY repo")?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<std::result::Result<Vec<(i64, i64)>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows, [(700, 2), (0, 0), (600, 8)]);
+    }
+
     /// Migration 019 counts a repository stored private as private from the
     /// migration on, and a public one as having no private evidence.
     #[tokio::test]

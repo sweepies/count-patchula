@@ -14,6 +14,8 @@ pub mod settings;
 mod state_parity;
 mod write;
 #[cfg(feature = "testing")]
+pub use reevaluate::take_replayed_rows;
+#[cfg(feature = "testing")]
 pub use reevaluate::{CONFIG_ABSENT, ReplayTime, replay_time, replaying, report_hash};
 pub use reevaluate::{UNCONFIGURED, Verdict};
 #[cfg(feature = "testing")]

@@ -28,13 +28,11 @@ pub enum DueReason {
     Unwatched,
     /// An instant could not be computed.
     Uncomputable,
-    /// The dashboard's content changed since the last run.
-    Dashboard,
     /// The operator settings or the build changed since the answer.
     Settings,
 }
 impl DueReason {
-    const ALL: [DueReason; 10] = [
+    const ALL: [DueReason; 9] = [
         DueReason::Unsettled,
         DueReason::NoAnswer,
         DueReason::ReleaseAge,
@@ -43,7 +41,6 @@ impl DueReason {
         DueReason::PerHour,
         DueReason::Unwatched,
         DueReason::Uncomputable,
-        DueReason::Dashboard,
         DueReason::Settings,
     ];
     fn stored(self) -> i64 {
