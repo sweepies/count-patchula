@@ -311,10 +311,11 @@ per repository, the Count's open PRs as the run left them
 inventory's PRs with the settlement's changes (auto-merge it turned on); a
 write-path run gives the lifecycle's PRs, which its listing or the
 inventory supplied and every write's answer replaced, with mergeability
-taken from the inventory for a PR whose head no write moved; a repository
-without a config, or one the lookup didn't complete, writes nothing and
-gives the inventory's, but only when the inventory stands in for the REST
-listings by the same test as above (`Inventory::covers`). PRs the run
+taken from the inventory for a PR whose head no write moved; a run whose
+lookup didn't complete writes nothing and gives the inventory's, but only
+when the inventory stands in for the REST listings by the same test as
+above (`Inventory::covers`). A repository without a config reads no
+inventory, so the server lists and reads its PRs. PRs the run
 closed or merged, and PRs whose head branch it deleted, are dropped. The
 inventory query carries `isDraft`, `createdAt`, `updatedAt`, `mergeable`
 and `mergeStateStatus` for this; no write decision reads them. An

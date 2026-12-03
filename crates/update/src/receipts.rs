@@ -988,9 +988,6 @@ impl Inventory {
         });
         (!outside).then(|| self.names_under(prefix).collect())
     }
-    /// Why this inventory cannot stand in for the REST listings of open
-    /// pull requests and branches, or `None` when it can. The one
-    /// definition both the receipts path and the full write path use.
     /// Whether this inventory names every branch and open pull request of
     /// his a REST listing would act on ([`Listing::Inventory`]): the test
     /// the receipts path and the write path decide on, read against the
@@ -1005,6 +1002,9 @@ impl Inventory {
         };
         Ok(self.gap(&receipts).is_none())
     }
+    /// Why this inventory cannot stand in for the REST listings of open
+    /// pull requests and branches, or `None` when it can. The one
+    /// definition both the receipts path and the full write path use.
     fn gap(&self, receipts: &Receipts) -> Option<Gap> {
         if !self.refs.complete {
             Some(Gap::IncompleteRefs)
