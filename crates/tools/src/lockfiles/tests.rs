@@ -1030,6 +1030,7 @@ async fn tool_failure_is_reported_without_api_writes_or_partial_scratch_files() 
         "main",
         "patchula[bot]",
         patchula_config::Rebase::Behind,
+        &patchula_update::Receipted::default(),
     )
     .await;
     assert!(p.action().commit.is_none());

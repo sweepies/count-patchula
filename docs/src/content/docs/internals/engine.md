@@ -189,7 +189,17 @@ return `verification.verified = true` before a ref is published (see
 **Existing branches.** Every commit on the branch that is not on the base must
 be authored by the authenticated actor, committed by the bot or GitHub,
 verified, and carry the Count's version and identity trailers. Otherwise the
-branch is left alone. Changes replace the branch commit in place; unchanged
+branch is left alone. The writer proves this by reading the branch ref, its
+tip commit, a compare from the base the tip records, and the tip's tree when
+the plan may already be on it — unless the run's inventory decoded every
+ref and found the branch at exactly the commit and tree a
+[write receipt](/internals/cache/#write-receipts) for the same identity
+recorded, and the tip's trailers name the plan's identity. Then the receipt
+stands in for the reads: it records the tip's tree at the plan's paths, so
+whether the plan is already there is decided without the tree, and the ref
+update is leased on that commit. A receipt that cannot decide (a plan path
+it does not cover) takes the full check. See
+[branch ownership](/internals/threat-model/#branch-ownership). Changes replace the branch commit in place; unchanged
 contents write nothing. `rebase = "behind"` recreates the branch when the base
 moves. `"conflicts"` keeps an identical plan on its old base until a touched
 file or proposal changes.

@@ -167,6 +167,44 @@ dependency whose scripts, backend or gemspec write a marker file, reached
 directly and through a registry package, and checks that the marker never
 appears.
 
+## Branch ownership
+
+The Count rewrites, closes and deletes only branches that are provably his.
+A branch is his when every commit on it since the base its tip records is
+authored by the run's identity, committed by it or GitHub, signed and
+verified, and carries his trailers. A human's commit, an unsigned one, or
+history GitHub cannot compare leaves the branch alone.
+
+- **Before a rewrite** he proves the branch his in one of two ways, and
+  either way the ref moves only through `updateRefs` leased on the tip he
+  decided about (`beforeOid`), so a push after that read, by anyone, makes
+  GitHub refuse the update and the branch fails for that run.
+  - **Full check:** read the branch ref, its tip commit, the compare from
+    the recorded base to the tip, and the tree when the plan may already be
+    on it.
+  - **Write receipt:** skip those reads when the run's inventory decoded
+    every ref and finds the branch at exactly the commit and tree a write
+    receipt recorded, the receipt names the run's identity, and the tip's
+    trailers name the plan's identity. A receipt is stored only for a commit
+    he wrote himself in that run (GitHub returned it signed and verified)
+    or proved his with the full check. A commit ID is a hash over the
+    commit's whole history, so a tip with that ID has exactly the history
+    the proof covered, and the lease refuses any push after the inventory
+    read: together they prove what the reads would. The receipt also
+    records the tip's tree at the plan's paths, so deciding whether the
+    plan is already on the branch needs no tree read. A receipt that cannot
+    decide, a missing one, another identity's, a different tip or an
+    incomplete inventory takes the full check.
+- A branch decided unchanged is not written, so nothing is leased; the
+  pull request's fresh read before its edit and auto-merge's pin to the
+  head commit still apply.
+- **Before a deletion**, cleanup proves the branch his with the compare
+  and signature checks and leases each deletion on the head it read.
+
+A write receipt lives in the cache, so it is trusted as the cache is (see
+[planting](#planting)): whoever can write the cache file can plant one
+naming a commit that is not his and make him rewrite that branch.
+
 ## Cache scopes
 
 Results the Count keeps from GitHub (Git objects, HTTP validators, catalogs,
@@ -240,8 +278,11 @@ it. On a runner that is whoever can write the Actions cache the workflow
 restores, which is the operator, or the repository's own writers when the
 workflow lives in the repository it updates. A Git blob read from the cache
 must hash to its SHA, so a planted blob is read from GitHub again. Trees,
-commits, catalogs, listings and hints cannot be checked that way and stay
-plantable by that writer, as public registry responses always were.
+commits, catalogs, listings, hints and write receipts cannot be checked that
+way and stay plantable by that writer, as public registry responses always
+were. A planted write receipt can make the Count rewrite a branch that is
+not his ([branch ownership](#branch-ownership)); that writer is the operator
+or the repository's own writers, whom this model already trusts with it.
 
 ### Confidentiality
 

@@ -370,9 +370,11 @@ HEADs always go to Docker Hub.
 
 A successful branch and PR reconciliation stores a `verified-write-receipts`
 state entry per repository and branch prefix: the commit and tree OIDs, the
-base, the planned update and
+base, the planned update,
 the canonical PR state (a line-ending-normalised body hash, labels and the
-auto-merge flag), never credentials. A plan held for `prs.concurrent`, which
+auto-merge flag) and the commit's tree at the plan's paths (each path's blob
+and mode, or its absence, and whether those are every path where the tree
+differs from the base the commit records), never credentials. A plan held for `prs.concurrent`, which
 was never written, gets a held receipt instead: the actor and the planned
 update. Warm runs read a fresh GraphQL inventory
 of heads and open PRs, and an exact match skips history, tree and PR reads.
@@ -406,7 +408,10 @@ under a name outside the prefix has no receipt, so it is invisible to a warm
 run, full writes included, and is deleted by the next run that walks every
 branch instead.
 Any mismatch, or unknown or incomplete inventory data, falls back to full
-reconciliation. In behind mode a base move invalidates the receipt. At `-vv`,
+reconciliation. A full reconciliation that rewrites a branch whose tip is
+still the receipt's commit decides from the receipt instead of reading the
+branch's history and tree; see
+[branch ownership](/internals/threat-model/#branch-ownership). In behind mode a base move invalidates the receipt. At `-vv`,
 diagnostics report save and restore counts and the first failed condition per
 branch.
 

@@ -128,6 +128,9 @@ pub struct Plan {
     stage: Stage,
     /// The tree the plan's commit produced, once a write or receipt names it.
     tree: Option<String>,
+    /// What the write or receipt knows of that commit's tree at the plan's
+    /// paths, for the next run's write receipt.
+    tip: Option<crate::write::TipTree>,
     retry: bool,
     /// Tooling warnings shown on this PR.
     tooling: Vec<crate::tooling::Callout>,
@@ -239,6 +242,7 @@ impl Plan {
             changes: Vec::new(),
             retry: false,
             tree: None,
+            tip: None,
             stage: Stage::Built { jobs: Vec::new() },
             input_fingerprint: String::new(),
             lock_warnings: Vec::new(),
@@ -378,6 +382,14 @@ impl Plan {
     /// The tree the plan's commit produced, once a write or receipt names it.
     pub fn tree(&self) -> Option<&str> {
         self.tree.as_deref()
+    }
+    /// What is known of the plan commit's tree at the plan's paths.
+    pub(crate) fn tip(&self) -> Option<&crate::write::TipTree> {
+        self.tip.as_ref()
+    }
+    /// Record what is known of the plan commit's tree at the plan's paths.
+    pub(crate) fn set_tip(&mut self, tip: crate::write::TipTree) {
+        self.tip = Some(tip);
     }
     /// The PR a verified write receipt restored with this plan.
     pub fn restored_pr(&self) -> Option<&crate::pull_requests::Tracked> {
