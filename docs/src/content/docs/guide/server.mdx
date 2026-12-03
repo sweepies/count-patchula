@@ -111,6 +111,13 @@ detail.
 - the sweep schedule. Starting the server does not sweep; queued work survives
   restarts.
 
+Whether a completed check is on one of his PRs is answered from the write
+receipts the server keeps for the repository, with no GitHub request; only a
+repository with no receipts has the PR read. A PR his last run opened but
+left without a receipt (one it could not verify, or whose release notes it
+has to fetch again) isn't recognised, and waits for the repository's next
+run.
+
 Each trigger can be turned off under `triggers`. Events from the App itself,
 disallowed repositories and unrelated events are acknowledged and ignored.
 
@@ -429,7 +436,12 @@ Discovery and installation events decide which repositories are listed:
   server has not listed yet adds it hidden, so a run or sweep that read it as
   public just before cannot show it afterwards;
 - a run can hide a repository but never show it, since a webhook may have
-  changed it during the run.
+  changed it during the run. A queued run takes the visibility from the
+  head read it extracted at, the same answer that decided which credentials
+  its lookups could use, so a repository private when the run read it is
+  stored without what credentials found. A run that never read the head (a
+  remote run, or a repository whose scan failed) reads it from GitHub when
+  it records.
 
 These sources can disagree, so the server keeps, for each repository, when it
 last had evidence that the repository is private. Evidence of private always

@@ -368,8 +368,8 @@ async fn a_repository_without_a_config_settles_until_the_bound() {
     check_transcript();
 }
 
-/// A full run of a repository whose last run found no config starts no
-/// inventory beside its head check; once a push adds a config, the next
+/// A full run of a repository whose last run found no config reads no
+/// inventory, and its scan reads the head; once a push adds a config, the next
 /// full run reads the inventory after the scan, completes, and stores a
 /// configured answer the sweep then reproduces.
 #[tokio::test]

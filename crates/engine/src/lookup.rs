@@ -390,93 +390,57 @@ impl Engine {
                             None,
                         ),
                         None => {
-                            // The inventory reads beside the head check,
-                            // under the branch prefix an override declares,
-                            // else the last receipted run's, else the
-                            // bundled default. A scan that disagrees throws
-                            // the read away; it is the same read either way.
-                            // Its cache lookups and token finish before the
-                            // scan starts, so its first request goes out with
-                            // the head check's however fast the scan ends,
-                            // unless the governor holds it (permits in
-                            // flight, a rate-limit cooldown). A repository
-                            // whose last full run found no config starts
-                            // none: a scan that finds one reads it after.
+                            // A server run reads the inventory first and
+                            // scans at the head it answered, so the scan
+                            // sends no head request and the two never
+                            // disagree. It walks under the branch prefix an
+                            // override declares, else the last receipted
+                            // run's, else the bundled default; a scanned
+                            // config naming another reads it again below.
+                            // A repository whose last full run found no
+                            // config reads no inventory and scans with its
+                            // own head check: a scan that finds one reads
+                            // the inventory after. So does a scan whose
+                            // inventory failed, which leaves a config-less
+                            // repository's answer to the scan alone.
                             let config = overrides.get(&repo).or(override_config);
-                            let beside = if read_controls
+                            let ahead = if read_controls
                                 && (config.is_some()
                                     || !self.settled_unconfigured(&repo).await.unwrap_or(false))
                             {
-                                Some(
-                                    patchula_http::site::scope(
-                                        "inventory",
-                                        patchula_update::Inventory::beside(
-                                            &self.github,
-                                            &self.cache,
-                                            &repo,
-                                            config.map(|config| config.prs.branch.as_str()),
-                                        ),
-                                    )
-                                    .await,
+                                patchula_http::site::scope(
+                                    "inventory",
+                                    patchula_update::Inventory::read_ahead(
+                                        &self.github,
+                                        &self.cache,
+                                        &repo,
+                                        config.map(|config| config.prs.branch.as_str()),
+                                    ),
                                 )
+                                .await
+                                .ok()
                             } else {
                                 None
                             };
-                            let early = beside.map(|beside| {
-                                patchula_http::site::scope("inventory", async move {
-                                    let beside = beside?;
-                                    let inventory = beside.read(&self.github, &self.cache).await?;
-                                    Ok::<_, patchula_update::Error>((
-                                        inventory,
-                                        beside.prefix().to_owned(),
-                                    ))
-                                })
-                            });
-                            let scan = patchula_http::site::scope("scan", self.scan(&repo, config));
-                            match early {
-                                Some(early) => {
-                                    tokio::pin!(scan);
-                                    tokio::pin!(early);
-                                    // Whichever answers first: a finished
-                                    // early read leaves the scan to end
-                                    // alone, and a scan that cannot use an
-                                    // inventory — refused, failed or
-                                    // config-free — drops the in-flight
-                                    // walk rather than waiting out its
-                                    // pages. A walk already done when the
-                                    // scan wins its poll is still kept.
-                                    let mut scanned_answer = None;
-                                    let early_answer = tokio::select! {
-                                        biased;
-                                        scanned = scan.as_mut() => {
-                                            scanned_answer = Some(scanned);
-                                            futures_util::FutureExt::now_or_never(
-                                                early.as_mut(),
+                            match ahead {
+                                Some((inventory, prefix)) => {
+                                    let scanned = match crate::ScanHead::of(&inventory) {
+                                        Ok(head) => {
+                                            patchula_http::site::scope(
+                                                "scan",
+                                                self.scan_at(&repo, config, head),
                                             )
+                                            .await
                                         }
-                                        read = early.as_mut() => Some(read),
+                                        Err(error) => Err(error),
                                     };
-                                    let scanned = match scanned_answer {
-                                        Some(scanned) => scanned,
-                                        None => scan.await,
-                                    };
-                                    let early = match early_answer {
-                                        Some(read) => Some(read),
-                                        None if matches!(
-                                            &scanned,
-                                            Ok(work)
-                                                if work.report.status
-                                                    == Status::Complete
-                                                    && work.config.is_some()
-                                        ) =>
-                                        {
-                                            Some(early.await)
-                                        }
-                                        None => None,
-                                    };
-                                    (scanned, early)
+                                    (scanned, Some((inventory, prefix)))
                                 }
-                                None => (scan.await, None),
+                                None => (
+                                    patchula_http::site::scope("scan", self.scan(&repo, config))
+                                        .await,
+                                    None,
+                                ),
                             }
                         }
                     };
@@ -491,15 +455,11 @@ impl Engine {
                         && work.report.status == Status::Complete
                         && let Some(config) = &work.config
                     {
-                        // The early inventory is usable only when it saw
-                        // the scan's head and was read for the scan's
-                        // prefix; anything else reads it again as before.
+                        // The inventory read ahead stands when it was read
+                        // for the scanned config's prefix; anything else
+                        // reads it again, anchored at the scanned head.
                         let read = match early {
-                            Some(Ok((inventory, prefix)))
-                                if inventory.default_branch.name == work.report.default_branch
-                                    && inventory.default_branch.oid == work.report.commit
-                                    && prefix == config.prs.branch =>
-                            {
+                            Some((inventory, prefix)) if prefix == config.prs.branch => {
                                 Ok(inventory)
                             }
                             _ => {

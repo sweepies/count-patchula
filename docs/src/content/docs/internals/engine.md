@@ -44,9 +44,12 @@ selected files again, but those are cached by blob SHA, and config evaluation
 and extraction are keyed by the content of the files they read as well: a push
 that changes no file the scan reads costs one tree request and no Pkl
 evaluation or scanning. The path inventory and unsupported-file list always
-come from the current tree. Warm scans revalidate the repository
-metadata and the hinted branch in parallel, and always check the current
-default branch. Catalog, digest and ref requests are deduplicated across the
+come from the current tree. A run that will write takes the default
+branch, its head commit and tree, and the repository's visibility from its
+inventory (below) and sends no head request of its own. Any other scan
+(`lookup`, `--dry-run`, a local directory aside) reads the head itself: warm
+scans revalidate the repository metadata and the hinted branch in parallel,
+and always check the current default branch. Catalog, digest and ref requests are deduplicated across the
 batch. Forge tag catalogs (GitHub tags and releases, forge tags) run in a
 fan-out of their own beside the registry reads: each is a tag listing
 followed by serial date pages, the longest chain of a cold lookup, so it
@@ -77,15 +80,20 @@ settles nothing derived from it (closing obsolete PRs comes before the
 read), and the repository ends `stale` and runs again,
 reading those catalogs live ([the live read before a
 write](/internals/scheduler/#the-live-read-before-a-write)).
-A run that will write reads its control and write inventory beside the
-head check as well: that read anchors its per-page checks on its own
-first page and is kept only when its default branch, head commit and
-branch prefix prove to be the scan's — anything else is read again after
-the scan, and a scan that cannot use an inventory at all drops the
-in-flight walk rather than waiting it out. Sampling that early also
-means non-head state — dashboard edits, merge settings, branch
-protection, a receipted branch deleted mid-run — can be observed up to
-one extraction earlier than before; it self-corrects next run, and the
+A run that will write reads its control and write inventory first, and
+the scan extracts at the head that read answered, so the two cannot
+disagree: the walk anchors its per-page checks on its own first page. It
+walks under the branch prefix a config override declares, else the one the
+last receipts were saved under, else the bundled default. A scanned config
+naming another prefix reads the inventory again, anchored at the scanned
+head, so a head that moved in between ends the repository `stale`. An
+inventory that fails is not fatal to the scan: the scan reads the head
+itself, and a configured repository then reads the inventory again after
+it. A head that moves after the inventory is caught by the write's own
+leases (the base read before publishing, `beforeOid` on every ref update).
+Sampling the inventory first means non-head state — dashboard edits, merge
+settings, branch protection, a receipted branch deleted mid-run — can be
+observed a whole extraction before the writes; it self-corrects next run, and the
 dashboard write re-reads its issue immediately before patching so an
 edit landed during the run is never written over.
 
@@ -115,11 +123,10 @@ it in full — the check fails open toward running, never skipping. A
 repository whose row says it has no config is quiet without a rebuild until
 its last full run is six hours old: the check reads no head, so a config a
 push adds is seen by that push's webhook or by the six-hour run. A full run
-of such a repository starts no inventory beside its head check, unless a
-config override applies to it (`--config` for every repository, or its
-file under `--config-dir`), which always starts one; a scan that finds a
-config after all reads the inventory once the scan ends, as any scan whose
-early read cannot be used does.
+of such a repository reads no inventory, and its scan reads the head
+itself, unless a config override applies to it (`--config` for every
+repository, or its file under `--config-dir`), which always reads one; a
+scan that finds a config after all reads the inventory once the scan ends.
 
 ## Report and exit codes
 

@@ -1905,6 +1905,7 @@ fn only_names_the_report_writer_makes_are_reports() {
     }
 }
 
+/// A repository with no write receipts reads each PR to decide.
 #[tokio::test]
 async fn check_events_verify_real_ownership_with_custom_branch_prefixes() {
     let mut cases = vec![(pr(), true)];
@@ -1930,9 +1931,13 @@ async fn check_events_verify_real_ownership_with_custom_branch_prefixes() {
             .unwrap()
             .prs
             .insert(1, pr);
-        let client =
-            Client::with_transport("offline-token", cache, Default::default(), github.clone())
-                .unwrap();
+        let client = Client::with_transport(
+            "offline-token",
+            cache.clone(),
+            Default::default(),
+            github.clone(),
+        )
+        .unwrap();
         fakes.push(github);
         let candidate = Work {
             installation: 1,
@@ -1941,7 +1946,7 @@ async fn check_events_verify_real_ownership_with_custom_branch_prefixes() {
             priority: Priority::Check,
         };
         assert_eq!(
-            check_candidate(&client, &candidate, "patchula[bot]")
+            check_candidate(&cache, &client, &candidate, "patchula[bot]")
                 .await
                 .unwrap(),
             expected
@@ -1965,15 +1970,20 @@ async fn an_unreadable_check_event_pull_fails_the_lookup() {
         .unwrap()
         .prs
         .insert(1, unreadable);
-    let client =
-        Client::with_transport("offline-token", cache, Default::default(), github.clone()).unwrap();
+    let client = Client::with_transport(
+        "offline-token",
+        cache.clone(),
+        Default::default(),
+        github.clone(),
+    )
+    .unwrap();
     let candidate = Work {
         installation: 1,
         repo: "owner/repo".into(),
         check_prs: Some(std::collections::BTreeSet::from([1])),
         priority: Priority::Check,
     };
-    let error = check_candidate(&client, &candidate, "patchula[bot]")
+    let error = check_candidate(&cache, &client, &candidate, "patchula[bot]")
         .await
         .err()
         .unwrap();

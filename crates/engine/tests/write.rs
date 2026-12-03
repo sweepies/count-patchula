@@ -342,7 +342,7 @@ async fn steady_runs_only_lookup_and_one_inventory_with_open_or_closed_updates()
             }
         );
         let requests = fake.log();
-        assert_eq!(requests.len(), 4, "{requests:?}");
+        assert_eq!(requests.len(), 2, "{requests:?}");
         assert_eq!(
             requests
                 .iter()
@@ -351,6 +351,7 @@ async fn steady_runs_only_lookup_and_one_inventory_with_open_or_closed_updates()
                 .count(),
             1
         );
+        // The scan's head comes from the inventory.
         assert_eq!(
             requests
                 .iter()
@@ -360,7 +361,7 @@ async fn steady_runs_only_lookup_and_one_inventory_with_open_or_closed_updates()
                         "/repos/demo/sandbox" | "/repos/demo/sandbox/branches/main"
                     ))
                 .count(),
-            2
+            0
         );
         assert_eq!(
             requests
@@ -370,7 +371,7 @@ async fn steady_runs_only_lookup_and_one_inventory_with_open_or_closed_updates()
             1
         );
         eprintln!(
-            "steady closed={closed}: {} requests (repository metadata + branch head + npm lookup + inventory), {:?} at 200ms synthetic latency",
+            "steady closed={closed}: {} requests (npm lookup + inventory), {:?} at 200ms synthetic latency",
             requests.len(),
             started.elapsed()
         );
@@ -1107,8 +1108,8 @@ async fn auto_merge_uses_inventory_methods_and_prefers_native_without_status_rea
                 .iter()
                 .filter(|(_, path, _)| path == "/repos/demo/sandbox")
                 .count(),
-            1,
-            "only the existing extraction metadata read is allowed"
+            0,
+            "the scan takes the head and visibility from the inventory"
         );
         assert!(
             !requests
@@ -1122,7 +1123,7 @@ async fn auto_merge_uses_inventory_methods_and_prefers_native_without_status_rea
                 || b["query"] == patchula_update::automerge::CHECKS_QUERY));
             assert_eq!(
                 requests.len(),
-                4,
+                2,
                 "native steady run retains one inventory and no merge precondition reads: {requests:?}"
             );
         } else if method == "none" {
@@ -1706,18 +1707,18 @@ async fn targeted_clicks_keep_unrelated_open_and_closed_receipts_fast() {
         assert_eq!(
             request_counts[0],
             match origin {
-                "retry" => 5,
+                "retry" => 3,
                 // The ticked PR's rebasing banner adds a fresh read of
                 // the PR and its PATCH. Its branch is receipted at the
                 // inventory's tip: no ref, tip, compare or tree read.
-                "pr" => 9,
+                "pr" => 7,
                 // The server's banner is already up: the run neither reads
                 // nor writes it again before its rewrite takes it down.
-                "banner" => 7,
+                "banner" => 5,
                 // The held-back plan's branch has no open pull: one batched
                 // `ClosedPulls` read checks it before admission.
-                "create" => 14,
-                _ => 13,
+                "create" => 12,
+                _ => 11,
             }
         );
     }
@@ -3811,21 +3812,23 @@ async fn races_under_the_run_are_stale_never_errors_and_the_rerun_completes() {
     )
     .await;
 
-    // The write inventory: the default branch moved between the
-    // extraction and the inventory read. The head check re-asserts its
-    // own answer so the rules pin what each side saw no matter which
-    // request lands first — the inventory now reads beside it.
-    let fake = sandbox(base_files(), None, vec![]);
+    // The re-read inventory: a config naming another branch prefix than
+    // the one the inventory was read ahead under reads it again, anchored
+    // at the head the scan extracted; a head that moved in between races.
+    let mut files = base_files();
+    files.insert(
+        "patchula.pkl".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into(),
+    );
+    let fake = sandbox(files, None, vec![]);
     let (engine, cache) = raced_engine(&fake).await;
     fake.github
-        .on(Matcher::Graphql("isPrivate"))
-        .times(1)
-        .mutate(|state, _| state.repo_mut().move_base("base"));
-    fake.github
         .on(Matcher::Graphql("associatedPullRequests"))
+        .after(1)
+        .times(1)
         .mutate(|state, _| state.repo_mut().move_base("moved"));
     assert_stale_then_completes(
-        "write inventory",
+        "re-read inventory",
         "default branch changed since extraction",
         &engine,
         &cache,
@@ -3983,55 +3986,46 @@ async fn races_under_the_run_are_stale_never_errors_and_the_rerun_completes() {
     check_transcript();
 }
 
-/// The inventory reads beside the head check, so a head that moves on the
-/// early read's first page leaves it answering for a head the scan never
-/// saw: the run reads the inventory again and races, exactly as it did
-/// when the read followed the scan. The head check re-asserts its own
-/// answer so the rules pin what each side saw no matter which request
-/// lands first.
+/// A run's scan takes the default branch's head from the inventory: after
+/// a push it extracts at the inventory's commit and reads that commit's
+/// tree, with no head request of its own.
 #[tokio::test(start_paused = true)]
-async fn a_head_move_on_the_early_inventory_read_rereads_it() {
-    use github::Matcher;
+async fn a_push_is_scanned_at_the_inventorys_commit_and_tree() {
     let fake = sandbox(base_files(), None, vec![]);
     let (engine, _cache) = raced_engine(&fake).await;
-    fake.github
-        .on(Matcher::Graphql("isPrivate"))
-        .times(1)
-        .mutate(|state, _| state.repo_mut().move_base("base"));
-    fake.github
-        .on(Matcher::Graphql("associatedPullRequests"))
-        .mutate(|state, _| state.repo_mut().move_base("moved"));
     let options = || Options {
         repositories: vec!["demo/sandbox".into()],
         ..Default::default()
     };
     let report = engine.run(options(), false, false).await.unwrap();
+    assert_eq!(report.repositories[0].status, Status::Complete);
+    let mut files = base_files();
+    files.insert("README.md".into(), "pushed\n".into());
+    fake.github.seed_files("main", "pushed", &files, vec![]);
+    fake.clear_log();
+    let report = engine.run(options(), false, false).await.unwrap();
     let repo = &report.repositories[0];
-    assert_eq!(repo.status, Status::Stale, "{repo:?}");
-    assert!(
-        repo.reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("default branch changed since extraction"),
-        "{repo:?}"
-    );
+    assert_eq!(repo.status, Status::Complete, "{repo:?}");
+    assert_eq!(repo.commit.as_deref(), Some("pushed"));
     let requests = fake.log();
+    assert!(
+        requests.iter().any(|(method, path, _)| method == "GET"
+            && path == "/repos/demo/sandbox/git/trees/pushed-tree"),
+        "the pushed commit's tree: {requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|(method, path, _)| method == "GET"
+            && path == "/repos/demo/sandbox/branches/main"),
+        "no head read of the scan's own: {requests:?}"
+    );
     assert_eq!(
         requests
             .iter()
             .filter(|(_, path, body)| path == "/graphql"
                 && body["query"] == patchula_update::INVENTORY_QUERY)
             .count(),
-        2,
-        "the early inventory read and its re-read: {requests:?}"
-    );
-    // The moved head stays authoritative, so the rerun's early read and
-    // scan agree again and one inventory read serves the run.
-    let report = engine.run(options(), false, false).await.unwrap();
-    assert_eq!(
-        report.repositories[0].status,
-        Status::Complete,
-        "{report:?}"
+        1,
+        "{requests:?}"
     );
     check_transcript();
 }

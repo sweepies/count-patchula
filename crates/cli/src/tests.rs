@@ -164,7 +164,7 @@ async fn cli_run_reopens_disk_receipts_with_bot_authors_and_mixed_pr_inventory()
                 .count();
             assert_eq!(
                 inventories, 1,
-                "the read beside the scan is kept, not repeated"
+                "the inventory read ahead of the scan serves the run"
             );
             assert!(
                 requests.iter().all(|(method, path, body)| method == "GET"
