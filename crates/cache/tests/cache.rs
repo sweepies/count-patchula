@@ -637,7 +637,9 @@ async fn migration_counts_requeues_on_new_and_eleven_schema_queues() {
         .enqueue(
             None,
             vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Sweep],
+            [patchula_cache::queue::Cause::Upstream(
+                patchula_cache::watch::Kind::Catalog,
+            )],
             0,
             0,
         )

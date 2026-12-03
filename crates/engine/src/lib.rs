@@ -151,14 +151,18 @@ pub struct Engine {
 pub struct Watch {
     /// The installation the engine runs for, which owns its scoped rows.
     pub installation: u64,
-    /// `server.pollSecs` in milliseconds: the bound of every watched
-    /// digest and catalog. A vulnerable catalog takes the shorter
-    /// `http.advisoryFreshnessSecs` when that is set below it.
-    pub poll_ms: i64,
+    /// `server.freshnessSecs` in milliseconds, F: the bound of every
+    /// watched digest and catalog, and the longest a settled answer waits.
+    /// A vulnerable catalog takes the shorter `http.advisoryFreshnessSecs`
+    /// when that is set below it.
+    pub fresh_ms: i64,
+    /// `server.windowSpreadSecs` in milliseconds: how far past a schedule
+    /// window's opening a repository's own start may lie.
+    pub spread_ms: i64,
 }
-/// The bound of a watched input outside a server: the default
-/// `server.pollSecs`.
-pub const DEFAULT_POLL_MS: i64 = 3_600_000;
+/// The freshness interval outside a server: the default
+/// `server.freshnessSecs`.
+pub const DEFAULT_FRESH_MS: i64 = 3_600_000;
 /// What a run settles for one repository: a complete answer's inputs, for
 /// the server's watch and input rows, the answer for its settled row, and
 /// whether the run merged a pull request of his.
@@ -610,25 +614,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 47;
+    const VERSION: u32 = 48;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 47;
+    const VERSION: u32 = 48;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }

@@ -757,7 +757,7 @@ mod tests {
             .enqueue(
                 None,
                 vec![Work::new(1, "acme/app")],
-                [crate::queue::Cause::Sweep],
+                [crate::queue::Cause::Upstream(crate::watch::Kind::Catalog)],
                 5_000,
                 0,
             )

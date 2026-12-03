@@ -177,31 +177,36 @@ pub fn parse_scope(column: &str) -> Option<(u64, &str)> {
     Some((installation.parse().ok()?, digest))
 }
 
-/// Up to a tenth of `max_age_ms`, spread by `seed`, so rows observed
-/// together are not all polled in the same tick.
-fn jitter(seed: &str, at: i64, max_age_ms: i64) -> i64 {
-    // FNV-1a: stable across builds, which a std hasher is not.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in seed.bytes().chain(at.to_le_bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    (hash % (max_age_ms / 10 + 1) as u64) as i64
-}
-
-/// When a row last observed at `observed_at` is next polled: inside its
-/// bound, by up to a tenth of it, so a run finds it fresh while the poller
-/// keeps up. Due at once when it was never observed; never with a zero
+/// When a row last observed at `observed_at` is next polled: at its phase,
+/// a slot fixed by `seed` in every period of its bound less a margin
+/// (a twentieth of the bound, 30 seconds to five minutes), so a row is
+/// re-read once per period whatever its observations, rows spread evenly
+/// over the period instead of clustering where they were first read, and a
+/// run finds a row fresh while the poller keeps up. Lateness does not
+/// accumulate: the next slot is counted from the period, not from the
+/// observation. Due at once when it was never observed; never with a zero
 /// bound.
 pub(crate) fn next_poll(seed: &str, observed_at: Option<i64>, max_age_ms: i64) -> i64 {
     if max_age_ms <= 0 {
         return NEVER;
     }
-    match observed_at {
-        None => 0,
-        Some(at) => at
-            .saturating_add(max_age_ms)
-            .saturating_sub(jitter(seed, at, max_age_ms)),
+    let Some(at) = observed_at else {
+        return 0;
+    };
+    let margin = (max_age_ms / 20).clamp(30_000, 300_000).min(max_age_ms / 2);
+    let period = (max_age_ms - margin).max(1);
+    // FNV-1a: stable across builds, which a std hasher is not.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in seed.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let phase = (hash % period as u64) as i64;
+    let slot = at - at.rem_euclid(period) + phase;
+    if slot > at {
+        slot
+    } else {
+        slot.saturating_add(period)
     }
 }
 
@@ -479,6 +484,8 @@ pub enum Poll {
 pub struct Polled {
     /// Rows whose content changed.
     pub changed: usize,
+    /// Repositories those changes queued.
+    pub woken: usize,
     /// Rows whose read failed.
     pub failed: usize,
 }
@@ -652,14 +659,24 @@ impl Cache {
     /// content, confirms it and schedules the next poll inside the bound; a
     /// failure keeps the content and backs off from [`RETRY_MS`] up to the
     /// bound; a deferred row is polled again after its bound.
-    pub async fn polled(&self, mut polls: Vec<(i64, Poll)>, now: i64) -> Result<Polled> {
+    pub async fn polled(
+        &self,
+        mut polls: Vec<(i64, Poll)>,
+        now: i64,
+        coalesce_ms: i64,
+    ) -> Result<Polled> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             let mut polled = Polled::default();
             {
                 let mut read = tx.prepare_cached(
-                    "SELECT key,content,max_age_ms,failures,observed_at,orphaned_at IS NOT NULL \
-                     FROM fleet_watch WHERE id=?1",
+                    "SELECT key,content,max_age_ms,failures,observed_at,orphaned_at IS NOT NULL,\
+                     kind FROM fleet_watch WHERE id=?1",
+                )?;
+                // A changed row wakes each repository that read something
+                // else from it, in the transaction that writes the change.
+                let mut readers = tx.prepare_cached(
+                    "SELECT installation,repo FROM fleet_inputs WHERE watch=?1 AND read IS NOT ?2",
                 )?;
                 let mut observed = tx.prepare_cached(
                     "UPDATE fleet_watch SET content=?2,\
@@ -670,8 +687,8 @@ impl Cache {
                     tx.prepare_cached("UPDATE fleet_watch SET poll_at=?2,failures=?3 WHERE id=?1")?;
                 for (id, poll) in std::mem::take(&mut polls) {
                     // A row pruned or re-scoped since it was read is gone.
-                    let Some((key, content, max_age_ms, failures, observed_at, orphaned)) = read
-                        .query_row([id], |r| {
+                    let Some((key, content, max_age_ms, failures, observed_at, orphaned, kind)) =
+                        read.query_row([id], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
                                 r.get::<_, Option<String>>(1)?,
@@ -679,6 +696,7 @@ impl Cache {
                                 r.get::<_, i64>(3)?,
                                 r.get::<_, Option<i64>>(4)?,
                                 r.get::<_, bool>(5)?,
+                                r.get::<_, i64>(6)?,
                             ))
                         })
                         .optional()?
@@ -698,6 +716,23 @@ impl Cache {
                         Poll::Observed { content: found } => {
                             if content.as_deref() != Some(found.as_str()) {
                                 polled.changed += 1;
+                                let cause = crate::queue::Attribution::cause(
+                                    crate::queue::Cause::Upstream(
+                                        Kind::from_stored(kind).unwrap_or(Kind::Catalog),
+                                    ),
+                                );
+                                let woken: Vec<(i64, String)> = readers
+                                    .query_map(params![id, found], |r| Ok((r.get(0)?, r.get(1)?)))?
+                                    .collect::<std::result::Result<_, _>>()?;
+                                for (installation, repo) in woken {
+                                    crate::queue::enqueue_in(
+                                        &tx,
+                                        &crate::queue::Work::new(installation as u64, repo),
+                                        &cause,
+                                        now + coalesce_ms,
+                                    )?;
+                                    polled.woken += 1;
+                                }
                             }
                             observed.execute(params![
                                 id,
@@ -861,7 +896,7 @@ mod tests {
             .enqueue(
                 None,
                 vec![Work::new(1, repo)],
-                [crate::queue::Cause::Sweep],
+                [crate::queue::Cause::Upstream(crate::watch::Kind::Catalog)],
                 0,
                 0,
             )
@@ -1052,7 +1087,7 @@ mod tests {
             .enqueue(
                 None,
                 vec![Work::new(1, "o/a")],
-                [crate::queue::Cause::Sweep],
+                [crate::queue::Cause::Upstream(crate::watch::Kind::Catalog)],
                 0,
                 0,
             )
@@ -1142,6 +1177,87 @@ mod tests {
     }
 
     /// `(max_age_ms, poll_at, observed_at)` of the watch row keyed `key`.
+    /// Each row is polled at a phase of its own once per period (its bound
+    /// less the margin), whenever it was observed: rows first read together
+    /// spread over the period, and a late poll does not push the next one.
+    #[test]
+    fn polls_are_phase_locked_and_spread_over_the_period() {
+        let period = HOUR - (HOUR / 20).clamp(30_000, 300_000);
+        let mut slots = std::collections::BTreeSet::new();
+        for index in 0..100 {
+            let key = format!("pkg-{index}");
+            let first = next_poll(&key, Some(0), HOUR);
+            assert!(first > 0 && first <= period, "{key}: {first}");
+            // Observed late, at the slot or just after it: the next poll is
+            // one period on from the slot, not from the observation.
+            assert_eq!(next_poll(&key, Some(first), HOUR), first + period);
+            assert_eq!(next_poll(&key, Some(first + 60_000), HOUR), first + period);
+            slots.insert(first / (period / 10));
+        }
+        assert_eq!(slots.len(), 10, "spread over every tenth of the period");
+        assert_eq!(next_poll("pkg", None, HOUR), 0);
+        assert_eq!(next_poll("pkg", Some(0), 0), NEVER);
+    }
+
+    /// A poll that finds new content queues the repositories that read
+    /// something else from the row, in the same transaction, and not one
+    /// that already read the new content.
+    #[tokio::test]
+    async fn a_changed_row_wakes_the_repositories_that_read_older_content() {
+        let cache = cache().await;
+        run(
+            &cache,
+            "o/old",
+            Finish::Done,
+            Some(vec![input(Kind::Catalog, "left-pad", "c1")]),
+        )
+        .await;
+        run(
+            &cache,
+            "o/new",
+            Finish::Done,
+            Some(vec![input(Kind::Catalog, "left-pad", "c2")]),
+        )
+        .await;
+        let id = cache.due_watches(i64::MAX - 1, 10).await.unwrap()[0].id;
+        let polled = cache
+            .polled(
+                vec![(
+                    id,
+                    Poll::Observed {
+                        content: "c2".into(),
+                    },
+                )],
+                10,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(polled.woken, 1);
+        let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].work.repo, "o/old");
+        assert_eq!(
+            claims[0].attribution.causes,
+            [crate::queue::Cause::Upstream(Kind::Catalog)].into()
+        );
+        // The same content again wakes nobody.
+        let polled = cache
+            .polled(
+                vec![(
+                    id,
+                    Poll::Observed {
+                        content: "c2".into(),
+                    },
+                )],
+                20,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(polled.woken, 0);
+    }
+
     async fn schedule(cache: &Cache, key: &str) -> (i64, i64, Option<i64>) {
         let key = key.to_owned();
         cache
@@ -1177,7 +1293,7 @@ mod tests {
         .await;
         let (bound, poll_at, _) = schedule(&cache, "pad").await;
         assert_eq!(bound, day);
-        assert!(poll_at > day * 9 / 10 - 1 && poll_at <= day, "{poll_at}");
+        assert!(poll_at > 0 && poll_at <= day, "{poll_at}");
         // A dependent with no wait shortens it, and the next poll with it.
         run(
             &cache,
@@ -1222,6 +1338,7 @@ mod tests {
                     },
                 )],
                 5000,
+                0,
             )
             .await
             .unwrap();
@@ -1314,7 +1431,7 @@ mod tests {
             Some(vec![bounded("pad", HOUR, 0)]),
         )
         .await;
-        cache.polled(vec![(1, Poll::Failed)], 10).await.unwrap();
+        cache.polled(vec![(1, Poll::Failed)], 10, 0).await.unwrap();
         run(&cache, "o/a", Finish::Done, Some(vec![])).await;
         cache.prune_watch(20).await.unwrap();
         assert_eq!(schedule(&cache, "pad").await.1, NEVER);
@@ -1356,6 +1473,7 @@ mod tests {
                     },
                 )],
                 4000,
+                0,
             )
             .await
             .unwrap();
@@ -1390,6 +1508,7 @@ mod tests {
                     },
                 )],
                 20,
+                0,
             )
             .await
             .unwrap();

@@ -109,23 +109,39 @@ fn fixture(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
-fn maintenance_defaults_to_monday_overnight_utc() {
+fn maintenance_defaults_to_monday_overnight_utc_from_a_per_repository_offset() {
     let (_directory, path) = fixture("");
-    let windows = load(&path).unwrap().maintenance_windows();
-    assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0].cron, ["* 0-3 * * 1"]);
-    assert_eq!(windows[0].zone, "UTC");
-    // 2026-10-19 is a Monday; the window covers 00:00 to 03:59 UTC.
-    assert!(due(
-        &windows,
-        Some(at("2026-10-19T01:00:00Z")),
-        at("2026-10-19T02:00:00Z")
-    ));
-    assert!(!due(
-        &windows,
-        Some(at("2026-10-19T04:00:00Z")),
-        at("2026-10-19T05:00:00Z")
-    ));
+    let config = load(&path).unwrap();
+    let mut openings = std::collections::BTreeSet::new();
+    for index in 0..50 {
+        let repo = format!("acme/repo-{index}");
+        let windows = config.maintenance_windows(&repo);
+        assert_eq!(windows, config.maintenance_windows(&repo), "fixed");
+        assert_eq!(windows[0].zone, "UTC");
+        // 2026-10-19 is a Monday; the window opens between 00:00 and 03:59
+        // UTC and closes at 04:00.
+        let (opening, open) =
+            patchula_config::next_edge(&windows[0], at("2026-10-18T23:59:00Z")).unwrap();
+        assert!(open);
+        assert!(opening < at("2026-10-19T04:00:00Z"), "{repo}: {opening}");
+        assert_eq!(
+            patchula_config::next_edge(&windows[0], opening),
+            Some((at("2026-10-19T04:00:00Z"), false)),
+            "{repo}"
+        );
+        assert!(due(
+            &windows,
+            Some(opening - chrono::Duration::minutes(1)),
+            opening
+        ));
+        assert!(!due(
+            &windows,
+            Some(at("2026-10-19T04:00:00Z")),
+            at("2026-10-19T05:00:00Z")
+        ));
+        openings.insert(opening);
+    }
+    assert!(openings.len() > 20, "spread: {openings:?}");
 }
 
 #[test]
@@ -133,8 +149,34 @@ fn configured_windows_replace_the_maintenance_default() {
     let (_directory, path) = fixture(
         "defaults { windows = new Listing { new { cron = new Listing { \"0 2 * * *\" } zone = \"Europe/London\" } } }",
     );
-    let windows = load(&path).unwrap().maintenance_windows();
+    let windows = load(&path).unwrap().maintenance_windows("acme/app");
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0].cron, ["0 2 * * *"]);
     assert_eq!(windows[0].zone, "Europe/London");
+}
+
+/// A window's edges: an opening is a time whose previous minute is not one,
+/// a closing the minute after a run of times ends.
+#[test]
+fn window_edges_are_openings_and_closings() {
+    let daily = patchula_config::Window {
+        cron: vec!["0 3 * * *".into()],
+        zone: "UTC".into(),
+    };
+    assert_eq!(
+        patchula_config::next_edge(&daily, at("2026-10-19T01:00:00Z")),
+        Some((at("2026-10-19T03:00:00Z"), true))
+    );
+    assert_eq!(
+        patchula_config::next_edge(&daily, at("2026-10-19T03:00:00Z")),
+        Some((at("2026-10-19T03:01:00Z"), false))
+    );
+    let morning = patchula_config::Window {
+        cron: vec!["* 1-2 * * *".into()],
+        zone: "UTC".into(),
+    };
+    assert_eq!(
+        patchula_config::next_edge(&morning, at("2026-10-19T01:30:00Z")),
+        Some((at("2026-10-19T03:00:00Z"), false))
+    );
 }

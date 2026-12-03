@@ -127,11 +127,11 @@ impl Engine {
         )
     }
 
-    /// The bound of every watched input: one poll interval,
-    /// `server.pollSecs` (its default outside a server).
+    /// The bound of every watched input: the freshness interval,
+    /// `server.freshnessSecs` (its default outside a server).
     pub(crate) fn poll_bound(&self) -> i64 {
         self.watch
-            .map_or(crate::DEFAULT_POLL_MS, |watch| watch.poll_ms)
+            .map_or(crate::DEFAULT_FRESH_MS, |watch| watch.fresh_ms)
     }
 
     /// The bound of a catalog input: one poll interval, whatever its

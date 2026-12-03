@@ -192,21 +192,32 @@ pub(super) fn hash(repo: &Repository) -> Result<String> {
     Ok(patchula_manager::hash(&serde_json::to_vec(&row)?))
 }
 
+/// When a settle's answer is next due: the settle's time, the freshness
+/// interval, the repository's fixed offset past a window edge, and whether
+/// it reads an input nothing polls.
+pub(crate) struct Timing {
+    pub(crate) now: DateTime<Utc>,
+    pub(crate) fresh_ms: i64,
+    pub(crate) spread_ms: i64,
+    pub(crate) unwatched: bool,
+}
+
 /// The earliest instant time alone can change this repository's answer,
-/// and why: a held-back release's eligibility, the next schedule-window
-/// time, an update's merge-age gate, a completed lockfile refresh's defer
-/// or a `prs.perHour` hold's counted PRs ageing out. `None` means the run
-/// saw nothing time-dependent. An instant at or before `now`, or one that
-/// cannot be computed, gives `now + fresh_ms`, so the repository is never
-/// due in a loop.
+/// and why: a held-back release's eligibility, a schedule window's next
+/// opening or closing (offset by the repository's spread), an update's
+/// merge-age gate, a completed lockfile refresh's defer, a `prs.perHour`
+/// hold's counted PRs ageing out, or an interval on for an input nothing
+/// polls. `None` means the run saw nothing time-dependent. An instant at
+/// or before `now`, or one that cannot be computed, gives `now + fresh_ms`,
+/// so the repository is never due in a loop.
 pub(crate) fn next_due(
     repo: &Repository,
     config: &Config,
     maintenance_success: Option<i64>,
     per_hour_due: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-    fresh_ms: i64,
+    timing: &Timing,
 ) -> Option<Due> {
+    let (now, fresh_ms) = (timing.now, timing.fresh_ms);
     let floor = (now.timestamp_millis() + fresh_ms, DueReason::Uncomputable);
     let parse = |value: &str| -> Option<DateTime<Utc>> {
         DateTime::parse_from_rfc3339(value)
@@ -257,13 +268,18 @@ pub(crate) fn next_due(
             }
         }
     }
-    // Every window a plan consults opens at its next cron time: proposed
-    // updates carry their effective policy's, and a refresh-enabled
-    // repository's lockfile maintenance consults `maintenance_windows`.
+    // Every window a plan consults matters at its edges: at an opening the
+    // window's times start to fall due, and a settle at the closing records
+    // the turn past them, so a later release waits for the next opening.
+    // Proposed updates carry their effective policy's windows, and a
+    // refresh-enabled repository's lockfile maintenance consults
+    // `maintenance_windows`. Both edges move by the repository's offset, so
+    // repositories sharing a window start apart and in the same order.
     let maintenance_windows = config
         .lockfiles
         .refresh
-        .then(|| config.maintenance_windows());
+        .then(|| config.maintenance_windows(&repo.repository));
+    let offset = chrono::Duration::milliseconds(timing.spread_ms);
     for window in repo
         .package_files
         .iter()
@@ -272,9 +288,18 @@ pub(crate) fn next_due(
         .flat_map(|update| update.policy.iter().flat_map(|policy| &policy.windows))
         .chain(maintenance_windows.iter().flatten())
     {
-        if let Some(instant) = patchula_config::window_after(window, now) {
-            fold!(instant, DueReason::Window);
+        // An edge whose offset is still ahead counts from its edge.
+        let from = now - offset;
+        if let Some((edge, _)) = patchula_config::next_edge(window, from) {
+            fold!(edge + offset, DueReason::Window);
         }
+    }
+    // What nothing polls is read again by a replay an interval on.
+    if timing.unwatched {
+        fold!(
+            now + chrono::Duration::milliseconds(fresh_ms),
+            DueReason::Unwatched
+        );
     }
     // A completed refresh stays deferred until both its week has ended and
     // its wait has elapsed, so it can next matter at the later of the two.
@@ -328,31 +353,56 @@ pub(crate) fn dashboard_hash(
 }
 
 impl Engine {
-    /// The freshness interval a server engine promises: its poll interval,
-    /// or the default outside a server.
+    /// The freshness interval a server engine promises, or the default
+    /// outside a server.
     pub(crate) fn fresh_ms(&self) -> i64 {
-        self.watch.map_or(DEFAULT_POLL_MS, |watch| watch.poll_ms)
+        self.watch.map_or(DEFAULT_FRESH_MS, |watch| watch.fresh_ms)
+    }
+
+    /// How settles of `repo` time their due instants at `now`; `unwatched`
+    /// says it reads an input nothing polls.
+    pub(crate) fn timing(&self, repo: &str, now: DateTime<Utc>, unwatched: bool) -> Timing {
+        let spread_ms = self.watch.map_or(0, |watch| {
+            if watch.spread_ms <= 0 {
+                return 0;
+            }
+            (patchula_config::fnv(&[
+                &watch.installation.to_le_bytes(),
+                repo.to_ascii_lowercase().as_bytes(),
+            ]) % watch.spread_ms as u64) as i64
+        });
+        Timing {
+            now,
+            fresh_ms: self.fresh_ms(),
+            spread_ms,
+            unwatched,
+        }
     }
 
     /// Re-evaluates each repository from the store, as of `now`, and says
     /// whether it must run. A server engine only: it reads the settled
     /// table of its installation. A repository settled without a run has
-    /// its schedule turn recorded. `fingerprint` names the build and
-    /// operator settings the server runs with: an answer settled under any
-    /// other runs.
+    /// its schedule turn recorded. `fired` names, per repository, the due
+    /// time that queued it, if one did: it is due whatever its row says
+    /// now. `fingerprint` names the build and operator settings the server
+    /// runs with: an answer settled under any other runs.
     pub async fn reevaluate(
         &self,
         repositories: &[String],
+        fired: &BTreeMap<String, DueReason>,
         now: DateTime<Utc>,
         fingerprint: &str,
     ) -> Result<BTreeMap<String, Verdict>> {
         #[cfg(not(feature = "testing"))]
-        return Ok(self.replay(repositories, now, Some(fingerprint)).await?.0);
+        return Ok(self
+            .replay(repositories, fired, now, Some(fingerprint))
+            .await?
+            .0);
         #[cfg(feature = "testing")]
         {
             let started = tokio::time::Instant::now();
             let verdicts = self
-                .replay(repositories, now, Some(fingerprint))
+                .replay(repositories, fired, now, Some(fingerprint))
                 .await
                 .map(|(verdicts, _)| verdicts);
             let micros = started.elapsed().as_micros() as u64;
@@ -383,7 +433,9 @@ impl Engine {
         repositories: &[String],
         now: DateTime<Utc>,
     ) -> Result<Vec<String>> {
-        let (_, replayed) = self.replay(repositories, now, None).await?;
+        let (_, replayed) = self
+            .replay(repositories, &BTreeMap::new(), now, None)
+            .await?;
         Ok(replayed
             .into_iter()
             .filter(|(_, replayed)| replayed.bounded && replayed.missed)
@@ -401,6 +453,7 @@ impl Engine {
     async fn replay(
         &self,
         repositories: &[String],
+        fired: &BTreeMap<String, DueReason>,
         now: DateTime<Utc>,
         fingerprint: Option<&str>,
     ) -> Result<(BTreeMap<String, Verdict>, BTreeMap<String, Replayed>)> {
@@ -434,7 +487,11 @@ impl Engine {
                 run(&mut verdicts, repo, "settings-changed");
                 continue;
             }
-            let due = row.due_at.is_some_and(|due| now_ms >= due);
+            // What fired the claim counts, whatever the row says now: the
+            // timer moved the row's due time on when it queued it.
+            let fired = fired.get(repo.as_str()).copied();
+            let due = fired.is_some() || row.due_at.is_some_and(|due| now_ms >= due);
+            let due_reason = fired.or(row.due_reason);
             match row.configured {
                 None => run(&mut verdicts, repo, "no-stored-answer"),
                 // The head is not read here, so a config a push added
@@ -447,7 +504,7 @@ impl Engine {
                     (Some(_), Some(_), Some(_))
                         if due
                             && matches!(
-                                row.due_reason,
+                                due_reason,
                                 Some(DueReason::Dashboard | DueReason::PerHour)
                             ) =>
                     {
@@ -600,13 +657,16 @@ impl Engine {
                 .per_hour_due
                 .and_then(DateTime::<Utc>::from_timestamp_millis)
                 .filter(|instant| *instant > now);
+            let unwatched = self
+                .cache
+                .reads_unwatched(watch.installation, &name)
+                .await?;
             let mut next = next_due(
                 &work.report,
                 config,
                 maintenance_success,
                 per_hour,
-                now,
-                fresh_ms,
+                &self.timing(&name, now, unwatched),
             );
             // A dashboard whose content moved since the last run is brought
             // up to date by a run within the freshness interval.
@@ -776,13 +836,17 @@ impl Engine {
             fresh_ms
         };
         answer.per_hour_due = work.per_hour_due.map(|due| due.timestamp_millis());
+        let unwatched = work
+            .inputs
+            .iter()
+            .flatten()
+            .any(|input| input.max_age_ms == 0);
         answer.due = next_due(
             &work.report,
             config,
             maintenance_success,
             work.per_hour_due,
-            now,
-            fresh_ms,
+            &self.timing(&work.report.repository, now, unwatched),
         );
         Ok(answer)
     }
