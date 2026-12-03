@@ -1669,9 +1669,9 @@ async fn enqueue_sweep(cache: &Cache, ids: &[u64], settings: &Settings) -> Resul
         .map_err(Error::cause("cannot persist cron sweep"))
 }
 /// Whether a queued item runs: anything but a check event does, and a
-/// check event does when one of its PRs is the Count's. A repository with
-/// write receipts answers from their PR numbers; one with none reads each
-/// PR.
+/// check event does when one of its PRs is the Count's. A repository whose
+/// write receipts hold a PR of his answers from their PR numbers; any other
+/// reads each PR.
 async fn check_candidate(
     cache: &Cache,
     client: &Client,

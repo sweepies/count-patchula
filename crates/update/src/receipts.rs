@@ -1574,8 +1574,8 @@ pub async fn stored_receipts(
         .map(|receipts| serde_json::to_value(receipts).expect("serializable receipts")))
 }
 /// The numbers of `actor`'s open PRs the repository's most recent write
-/// receipts hold, or `None` when it has no receipts: no prefix marker, or
-/// none saved under the prefix the marker names. A PR of his that the last
+/// receipts hold, or `None` when they hold none: no prefix marker, no
+/// receipts under the prefix the marker names, or none of `actor`'s PRs. A PR of his that the last
 /// write left unreceipted (unverified, or its release notes unsettled) is
 /// not among them, so the caller waits for the repository's next run.
 pub async fn receipted_pulls(
@@ -1595,14 +1595,13 @@ pub async fn receipted_pulls(
     else {
         return Ok(None);
     };
-    Ok(Some(
-        receipts
-            .writes
-            .values()
-            .filter(|receipt| receipt.actor == actor)
-            .filter_map(|receipt| receipt.pr["number"].as_u64())
-            .collect(),
-    ))
+    let numbers: BTreeSet<u64> = receipts
+        .writes
+        .values()
+        .filter(|receipt| receipt.actor == actor)
+        .filter_map(|receipt| receipt.pr["number"].as_u64())
+        .collect();
+    Ok(Some(numbers).filter(|numbers| !numbers.is_empty()))
 }
 /// One connection's walk: the last cursor sent, the cursors already seen
 /// (a repeat fails rather than looping) and the nodes gathered so far.
@@ -2370,5 +2369,52 @@ mod tests {
                 .await
                 .unwrap();
         assert!(none.0.is_empty());
+    }
+
+    /// Check events answer from the newest receipts only when they hold a
+    /// PR of the actor's: none at all, an empty set or only another
+    /// identity's PRs leave the caller to read each PR.
+    #[tokio::test]
+    async fn receipted_pulls_are_some_only_with_a_pr_of_the_actor() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let repo = "acme/app";
+        let actor = "patchula[bot]";
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let save = |receipts: Receipts| {
+            let cache = cache.clone();
+            async move {
+                cache
+                    .set_state(&receipts_scope(repo, "patchula/"), &receipts)
+                    .await
+                    .unwrap();
+                mark_prefix(&cache, repo, "patchula/").await.unwrap();
+            }
+        };
+        save(Receipts::default()).await;
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let receipt = |author: &str| Receipt {
+            actor: author.into(),
+            commit: "c1".into(),
+            tree: "t1".into(),
+            base: "base".into(),
+            intent: String::new(),
+            pr: json!({"number": 7}),
+            fingerprint: String::new(),
+            files: Vec::new(),
+            tip: serde_json::from_value(json!({"leaves":{},"whole":true})).unwrap(),
+        };
+        let mut receipts = Receipts::default();
+        receipts
+            .writes
+            .insert("patchula/x".into(), receipt("someone"));
+        save(receipts).await;
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let mut receipts = Receipts::default();
+        receipts.writes.insert("patchula/x".into(), receipt(actor));
+        save(receipts).await;
+        assert_eq!(
+            receipted_pulls(&cache, repo, actor).await.unwrap(),
+            Some(BTreeSet::from([7]))
+        );
     }
 }

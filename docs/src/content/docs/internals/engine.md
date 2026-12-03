@@ -46,7 +46,11 @@ that changes no file the scan reads costs one tree request and no Pkl
 evaluation or scanning. The path inventory and unsupported-file list always
 come from the current tree. A run that will write takes the default
 branch, its head commit and tree, and the repository's visibility from its
-inventory (below) and sends no head request of its own. Any other scan
+inventory (below), so a configured repository's run with nothing to change
+sends the inventory and, on the server, the public record's conditional
+visibility read. The scan still reads the head itself when the inventory
+failed, and for a repository whose last run found no config, which reads no
+inventory unless the scan finds a config. Any other scan
 (`lookup`, `--dry-run`, a local directory aside) reads the head itself: warm
 scans revalidate the repository metadata and the hinted branch in parallel,
 and always check the current default branch. Catalog, digest and ref requests are deduplicated across the

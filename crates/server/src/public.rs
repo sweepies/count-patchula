@@ -263,10 +263,10 @@ const RECORD_FANOUT: usize = 4;
 /// Records every repository in a run's report, for a run that started at
 /// `started`. Its open PRs are the ones the run left (`open`); only a
 /// repository the run left no view of lists them from GitHub. A repository
-/// is private as `visibility` says: what the run read at the head it
-/// extracted, the same answer its lookups used. One the run did not read is
-/// read live, and one whose visibility cannot be read is recorded as
-/// private, so it stays hidden. One the server has not listed yet is added if `member` confirms
+/// the run saw private (`visibility`) is recorded private without a read;
+/// any other is read live, since it may have been made private during the
+/// run, and one whose visibility cannot be read is recorded as private, so
+/// it stays hidden. One the server has not listed yet is added if `member` confirms
 /// it belongs to the installation, so a run before the first discovery
 /// still shows.
 #[allow(clippy::too_many_arguments)]
@@ -315,8 +315,8 @@ async fn record_repository(
 ) {
     let name = repo.repository.as_str();
     let private = match private {
-        Some(private) => private,
-        None => match client.get(&format!("repos/{name}")).await {
+        Some(true) => true,
+        _ => match client.get(&format!("repos/{name}")).await {
             Ok(response) => serde_json::from_slice::<RepoVisibility>(&response.body)
                 .ok()
                 .and_then(|repo| repo.private)

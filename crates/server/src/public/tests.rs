@@ -456,10 +456,11 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
     let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
         "repositories": [repository("acme/app"), repository("acme/secret")]}))
     .unwrap();
-    // Read live, and as the run read it at the head it extracted: the run's
-    // answer needs no read of its own and withholds exactly the same.
+    // With no answer from the run both are read live. A run that saw
+    // acme/secret private skips its read. A run that saw it public (made
+    // private since) still reads it live, and it is withheld all the same.
     let mut fakes = Vec::new();
-    for from_run in [false, true] {
+    for (seen_private, reads) in [(None, 2), (Some(true), 1), (Some(false), 2)] {
         let cache = Cache::open(":memory:", CacheOptions::default())
             .await
             .unwrap();
@@ -475,14 +476,14 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
             github.clone(),
         )
         .unwrap();
-        let visibility = if from_run {
-            BTreeMap::from([
-                ("acme/app".to_owned(), false),
-                ("acme/secret".to_owned(), true),
-            ])
-        } else {
-            BTreeMap::new()
-        };
+        let visibility: BTreeMap<String, bool> = seen_private
+            .map(|private| {
+                BTreeMap::from([
+                    ("acme/app".to_owned(), false),
+                    ("acme/secret".to_owned(), private),
+                ])
+            })
+            .unwrap_or_default();
         record(
             &cache,
             &client,
@@ -525,7 +526,7 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
                 method == "GET" && matches!(path.as_str(), "/repos/acme/app" | "/repos/acme/secret")
             })
             .count();
-        assert_eq!(metadata, if from_run { 0 } else { 2 });
+        assert_eq!(metadata, reads, "{seen_private:?}");
         fakes.push(github);
     }
     patchula_testkit::transcripts::check(&transcripts());

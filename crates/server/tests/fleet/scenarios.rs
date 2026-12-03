@@ -874,12 +874,13 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// A full run with nothing to change sends one GitHub request, the
-/// inventory: the scan takes its head from it and every plan restores from
-/// its receipt. A check event is answered from the receipts too, so a
-/// check on someone else's PR runs nothing and reads no PR.
+/// A full run with nothing to change sends the inventory and the public
+/// record's visibility read: the scan takes its head from the inventory and
+/// every plan restores from its receipt. A check event is answered from the
+/// receipts too, so a check on someone else's PR runs nothing and reads no
+/// PR.
 #[tokio::test(start_paused = true)]
-async fn an_unchanged_full_run_sends_only_the_inventory() {
+async fn an_unchanged_full_run_sends_only_the_inventory_and_the_visibility_read() {
     let _turn = TURN.lock().await;
     let mut world = World::default();
     let x = world.add(npm("pkg-x", &["1.0.0", "1.1.0"]));
@@ -902,7 +903,13 @@ async fn an_unchanged_full_run_sends_only_the_inventory() {
         .filter(|s| s.host == "api.github.com")
         .map(|s| (s.site, s.path.as_str()))
         .collect();
-    assert_eq!(github, [(Some("inventory"), "/graphql")]);
+    assert_eq!(
+        github,
+        [
+            (Some("inventory"), "/graphql"),
+            (Some("record"), "/repos/fleet/a"),
+        ]
+    );
     h.check("a", ours[0] + 100).await;
     let sent = h.sent();
     assert!(!sent.iter().any(|s| s.host == "api.github.com"), "{sent:?}");
