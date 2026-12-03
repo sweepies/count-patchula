@@ -3986,6 +3986,41 @@ async fn races_under_the_run_are_stale_never_errors_and_the_rerun_completes() {
     check_transcript();
 }
 
+/// A config naming another branch prefix reads the inventory again after
+/// the scan; a repository made private between the two reads counts as
+/// private, so its public record is withheld.
+#[tokio::test(start_paused = true)]
+async fn a_repository_made_private_before_the_re_read_counts_as_private() {
+    use github::Matcher;
+    let mut files = base_files();
+    files.insert(
+        "patchula.pkl".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into(),
+    );
+    let fake = sandbox(files, None, vec![]);
+    let (engine, _cache) = raced_engine(&fake).await;
+    fake.github
+        .on(Matcher::Graphql("associatedPullRequests"))
+        .after(1)
+        .times(1)
+        .mutate(|state, _| state.repo_mut().private = true);
+    let ran = engine
+        .run_settled_at(
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            },
+            false,
+            false,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ran.report.repositories[0].status, Status::Complete);
+    assert_eq!(ran.visibility.get("demo/sandbox"), Some(&true));
+    check_transcript();
+}
+
 /// A run's scan takes the default branch's head from the inventory: after
 /// a push it extracts at the inventory's commit and reads that commit's
 /// tree, with no head request of its own.

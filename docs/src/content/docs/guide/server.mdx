@@ -115,7 +115,8 @@ Whether a completed check is on one of his PRs is answered from the write
 receipts the server keeps for the repository, with no GitHub request; only a
 repository with no receipts has the PR read. A PR his last run opened but
 left without a receipt (one it could not verify, or whose release notes it
-has to fetch again) isn't recognised, and waits for the repository's next
+has to fetch again), or one receipted under a `prs.branch` the repository
+has changed since, isn't recognised, and waits for the repository's next
 run.
 
 Each trigger can be turned off under `triggers`. Events from the App itself,

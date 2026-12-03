@@ -477,6 +477,15 @@ impl Engine {
                         };
                         match read {
                             Ok(inventory) => {
+                                // A read again after the scan may see the
+                                // repository made private since the one the
+                                // scan took its head from: private from
+                                // either read stands, so the record withholds.
+                                work.private = match (work.private, inventory.private) {
+                                    (Some(true), _) | (_, Some(true)) => Some(true),
+                                    (_, Some(private)) => Some(private),
+                                    (private, None) => private,
+                                };
                                 match patchula_update::dashboard::Controls::read(
                                     &inventory,
                                     &repo,
