@@ -324,6 +324,59 @@ impl Engines {
         assert!(collected, "the differential: {}", findings.join("\n"));
     }
 
+    /// The replay's assertion: straight after installation `id`'s claims
+    /// settled `repositories`, a replay of them, at the same instant, sends
+    /// no request and misses nothing for a repository whose settled rows are
+    /// all inside their bound. Panics with what missed, or collects it.
+    pub(super) async fn replay_check(
+        &self,
+        id: u64,
+        repositories: Vec<String>,
+        settings: &Settings,
+    ) {
+        if repositories.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let Ok(mut slot) = self.engine(id, settings).await else {
+            return;
+        };
+        slot.engine().set_watch(Some(watch(id, settings)));
+        let engine = slot.engine();
+        let before = engine.request_count().await;
+        let findings = engine
+            .replay_findings(&repositories, now())
+            // Its debug events are the check's, not the server's quiet
+            // sweep's: a simulation leaves out what this span holds.
+            .instrument(tracing::debug_span!(
+                target: "patchula_server::differential",
+                "replay"
+            ))
+            .await
+            .expect("the replay check");
+        let sent = engine.request_count().await - before;
+        slot.finish();
+        let mut findings: Vec<String> = findings
+            .into_iter()
+            .map(|finding| format!("the replay check: {finding}"))
+            .collect();
+        if sent > 0 {
+            findings.push(format!(
+                "the replay check: a replay of {repositories:?} sent {sent} requests"
+            ));
+        }
+        if findings.is_empty() {
+            return;
+        }
+        let collected = KNOWN.with(|known| match known.borrow_mut().as_mut() {
+            None => false,
+            Some(collector) => {
+                collector.seen.append(&mut findings);
+                true
+            }
+        });
+        assert!(collected, "{}", findings.join("\n"));
+    }
+
     /// The public record's differential: the open PRs the run left must
     /// equal what the old record's listing and per-PR reads show at the
     /// same instant, the run's locks still held. Reads go through

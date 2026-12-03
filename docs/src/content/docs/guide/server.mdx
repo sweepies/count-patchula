@@ -49,7 +49,7 @@ server {
   allowedInstallations { 123456 }
   allowedRepositories { "acme/my-app" }
   sweepCron = "0 0 * * * *"   // hourly; six fields, seconds first
-  pollSecs = 3600             // catalogs with no wait are re-read hourly
+  pollSecs = 3600             // catalogs and digests are re-read hourly
   reportDirectory = "/var/lib/patchula/reports"
 }
 ```
@@ -213,18 +213,22 @@ week. Every hour the server logs how many things the fleet watches and how
 many repositories read them (maximum, median and 90th percentile; see the
 [cache internals](/internals/cache/#watch-and-input-rows)).
 
-A poller re-reads each watched catalog and advisory query once for all the
-repositories that read it, as often as the freshness the Count promises
-needs: within the release-age wait's reuse window for a catalog every
-reader waits on, within `pollSecs` (an hour by default) for one with no
-wait, and within `http.advisoryFreshnessSecs` for an advisory query. Queued
-runs then read those from the store instead of asking the
-registry or OSV.dev themselves; a row the poller has not confirmed within
-its bound is read by the run directly, as before. Since a change the poller
-finds still waits for the next sweep, a new release of a package with no
-release-age wait can take up to `pollSecs` plus one sweep to show up (two
-hours at the defaults, one before the poller); a fix for a known advisory
-is still read on every sweep. Before a PR is opened or
+A poller re-reads each watched catalog, advisory query, git ref, mutable
+tag and image tag once for all the repositories that read it: within
+`pollSecs` (an hour by default) for every catalog and digest, whatever the
+release-age wait, and within `http.advisoryFreshnessSecs` for an advisory
+query. The catalog of a package with an open advisory is re-read within
+`advisoryFreshnessSecs` when that is shorter. Queued runs then read
+catalogs and advisory queries from the store instead of asking the registry
+or OSV.dev themselves; a row the poller has not confirmed within its bound
+is read by the run directly. The sweep's quiet check reads only the store:
+a repository whose rows are all fresh and whose answer stands is skipped
+without a single request, and one whose rows are not runs in full. Pins are
+always written from a digest the run read itself. Since a change the poller
+finds still waits for the next sweep, a new release, a moved action tag or
+a moved image tag can take up to `pollSecs` plus one sweep to show up (two
+hours at the defaults), and a fix for a known advisory up to the shorter of
+the two bounds plus one sweep. Before a PR is opened or
 updated, the catalog of each version it proposes is read live once more;
 when it changed since, the repository writes and settles nothing derived
 from it (only closing obsolete PRs happens before that read) and runs

@@ -5,6 +5,7 @@ mod inputs;
 mod lookup;
 mod overrides;
 mod poll;
+mod replay;
 mod report;
 pub mod repository;
 pub mod settings;
@@ -12,6 +13,8 @@ pub mod settings;
 mod state_parity;
 mod sweep;
 mod write;
+#[cfg(feature = "testing")]
+pub use replay::with_unlisted_replay_read;
 #[cfg(feature = "testing")]
 pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 #[cfg(feature = "testing")]
@@ -147,12 +150,12 @@ pub struct Engine {
 pub struct Watch {
     /// The installation the engine runs for, which owns its scoped rows.
     pub installation: u64,
-    /// `server.pollSecs` in milliseconds: the bound of a catalog with no
-    /// release-age wait.
+    /// `server.pollSecs` in milliseconds: the bound of every watched
+    /// catalog and digest.
     pub poll_ms: i64,
 }
-/// The bound of a catalog with no release-age wait outside a server: the
-/// default `server.pollSecs`.
+/// The bound of a watched input outside a server: the default
+/// `server.pollSecs`.
 pub const DEFAULT_POLL_MS: i64 = 3_600_000;
 /// Each complete repository's inputs from a run, by repository: what its
 /// answer was computed from, for the server's watch and input rows.
@@ -585,25 +588,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 43;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 43;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }

@@ -184,27 +184,16 @@ impl Bounds {
             poll: settings.server.poll_secs as i64 * 1000,
         }
     }
-    /// How long a catalog every dependent waits `wait` hours on may be
-    /// served from the store: `reuse_hours` in
-    /// `crates/engine/src/catalogs.rs`, or one poll interval with no wait.
-    /// The poll interval is interim: until a changed row wakes its
-    /// repositories, what the poller finds waits for the next sweep.
-    pub fn catalog_reuse(&self, wait: u32) -> i64 {
-        if wait == 0 {
-            self.poll
-        } else {
-            i64::from(wait.saturating_sub(1).clamp(1, 24)) * HOUR_MS
-        }
-    }
-    /// The bound for `event` on a repository waiting `wait` hours.
-    pub fn of(&self, event: Event, wait: u32) -> i64 {
+    /// The bound for `event` on a repository waiting `wait` hours. No
+    /// bound depends on the wait any more: every watched row is re-read
+    /// within one poll interval. The table still shows each wait's column.
+    pub fn of(&self, event: Event, _wait: u32) -> i64 {
         SLACK_MS
             + match event {
-                // A catalog is re-read once its reuse window ends, at the
-                // next sweep.
-                Event::Publish | Event::Prerelease | Event::Deprecation => {
-                    self.catalog_reuse(wait) + self.sweep
-                }
+                // The poller re-reads every watched catalog within one poll
+                // interval, whatever the dependents wait, and the next
+                // sweep's replay sees the changed row.
+                Event::Publish | Event::Prerelease | Event::Deprecation => self.poll + self.sweep,
                 // `next_due` makes the repository due; the next sweep runs it.
                 Event::Eligible => self.sweep,
                 // The OSV listing expires, then the next sweep reads it.
@@ -224,16 +213,17 @@ impl Bounds {
                 Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
                     FULL_RUN_MS + self.sweep
                 }
-                // Hinted digests are read again on every sweep.
-                Event::ActionTagMove | Event::ImageTagMove => self.sweep,
+                // The poller re-reads a digest within one poll interval,
+                // and the next sweep's replay sees the changed row. The
+                // sweep is interim: until a changed row wakes its
+                // repositories, the change waits for one.
+                Event::ActionTagMove | Event::ImageTagMove => self.poll + self.sweep,
             }
     }
     /// The bound table as TSV rows: kind, formula, minutes at each wait.
     pub fn table(&self) -> Vec<[String; 5]> {
         let formula = |event: Event| match event {
-            Event::Publish | Event::Prerelease | Event::Deprecation => {
-                "reuse_hours(waitHours), or pollSecs with no wait, + sweep + slack"
-            }
+            Event::Publish | Event::Prerelease | Event::Deprecation => "pollSecs + sweep + slack",
             Event::Eligible => "sweep + slack",
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + sweep + slack",
             Event::Push
@@ -246,7 +236,7 @@ impl Bounds {
             Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
                 "catch-up (FULL_RUN, 6 h) + sweep + slack"
             }
-            Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
+            Event::ActionTagMove | Event::ImageTagMove => "pollSecs + sweep + slack",
         };
         Event::ALL
             .iter()
@@ -2568,11 +2558,11 @@ mod tests {
     fn a_difference_that_heals_after_its_deadline_between_checks_is_a_violation() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        track.pending.push(pending(Event::Eligible, 0, 0));
         let findings = observe(&mut track, 60 * MIN, std::slice::from_ref(&dep)).findings;
         assert!(findings.is_empty(), "within the 65 min bound");
         let Booked { absorbed, findings } = observe(&mut track, 120 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::ImageTagMove, 120 * MIN)]);
+        assert_eq!(absorbed, vec![(Event::Eligible, 120 * MIN)]);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].age_minutes, 120);
     }
@@ -2581,19 +2571,21 @@ mod tests {
     fn a_difference_that_heals_within_its_deadline_passes() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        track.pending.push(pending(Event::Eligible, 0, 0));
         observe(&mut track, 30 * MIN, std::slice::from_ref(&dep));
         let Booked { absorbed, findings } = observe(&mut track, 60 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::ImageTagMove, 60 * MIN)]);
+        assert_eq!(absorbed, vec![(Event::Eligible, 60 * MIN)]);
         assert!(findings.is_empty());
     }
 
     #[test]
-    fn a_dependency_difference_after_a_tag_move_keeps_the_sweep_bound() {
+    fn a_dependency_difference_after_a_tag_move_has_the_poll_and_sweep_bound() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
         track.pending.push(pending(Event::ActionTagMove, 24, 0));
         let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        assert!(findings.is_empty(), "within the 125 min bound");
+        let findings = observe(&mut track, 3 * HOUR_MS, std::slice::from_ref(&dep)).findings;
         assert_eq!(findings.len(), 1);
     }
 

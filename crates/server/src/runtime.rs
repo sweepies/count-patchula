@@ -438,6 +438,17 @@ trait Batch: Send + Sync + 'static {
     }
     /// Told what the batch's finished claims settled.
     fn settled(&self, _settled: &[patchula_cache::watch::Settled]) {}
+    /// Test builds: replays installation `id`'s repositories `settled` just
+    /// settled, for the replay's assertion. The default checks nothing.
+    #[cfg(feature = "testing")]
+    fn replay_settled<'a>(
+        &'a self,
+        _id: u64,
+        _settled: Vec<String>,
+        _settings: &'a Settings,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 /// What an installation engine was built from: the `http` settings and its
 /// registry credentials.
@@ -515,6 +526,15 @@ impl Batch for Engines {
                 job.0.await;
             });
         })
+    }
+    #[cfg(feature = "testing")]
+    fn replay_settled<'a>(
+        &'a self,
+        id: u64,
+        settled: Vec<String>,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.replay_check(id, settled, settings))
     }
     fn drain_records(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
@@ -1412,6 +1432,15 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
             micros = settle.micros, "inputs settled");
     }
     runner.settled(&settled);
+    // Test builds replay what just settled: straight after a complete run,
+    // a replay finds every input inside its bound in the store.
+    #[cfg(feature = "testing")]
+    if let Some(first) = settled.first() {
+        let repos = settled.iter().map(|settle| settle.repo.clone()).collect();
+        runner
+            .replay_settled(first.installation, repos, settings)
+            .await;
+    }
     // The batch's public record spawns only now that its claims are
     // finished: waiting for a record slot can never hold queue rows.
     if let Some(job) = outcome.record {

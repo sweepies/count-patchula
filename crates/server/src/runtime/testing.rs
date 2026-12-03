@@ -58,6 +58,14 @@ impl Batch for Recording {
             .expect("settle log")
             .extend_from_slice(settled);
     }
+    fn replay_settled<'a>(
+        &'a self,
+        id: u64,
+        settled: Vec<String>,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, ()> {
+        self.inner.replay_settled(id, settled, settings)
+    }
 }
 
 pub use super::differential::{Collect, checked as differentials, enable as enable_differential};
