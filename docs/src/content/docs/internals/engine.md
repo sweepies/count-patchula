@@ -189,8 +189,23 @@ return `verification.verified = true` before a ref is published (see
 **Existing branches.** Every commit on the branch that is not on the base must
 be authored by the authenticated actor, committed by the bot or GitHub,
 verified, and carry the Count's version and identity trailers. Otherwise the
-branch is left alone. Changes replace the branch commit in place; unchanged
-contents write nothing. `rebase = "behind"` recreates the branch when the base
+branch is left alone. The writer proves this by reading the branch ref, its
+tip commit, a compare from the base the tip records, and the tip's tree when
+the plan may already be on it — unless the run's inventory decoded every
+ref and found the branch at exactly the commit and tree a
+[write receipt](/internals/cache/#write-receipts) for the same identity
+recorded, and the tip's trailers name the plan's identity. Then the receipt
+stands in for the reads: it records the tip's tree at the plan's paths, so
+whether the plan is already there is decided without the tree, and the ref
+update is leased on that commit. The receipt's tree matters only when the
+plan may already be on the branch: on the same base, or on a moved base
+under `rebase = "conflicts"` with the same plan fingerprint. There, a
+receipt that does not cover every plan path takes the full check; a moved
+base otherwise, or a changed fingerprint, is a rewrite without it. A
+branch whose pull requests or labels the inventory could not fully read
+takes the full check too. See
+[branch ownership](/internals/threat-model/#branch-ownership). Changes
+replace the branch commit in place; unchanged contents write nothing. `rebase = "behind"` recreates the branch when the base
 moves. `"conflicts"` keeps an identical plan on its old base until a touched
 file or proposal changes.
 
@@ -206,8 +221,16 @@ it read the repository metadata, and before each deletion it reads the
 default head again; once that has moved, it deletes nothing more. A failed
 ownership probe fails cleanup before any deletion. The ref
 update never names the default branch, because a no-op update of it is rejected
-by rulesets that require pull requests. A rejected update reports GitHub's
-GraphQL error messages. Writes never enter the read cache, and transport or server
+by rulesets that require pull requests. The mutation is atomic, so a
+refused update moves none of its refs. GitHub answers a stale `beforeOid`
+with only its generic GraphQL error, so on that error (or none) the writer
+reads each named branch again. When at least one moved, that move explains
+the refusal: a branch whose new head is not provably his is protected,
+exactly as the full check would leave it; one still his that moved or was
+deleted ends stale, and so do the branches that only waited on the refused
+update. When none moved, or a re-read fails, or GitHub gave a specific
+reason (a ruleset, a permission), every branch the update named fails with
+GitHub's GraphQL error messages. Writes never enter the read cache, and transport or server
 failures are not retried: the next run reconciles the ref.
 
 **Races.** Every step's outcome is one of three severities: an error, a

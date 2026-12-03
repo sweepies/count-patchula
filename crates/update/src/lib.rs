@@ -37,7 +37,7 @@ pub use plan::{
     Change, Hold, Plan, Snapshot, actions_locked_workflows, blob_sha, branch_name, lock_all, plan,
     unified,
 };
-pub use write::{REF_UPDATE, apply_all};
+pub use write::{REF_UPDATE, Receipted, apply_all};
 
 pub mod pull_requests;
 pub mod tooling;

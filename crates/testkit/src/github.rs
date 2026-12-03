@@ -218,6 +218,10 @@ fn pull_node(pr: &Value, state: &State) -> Value {
     }})
 }
 
+/// GitHub's answer to an `updateRefs` whose `beforeOid` no longer matches:
+/// its generic GraphQL error, with no type or path.
+pub const STALE_LEASE: &str = "Something went wrong while executing your query. Please include `0000:0000:0000000:0000000:00000000` when reporting this issue.";
+
 /// Server properties: knobs that change what the server is, not what it does
 /// to one request.
 #[derive(Default)]
@@ -1356,8 +1360,8 @@ impl FakeGitHub {
             times: None,
         }
     }
-    /// `updateRefs` never satisfies the lease: GraphQL errors, refs
-    /// unchanged.
+    /// `updateRefs` is refused with a specific GraphQL error, as a ruleset
+    /// would refuse it: refs unchanged, and no stale lease to explain it.
     pub fn update_refs_fail(&self) {
         self.on(Matcher::Graphql("updateRefs"))
             .respond(200, json!({"errors":[{"message":"reference changed"}]}));
@@ -1981,7 +1985,9 @@ impl FakeGitHub {
                 == r["beforeOid"].as_str().unwrap()
         });
         if !valid {
-            return FieldAnswer::Errors(json!([{"message":"reference changed"}]));
+            // GitHub answers a stale `beforeOid` with its generic error and
+            // no type (community discussion 209699).
+            return FieldAnswer::Errors(json!([{"message":STALE_LEASE}]));
         }
         for r in updates {
             if r["afterOid"] == zero {

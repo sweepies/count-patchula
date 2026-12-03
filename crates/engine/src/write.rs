@@ -409,14 +409,8 @@ impl Write<'_> {
         }
         if let Some(inventory) = inventory {
             self.engine.progress.stage(Stage::Writing, plans.len());
-            self.publish(
-                &mut plans,
-                &snapshot,
-                repo.default_branch.as_deref().expect("configured branch"),
-                &inventory.actor,
-                config.prs.rebase,
-            )
-            .await;
+            self.publish(&mut plans, &snapshot, repo, &config, inventory)
+                .await;
         }
         if let Some(inventory) = inventory
             && let Some(state) = lifecycle.as_mut()
@@ -875,23 +869,44 @@ impl Write<'_> {
     }
 
     /// Publish the planned branches: trees, commits and the leased ref move.
+    /// A branch whose write receipt names the inventory's tip is rewritten
+    /// without reading its history; a receipt that cannot be read leaves
+    /// every branch to the full check.
     async fn publish(
         &self,
         plans: &mut [Plan],
         snapshot: &patchula_update::Snapshot,
-        default_branch: &str,
-        actor: &str,
-        rebase: patchula_config::Rebase,
+        repo: &mut Repository,
+        config: &Config,
+        inventory: &Inventory,
     ) {
+        let receipted = match patchula_update::Receipted::read(
+            &self.engine.cache,
+            &repo.repository,
+            &config.prs.branch,
+            inventory,
+        )
+        .await
+        {
+            Ok(receipted) => receipted,
+            Err(error) => {
+                repo.warnings.push(Warning::new(
+                    Scope::Run,
+                    format!("write receipt cache: {error}"),
+                ));
+                Default::default()
+            }
+        };
         patchula_http::site::scope(
             "branch-write",
             patchula_update::apply_all(
                 &self.engine.github,
                 plans,
                 snapshot,
-                default_branch,
-                actor,
-                rebase,
+                repo.default_branch.as_deref().expect("configured branch"),
+                &inventory.actor,
+                config.prs.rebase,
+                &receipted,
             ),
         )
         .await;

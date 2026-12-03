@@ -1646,9 +1646,12 @@ async fn targeted_clicks_keep_unrelated_open_and_closed_receipts_fast() {
                 .iter()
                 .filter(|(_, path, _)| path.contains("/git/ref/heads/") && !path.ends_with("/main"))
                 .collect();
+            // A ticked PR's branch is receipted at the inventory's tip, so
+            // its rewrite reads no ref; a branch a click creates or
+            // recreates has no write receipt and is read.
             assert_eq!(
                 branch_reads.len(),
-                usize::from(origin != "retry"),
+                usize::from(matches!(origin, "recreate" | "create")),
                 "{origin}: {requests:?}"
             );
             for (number, branch) in &untouched {
@@ -1705,11 +1708,12 @@ async fn targeted_clicks_keep_unrelated_open_and_closed_receipts_fast() {
             match origin {
                 "retry" => 5,
                 // The ticked PR's rebasing banner adds a fresh read of
-                // the PR and its PATCH.
-                "pr" => 13,
+                // the PR and its PATCH. Its branch is receipted at the
+                // inventory's tip: no ref, tip, compare or tree read.
+                "pr" => 9,
                 // The server's banner is already up: the run neither reads
                 // nor writes it again before its rewrite takes it down.
-                "banner" => 11,
+                "banner" => 7,
                 // The held-back plan's branch has no open pull: one batched
                 // `ClosedPulls` read checks it before admission.
                 "create" => 14,
@@ -1779,10 +1783,11 @@ async fn repository_and_pr_recheck_clicks_force_branch_work_and_clear_the_checkb
             !fake.state().writes().is_empty(),
             "{origin}: the click must produce the untick write"
         );
+        // The write path's base check runs only for a plan it decides.
         assert!(
             fake.log()
                 .iter()
-                .any(|(m, p, _)| m == "GET" && p.contains("/git/commits/")),
+                .any(|(m, p, _)| m == "GET" && p == "/repos/demo/sandbox/git/ref/heads/main"),
             "{origin}: the click must re-evaluate the branch"
         );
         assert!(
@@ -3603,10 +3608,11 @@ async fn a_ticked_pr_retries_the_branch_it_names() {
         !body.contains(REBASING) && !body.contains("- [x]"),
         "{body}"
     );
+    // The write path's base check runs only for a plan it decides.
     assert!(
         fake.log()
             .iter()
-            .any(|(m, p, _)| m == "GET" && p.contains("/git/commits/")),
+            .any(|(m, p, _)| m == "GET" && p == "/repos/demo/sandbox/git/ref/heads/main"),
         "the tick must re-evaluate the branch"
     );
     // A stale branch still forces real work: a head that is marked but
@@ -5334,5 +5340,372 @@ async fn cleanup_stops_deleting_once_the_base_moves() {
         .filter(|name| refs.contains_key(&format!("refs/heads/{name}")))
         .count();
     assert_eq!(left, 1, "{refs:?}");
+    check_transcript();
+}
+
+/// The git reads the full check of an existing branch makes before a
+/// rewrite — its ref, tip commit, compare against its recorded base and
+/// tree — among `requests`.
+fn history_reads<'a>(
+    requests: &'a [(String, String, Value)],
+    branch: &str,
+    tip: &str,
+    tree: &str,
+) -> Vec<&'a str> {
+    let ref_read = format!(
+        "/repos/demo/sandbox/git/ref/heads/{}",
+        branch.replace('/', "%2F")
+    );
+    let commit_read = format!("/repos/demo/sandbox/git/commits/{tip}");
+    let tree_read = format!("/repos/demo/sandbox/git/trees/{tree}");
+    requests
+        .iter()
+        .filter(|(method, _, _)| method == "GET")
+        .map(|(_, path, _)| path.as_str())
+        .filter(|path| {
+            *path == ref_read
+                || *path == commit_read
+                || *path == tree_read
+                || path.starts_with("/repos/demo/sandbox/compare/")
+        })
+        .collect()
+}
+
+/// The `refUpdates` every `updateRefs` mutation among `requests` sent.
+fn ref_updates(requests: &[(String, String, Value)]) -> Vec<Value> {
+    requests
+        .iter()
+        .filter(|(_, path, body)| {
+            path == "/graphql"
+                && body["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("updateRefs"))
+        })
+        .flat_map(|(_, _, body)| {
+            body["variables"]["input"]["refUpdates"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// A first run opens the update's PR and stores its write receipt; with
+/// `release`, a new release then changes the plan, so the second run
+/// rewrites the branch.
+/// `between` arranges what changed in between, given the fake, the branch
+/// and its tip. Returns the second run's report, its requests, the branch,
+/// and the tip and tree the first run wrote.
+#[allow(clippy::type_complexity)]
+async fn rewrite_after(
+    fresh_cache: bool,
+    release: bool,
+    between: impl FnOnce(&Sandbox, &str, &str),
+) -> (
+    Arc<Sandbox>,
+    Report,
+    Vec<(String, String, Value)>,
+    String,
+    String,
+    String,
+) {
+    let fake = sandbox(base_files(), None, vec![]);
+    let engine = |cache| {
+        Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false)
+    };
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let first_engine = engine(Cache::open(":memory:", Default::default()).await.unwrap());
+    let first = first_engine.run(options(), false, false).await.unwrap();
+    let action = &first.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Created, "{action:?}");
+    let branch = action.branch.clone();
+    let tip = action.commit.clone().unwrap();
+    let tree = fake.state().repo().commits[&tip]["tree"]["sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A minor release: the same branch, a new plan.
+    if release {
+        *fake.catalog.lock().unwrap() = json!({"dist-tags":{"latest":"2.1.0"},
+        "versions":{"1.0.0":{},"2.0.0":{},"2.1.0":{}}});
+    }
+    between(&fake, &branch, &tip);
+    fake.clear_log();
+    let second_engine = if fresh_cache {
+        engine(Cache::open(":memory:", Default::default()).await.unwrap())
+    } else {
+        first_engine
+    };
+    let report = second_engine.run(options(), false, false).await.unwrap();
+    let requests = fake.log();
+    (fake, report, requests, branch, tip, tree)
+}
+
+/// A branch whose write receipt names this identity and the inventory's
+/// tip is rewritten without reading its ref, tip, history or tree, and the
+/// ref update stays leased on that tip.
+#[tokio::test(start_paused = true)]
+async fn a_receipted_branch_is_rewritten_without_reading_its_history() {
+    let (_fake, report, requests, branch, tip, tree) =
+        rewrite_after(false, true, |_, _, _| {}).await;
+    let action = &report.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Updated, "{action:?}");
+    assert_eq!(
+        history_reads(&requests, &branch, &tip, &tree),
+        Vec::<&str>::new()
+    );
+    let updates = ref_updates(&requests);
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0]["name"], format!("refs/heads/{branch}"));
+    assert_eq!(updates[0]["beforeOid"], tip.as_str());
+    assert_eq!(updates[0]["afterOid"], action.commit.clone().unwrap());
+    check_transcript();
+}
+
+/// Whenever the receipt cannot vouch for the tip — someone pushed, or
+/// there is no receipt — the branch takes the full check before any
+/// rewrite. Another identity's receipt and an inventory that did not
+/// decode every ref are covered by
+/// `receipted_needs_the_identity_tip_and_every_ref` in the update crate,
+/// where the inventory is built directly.
+#[tokio::test(start_paused = true)]
+async fn a_branch_the_receipt_cannot_vouch_for_takes_the_full_check() {
+    let pushed = |fake: &Sandbox, branch: &str, tip: &str| {
+        let mut state = fake.state();
+        let repo = state.repo_mut();
+        let tree = repo.commits[tip]["tree"]["sha"].clone();
+        repo.commits.insert(
+            "human".into(),
+            json!({"sha":"human","tree":{"sha":tree},"message":"a human edit",
+                   "actor":"octocat","committer_login":"octocat",
+                   "parents":[{"sha":tip}],"verification":{"verified":false}}),
+        );
+        repo.refs
+            .insert(format!("refs/heads/{branch}"), "human".into());
+    };
+    let mut keep = Vec::new();
+    for (name, fresh, between) in [
+        (
+            "pushed",
+            false,
+            Box::new(pushed) as Box<dyn FnOnce(&Sandbox, &str, &str)>,
+        ),
+        (
+            "no receipt",
+            true,
+            Box::new(|_: &Sandbox, _: &str, _: &str| {}),
+        ),
+    ] {
+        let (fake, report, requests, branch, tip, tree) = rewrite_after(fresh, true, between).await;
+        keep.push(fake);
+        let reads = history_reads(&requests, &branch, &tip, &tree);
+        assert!(
+            reads.iter().any(|path| path.contains("/git/ref/heads/")),
+            "{name}: {reads:?}"
+        );
+        // A pushed tip without the Count's trailers is refused on its
+        // commit alone, before any compare.
+        assert_eq!(
+            reads.iter().any(|path| path.contains("/compare/")),
+            name != "pushed",
+            "{name}: {reads:?}"
+        );
+        let action = &report.actions.as_ref().unwrap().branches[0];
+        match name {
+            // The pushed commit is not his: the branch is left alone.
+            "pushed" => {
+                assert_eq!(action.status, BranchStatus::Protected, "{name}: {action:?}");
+                assert!(ref_updates(&requests).is_empty(), "{name}");
+            }
+            _ => {
+                assert_eq!(action.status, BranchStatus::Updated, "{name}: {action:?}");
+                assert_eq!(ref_updates(&requests)[0]["beforeOid"], tip.as_str());
+            }
+        }
+    }
+    check_transcript();
+}
+
+/// A push after the inventory read and before the ref update is refused by
+/// the lease on the receipted tip. The branch is read again: a head that is
+/// not provably his leaves the branch protected, exactly as the full check
+/// would have; a head still his moved under the run, which ends stale for a
+/// rerun.
+#[tokio::test(start_paused = true)]
+async fn a_push_after_the_inventory_is_refused_by_the_lease() {
+    use github::Matcher;
+    let mut keep = Vec::new();
+    for human in [true, false] {
+        let (fake, report, requests, branch, tip, tree) =
+            rewrite_after(false, true, |fake, branch, tip| {
+                let branch = branch.to_owned();
+                let tip = tip.to_owned();
+                fake.github
+                    .on(Matcher::Graphql("updateRefs"))
+                    .times(1)
+                    .mutate(move |state, _| {
+                        let repo = state.repo_mut();
+                        let tree = repo.commits[&tip]["tree"]["sha"].clone();
+                        let base = repo.base.clone();
+                        let pushed = if human {
+                            json!({"sha":"pushed","tree":{"sha":tree},"message":"a human edit",
+                                   "actor":"octocat","committer_login":"octocat",
+                                   "parents":[{"sha":tip}],"verification":{"verified":false}})
+                        } else {
+                            // Another run as the same identity rewrote it.
+                            json!({"sha":"pushed","tree":{"sha":tree},
+                                   "message":format!("update\n\nPatchula: v1\nPatchula-Branch: b\nPatchula-Base: {base}"),
+                                   "parents":[{"sha":base}],"verification":{"verified":true}})
+                        };
+                        repo.commits.insert("pushed".into(), pushed);
+                        repo.refs
+                            .insert(format!("refs/heads/{branch}"), "pushed".into());
+                    });
+            })
+            .await;
+        keep.push(fake);
+        // Nothing of the receipted tip is read; after the refusal the branch
+        // is read once, and only its new head is proved.
+        let reads = history_reads(&requests, &branch, &tip, &tree);
+        assert!(
+            reads
+                .iter()
+                .all(|path| !path.contains(tip.as_str()) && !path.contains(tree.as_str())),
+            "human={human}: {reads:?}"
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|path| path.contains("/git/ref/heads/"))
+                .count(),
+            1,
+            "human={human}: {reads:?}"
+        );
+        assert_eq!(ref_updates(&requests)[0]["beforeOid"], tip.as_str());
+        let action = &report.actions.as_ref().unwrap().branches[0];
+        let repository = &report.repositories[0];
+        if human {
+            // The same outcome as a protected branch from the full check.
+            assert_eq!(action.status, BranchStatus::Protected, "{action:?}");
+            assert_eq!(
+                repository.reason.as_deref(),
+                Some("one or more branch actions failed or were protected; inspect actions"),
+                "{repository:?}"
+            );
+        } else {
+            assert_eq!(action.status, BranchStatus::Stale, "{action:?}");
+            assert_eq!(repository.status, Status::Stale, "{repository:?}");
+        }
+        assert_eq!(action.commit, None, "{action:?}");
+    }
+    check_transcript();
+}
+
+/// On a moved base under `prs.rebase = "conflicts"`, a receipted branch is
+/// decided from its receipt: a ticked re-check of the same plan leaves it
+/// on its old base, and a new release rebases it, leased on the tip. Neither
+/// reads the branch's history.
+#[tokio::test(start_paused = true)]
+async fn a_receipted_branch_on_a_moved_base_is_decided_from_its_receipt() {
+    let mut keep = Vec::new();
+    for release in [false, true] {
+        let (fake, report, requests, branch, tip, tree) =
+            rewrite_after(false, release, |fake, _, _| {
+                let mut state = fake.state();
+                let repo = state.repo_mut();
+                repo.move_base("moved");
+                // Without a new release only a ticked re-check sends the
+                // plan to the write path.
+                let pr = repo.prs.get_mut(&1).unwrap();
+                pr["body"] = json!(
+                    pr["body"]
+                        .as_str()
+                        .unwrap()
+                        .replace("- [ ] Re-check", "- [x] Re-check")
+                );
+            })
+            .await;
+        keep.push(fake);
+        let action = &report.actions.as_ref().unwrap().branches[0];
+        assert_eq!(
+            history_reads(&requests, &branch, &tip, &tree),
+            Vec::<&str>::new(),
+            "release={release}"
+        );
+        let updates = ref_updates(&requests);
+        if release {
+            assert_eq!(action.status, BranchStatus::Rebased, "{action:?}");
+            assert_eq!(updates.len(), 1, "{updates:?}");
+            assert_eq!(updates[0]["beforeOid"], tip.as_str());
+        } else {
+            assert_eq!(action.status, BranchStatus::Unchanged, "{action:?}");
+            assert_eq!(action.commit.as_deref(), Some(tip.as_str()));
+            assert!(updates.is_empty(), "{updates:?}");
+        }
+    }
+    check_transcript();
+}
+
+/// A refused `updateRefs` is settled from the branch's new head only when
+/// GitHub's answer could be a stale lease: its generic error. A specific
+/// refusal, such as a ruleset's, fails the branch with GitHub's reason as
+/// before, even when the branch also moved after the inventory read.
+#[tokio::test(start_paused = true)]
+async fn an_unrelated_ref_update_error_fails_the_branch_as_before() {
+    let (_fake, report, requests, branch, _, _) =
+        rewrite_after(false, true, |fake, branch, tip| {
+            let branch = branch.to_owned();
+            let tip = tip.to_owned();
+            // The branch moves while the run builds its commit...
+            fake.github
+                .on(github::Matcher::Route {
+                    method: reqwest::Method::POST,
+                    path: "/repos/demo/sandbox/git/commits".into(),
+                })
+                .times(1)
+                .mutate(move |state, _| {
+                    let repo = state.repo_mut();
+                    let tree = repo.commits[&tip]["tree"]["sha"].clone();
+                    repo.commits.insert(
+                        "pushed".into(),
+                        json!({"sha":"pushed","tree":{"sha":tree},"message":"a human edit",
+                               "actor":"octocat","committer_login":"octocat",
+                               "parents":[{"sha":tip}],"verification":{"verified":false}}),
+                    );
+                    repo.refs
+                        .insert(format!("refs/heads/{branch}"), "pushed".into());
+                });
+            // ...and GitHub refuses the update for another reason.
+            fake.github
+                .on(github::Matcher::Graphql("updateRefs"))
+                .respond(
+                    200,
+                    json!({"errors":[{"message":"Repository rule violations found"}]}),
+                );
+        })
+        .await;
+    let action = &report.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
+    assert!(
+        action
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.ends_with("Repository rule violations found")),
+        "{action:?}"
+    );
+    // No re-read: the refusal is not a lease's.
+    let ref_read = format!(
+        "/repos/demo/sandbox/git/ref/heads/{}",
+        branch.replace('/', "%2F")
+    );
+    assert!(
+        !requests.iter().any(|(_, path, _)| *path == ref_read),
+        "{requests:?}"
+    );
     check_transcript();
 }

@@ -502,6 +502,9 @@ struct Receipt {
     pr: Value,
     fingerprint: String,
     files: Vec<patchula_report::FileAction>,
+    /// The commit's tree at the plan's paths, for a later rewrite that
+    /// decides from this receipt without reading the tree.
+    tip: crate::write::TipTree,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Receipts {
@@ -538,7 +541,7 @@ struct ReceiptsScope {
 }
 impl State for Receipts {
     const NAMESPACE: &'static str = "verified-write-receipts";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     type Scope = ReceiptsScope;
 }
 /// The `viewer.login` an inventory's first page reported, remembered per
@@ -1289,6 +1292,8 @@ pub(crate) async fn seed_written(
             pr: Value::Null,
             fingerprint: String::new(),
             files: Vec::new(),
+            tip: serde_json::from_value(json!({"leaves":{},"whole":false}))
+                .expect("an empty tip tree"),
         },
     );
     cache
@@ -1595,6 +1600,62 @@ impl Walk {
             self.done = true;
         }
         Ok(())
+    }
+}
+
+impl crate::write::Receipted {
+    /// The branches whose write receipt proves them the Count's at the
+    /// inventory's tip: the receipt names `inventory.actor` and the commit
+    /// and tree the inventory found at the branch, every ref the walk
+    /// returned decoded, and the branch's pull requests and their labels
+    /// read in full (it is not `unsettled`). Any other branch takes the full check. Receipts
+    /// saved before their shape recorded the tip's tree miss the cache
+    /// (`VERSION`), so their branches take it too.
+    pub async fn read(
+        cache: &Cache,
+        repository: &str,
+        prefix: &str,
+        inventory: &Inventory,
+    ) -> Result<Self, Error> {
+        if !inventory.refs.complete {
+            return Ok(Self::default());
+        }
+        let Some(receipts) = cache
+            .state::<Receipts>(&receipts_scope(repository, prefix))
+            .await?
+        else {
+            return Ok(Self::default());
+        };
+        let proofs = receipts
+            .writes
+            .into_iter()
+            .filter(|(_, receipt)| receipt.actor == inventory.actor)
+            // A branch whose pull requests or labels did not read in full
+            // is not settled from the inventory anywhere; neither is its
+            // ownership.
+            .filter(|(branch, _)| !inventory.unsettled.contains(branch))
+            .filter_map(|(branch, receipt)| {
+                let tip = inventory
+                    .refs
+                    .items
+                    .iter()
+                    .flatten()
+                    .find(|r| r.name == branch)?;
+                let Some(RefTarget::Commit(commit)) = &tip.target else {
+                    return None;
+                };
+                (commit.oid == receipt.commit && commit.tree.oid == receipt.tree).then(|| {
+                    let proof = crate::write::Proof {
+                        commit: receipt.commit,
+                        tree: receipt.tree,
+                        message: commit.message.clone(),
+                        tip: receipt.tip,
+                    };
+                    (branch, proof)
+                })
+            })
+            .collect();
+        Ok(Self(proofs))
     }
 }
 
@@ -1995,6 +2056,7 @@ fn restore_write(
         receipt.files.clone(),
         pr,
     );
+    plan.set_tip(receipt.tip.clone());
     Ok(())
 }
 
@@ -2092,7 +2154,9 @@ pub async fn save_receipts(
         {
             continue;
         }
-        let (Some(commit), Some(tree)) = (plan.action().commit.as_ref(), plan.tree()) else {
+        let (Some(commit), Some(tree), Some(tip)) =
+            (plan.action().commit.as_ref(), plan.tree(), plan.tip())
+        else {
             continue;
         };
         let Some(pr) = plan.restored_pr().or_else(|| {
@@ -2122,6 +2186,7 @@ pub async fn save_receipts(
                 pr: PrState::from_rest(&pr.pr).value(),
                 fingerprint: plan.fingerprint().to_owned(),
                 files: plan.action().files.clone(),
+                tip: tip.clone(),
             },
         );
     }
@@ -2206,5 +2271,70 @@ mod tests {
         );
         assert_eq!(actor_login(&actor("User", "octocat")), "octocat");
         assert_eq!(actor_login(&actor("User", "hubot[bot]")), "hubot[bot]");
+    }
+
+    /// Only a write receipt for this run's identity, naming the commit and
+    /// tree the inventory found at its branch, in an inventory whose every
+    /// ref decoded and whose pull requests on that branch read in full,
+    /// lets a rewrite skip the branch's history reads.
+    #[tokio::test]
+    async fn receipted_needs_the_identity_tip_and_every_ref() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let receipt = |actor: &str| Receipt {
+            actor: actor.into(),
+            commit: "c1".into(),
+            tree: "t1".into(),
+            base: "base".into(),
+            intent: String::new(),
+            pr: Value::Null,
+            fingerprint: String::new(),
+            files: Vec::new(),
+            tip: serde_json::from_value(json!({"leaves":{},"whole":true})).unwrap(),
+        };
+        let inventory = |oid: &str, tree: &str, complete: bool| {
+            let tip: InventoryRef = serde_json::from_value(json!({
+                "name": "patchula/x",
+                "target": {"__typename": "Commit", "oid": oid, "message": "m",
+                           "tree": {"oid": tree}, "author": null, "committer": null,
+                           "signature": null},
+                "associatedPullRequests": {"nodes": [], "pageInfo": {"hasNextPage": false}},
+            }))
+            .unwrap();
+            let mut refs = Page::of(vec![tip]);
+            refs.complete = complete;
+            Inventory {
+                actor: "patchula[bot]".into(),
+                refs,
+                ..Default::default()
+            }
+        };
+        let vouched = async |actor: &str, inventory: &Inventory| {
+            let receipts = Receipts {
+                writes: BTreeMap::from([("patchula/x".into(), receipt(actor))]),
+                ..Default::default()
+            };
+            cache
+                .set_state(&receipts_scope("o/r", "patchula/"), &receipts)
+                .await
+                .unwrap();
+            crate::write::Receipted::read(&cache, "o/r", "patchula/", inventory)
+                .await
+                .unwrap()
+                .0
+                .contains_key("patchula/x")
+        };
+        assert!(vouched("patchula[bot]", &inventory("c1", "t1", true)).await);
+        assert!(!vouched("someone-else[bot]", &inventory("c1", "t1", true)).await);
+        assert!(!vouched("patchula[bot]", &inventory("c2", "t1", true)).await);
+        assert!(!vouched("patchula[bot]", &inventory("c1", "t2", true)).await);
+        assert!(!vouched("patchula[bot]", &inventory("c1", "t1", false)).await);
+        let mut unsettled = inventory("c1", "t1", true);
+        unsettled.unsettled.insert("patchula/x".into());
+        assert!(!vouched("patchula[bot]", &unsettled).await);
+        let none =
+            crate::write::Receipted::read(&cache, "o/r", "other/", &inventory("c1", "t1", true))
+                .await
+                .unwrap();
+        assert!(none.0.is_empty());
     }
 }
