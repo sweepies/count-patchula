@@ -436,12 +436,11 @@ Discovery and installation events decide which repositories are listed:
   server has not listed yet adds it hidden, so a run or sweep that read it as
   public just before cannot show it afterwards;
 - a run can hide a repository but never show it, since a webhook may have
-  changed it during the run. A queued run takes the visibility from the
-  head read it extracted at, the same answer that decided which credentials
-  its lookups could use, so a repository private when the run read it is
-  stored without what credentials found. A run that never read the head (a
-  remote run, or a repository whose scan failed) reads it from GitHub when
-  it records.
+  changed it during the run. A run takes the visibility from the head read
+  it extracted at, the same answer its lookups used, so a repository
+  private when the run read it is stored without what credentials found.
+  Only a repository whose head the run never read (its scan failed) is
+  read from GitHub when it records.
 
 These sources can disagree, so the server keeps, for each repository, when it
 last had evidence that the repository is private. Evidence of private always
