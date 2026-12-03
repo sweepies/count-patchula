@@ -821,14 +821,32 @@ impl Engine {
             .map(serde_json::to_string)
             .transpose()?;
         answer.dashboard = work.dashboard.clone();
-        answer.observation = (!wrote)
-            .then(|| work.observation.as_ref().map(serde_json::to_string))
-            .flatten()
+        // A run that wrote reads what it left with the probe's own
+        // selection; one whose read failed is probed at once, which runs it
+        // again to read it.
+        let observation = if wrote {
+            match (&work.observation, &work.actor) {
+                (Some(before), Some(actor)) => {
+                    patchula_update::observe::after_write(
+                        &self.github,
+                        &work.report.repository,
+                        &before.prefix,
+                        actor,
+                    )
+                    .await
+                }
+                _ => None,
+            }
+        } else {
+            work.observation.clone()
+        };
+        answer.observation = observation
+            .as_ref()
+            .map(serde_json::to_string)
             .transpose()?;
-        // A run that wrote is probed at once, which runs it again to read
-        // what it left; one that could not observe everything waits an
-        // interval, so it never runs in a loop.
-        answer.probe_after_ms = if wrote {
+        // One that could not observe everything waits an interval, so it
+        // never runs in a loop.
+        answer.probe_after_ms = if wrote && answer.observation.is_none() {
             0
         } else if answer.observation.is_some() {
             patchula_cache::settled::PROBE_AFTER_RUN_MS

@@ -120,7 +120,8 @@ pub struct Answer {
     /// When a `prs.perHour` hold frees, which only a run computes.
     pub per_hour_due: Option<i64>,
     /// How long after the settle the probe first reads the repository: at
-    /// once after a run that wrote, so a run reads what it left; an
+    /// once after a run that wrote but could not read what it left, so a
+    /// run reads it; an
     /// interval on when the run could not observe what the probe compares,
     /// so it never runs in a loop.
     pub probe_after_ms: i64,

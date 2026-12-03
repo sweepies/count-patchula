@@ -16,7 +16,9 @@ use patchula_cache::{
 use patchula_config::settings::Settings;
 use patchula_github::app::App;
 use patchula_http::Transport;
-use patchula_update::observe::{Observation, ObservedRef};
+#[cfg(test)]
+use patchula_update::observe::ObservedRef;
+use patchula_update::observe::{self, Observation, Read, RefScope};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, watch};
@@ -150,8 +152,8 @@ impl Prober {
                         Ok(observation) => configured.push((row, observation)),
                         Err(_) => results.push((row, Probed::Different(Difference::Unobserved))),
                     },
-                    // The last run wrote, or could not see everything: a run
-                    // reads what it left.
+                    // The last run could not read everything, or what it
+                    // wrote: a run reads what it left.
                     (_, None) => results.push((row, Probed::Different(Difference::Unobserved))),
                 }
             }
@@ -269,34 +271,19 @@ async fn query(
         let selection = match observed {
             Some((observed, _)) => {
                 let observation = &observed[index].1;
-                let scope = RefScope::of(&observation.prefix);
-                variables.insert(
-                    format!("p{index}"),
-                    json!(format!("refs/heads/{}", scope.base)),
-                );
-                variables.insert(format!("q{index}"), json!(scope.query));
                 // Under an exact prefix, one more than the branches it saw:
                 // a new one shows as a node or a next page, and nothing pays
                 // for a hundred. A prefix that is not a directory is matched
                 // by a search that may return others, so it reads a page.
-                let first = if scope.query.is_some() {
+                let first = if RefScope::of(&observation.prefix).query.is_some() {
                     100
                 } else {
-                    (observation.refs.len() + 1).min(100)
+                    observation.refs.len() + 1
                 };
-                variables.insert(format!("f{index}"), json!(first));
-                declarations.push(format!(
-                    "$p{index}: String!, $q{index}: String, $f{index}: Int!"
-                ));
-                format!(
-                    "nameWithOwner defaultBranchRef {{ name target {{ oid }} }} \
-                     refs(refPrefix: $p{index}, query: $q{index}, first: $f{index}) {{ \
-                     pageInfo {{ hasNextPage }} nodes {{ name target {{ oid }} \
-                     associatedPullRequests(states: [OPEN], first: 2) {{ pageInfo {{ hasNextPage }} \
-                     nodes {{ number headRefOid updatedAt }} }} }} }} \
-                     issues(states: [OPEN], filterBy: $a, first: 100) {{ \
-                     pageInfo {{ hasNextPage }} nodes {{ number updatedAt }} }}"
-                )
+                let selection = observe::selection(index, &observation.prefix, first);
+                variables.extend(selection.variables);
+                declarations.push(selection.declarations);
+                selection.fields
             }
             None => {
                 "nameWithOwner config: object(expression: \"HEAD:patchula.pkl\") { oid }".to_owned()
@@ -358,90 +345,17 @@ fn compare_configured(
     let Some(repo) = answered(row, answer, index) else {
         return Probed::Failed;
     };
-    let branch = repo["defaultBranchRef"]["name"].as_str().map(str::to_owned);
-    let head = repo["defaultBranchRef"]["target"]["oid"]
-        .as_str()
-        .map(str::to_owned);
-    if branch != observation.branch || head != observation.head {
+    let branch = repo["defaultBranchRef"]["name"].as_str();
+    let head = repo["defaultBranchRef"]["target"]["oid"].as_str();
+    if branch != observation.branch.as_deref() || head != observation.head.as_deref() {
         return Probed::Different(Difference::Head);
     }
-    let refs = &repo["refs"];
-    if refs["pageInfo"]["hasNextPage"].as_bool() != Some(false) {
-        return Probed::Different(Difference::Refs);
-    }
-    let scope = RefScope::of(&observation.prefix);
-    // A connection whose `nodes` is missing or null was not read: never
-    // read it as empty.
-    let issues = &repo["issues"];
-    let readable = |nodes: &Value| {
-        nodes
-            .as_array()
-            .is_some_and(|n| n.iter().all(Value::is_object))
+    let probed = match observe::read(repo, &observation.prefix) {
+        Read::Observed(probed) => probed,
+        Read::MoreRefs => return Probed::Different(Difference::Refs),
+        Read::MoreIssues => return Probed::Different(Difference::Dashboard),
+        Read::Unreadable => return Probed::Failed,
     };
-    if !readable(&refs["nodes"])
-        || !readable(&issues["nodes"])
-        || refs["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|node| !readable(&node["associatedPullRequests"]["nodes"]))
-    {
-        return Probed::Failed;
-    }
-    let mut seen = Vec::new();
-    for node in refs["nodes"].as_array().into_iter().flatten() {
-        let Some(name) = node["name"].as_str() else {
-            return Probed::Failed;
-        };
-        // Names come relative to `refPrefix`; a search may return names
-        // the prefix does not start, which the prefix decides.
-        let name = format!("{}{name}", scope.base);
-        if !name.starts_with(&observation.prefix) {
-            continue;
-        }
-        let pulls = &node["associatedPullRequests"];
-        let Some(more) = pulls["pageInfo"]["hasNextPage"].as_bool() else {
-            return Probed::Failed;
-        };
-        seen.push(ObservedRef {
-            more,
-            name,
-            oid: node["target"]["oid"].as_str().map(str::to_owned),
-            pulls: pulls["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|pr| {
-                    (
-                        pr["number"].as_i64().unwrap_or_default(),
-                        pr["headRefOid"].as_str().unwrap_or_default().to_owned(),
-                        pr["updatedAt"].as_str().map(str::to_owned),
-                    )
-                })
-                .collect(),
-        });
-    }
-    if issues["pageInfo"]["hasNextPage"].as_bool() != Some(false) {
-        return Probed::Different(Difference::Dashboard);
-    }
-    let probed = Observation {
-        prefix: observation.prefix.clone(),
-        branch,
-        head,
-        refs: seen,
-        issues: issues["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|issue| {
-                (
-                    issue["number"].as_i64().unwrap_or_default(),
-                    issue["updatedAt"].as_str().map(str::to_owned),
-                )
-            })
-            .collect(),
-    }
-    .sorted();
     if probed
         .refs
         .iter()
@@ -457,25 +371,6 @@ fn compare_configured(
         return Probed::Different(Difference::Dashboard);
     }
     Probed::Same
-}
-
-/// How the probe asks for the branches under a prefix: `refPrefix` takes
-/// whole directories, so a prefix ending in `/` is asked for exactly; any
-/// other is its directory plus a search for the rest, filtered after.
-struct RefScope {
-    /// `refs/heads/` relative, empty or ending in `/`.
-    base: String,
-    query: Option<String>,
-}
-impl RefScope {
-    fn of(prefix: &str) -> Self {
-        let cut = prefix.rfind('/').map_or(0, |at| at + 1);
-        let (base, rest) = prefix.split_at(cut);
-        Self {
-            base: base.to_owned(),
-            query: (!rest.is_empty()).then(|| rest.to_owned()),
-        }
-    }
 }
 
 /// A repository without a config: different once one appears.

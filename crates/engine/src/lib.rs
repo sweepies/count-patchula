@@ -224,6 +224,9 @@ struct Work {
     dashboard: Option<String>,
     /// What the run's inventory saw, for the probe.
     observation: Option<patchula_update::observe::Observation>,
+    /// The login the run's inventory read as, which a run that wrote
+    /// filters his issues by when it observes what it left.
+    actor: Option<String>,
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
@@ -299,6 +302,7 @@ impl Work {
             demand: None,
             dashboard: None,
             observation: None,
+            actor: None,
             private: None,
             inputs: None,
             local: false,
@@ -614,25 +618,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -1196,6 +1200,7 @@ impl Engine {
             w.demand = done.demand.take();
             w.dashboard = done.dashboard.take();
             w.observation = done.observation.take();
+            w.actor = done.actor.take();
             if let Some(mut pulls) = done.open {
                 // A PR the run closed or merged is no longer open, whatever
                 // view the write left of it, nor is one whose head branch

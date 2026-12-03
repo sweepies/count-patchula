@@ -312,9 +312,11 @@ Each tick takes at most twice the installation's share of the interval
 (and never less than one full query), so a start with every repository due
 spreads its first round instead of bursting. A
 difference queues the repository with `Probe`, an inventory entry. A run
-that wrote leaves no observation, since its writes moved what it read, so
-its first probe queues it to read what it left; that run writes nothing
-and leaves one. A repository the probe cannot read twice in a row is
+that wrote reads its repository again with the probe's own selection once
+its writes are done (one GraphQL query, site `observe`) and leaves that as
+its observation, so the probe compares GitHub with what the run left. When
+that read fails, the run leaves no observation and its first probe queues
+it to read what it left. A repository the probe cannot read twice in a row is
 queued too. A repository the allowlist no longer admits is passed over
 until its next probe time. A result is applied only to the row version it
 read and only while the queue holds nothing for the repository. Each query reads

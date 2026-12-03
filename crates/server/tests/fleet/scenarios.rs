@@ -1094,31 +1094,24 @@ async fn the_probe_runs_a_repository_whose_push_was_lost() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// A repository with an open pull request of his probes the same once a
-/// run has observed it: the probe reads that pull request on its branch
-/// as the run's inventory did, so it never queues another run.
+/// A run that opens a pull request reads what it left with the probe's own
+/// selection, so the probe matches it, open pull request and all, and never
+/// queues another run to find out.
 #[tokio::test(start_paused = true)]
-async fn the_probe_matches_a_repository_with_an_open_pull_request() {
+async fn a_run_that_wrote_leaves_what_it_wrote_for_the_probe() {
     let _turn = TURN.lock().await;
     let mut world = World::default();
     let x = world.add(npm("pkg-x", &["1.0.0", "1.1.0"]));
     let repos = [repo("a", 1, 0, &[(x, "1.0.0")])];
     let mut h = Harness::new(world, &repos, "").await;
     h.sweep().await;
-    // The run that opened the pull request left no observation, so the
-    // first probe runs it once more to read what it left.
-    h.at(start() + HOUR_MS);
-    h.probe().await;
-    for batch in h.server.drain(&h.settings).await.unwrap() {
-        assert!(!batch.failed, "{batch:?}");
-    }
     let open = h.github.state().repositories[&format!("{OWNER}/a")]
         .prs
         .values()
         .filter(|pr| pr["state"] == "open")
         .count();
     assert_eq!(open, 1);
-    h.at(start() + 3 * HOUR_MS);
+    h.at(start() + HOUR_MS);
     let tick = h.probe().await;
     assert_eq!((tick.same, tick.different), (1, 0), "{tick:?}");
     patchula_testkit::transcripts::check(&transcripts());

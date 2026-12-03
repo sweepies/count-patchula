@@ -41,6 +41,8 @@ pub(super) struct Written {
     pub(super) dashboard: Option<String>,
     /// What the run's inventory saw, before any write.
     pub(super) observation: Option<patchula_update::observe::Observation>,
+    /// The login the inventory read as.
+    pub(super) actor: Option<String>,
     /// The run created or edited the dashboard issue.
     pub(super) dashboard_written: bool,
 }
@@ -130,6 +132,7 @@ impl Write<'_> {
         let mut controls = std::mem::take(&mut work.controls);
         let mut snapshot = std::mem::take(&mut work.snapshot);
         let inventory = work.inventory.take();
+        written.actor = inventory.as_ref().map(|inventory| inventory.actor.clone());
         written.observation = inventory.as_ref().and_then(|inventory| {
             patchula_update::observe::Observation::of(inventory, &config.prs.branch)
         });
