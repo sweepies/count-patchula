@@ -107,7 +107,8 @@ detail.
   remove-from-batch box on one of his PRs;
 - one of his PRs being closed;
 - the App being installed, or a repository being added;
-- checks completing on one of his PRs;
+- checks completing on one of his PRs, when the repository auto-merges or
+  keeps a batch PR;
 - the sweep schedule. Starting the server does not sweep; queued work survives
   restarts.
 
@@ -121,7 +122,8 @@ answering from the receipts under the old prefix until a run saves receipts
 under the new one, so a PR receipted only under the new prefix waits for that
 run too.
 
-Each trigger can be turned off under `triggers`. Events from the App itself,
+Each trigger can be turned off under `triggers`. Events from the App itself
+(but for his merges, see [when a repository runs](#when-a-repository-runs)),
 disallowed repositories and unrelated events are acknowledged and ignored.
 
 A ticked re-check box is also acknowledged on the PR itself as soon as the
@@ -242,32 +244,40 @@ Queue rows survive restarts. SIGTERM stops new work, drains the running batches
 within `--shutdown-timeout-secs` (60 by default), and requeues the rest. A lock
 beside the cache allows one server per cache; give CLI jobs a separate cache.
 
-## Quiet sweeps
+## When a repository runs
 
-A repository that has not moved since its last complete run does not cost
-GitHub requests during a sweep. Each complete run stores the head commit, a
-hash of the repository's report — timings, stats and evaluation timestamps
-excluded — and `next_due`, the earliest instant at which time alone can
-change the answer: a held-back release becoming eligible, an update or
-maintenance window opening, a waiting lockfile refresh, an hourly PR quota
-freeing. On a batch the
-sweep alone started, the server replays the cached extraction and catalog
-reads for every claimed repository, and one whose report hashes the same,
-is not due and ran within the last six hours is skipped with no request of
-its own: the replay reads only what the poller keeps fresh, and anything it
-cannot find there runs the repository in full. The installation's listing
-still costs what discovery always costs. Missing state, a missing cached extraction, a passed due or a
-changed answer all run the repository in full, as does any batch carrying
-more than the sweep — a delivered event, a person's trigger, a check
-callback or a discovery row — and a push the webhook missed is caught at
-the six-hour bound: the check always fails open toward running.
+Every queued repository carries why it is queued: a push, a pull request
+or dashboard control, a check, the App adding it, discovery, the sweep, a
+due time, the probe, the Count's own merge, or a retry. What a person did
+runs it at once, reading GitHub through its inventory. What only the sweep
+or a due time queued is first re-evaluated from the store with no request
+of its own, reading only what the poller keeps fresh (anything it cannot
+find there runs it), and runs only when its plans ask for something its last run did not leave done: a
+new or changed update to write, or an obsolete PR to close. A new answer
+that asks for nothing, such as a release still under its `waitHours`, is
+settled without a run; when the repository keeps a dashboard and the
+dashboard would change, it becomes due after `pollSecs` and runs on the
+next sweep.
 
-A repository without a `patchula.pkl` is visited in full once, then
-skipped by the sweep until its last full run is six hours old. A
-default-branch push that adds a config runs it at once, as any
-default-branch push does while `triggers.push` is on (the default); if that
-push's webhook is lost, or `triggers.push` is off, the config is acted on
-within six hours plus one sweep, rather than at the next sweep.
+A completed check runs a repository only when its answer reads checks
+(auto-merge or a batch PR) and the check is on one of his PRs. The
+Count's own deliveries wake nothing, except his merges: a push to the
+default branch from his merge and the `closed` delivery of a PR of his
+that merged run the repository, and a run that merged a PR runs it again
+straight after, whatever its deliveries.
+
+A webhook GitHub never delivered is caught by the catch-up probe: every
+`pollSecs`, a batched GraphQL query per installation compares each
+repository's default-branch head, the Count's branches and the open PRs on
+them, and his open issues, each PR and issue with its `updatedAt`, with
+what the last run left, and runs the repository when they differ. A repository without a
+`patchula.pkl` is only asked whether one appeared. The probe yields to runs
+while an installation has less than half its GraphQL budget left.
+
+A change to an operator setting that affects answers (queue and scheduling
+settings such as `triggers` or `pollSecs` do not) or a new release of the
+server runs every repository at its next sweep, since its stored answer was computed
+with something else.
 
 ## Run from your machine
 

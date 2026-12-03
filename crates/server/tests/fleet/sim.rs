@@ -24,9 +24,6 @@ const BOT: &str = "patchula[bot]";
 const SECRET: &[u8] = b"fleet-simulation-secret";
 /// Simulated time starts here, a Monday at midnight UTC.
 const START: &str = "2027-01-04T00:00:00Z";
-/// `FULL_RUN` in `crates/engine/src/sweep.rs`: every repository runs in
-/// full at least this often, whatever the quiet check says.
-const FULL_RUN_MS: i64 = 6 * HOUR_MS;
 /// Time a settle may take after its trigger: batches run on a frozen wall
 /// clock, so this only absorbs the minute rounding of event times.
 const SLACK_MS: i64 = 5 * 60_000;
@@ -206,12 +203,12 @@ impl Bounds {
                 | Event::DashboardTick
                 | Event::CheckCompleted
                 | Event::ConfigAdded => 0,
-                // The quiet check makes no head check: the six-hour full
-                // run (the catch-up), at the sweep after it, is what sees
-                // the push, merge or close, or a config a push added to a
-                // repository that settled without one.
+                // The replay makes no head check: the catch-up probe, an
+                // interval after it last matched, finds the push, merge or
+                // close, or a config a push added to a repository that
+                // settled without one, and the next drain runs it.
                 Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                    FULL_RUN_MS + self.sweep
+                    self.poll + self.sweep
                 }
                 // The poller re-reads a digest within one poll interval,
                 // and the next sweep's replay sees the changed row. The
@@ -234,7 +231,7 @@ impl Bounds {
             | Event::CheckCompleted
             | Event::ConfigAdded => "slack",
             Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                "catch-up (FULL_RUN, 6 h) + sweep + slack"
+                "catch-up probe (pollSecs) + sweep + slack"
             }
             Event::ActionTagMove | Event::ImageTagMove => "pollSecs + sweep + slack",
         };
@@ -1215,6 +1212,7 @@ impl Sim {
             {
                 self.set_clock(at);
                 self.poll().await;
+                self.probe().await;
                 let names: Vec<String> = std::mem::take(&mut self.requeued.0)
                     .into_iter()
                     .filter(|name| self.tracks.contains_key(name))
@@ -1232,6 +1230,7 @@ impl Sim {
                 }
                 self.set_clock(next_sweep);
                 self.poll().await;
+                self.probe().await;
                 self.sweep().await;
                 next_sweep = testing::sweep_after(&self.settings, self.clock())
                     .unwrap()
@@ -1240,6 +1239,7 @@ impl Sim {
                 let (at, event) = events.next().unwrap();
                 self.set_clock(at);
                 self.poll().await;
+                self.probe().await;
                 self.fire(event).await;
             }
         }
@@ -1248,6 +1248,13 @@ impl Sim {
     /// Runs the poller over every row due now, as its task would have
     /// between the walk's steps. Its requests are booked with the next
     /// drain's.
+    /// Runs the catch-up probe over every repository due now, as its task
+    /// would have between the walk's steps; what it queues runs at the
+    /// next drain.
+    async fn probe(&mut self) {
+        self.server.probe(&self.settings).await.unwrap();
+    }
+
     async fn poll(&mut self) {
         self.transport.polling.store(true, Ordering::SeqCst);
         let tick = self.server.poll(&self.settings).await.unwrap();
@@ -1289,10 +1296,12 @@ impl Sim {
         // Each claimed repository's priority, the strongest when it was
         // claimed more than once.
         let mut priorities: BTreeMap<String, patchula_cache::queue::Priority> = BTreeMap::new();
-        for work in batches.iter().flat_map(|batch| &batch.work) {
-            if !work.repo.is_empty() {
-                let entry = priorities.entry(work.repo.clone()).or_insert(work.priority);
-                *entry = (*entry).min(work.priority);
+        for claim in batches.iter().flat_map(|batch| &batch.claims) {
+            if !claim.work.repo.is_empty() {
+                let entry = priorities
+                    .entry(claim.work.repo.clone())
+                    .or_insert(claim.priority);
+                *entry = (*entry).min(claim.priority);
             }
         }
         let mut verdicts: BTreeMap<String, String> = BTreeMap::new();
@@ -1303,7 +1312,7 @@ impl Sim {
                 continue;
             };
             match event.message.as_str() {
-                "quiet check" => {
+                "replay" => {
                     verdicts.insert(repo, event.field("verdict").unwrap_or("?").to_owned());
                 }
                 "write receipt verification fallback" => {
@@ -2625,8 +2634,10 @@ mod tests {
         let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other-lib: diff"]);
-        let Booked { absorbed, findings } = observe(&mut track, 6 * HOUR_MS, &[]);
-        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, 6 * HOUR_MS)]);
+        // The probe's catch-up heals it within its bound.
+        let healed = 2 * HOUR_MS + 4 * 60_000;
+        let Booked { absorbed, findings } = observe(&mut track, healed, &[]);
+        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, healed)]);
         assert!(findings.is_empty(), "{findings:?}");
     }
 }

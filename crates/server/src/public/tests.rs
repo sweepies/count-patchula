@@ -223,7 +223,13 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
     )
     .await;
     cache
-        .enqueue(None, vec![Work::repository(1, "acme/app")], 0, 0)
+        .enqueue(
+            None,
+            vec![Work::new(1, "acme/app")],
+            [patchula_cache::queue::Cause::Sweep],
+            0,
+            0,
+        )
         .await
         .unwrap();
     let router = routes(Public {

@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Who waits for the work; the smaller value runs first. A trigger that
 /// finds the repository already queued keeps the most urgent class, so a
-/// person never waits behind a sweep they did not cause.
+/// person never waits behind a sweep they did not cause. It follows from
+/// the causes ([`Cause::priority`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     /// A dashboard or pull request checkbox, a closed pull request, a push.
     Person = 0,
-    /// A completed check event naming owned pull request candidates.
+    /// A completed check event, the Count's own merge, an advisory.
     Check = 1,
-    /// The scheduled sweep and installation discovery.
+    /// Everything else: the sweep, discovery, the probe, due times.
     #[default]
     Sweep = 2,
 }
@@ -26,31 +27,101 @@ impl Priority {
         }
     }
 }
+
+/// Why a repository is queued. A claim carries every cause queued for it
+/// since its last run; its [`Entry`] is the strongest among them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Cause {
+    /// A person pushed to the default branch.
+    Push,
+    /// A person closed or edited one of the Count's pull requests.
+    PullRequest,
+    /// A person ticked a dashboard box.
+    Dashboard,
+    /// A check completed on these pull requests; it runs the repository
+    /// only when one is the Count's and its settled answer reads checks.
+    Check { prs: BTreeSet<u64> },
+    /// The App was given the repository.
+    Added,
+    /// Discovery listed the repository, or is to list the installation.
+    Discovery,
+    /// A watch row the repository read changed.
+    Upstream(crate::watch::Kind),
+    /// The repository's settled due time passed.
+    Due(crate::settled::DueReason),
+    /// The catch-up probe found GitHub different from what the last run
+    /// left.
+    Probe(crate::settled::Difference),
+    /// The Count merged one of his pull requests: the default branch moved.
+    OwnWrite,
+    /// Operator settings or the build changed.
+    Settings,
+    /// An earlier run of this work failed or was cut short.
+    Retry,
+    /// Work whose causes were not kept: queued before causes were typed,
+    /// or none recorded.
+    Recovered,
+    /// A person asked for the run outside the queue's triggers.
+    Manual,
+    /// An input nothing polls is due again.
+    Unwatched,
+    /// The store fell behind and cannot answer.
+    StaleStore,
+    /// The scheduled sweep.
+    Sweep,
+}
+/// How much a run must read afresh, weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Entry {
+    /// Re-evaluate from the store; run only if the answer asks for it.
+    Replay,
+    /// Run, reading GitHub's state through the inventory.
+    Inventory,
+    /// Run with live reads, as a manual retry does.
+    Full,
+}
+impl Cause {
+    pub fn entry(&self) -> Entry {
+        match self {
+            Self::Upstream(_) | Self::Due(_) | Self::Sweep => Entry::Replay,
+            Self::Push
+            | Self::PullRequest
+            | Self::Dashboard
+            | Self::Check { .. }
+            | Self::Added
+            | Self::Discovery
+            | Self::Probe(_)
+            | Self::OwnWrite => Entry::Inventory,
+            Self::Settings
+            | Self::Retry
+            | Self::Recovered
+            | Self::Manual
+            | Self::Unwatched
+            | Self::StaleStore => Entry::Full,
+        }
+    }
+    pub fn priority(&self) -> Priority {
+        match self {
+            Self::Push | Self::PullRequest | Self::Dashboard | Self::Manual => Priority::Person,
+            Self::Check { .. } | Self::OwnWrite | Self::Upstream(crate::watch::Kind::Advisory) => {
+                Priority::Check
+            }
+            _ => Priority::Sweep,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Work {
     pub installation: u64,
     /// Empty means discover repositories for this installation (not an engine batch).
     pub repo: String,
-    /// None runs unconditionally; Some verifies at least one owned PR first.
-    pub check_prs: Option<BTreeSet<u64>>,
-    /// Who waits for the run; see [`Priority`].
-    pub priority: Priority,
 }
 impl Work {
-    /// Discovery and sweep work: it waits behind every person's trigger.
-    pub fn repository(installation: u64, repo: impl Into<String>) -> Self {
+    pub fn new(installation: u64, repo: impl Into<String>) -> Self {
         Self {
             installation,
             repo: repo.into(),
-            check_prs: None,
-            priority: Priority::Sweep,
-        }
-    }
-    /// Work a person asked for directly; it runs before checks and sweeps.
-    pub fn person(installation: u64, repo: impl Into<String>) -> Self {
-        Self {
-            priority: Priority::Person,
-            ..Self::repository(installation, repo)
         }
     }
 }
@@ -58,26 +129,81 @@ impl Work {
 pub struct Claim {
     pub work: Work,
     pub attribution: Attribution,
+    /// The most urgent class any trigger queued the work with.
+    pub priority: Priority,
     /// Runs of this repository that ended in a requeue, in a row.
     pub requeues: i64,
     generation: i64,
 }
+impl Claim {
+    /// The strongest entry among the claim's causes.
+    pub fn entry(&self) -> Entry {
+        self.attribution.entry()
+    }
+    /// The pull requests to verify first, when every cause is a check
+    /// event (or a retry of one): `None` runs unconditionally.
+    pub fn check_prs(&self) -> Option<BTreeSet<u64>> {
+        let mut prs = BTreeSet::new();
+        let mut checks = false;
+        for cause in &self.attribution.causes {
+            match cause {
+                Cause::Check { prs: more } => {
+                    checks = true;
+                    prs.extend(more);
+                }
+                Cause::Retry => {}
+                _ => return None,
+            }
+        }
+        checks.then_some(prs)
+    }
+    /// A claim built outside the queue, for tests.
+    pub fn new(work: Work, causes: impl IntoIterator<Item = Cause>) -> Self {
+        let attribution = Attribution {
+            causes: causes.into_iter().collect(),
+            deliveries: BTreeSet::new(),
+        };
+        Self {
+            priority: attribution.priority(),
+            work,
+            attribution,
+            requeues: 0,
+            generation: 0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Attribution {
-    pub reasons: BTreeSet<String>,
+    pub causes: BTreeSet<Cause>,
     pub deliveries: BTreeSet<String>,
 }
 impl Attribution {
-    pub fn reason(reason: &str) -> Self {
+    pub fn cause(cause: Cause) -> Self {
         Self {
-            reasons: BTreeSet::from([reason.into()]),
+            causes: BTreeSet::from([cause]),
             deliveries: BTreeSet::new(),
         }
     }
     pub fn merge(&mut self, other: &Self) {
-        self.reasons.extend(other.reasons.iter().cloned());
+        self.causes.extend(other.causes.iter().cloned());
         self.deliveries.extend(other.deliveries.iter().cloned());
+    }
+    /// The strongest entry among the causes; no cause runs in full.
+    pub fn entry(&self) -> Entry {
+        self.causes
+            .iter()
+            .map(Cause::entry)
+            .max()
+            .unwrap_or(Entry::Full)
+    }
+    /// The most urgent class among the causes.
+    pub fn priority(&self) -> Priority {
+        self.causes
+            .iter()
+            .map(Cause::priority)
+            .min()
+            .unwrap_or_default()
     }
 }
 
@@ -136,10 +262,9 @@ const DELIVERY_RETENTION_MS: i64 = 7 * 86_400 * 1_000;
 const PRUNE_DELIVERIES: &str = "DELETE FROM server_deliveries WHERE received_at < ?1";
 const INSERT_DELIVERY: &str =
     "INSERT OR IGNORE INTO server_deliveries(delivery,received_at) VALUES (?1,?2)";
-const QUEUED_CHECKS: &str = "SELECT check_prs FROM server_work WHERE installation=?1 AND repo=?2";
-const UPSERT_WORK: &str = "INSERT INTO server_work(installation,repo,available_at,check_prs,priority) \
-     VALUES (?1,?2,?3,?4,?5) ON CONFLICT(installation,repo) DO UPDATE SET \
-     generation=server_work.generation+1,check_prs=excluded.check_prs,\
+const UPSERT_WORK: &str = "INSERT INTO server_work(installation,repo,available_at,priority) \
+     VALUES (?1,?2,?3,?4) ON CONFLICT(installation,repo) DO UPDATE SET \
+     generation=server_work.generation+1,\
      available_at=MIN(server_work.available_at,excluded.available_at),\
      priority=MIN(server_work.priority,excluded.priority)";
 const INSERT_CAUSE: &str = "INSERT INTO server_work_causes \
@@ -148,7 +273,7 @@ const NEXT_INSTALLATION: &str = "SELECT installation FROM server_work \
      WHERE claimed IS NULL AND available_at<=?1 \
      AND installation NOT IN (SELECT installation FROM server_work WHERE claimed IS NOT NULL) \
      ORDER BY priority,available_at,installation,repo LIMIT 1";
-const CLAIMABLE: &str = "SELECT repo,generation,check_prs,requeues,priority FROM server_work \
+const CLAIMABLE: &str = "SELECT repo,generation,requeues,priority FROM server_work \
      WHERE claimed IS NULL AND available_at<=?1 AND installation=?2 \
      ORDER BY priority,available_at,repo LIMIT ?3";
 const CAUSES: &str = "SELECT attribution FROM server_work_causes \
@@ -173,9 +298,34 @@ const RECOVER: &str = "UPDATE server_work SET claimed=NULL,failures=?3,requeues=
      available_at=CASE WHEN generation=claimed THEN ?4 ELSE available_at END \
      WHERE installation=?1 AND repo=?2";
 
+/// Queues `work` with `attribution` inside a transaction, available from
+/// `available_at` unless it already is earlier.
+pub(crate) fn enqueue_in(
+    tx: &rusqlite::Transaction<'_>,
+    work: &Work,
+    attribution: &Attribution,
+    available_at: i64,
+) -> Result<()> {
+    let installation = work.installation as i64;
+    tx.execute(
+        UPSERT_WORK,
+        params![
+            installation,
+            work.repo,
+            available_at,
+            attribution.priority() as i64
+        ],
+    )?;
+    tx.execute(
+        INSERT_CAUSE,
+        params![installation, work.repo, serde_json::to_string(attribution)?],
+    )?;
+    Ok(())
+}
+
 /// The `retry` cause, as `server_work_causes` stores it.
 fn retry_cause() -> Result<String> {
-    Ok(serde_json::to_string(&Attribution::reason("retry"))?)
+    Ok(serde_json::to_string(&Attribution::cause(Cause::Retry))?)
 }
 
 /// Record a `retry` cause for one generation of a repository's work, once
@@ -194,20 +344,21 @@ fn retry_once(
 }
 
 impl Cache {
-    /// Atomically accept a delivery and persist its work before acknowledging it.
-    /// Delivery ids are kept for [`DELIVERY_RETENTION_MS`].
+    /// Atomically accept a delivery and persist its work, with its causes,
+    /// before acknowledging it. Delivery ids are kept for
+    /// [`DELIVERY_RETENTION_MS`].
     pub async fn enqueue(
         &self,
         delivery: Option<String>,
         work: Vec<Work>,
+        causes: impl IntoIterator<Item = Cause>,
         now: i64,
         coalesce_ms: i64,
     ) -> Result<bool> {
-        let mut attribution = Attribution::reason(if delivery.is_some() {
-            "webhook trigger"
-        } else {
-            "unspecified"
-        });
+        let mut attribution = Attribution {
+            causes: causes.into_iter().collect(),
+            deliveries: BTreeSet::new(),
+        };
         attribution.deliveries.extend(delivery.iter().cloned());
         self.enqueue_attributed(delivery, work, now, coalesce_ms, attribution)
             .await
@@ -229,37 +380,10 @@ impl Cache {
                     return Ok(false);
                 }
             }
-            let attribution = serde_json::to_string(&attribution)?;
             // A new trigger brings a backed-off retry forward; coalescing
             // still waits for the window the first event opened.
             for item in &work {
-                let installation = item.installation as i64;
-                let previous: Option<Option<String>> = tx
-                    .query_row(QUEUED_CHECKS, params![installation, item.repo], |r| {
-                        r.get(0)
-                    })
-                    .optional()?;
-                let checks = match (&item.check_prs, previous) {
-                    (Some(incoming), Some(Some(previous))) => {
-                        let mut merged: BTreeSet<u64> = serde_json::from_str(&previous)?;
-                        merged.extend(incoming);
-                        Some(serde_json::to_string(&merged)?)
-                    }
-                    (Some(incoming), None) => Some(serde_json::to_string(incoming)?),
-                    // A push, checkbox or sweep takes precedence over check hints.
-                    _ => None,
-                };
-                tx.execute(
-                    UPSERT_WORK,
-                    params![
-                        installation,
-                        item.repo,
-                        now + coalesce_ms,
-                        checks,
-                        item.priority as i64
-                    ],
-                )?;
-                tx.execute(INSERT_CAUSE, params![installation, item.repo, attribution])?;
+                enqueue_in(&tx, item, &attribution, now + coalesce_ms)?;
             }
             tx.commit()?;
             Ok(true)
@@ -285,25 +409,18 @@ impl Cache {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, i64>(1)?,
-                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, i64>(2)?,
                             r.get::<_, i64>(3)?,
-                            r.get::<_, i64>(4)?,
                         ))
                     })?
                     .collect::<std::result::Result<Vec<_>, _>>()?
             };
             let mut claims = rows
                 .into_iter()
-                .map(|(repo, generation, checks, requeues, priority)| {
+                .map(|(repo, generation, requeues, priority)| {
                     Ok(Claim {
-                        work: Work {
-                            installation: installation as u64,
-                            repo,
-                            check_prs: checks
-                                .map(|text| serde_json::from_str(&text))
-                                .transpose()?,
-                            priority: Priority::stored(priority),
-                        },
+                        work: Work::new(installation as u64, repo),
+                        priority: Priority::stored(priority),
                         requeues,
                         generation,
                         attribution: Attribution::default(),
@@ -321,8 +438,8 @@ impl Cache {
                         .attribution
                         .merge(&serde_json::from_str::<Attribution>(&cause?)?);
                 }
-                if claim.attribution.reasons.is_empty() {
-                    claim.attribution.reasons.insert("recovered work".into());
+                if claim.attribution.causes.is_empty() {
+                    claim.attribution.causes.insert(Cause::Recovered);
                 }
                 tx.execute(CLAIM, params![installation, claim.work.repo])?;
             }
@@ -333,13 +450,15 @@ impl Cache {
     }
     /// Finishes each claim as its run ended. A claim that finished done and
     /// has an entry in `settle`, keyed by its repository, has its input rows
-    /// replaced with what the run read in the same transaction, unless its
-    /// repository is no longer one of its installation's; the
-    /// returned [`Settled`](crate::watch::Settled) say what each wrote.
+    /// replaced with what the run read and its settled row updated in the
+    /// same transaction, unless its repository is no longer one of its
+    /// installation's, and is queued again with the settle's follow-up
+    /// causes; the returned [`Settled`](crate::watch::Settled) say what
+    /// each wrote.
     pub async fn finish_work(
         &self,
         finished: Vec<(Claim, Finish)>,
-        settle: BTreeMap<String, Vec<crate::watch::Input>>,
+        settle: BTreeMap<String, crate::settled::Settle>,
         now: i64,
         coalesce_ms: i64,
     ) -> Result<Vec<crate::watch::Settled>> {
@@ -364,7 +483,7 @@ impl Cache {
                         // A repository removed while its run went on
                         // keeps no input rows: removal deleted them, and
                         // nothing would delete them again.
-                        if let Some(inputs) = settle.get(&claim.work.repo)
+                        if let Some(settle) = settle.get(&claim.work.repo)
                             && tx
                                 .query_row(
                                     crate::watch::LISTED,
@@ -374,13 +493,31 @@ impl Cache {
                                 .optional()?
                                 .is_some()
                         {
-                            settled.push(crate::watch::settle(
-                                &tx,
-                                claim.work.installation,
-                                &claim.work.repo,
-                                inputs,
-                                now,
-                            )?);
+                            if let Some(inputs) = &settle.inputs {
+                                settled.push(crate::watch::settle(
+                                    &tx,
+                                    claim.work.installation,
+                                    &claim.work.repo,
+                                    inputs,
+                                    now,
+                                )?);
+                            }
+                            if let Some(update) = &settle.update {
+                                crate::settled::write(
+                                    &tx,
+                                    claim.work.installation,
+                                    &claim.work.repo,
+                                    update,
+                                    now,
+                                )?;
+                            }
+                            if !settle.follow.is_empty() {
+                                let attribution = Attribution {
+                                    causes: settle.follow.iter().cloned().collect(),
+                                    deliveries: BTreeSet::new(),
+                                };
+                                enqueue_in(&tx, &claim.work, &attribution, now + coalesce_ms)?;
+                            }
                         }
                         (0, 0, coalesce_ms)
                     }
@@ -485,12 +622,12 @@ mod tests {
         let path = directory.path().join("cache.sqlite");
         let cache = Cache::open(&path, Default::default()).await.unwrap();
         cache
-            .enqueue_attributed(None, work(), 0, 0, Attribution::reason("startup discovery"))
+            .enqueue_attributed(None, work(), 0, 0, Attribution::cause(Cause::Discovery))
             .await
             .unwrap();
         for delivery in ["first", "second"] {
             cache
-                .enqueue(Some(delivery.into()), work(), 0, 0)
+                .enqueue(Some(delivery.into()), work(), [Cause::Sweep], 0, 0)
                 .await
                 .unwrap();
         }
@@ -499,9 +636,9 @@ mod tests {
             claims[0].attribution.deliveries,
             BTreeSet::from(["first".into(), "second".into()])
         );
-        assert!(claims[0].attribution.reasons.contains("startup discovery"));
+        assert!(claims[0].attribution.causes.contains(&Cause::Discovery));
         cache
-            .enqueue(Some("followup".into()), work(), 0, 0)
+            .enqueue(Some("followup".into()), work(), [Cause::Sweep], 0, 0)
             .await
             .unwrap();
         cache
@@ -524,7 +661,7 @@ mod tests {
             .claim_batch(retry_delay_ms(1, "owner/repo", 1), 1)
             .await
             .unwrap();
-        assert!(claims[0].attribution.reasons.contains("retry"));
+        assert!(claims[0].attribution.causes.contains(&Cause::Retry));
         assert_eq!(
             claims[0].attribution.deliveries,
             BTreeSet::from(["followup".into()])
@@ -534,33 +671,33 @@ mod tests {
             .await
             .unwrap();
         cache
-            .enqueue_attributed(None, work(), 0, 0, Attribution::reason("sweep"))
+            .enqueue_attributed(None, work(), 0, 0, Attribution::cause(Cause::Sweep))
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 1).await.unwrap();
-        assert_eq!(
-            claims[0].attribution.reasons,
-            BTreeSet::from(["sweep".into()])
-        );
+        assert_eq!(claims[0].attribution.causes, BTreeSet::from([Cause::Sweep]));
         assert!(claims[0].attribution.deliveries.is_empty());
     }
     fn work() -> Vec<Work> {
-        vec![Work::repository(1, "owner/repo")]
+        vec![Work::new(1, "owner/repo")]
     }
     #[tokio::test]
     async fn check_candidates_merge_survive_restart_and_yield_to_other_triggers() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache.sqlite");
         let cache = Cache::open(&path, Default::default()).await.unwrap();
-        let candidate = |number| Work {
-            installation: 1,
-            repo: "owner/repo".into(),
-            check_prs: Some(BTreeSet::from([number])),
-            priority: Priority::Check,
+        let candidate = |number| Cause::Check {
+            prs: BTreeSet::from([number]),
         };
-        cache.enqueue(None, vec![candidate(1)], 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [candidate(1)], 0, 0)
+            .await
+            .unwrap();
         let claims = cache.claim_batch(0, 1).await.unwrap();
-        cache.enqueue(None, vec![candidate(2)], 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [candidate(2)], 0, 0)
+            .await
+            .unwrap();
         cache
             .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
@@ -569,28 +706,32 @@ mod tests {
         let cache = Cache::open(path, Default::default()).await.unwrap();
         cache.recover_work(0).await.unwrap();
         let claims = cache.claim_batch(0, 1).await.unwrap();
-        assert_eq!(claims[0].work.check_prs, Some(BTreeSet::from([1, 2])));
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        // The done run answered the first event; the second waits, retried.
+        assert_eq!(claims[0].check_prs(), Some(BTreeSet::from([2])));
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         cache
             .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
             .await
             .unwrap();
-        assert_eq!(
-            cache.claim_batch(0, 1).await.unwrap()[0].work.check_prs,
-            None
-        );
+        assert_eq!(cache.claim_batch(0, 1).await.unwrap()[0].check_prs(), None);
     }
     #[tokio::test]
     async fn a_running_installation_is_skipped_while_another_is_claimed() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        for work in [Work::repository(1, "one/a"), Work::repository(2, "two/a")] {
-            cache.enqueue(None, vec![work], 0, 0).await.unwrap();
+        for work in [Work::new(1, "one/a"), Work::new(2, "two/a")] {
+            cache
+                .enqueue(None, vec![work], [Cause::Sweep], 0, 0)
+                .await
+                .unwrap();
         }
         let first = cache.claim_batch(0, 1).await.unwrap();
         assert_eq!(first[0].work.installation, 1);
         // Installation 1 has more work, but its batch is still running.
         cache
-            .enqueue(None, vec![Work::repository(1, "one/b")], 0, 0)
+            .enqueue(None, vec![Work::new(1, "one/b")], [Cause::Sweep], 0, 0)
             .await
             .unwrap();
         let second = cache.claim_batch(0, 10).await.unwrap();
@@ -609,22 +750,31 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         assert!(
             cache
-                .enqueue(Some("delivery".into()), work(), 100, 10)
+                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 100, 10)
                 .await
                 .unwrap()
         );
         assert!(
             !cache
-                .enqueue(Some("delivery".into()), work(), 100, 10)
+                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 100, 10)
                 .await
                 .unwrap()
         );
-        cache.enqueue(None, work(), 105, 10).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 105, 10)
+            .await
+            .unwrap();
         assert_eq!(cache.queue_len().await.unwrap(), 1);
         assert!(cache.claim_batch(109, 10).await.unwrap().is_empty());
         let batch = cache.claim_batch(110, 10).await.unwrap();
-        cache.enqueue(None, work(), 111, 10).await.unwrap();
-        cache.enqueue(None, work(), 112, 10).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 111, 10)
+            .await
+            .unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 112, 10)
+            .await
+            .unwrap();
         assert!(cache.claim_batch(130, 10).await.unwrap().is_empty());
         cache
             .finish_work(Finish::Done.all(batch), Default::default(), 120, 10)
@@ -645,7 +795,7 @@ mod tests {
         let path = directory.path().join("cache.sqlite");
         let cache = Cache::open(&path, Default::default()).await.unwrap();
         cache
-            .enqueue(Some("delivery".into()), work(), 0, 0)
+            .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 0, 0)
             .await
             .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
@@ -654,7 +804,7 @@ mod tests {
         cache.recover_work(0).await.unwrap();
         assert!(
             !cache
-                .enqueue(Some("delivery".into()), work(), 0, 0)
+                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 0, 0)
                 .await
                 .unwrap()
         );
@@ -674,11 +824,14 @@ mod tests {
     #[tokio::test]
     async fn a_shutdown_releases_its_claims_without_counting_a_failure() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
         cache.release_work().await.unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
-        assert!(claims[0].attribution.reasons.contains("retry"));
+        assert!(claims[0].attribution.causes.contains(&Cause::Retry));
         // No failure was counted: the next one is the first.
         cache
             .finish_work(Finish::Failed.all(claims), Default::default(), 0, 0)
@@ -725,11 +878,11 @@ mod tests {
     #[tokio::test]
     async fn only_failed_repositories_retry_and_their_backoff_grows_until_success() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let repos = [
-            Work::repository(1, "o/broken"),
-            Work::repository(1, "o/fine"),
-        ];
-        cache.enqueue(None, repos.to_vec(), 0, 0).await.unwrap();
+        let repos = [Work::new(1, "o/broken"), Work::new(1, "o/fine")];
+        cache
+            .enqueue(None, repos.to_vec(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let mut now = 0;
         for failures in 1..=8 {
             let claims = cache.claim_batch(now, 10).await.unwrap();
@@ -771,7 +924,7 @@ mod tests {
         assert_eq!(causes(&cache).await, 0);
         // A later failure starts over at a minute.
         cache
-            .enqueue(None, vec![repos[0].clone()], now, 0)
+            .enqueue(None, vec![repos[0].clone()], [Cause::Sweep], now, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(now, 10).await.unwrap();
@@ -791,20 +944,32 @@ mod tests {
     #[tokio::test]
     async fn a_new_trigger_brings_a_backed_off_retry_forward() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let now = fail_times(&cache, 4).await;
         // Eight minutes of backoff remain; a push waits only for coalescing.
         let pushed = now - retry_delay_ms(1, "owner/repo", 4) + 1_000;
-        cache.enqueue(None, work(), pushed, 10).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], pushed, 10)
+            .await
+            .unwrap();
         assert!(cache.claim_batch(pushed + 9, 10).await.unwrap().is_empty());
         assert_eq!(cache.claim_batch(pushed + 10, 10).await.unwrap().len(), 1);
     }
     #[tokio::test]
     async fn work_that_arrives_during_a_failed_run_waits_only_for_coalescing() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
-        cache.enqueue(None, work(), 5, 10).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 5, 10)
+            .await
+            .unwrap();
         cache
             .finish_work(Finish::Failed.all(claims), Default::default(), 20, 10)
             .await
@@ -814,7 +979,10 @@ mod tests {
     #[tokio::test]
     async fn a_requeue_retries_after_a_minute_without_counting_as_a_failure() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache
             .finish_work(Finish::Failed.all(claims), Default::default(), 0, 0)
@@ -854,7 +1022,10 @@ mod tests {
     #[tokio::test]
     async fn requeues_count_in_a_row_and_done_or_a_failure_resets_them() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let mut now = 0;
         for requeues in 0..MAX_REQUEUES {
             let claims = cache.claim_batch(now, 10).await.unwrap();
@@ -868,7 +1039,10 @@ mod tests {
         // Work that arrived during the last run survives the Done, reset.
         let claims = cache.claim_batch(now, 10).await.unwrap();
         assert_eq!(claims[0].requeues, MAX_REQUEUES);
-        cache.enqueue(None, work(), now, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], now, 0)
+            .await
+            .unwrap();
         cache
             .finish_work(Finish::Done.all(claims), Default::default(), now, 0)
             .await
@@ -899,7 +1073,10 @@ mod tests {
     #[tokio::test]
     async fn release_keeps_the_requeue_streak_and_recovery_resets_it() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache
             .finish_work(Finish::Requeue.all(claims), Default::default(), 0, 0)
@@ -938,10 +1115,16 @@ mod tests {
     #[tokio::test]
     async fn a_success_resets_the_backoff_of_work_that_arrived_during_it() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         let now = fail_times(&cache, 3).await;
         let claims = cache.claim_batch(now, 10).await.unwrap();
-        cache.enqueue(None, work(), now, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], now, 0)
+            .await
+            .unwrap();
         cache
             .finish_work(Finish::Done.all(claims), Default::default(), now, 0)
             .await
@@ -959,9 +1142,15 @@ mod tests {
     #[tokio::test]
     async fn work_that_arrived_before_a_crash_keeps_its_time_but_the_crash_counts() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
-        cache.enqueue(None, work(), 5, 10).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 5, 10)
+            .await
+            .unwrap();
         cache.recover_work(100).await.unwrap();
         let claims = cache.claim_batch(100, 10).await.unwrap();
         assert_eq!(claims.len(), 1);
@@ -977,26 +1166,20 @@ mod tests {
     #[tokio::test]
     async fn a_persons_work_runs_before_checks_and_the_sweep() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let check = |repo: &str| Work {
-            installation: 1,
-            repo: repo.into(),
-            check_prs: Some(BTreeSet::from([1])),
-            priority: Priority::Check,
+        let check = Cause::Check {
+            prs: BTreeSet::from([1]),
         };
         // The sweep's row was queued first; a person's still claims ahead.
-        cache
-            .enqueue(
-                None,
-                vec![
-                    Work::repository(1, "owner/swept"),
-                    check("owner/checked"),
-                    Work::person(1, "owner/clicked"),
-                ],
-                0,
-                0,
-            )
-            .await
-            .unwrap();
+        for (repo, cause) in [
+            ("owner/swept", Cause::Sweep),
+            ("owner/checked", check),
+            ("owner/clicked", Cause::Push),
+        ] {
+            cache
+                .enqueue(None, vec![Work::new(1, repo)], [cause], 0, 0)
+                .await
+                .unwrap();
+        }
         let claims = cache.claim_batch(0, 10).await.unwrap();
         let order: Vec<_> = claims.iter().map(|c| c.work.repo.as_str()).collect();
         assert_eq!(order, ["owner/clicked", "owner/checked", "owner/swept"]);
@@ -1006,11 +1189,17 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         // The sweep queued at 0; the person's trigger came at 100.
         cache
-            .enqueue(None, vec![Work::repository(1, "one/swept")], 0, 0)
+            .enqueue(None, vec![Work::new(1, "one/swept")], [Cause::Sweep], 0, 0)
             .await
             .unwrap();
         cache
-            .enqueue(None, vec![Work::person(2, "two/clicked")], 100, 0)
+            .enqueue(
+                None,
+                vec![Work::new(2, "two/clicked")],
+                [Cause::Push],
+                100,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(100, 10).await.unwrap();
@@ -1026,24 +1215,28 @@ mod tests {
     async fn an_upsert_keeps_the_more_urgent_class() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         // A person's trigger upgrades queued sweep work.
-        cache.enqueue(None, work(), 0, 0).await.unwrap();
         cache
-            .enqueue(None, vec![Work::person(1, "owner/repo")], 0, 0)
+            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .await
+            .unwrap();
+        cache
+            .enqueue(None, vec![Work::new(1, "owner/repo")], [Cause::Push], 0, 0)
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
-        assert_eq!(claims[0].work.priority, Priority::Person);
+        assert_eq!(claims[0].priority, Priority::Person);
         // A sweep never downgrades queued person work, and a check event
         // does not either.
-        cache.enqueue(None, work(), 5, 0).await.unwrap();
+        cache
+            .enqueue(None, work(), [Cause::Sweep], 5, 0)
+            .await
+            .unwrap();
         cache
             .enqueue(
                 None,
-                vec![Work {
-                    installation: 1,
-                    repo: "owner/repo".into(),
-                    check_prs: Some(BTreeSet::from([1])),
-                    priority: Priority::Check,
+                work(),
+                [Cause::Check {
+                    prs: BTreeSet::from([1]),
                 }],
                 5,
                 0,
@@ -1055,7 +1248,7 @@ mod tests {
             .await
             .unwrap();
         let claims = cache.claim_batch(10, 10).await.unwrap();
-        assert_eq!(claims[0].work.priority, Priority::Person);
+        assert_eq!(claims[0].priority, Priority::Person);
     }
     /// A row's class is the most urgent trigger that ever queued it. A
     /// retry, a requeue, a shutdown's release and a crash's recovery all
@@ -1064,11 +1257,17 @@ mod tests {
     async fn a_retried_requeued_released_or_recovered_run_keeps_its_class() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, vec![Work::person(1, "owner/repo")], 0, 0)
+            .enqueue(None, vec![Work::new(1, "owner/repo")], [Cause::Push], 0, 0)
             .await
             .unwrap();
         cache
-            .enqueue(None, vec![Work::repository(2, "other/swept")], 0, 0)
+            .enqueue(
+                None,
+                vec![Work::new(2, "other/swept")],
+                [Cause::Sweep],
+                0,
+                0,
+            )
             .await
             .unwrap();
         for finish in [Finish::Failed, Finish::Requeue] {
@@ -1083,14 +1282,14 @@ mod tests {
         // outranks the sweep's whole installation.
         let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
         assert_eq!(claims[0].work.installation, 1);
-        assert_eq!(claims[0].work.priority, Priority::Person);
+        assert_eq!(claims[0].priority, Priority::Person);
         cache.release_work().await.unwrap();
         let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
         assert_eq!(claims[0].work.installation, 1);
         cache.recover_work(0).await.unwrap();
         let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
         assert_eq!(claims[0].work.installation, 1);
-        assert_eq!(claims[0].work.priority, Priority::Person);
+        assert_eq!(claims[0].priority, Priority::Person);
     }
     /// The server's periodic scans — pruning delivery IDs and expired
     /// installation mappings, picking the next installation — read through
@@ -1141,6 +1340,6 @@ mod tests {
         let cache = Cache::open(&path, Default::default()).await.unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].work.priority, Priority::Sweep);
+        assert_eq!(claims[0].priority, Priority::Sweep);
     }
 }

@@ -167,6 +167,16 @@ dependency whose scripts, backend or gemspec write a marker file, reached
 directly and through a registry package, and checks that the marker never
 appears.
 
+The catch-up probe reads GitHub with an installation's own token, one
+installation per query, and only repositories the operator settings allow.
+A repository's config reaches it only as the branch prefix its last run
+recorded (`prs.branch`), which goes into the query as a variable, as do
+owner and name: a config can choose which of its own branches are read,
+but not the query's structure or the repository it reads. What it keeps
+(the observation) is the default branch's head, the Count's branch names
+and tips, his open PRs' numbers, heads and `updatedAt`, and his open
+issues' numbers and `updatedAt`, all in the server's own cache.
+
 ## Branch ownership
 
 The Count rewrites and deletes only branches that are provably his.

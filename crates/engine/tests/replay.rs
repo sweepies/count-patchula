@@ -1,10 +1,11 @@
-//! The quiet sweep: a repository whose stored answer stands is skipped
-//! without a request of its own, its replay reading only the store, and
-//! each forcing condition — a changed answer, a store miss, a passed due
-//! or the six-hour bound — keeps it running in full.
+//! The replay: a repository whose stored answer stands settles without a
+//! request of its own, reading only the store; a changed answer or a passed
+//! due time is planned, and runs only when its plans ask for something; a
+//! store miss runs it.
 use patchula_cache::Cache;
+use patchula_cache::settled::DueReason;
 use patchula_cache::watch::{Kind, Poll};
-use patchula_engine::{Engine, Options, Watch};
+use patchula_engine::{Engine, Options, Verdict, Watch};
 use patchula_http::{Exchange, Transport};
 use patchula_testkit::github::{FakeGitHub, Hosts};
 use serde_json::json;
@@ -31,40 +32,30 @@ fn sandbox(files: BTreeMap<String, String>) -> Arc<Sandbox> {
     })
 }
 
-/// The installation the tests' server engine settles its inputs under.
-const INSTALLATION: u64 = 1;
+/// The freshness interval the engine promises: an hour.
+const FRESH_MS: i64 = 3_600_000;
 
-/// A server engine over `fake`: it serves watched rows from the store
-/// within six hours, and its quiet checks replay from it.
 async fn engine(fake: Arc<Sandbox>) -> Engine {
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
     let mut engine = Engine::with_transport("offline-token", cache, 4, fake)
         .unwrap()
         .with_versions_host(false);
     engine.set_watch(Some(Watch {
-        installation: INSTALLATION,
-        poll_ms: 6 * 3_600_000,
+        installation: 1,
+        poll_ms: FRESH_MS,
     }));
     engine
 }
 
-/// A run at `now`, its complete repositories' inputs settled as the
-/// server's finished claim would.
-async fn run(engine: &Engine, now: chrono::DateTime<chrono::Utc>) -> patchula_report::Report {
-    let patchula_engine::Ran {
-        report, settled, ..
-    } = engine
-        .run_settled_at(options(), false, false, now)
+/// A server run at `now`, settled as the server's queue would settle it:
+/// its inputs and its settled row.
+async fn run(engine: &Engine, now: &str) -> patchula_report::Report {
+    let ran = engine
+        .run_settled_at(options(), false, false, at(now))
         .await
         .unwrap();
-    for (repo, inputs) in settled {
-        engine
-            .cache()
-            .settle_inputs(INSTALLATION, &repo, inputs, now.timestamp_millis())
-            .await
-            .unwrap();
-    }
-    report
+    engine.settle_ran(&ran, at(now)).await.unwrap();
+    ran.report
 }
 
 /// The poller's pass at `now` over every watched row, as the server's
@@ -87,6 +78,27 @@ async fn poll(engine: &Engine, now: chrono::DateTime<chrono::Utc>) {
         results.push((row.id, polled.into_iter().next().unwrap_or(Poll::Failed)));
     }
     cache.polled(results, now.timestamp_millis()).await.unwrap();
+}
+
+/// The replay's verdict for `demo/app` at `now`, after the poller kept
+/// the store fresh, settled as the server's queue would settle it.
+async fn replay(engine: &Engine, now: &str) -> Verdict {
+    poll(engine, at(now)).await;
+    let verdict = engine
+        .reevaluate(&["demo/app".into()], at(now), "")
+        .await
+        .unwrap()
+        .remove("demo/app")
+        .unwrap();
+    engine
+        .settle_verdict("demo/app", &verdict, at(now))
+        .await
+        .unwrap();
+    verdict
+}
+
+fn settled(verdict: &Verdict) -> bool {
+    matches!(verdict, Verdict::Settled(_))
 }
 
 /// `{repo}`'s tag catalog lists `name` at `sha` — tags and matching-refs
@@ -115,9 +127,6 @@ fn options() -> Options {
         repositories: vec!["demo/app".into()],
         ..Default::default()
     }
-}
-fn quiet_set(names: &[&str]) -> std::collections::BTreeSet<String> {
-    names.iter().map(|name| name.to_string()).collect()
 }
 
 /// A repository with one github-actions dependency; `waitHours` holds
@@ -149,42 +158,20 @@ fn check_transcript() {
 async fn an_unchanged_repository_is_quiet_without_a_request() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
-    run(&engine, at("2026-10-15T00:00:00Z")).await;
+    run(&engine, "2026-10-15T00:00:00Z").await;
     fake.github.state().log.clear();
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    // No bound forces a run however late: the probe covers GitHub.
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-16T01:00:00Z"] {
+        assert!(settled(&replay(&engine, instant).await), "{instant}");
+    }
     let requests = fake.github.requests();
     assert!(requests.is_empty(), "{requests:?}");
     check_transcript();
 }
 
-/// The bound on skipping: a repository with nothing due still runs in full
-/// once its last complete run is six hours old — and stays quiet just
-/// before it.
-#[tokio::test]
-async fn the_six_hour_bound_forces_a_full_run() {
-    let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
-    let engine = engine(fake.clone()).await;
-    run(&engine, at("2026-10-15T00:00:00Z")).await;
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T05:59:59Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T06:00:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
-    check_transcript();
-}
-
-/// `waitHours` makes the run's `next_due` the held-back release's
-/// eligibility: quiet an instant before it, running at the instant — a
-/// release becoming eligible exactly at `next_due` is a full run.
+/// `waitHours` makes the settled due time the held-back release's
+/// eligibility: settled an instant before it, and at the instant the
+/// release is planned and runs.
 #[tokio::test]
 async fn a_held_back_release_runs_exactly_at_its_due() {
     let fake = sandbox(files(WAITING));
@@ -203,7 +190,7 @@ async fn a_held_back_release_runs_exactly_at_its_due() {
         "2026-10-14T23:00:00Z",
     );
     let engine = engine(fake.clone()).await;
-    let report = run(&engine, at("2026-10-15T00:00:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     let held: Vec<_> = repo
@@ -214,16 +201,11 @@ async fn a_held_back_release_runs_exactly_at_its_due() {
         .collect();
     assert_eq!(held.len(), 1, "{repo:#?}");
     assert_eq!(held[0].eligible_at, "2026-10-15T01:00:00Z");
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:59:59Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
+    assert!(settled(&replay(&engine, "2026-10-15T00:59:59Z").await));
+    // The release's own digest was never settled, so the store-only
+    // replay misses it or plans it; either way the repository runs.
+    let verdict = replay(&engine, "2026-10-15T01:00:00Z").await;
+    assert!(matches!(verdict, Verdict::Run(_)), "{verdict:?}");
     check_transcript();
 }
 
@@ -283,7 +265,7 @@ async fn a_per_hour_hold_frees_as_the_counted_prs_age_out() {
         );
     }
     let engine = engine(fake.clone()).await;
-    let report = run(&engine, at("2026-10-15T00:00:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let actions = report.actions.as_ref().unwrap();
     assert_eq!(
         actions
@@ -303,27 +285,20 @@ async fn a_per_hour_hold_frees_as_the_counted_prs_age_out() {
         2,
         "{actions:?}"
     );
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:59:59Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
+    assert!(settled(&replay(&engine, "2026-10-15T00:59:59Z").await));
+    assert_eq!(
+        replay(&engine, "2026-10-15T01:00:00Z").await,
+        Verdict::Run("next-due")
+    );
     check_transcript();
 }
 
-/// A new release in the catalog changes the answer once the poller has
-/// read it: the replay serves the polled view, the hash differs and the
-/// repository runs in full even though nothing about it moved. Before the
-/// poll the store still holds the old catalog inside its bound, so the
-/// change is honestly invisible and the repository stays quiet, and the
-/// replay sends nothing either way.
+/// A new release in the catalog that is eligible at once changes the
+/// answer and the plans: the repository runs. The config waits on
+/// nothing, so the replay refetches the catalog rather than reusing the
+/// stored view.
 #[tokio::test]
-async fn a_changed_answer_forces_a_full_run() {
+async fn a_changed_answer_with_a_new_plan_runs() {
     let fake = sandbox(files(NOWAIT));
     tag(
         &fake.github,
@@ -340,12 +315,8 @@ async fn a_changed_answer_forces_a_full_run() {
         "2026-10-14T23:00:00Z",
     );
     let engine = engine(fake.clone()).await;
-    run(&engine, at("2026-10-15T00:00:00Z")).await;
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    run(&engine, "2026-10-15T00:00:00Z").await;
+    assert!(settled(&replay(&engine, "2026-10-15T00:30:00Z").await));
     // Published long ago, it is eligible at once: the update lands in the row.
     tag(
         &fake.github,
@@ -354,20 +325,122 @@ async fn a_changed_answer_forces_a_full_run() {
         &"f".repeat(40),
         "2026-01-02T00:00:00Z",
     );
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
-    poll(&engine, at("2026-10-15T00:31:00Z")).await;
-    fake.github.state().log.clear();
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:32:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
-    let requests = fake.github.requests();
-    assert!(requests.is_empty(), "{requests:?}");
+    assert!(matches!(
+        replay(&engine, "2026-10-15T00:30:00Z").await,
+        Verdict::Run(_)
+    ));
+    check_transcript();
+}
+
+/// A release held back by `waitHours` changes the answer but asks for no
+/// write: the replay settles it, due at the release's eligibility.
+#[tokio::test]
+async fn a_changed_answer_that_asks_for_nothing_settles() {
+    changed_answer_asking_for_nothing(false).await;
+}
+
+#[tokio::test]
+async fn a_changed_answer_that_moves_the_dashboard_runs_within_the_interval() {
+    changed_answer_asking_for_nothing(true).await;
+}
+
+/// With a dashboard, which lists the held release, a run brings the
+/// dashboard up to date within the freshness interval instead.
+async fn changed_answer_asking_for_nothing(dashboard: bool) {
+    {
+        let config = WAITING.replace(
+            "prs { dashboard = false }",
+            &format!("prs {{ dashboard = {dashboard} }}"),
+        );
+        let fake = sandbox(files(&config));
+        tag(
+            &fake.github,
+            "actions/checkout",
+            "v20.0.0",
+            &"d".repeat(40),
+            "2026-01-01T00:00:00Z",
+        );
+        let engine = engine(fake.clone()).await;
+        run(&engine, "2026-10-15T00:00:00Z").await;
+        tag(
+            &fake.github,
+            "actions/checkout",
+            "v22.0.0",
+            &"e".repeat(40),
+            "2026-10-15T00:20:00Z",
+        );
+        // Past the catalog's reuse window, the replay reads the release.
+        let verdict = replay(&engine, "2026-10-15T01:10:00Z").await;
+        let Verdict::Settled(Some((_, Some((due, reason))))) = verdict else {
+            panic!("dashboard={dashboard}: {verdict:?}");
+        };
+        if dashboard {
+            assert_eq!(reason, DueReason::Dashboard);
+            assert_eq!(
+                due,
+                at("2026-10-15T01:10:00Z").timestamp_millis() + FRESH_MS
+            );
+            // Settled until then, and at the due instant the dashboard runs.
+            assert!(settled(&replay(&engine, "2026-10-15T02:09:00Z").await));
+            assert_eq!(
+                replay(&engine, "2026-10-15T02:10:00Z").await,
+                Verdict::Run("next-due")
+            );
+        } else {
+            assert_eq!(reason, DueReason::ReleaseAge);
+            assert_eq!(due, at("2026-10-15T02:20:00Z").timestamp_millis());
+        }
+        check_transcript();
+    }
+}
+
+/// A plan a closed window holds is not done: once the window's instant
+/// passes, the replay finds it unheld and runs, and the run writes its PR.
+/// A replay inside the closed window settles and records its turn, which
+/// must not consume the window.
+#[tokio::test]
+async fn a_plan_held_by_a_window_runs_once_the_window_opens() {
+    const WINDOWED: &str = "amends \"PatchulaConfig.pkl\"\nprs { dashboard = false }\ndefaults { waitHours = 0\n releaseNotes = false\n windows { new { cron { \"0 2 * * *\" }\n zone = \"UTC\" } } }\nmanagers = new Listing { \"github-actions\" }\n";
+    let fake = sandbox(files(WINDOWED));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &"d".repeat(40),
+        "2026-01-01T00:00:00Z",
+    );
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v22.0.0",
+        &"e".repeat(40),
+        "2026-01-02T00:00:00Z",
+    );
+    let engine = engine(fake.clone()).await;
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:#?}");
+    let held = report.actions.as_ref().unwrap();
+    assert!(
+        held.pull_requests
+            .iter()
+            .all(|a| a.status != patchula_report::PullRequestStatus::Created),
+        "{held:?}"
+    );
+    let open = |fake: &Sandbox| {
+        fake.github.state().repositories["demo/app"]
+            .prs
+            .values()
+            .filter(|pr| pr["state"] == "open")
+            .count()
+    };
+    assert_eq!(open(&fake), 0);
+    let inside = replay(&engine, "2026-10-15T01:00:00Z").await;
+    assert!(settled(&inside), "{inside:?}");
+    let verdict = replay(&engine, "2026-10-15T02:00:00Z").await;
+    assert_eq!(verdict, Verdict::Run("plan-changed"));
+    run(&engine, "2026-10-15T02:00:00Z").await;
+    assert!(open(&fake) > 0, "the window's plans are written");
     check_transcript();
 }
 
@@ -384,31 +457,26 @@ fn inventory_reads(github: &FakeGitHub) -> usize {
         .count()
 }
 
-/// A repository without a config settles: its full run stores that, and
-/// the sweep skips it without a request until the six-hour bound, which
-/// runs it in full again.
+/// A repository without a config settles: its run stores that, and the
+/// replay settles it without a request; only the probe or a push's
+/// webhook sees a config appear.
 #[tokio::test]
-async fn a_repository_without_a_config_settles_until_the_bound() {
+async fn a_repository_without_a_config_settles() {
     let fake = sandbox(BTreeMap::from([("README.md".into(), "# app\n".into())]));
     let engine = engine(fake.clone()).await;
-    let report = run(&engine, at("2026-10-15T00:00:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Skipped, "{repo:?}");
     fake.github.state().log.clear();
-    for instant in ["2026-10-15T01:00:00Z", "2026-10-15T05:59:59Z"] {
-        let quiet = engine
-            .sweep_quiet(&["demo/app".into()], at(instant))
-            .await
-            .unwrap();
-        assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-15T06:00:00Z"] {
+        assert_eq!(
+            replay(&engine, instant).await,
+            Verdict::Settled(None),
+            "{instant}"
+        );
     }
     let requests = fake.github.requests();
     assert!(requests.is_empty(), "{requests:?}");
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T06:00:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
     check_transcript();
 }
 
@@ -420,9 +488,9 @@ async fn a_repository_without_a_config_settles_until_the_bound() {
 async fn a_config_added_to_a_settled_repository_takes_the_config_path() {
     let fake = sandbox(BTreeMap::from([("README.md".into(), "# app\n".into())]));
     let engine = engine(fake.clone()).await;
-    run(&engine, at("2026-10-15T00:00:00Z")).await;
+    run(&engine, "2026-10-15T00:00:00Z").await;
     fake.github.state().log.clear();
-    let report = run(&engine, at("2026-10-15T00:10:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:10:00Z").await;
     assert_eq!(
         report.repositories[0].status,
         patchula_report::Status::Skipped
@@ -435,29 +503,24 @@ async fn a_config_added_to_a_settled_repository_takes_the_config_path() {
         vec![],
     );
     fake.github.state().log.clear();
-    let report = run(&engine, at("2026-10-15T00:20:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:20:00Z").await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     assert_eq!(repo.commit.as_deref(), Some("pushed"));
     assert_eq!(inventory_reads(&fake.github), 1);
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    assert!(settled(&replay(&engine, "2026-10-15T01:00:00Z").await));
     check_transcript();
 }
 
-/// A repository the sweep has no stored answer for runs in full.
+/// A repository with no stored answer runs.
 #[tokio::test]
 async fn an_unseen_repository_runs() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:00:00Z"))
-        .await
-        .unwrap();
-    assert!(quiet.is_empty());
+    assert_eq!(
+        replay(&engine, "2026-10-15T00:00:00Z").await,
+        Verdict::Run("no-stored-answer")
+    );
     check_transcript();
 }
 
@@ -612,17 +675,20 @@ async fn a_repository_with_a_mise_tool_replays_without_running_mise() {
     let runner = patchula_tools::Runner::new(tools.path().join("tools.sqlite"), "offline")
         .with_executor(mise.clone());
     let engine = engine(fake.clone()).await.with_lockfile_runner(runner);
-    let report = run(&engine, at("2026-10-15T00:00:00Z")).await;
+    let report = run(&engine, "2026-10-15T00:00:00Z").await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     let listed = mise.lookups().len();
     assert!(listed > 0, "the run listed node");
     fake.github.state().log.clear();
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
+    // Inside the bound, without a poll: the store answers.
+    let verdict = engine
+        .reevaluate(&["demo/app".into()], at("2026-10-15T00:30:00Z"), "")
         .await
+        .unwrap()
+        .remove("demo/app")
         .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    assert!(settled(&verdict), "{verdict:?}");
     assert_eq!(mise.lookups().len(), listed, "the replay ran no mise");
     let requests = fake.github.requests();
     assert!(requests.is_empty(), "{requests:?}");

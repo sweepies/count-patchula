@@ -11,6 +11,8 @@ use super::*;
 pub struct BatchRun {
     /// The claimed work; a discovery row has an empty `repo`.
     pub work: Vec<Work>,
+    /// The claims, with their causes and classes.
+    pub claims: Vec<Claim>,
     /// The merged attribution of the claims.
     pub attribution: Attribution,
     /// Tokio time the batch took, which a paused clock advances only by
@@ -29,17 +31,21 @@ struct Recording {
 impl Batch for Recording {
     fn run<'a>(
         &'a self,
-        work: &'a [Work],
+        claims: &'a [Claim],
         settings: &'a Settings,
-        attribution: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
         Box::pin(async move {
             let started = tokio::time::Instant::now();
-            let result = self.inner.run(work, settings, attribution).await;
+            let result = self.inner.run(claims, settings).await;
             let failed = result.as_ref().map_or(true, BatchOutcome::failed);
+            let mut attribution = Attribution::default();
+            for claim in claims {
+                attribution.merge(&claim.attribution);
+            }
             self.batches.lock().expect("batch log").push(BatchRun {
-                work: work.to_vec(),
-                attribution: attribution.clone(),
+                work: claims.iter().map(|c| c.work.clone()).collect(),
+                claims: claims.to_vec(),
+                attribution,
                 elapsed: started.elapsed(),
                 failed,
             });
@@ -71,6 +77,7 @@ impl Batch for Recording {
 
 pub use super::differential::{Collect, checked as differentials, enable as enable_differential};
 pub use crate::poller::Tick;
+pub use crate::probe::ProbeTick;
 
 /// A server over `transport` and `cache`, acting as `app`.
 pub struct Server {
@@ -79,6 +86,7 @@ pub struct Server {
     cache: Cache,
     app: Arc<App>,
     poller: crate::poller::Poller,
+    prober: crate::probe::Prober,
 }
 
 impl Server {
@@ -94,6 +102,12 @@ impl Server {
         settings: Settings,
     ) -> Self {
         let poller = crate::poller::Poller::new(app.clone(), transport.clone(), cache.clone());
+        let prober = crate::probe::Prober::new(
+            app.clone(),
+            transport.clone(),
+            cache.clone(),
+            bot_login.into(),
+        );
         let engines = Arc::new(Engines {
             app: app.clone(),
             transport,
@@ -128,7 +142,14 @@ impl Server {
             cache,
             app,
             poller,
+            prober,
         }
+    }
+
+    /// Runs one probe tick at the current clock, as the prober's task
+    /// would, and returns what it did.
+    pub async fn probe(&self, settings: &Settings) -> Result<ProbeTick, Error> {
+        self.prober.tick(settings, now()).await
     }
 
     /// Runs the poller's ticks until no watch row is due at the current

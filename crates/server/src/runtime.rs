@@ -12,7 +12,8 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use patchula_cache::{
     Cache,
-    queue::{Attribution, Claim, Finish, MAX_REQUEUES, Priority, Work},
+    queue::{Attribution, Cause, Claim, Entry, Finish, MAX_REQUEUES, Work},
+    settled::{Settle, Update},
 };
 use patchula_config::settings::Settings;
 use patchula_engine::Engine;
@@ -218,6 +219,12 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         transport.clone(),
         cache.clone(),
     ));
+    let prober = Arc::new(crate::probe::Prober::new(
+        app.clone(),
+        transport.clone(),
+        cache.clone(),
+        bot.clone(),
+    ));
     let ready = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind(options.listen)
         .await
@@ -254,7 +261,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         webhook,
         ready,
         runner,
-        poller,
+        (poller, prober),
         signal(),
         options.shutdown_timeout,
         stop,
@@ -333,9 +340,9 @@ struct BatchOutcome {
     /// The batch's public record, spawned by the worker once the claims
     /// finish so a record can never hold one.
     record: Option<RecordJob>,
-    /// What each repository whose run completed read, by repository,
+    /// What each repository's run or replay settles, by repository,
     /// lowercased; settled with its claim.
-    settled: patchula_engine::Settled,
+    settled: BTreeMap<String, Settle>,
     /// The instant the batch's run evaluated at, for the replay check.
     #[cfg_attr(not(feature = "testing"), allow(dead_code))]
     ran_at: Option<DateTime<Utc>>,
@@ -422,9 +429,8 @@ impl BatchOutcome {
 trait Batch: Send + Sync + 'static {
     fn run<'a>(
         &'a self,
-        work: &'a [Work],
+        claims: &'a [Claim],
         settings: &'a Settings,
-        attribution: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>>;
     /// Spawns the batch's public record. Called only after the batch's
     /// claims finish, so a bound may wait for a slot here without holding
@@ -553,12 +559,15 @@ impl Batch for Engines {
     }
     fn run<'a>(
         &'a self,
-        work: &'a [Work],
+        claims: &'a [Claim],
         settings: &'a Settings,
-        attribution: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
         Box::pin(async move {
-            let id = work.first().ok_or(Error::new("empty batch"))?.installation;
+            let id = claims
+                .first()
+                .ok_or(Error::new("empty batch"))?
+                .work
+                .installation;
             if !settings.installation_allowed(id) {
                 skip_report("installation not allowlisted", false);
                 return Ok(BatchOutcome::default());
@@ -567,7 +576,13 @@ impl Batch for Engines {
             // record: every batch past the allowlist check needs it anyway.
             let client =
                 installation_client(&self.app, id, &self.cache, settings, &self.transport)?;
-            if work.iter().any(|w| w.repo.is_empty()) {
+            let discovery_only = claims.iter().all(|c| c.work.repo.is_empty());
+            if claims.iter().any(|c| c.work.repo.is_empty()) {
+                // The repositories discovery lists are queued for its causes.
+                let mut attribution = Attribution::default();
+                for claim in claims.iter().filter(|c| c.work.repo.is_empty()) {
+                    attribution.merge(&claim.attribution);
+                }
                 let mut repos = Vec::new();
                 let mut listed = Vec::new();
                 // Public entries apply only over private evidence older
@@ -583,7 +598,7 @@ impl Batch for Engines {
                         // Unknown visibility counts as private, which the public API hides.
                         let private = entry.private.unwrap_or(true);
                         listed.push((repo.clone(), private));
-                        repos.push(Work::repository(id, repo));
+                        repos.push(Work::new(id, repo));
                     }
                 }
                 self.cache
@@ -592,7 +607,7 @@ impl Batch for Engines {
                         repos,
                         now().timestamp_millis(),
                         settings.server.coalescing_ms as i64,
-                        attribution.clone(),
+                        attribution,
                     )
                     .await
                     .map_err(Error::cause("cannot persist discovered repositories"))?;
@@ -604,63 +619,84 @@ impl Batch for Engines {
                     "discovery completed; repository work queued for a separate batch");
             }
             let mut repositories = Vec::new();
-            for item in work
+            let mut replay = Vec::new();
+            for claim in claims
                 .iter()
-                .filter(|w| !w.repo.is_empty() && settings.allows(id, &w.repo))
+                .filter(|c| !c.work.repo.is_empty() && settings.allows(id, &c.work.repo))
             {
                 if patchula_http::site::scope(
                     "check-candidate",
-                    check_candidate(&self.cache, &client, item, &self.bot_login),
+                    check_candidate(&self.cache, &client, claim, &self.bot_login),
                 )
                 .await?
                 {
-                    repositories.push(item.repo.clone());
+                    // A claim only the sweep or a due time queued is
+                    // re-evaluated from the store first.
+                    if claim.entry() == Entry::Replay {
+                        replay.push(claim.work.repo.clone());
+                    } else {
+                        repositories.push(claim.work.repo.clone());
+                    }
+                }
+            }
+            let mut settles = BTreeMap::new();
+            if !replay.is_empty() {
+                let verdicts = {
+                    let mut slot = self.engine(id, settings).await?;
+                    slot.engine().set_watch(Some(watch(id, settings)));
+                    let verdicts = slot
+                        .engine()
+                        .reevaluate(&replay, now(), &fingerprint(settings))
+                        .await;
+                    slot.finish();
+                    verdicts
+                };
+                match verdicts {
+                    Ok(verdicts) => {
+                        let mut quiet = 0;
+                        for (repo, verdict) in verdicts {
+                            match verdict {
+                                patchula_engine::Verdict::Run(_) => repositories.push(repo),
+                                patchula_engine::Verdict::Settled(update) => {
+                                    quiet += 1;
+                                    if let Some((evaluated, due)) = update {
+                                        settles.insert(
+                                            repo.to_ascii_lowercase(),
+                                            Settle {
+                                                inputs: None,
+                                                update: Some(Update::Replayed { evaluated, due }),
+                                                follow: Vec::new(),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if quiet > 0 {
+                            tracing::info!(target: "patchula_server", quiet, repositories = replay.len(), "repositories settled from the replay");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "patchula_server", %error, "replay failed; repositories run in full");
+                        repositories.extend(replay);
+                    }
                 }
             }
             // Empty repositories would mean discovery to the engine. Never pass that
             // through after filtering a queue batch: it could escape the allowlist.
             if repositories.is_empty() {
                 skip_report(
-                    if work.iter().all(|w| w.repo.is_empty()) {
+                    if discovery_only {
                         "discovery-only batch; no repository runs"
                     } else {
                         "no eligible repository runs"
                     },
-                    work.iter().all(|w| w.repo.is_empty()),
+                    discovery_only,
                 );
-                return Ok(BatchOutcome::default());
-            }
-            // A batch the sweep alone enqueued — sweep-priority claims,
-            // no check candidates, no deliveries, nothing retried or
-            // recovered — may finish a repository whose stored answer
-            // still stands without a GitHub request of its own. Anything
-            // else runs in full.
-            let quiet_sweep = work.iter().all(|w| {
-                !w.repo.is_empty() && w.priority == Priority::Sweep && w.check_prs.is_none()
-            }) && attribution.deliveries.is_empty()
-                && attribution.reasons.iter().all(|reason| reason == "sweep");
-            if quiet_sweep {
-                let quiet = {
-                    let mut slot = self.engine(id, settings).await?;
-                    slot.engine().set_watch(Some(watch(id, settings)));
-                    let quiet = slot.engine().sweep_quiet(&repositories, now()).await;
-                    slot.finish();
-                    quiet
-                };
-                match quiet {
-                    Ok(quiet) if !quiet.is_empty() => {
-                        tracing::info!(target: "patchula_server", quiet = quiet.len(), repositories = repositories.len(), "quiet repositories skipped on the sweep");
-                        repositories.retain(|repo| !quiet.contains(repo));
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(target: "patchula_server", %error, "quiet sweep check failed; repositories run in full");
-                    }
-                }
-                if repositories.is_empty() {
-                    skip_report("every repository's stored answer stood on the sweep", false);
-                    return Ok(BatchOutcome::default());
-                }
+                return Ok(BatchOutcome {
+                    settled: settles,
+                    ..BatchOutcome::default()
+                });
             }
             let started = now();
             // The instant the run evaluates at, taken once it holds its
@@ -738,10 +774,26 @@ impl Batch for Engines {
             let mut outcome = BatchOutcome::report(&report);
             outcome.record = record;
             outcome.ran_at = Some(ran_at);
-            outcome.settled = settled
-                .into_iter()
-                .map(|(repo, inputs)| (repo.to_ascii_lowercase(), inputs))
-                .collect();
+            let fingerprint = fingerprint(settings);
+            outcome.settled = settles;
+            for (repo, settle) in settled {
+                let mut answer = settle.answer;
+                answer.fingerprint = fingerprint.clone();
+                outcome.settled.insert(
+                    repo.to_ascii_lowercase(),
+                    Settle {
+                        inputs: settle.inputs,
+                        update: Some(Update::Ran(answer)),
+                        // A merge of his moved the default branch: what it
+                        // frees is read at once, whatever its delivery.
+                        follow: if settle.merged {
+                            vec![Cause::OwnWrite]
+                        } else {
+                            Vec::new()
+                        },
+                    },
+                );
+            }
             if result.is_err() {
                 outcome.error_kinds.insert("engine-error", 1);
             }
@@ -1367,8 +1419,8 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
     for claim in &claims {
         attribution.merge(&claim.attribution);
     }
-    tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(), reasons = ?attribution.reasons, delivery_ids = ?attribution.deliveries, "batch started");
-    let result = runner.run(&work, settings, &attribution).await;
+    tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(), causes = ?attribution.causes, delivery_ids = ?attribution.deliveries, "batch started");
+    let result = runner.run(&claims, settings).await;
     let (mut outcome, error) = match result {
         Ok(outcome) => (outcome, None),
         Err(error) => (BatchOutcome::whole("batch-operation"), Some(error)),
@@ -1418,10 +1470,10 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
         .iter()
         .filter(|(_, finish)| *finish == Finish::Done)
         .filter_map(|(claim, _)| {
-            let inputs = outcome
+            let settle = outcome
                 .settled
                 .remove(&claim.work.repo.to_ascii_lowercase())?;
-            Some((claim.work.repo.clone(), inputs))
+            Some((claim.work.repo.clone(), settle))
         })
         .collect();
     let settled = cache
@@ -1467,7 +1519,7 @@ async fn run_until(
     webhook: Webhook,
     ready: Arc<AtomicBool>,
     runner: Arc<dyn Batch>,
-    poller: Arc<crate::poller::Poller>,
+    (poller, prober): (Arc<crate::poller::Poller>, Arc<crate::probe::Prober>),
     shutdown: impl Future<Output = ()>,
     timeout: Duration,
     stop: watch::Sender<bool>,
@@ -1479,6 +1531,9 @@ async fn run_until(
     // read through past a row's bound meanwhile, so a late poller costs
     // requests, never freshness.
     let mut polling = tokio::spawn(poller.run(webhook.settings.clone(), stopped.clone()));
+    // The probe is supervised the same way: without it a lost webhook
+    // would go unseen.
+    let mut probing = tokio::spawn(prober.run(webhook.settings.clone(), stopped.clone()));
     let mut worker = tokio::spawn(workers(
         cache.clone(),
         webhook.settings.clone(),
@@ -1501,6 +1556,7 @@ async fn run_until(
         _ = shutdown => {},
         result = &mut worker => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("queue worker stopped unexpectedly"))); },
         result = &mut polling => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("poller stopped unexpectedly"))); },
+        result = &mut probing => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("prober stopped unexpectedly"))); },
         _ = &mut server => { failure = Some(Error::new("HTTP server stopped unexpectedly")); },
     }
     accepting.store(false, Ordering::Release);
@@ -1543,9 +1599,13 @@ async fn run_until(
     worker.abort();
     server.abort();
     polling.abort();
-    // The `select!` above may already have taken a failed poller's result.
+    probing.abort();
+    // The `select!` above may already have taken a failed task's result.
     if !polling.is_finished() {
         let _ = (&mut polling).await;
+    }
+    if !probing.is_finished() {
+        let _ = (&mut probing).await;
     }
     // Whatever the deadline cut short, no acknowledgement outlives the
     // work it could race.
@@ -1699,29 +1759,39 @@ async fn enqueue_sweep(cache: &Cache, ids: &[u64], settings: &Settings) -> Resul
             None,
             ids.iter()
                 .copied()
-                .map(|id| Work::repository(id, String::default()))
+                .map(|id| Work::new(id, String::default()))
                 .collect(),
             now().timestamp_millis(),
             settings.server.coalescing_ms as i64,
-            Attribution::reason("sweep"),
+            Attribution::cause(Cause::Sweep),
         )
         .await
         .map(|_| ())
         .map_err(Error::cause("cannot persist cron sweep"))
 }
 /// Whether a queued item runs: anything but a check event does, and a
-/// check event does when one of its PRs is the Count's. A repository whose
-/// write receipts hold a PR of his answers from their PR numbers; any other
-/// reads each PR.
+/// check event does when the repository's settled answer reads checks
+/// (auto-merge, a batch's green proofs) and one of its PRs is the Count's.
+/// A repository whose write receipts hold a PR of his answers from their
+/// PR numbers; any other reads each PR.
 async fn check_candidate(
     cache: &Cache,
     client: &Client,
-    work: &Work,
+    claim: &Claim,
     bot: &str,
 ) -> Result<bool, Error> {
-    let Some(numbers) = &work.check_prs else {
+    let Some(numbers) = claim.check_prs() else {
         return Ok(true);
     };
+    let work = &claim.work;
+    let settled = cache
+        .settled(work.installation, &work.repo)
+        .await
+        .map_err(Error::cause("check-event settled row unreadable"))?;
+    if settled.is_some_and(|row| row.configured.is_some() && !row.reads_checks) {
+        return Ok(false);
+    }
+    let numbers = &numbers;
     let receipted = patchula_update::receipted_pulls(cache, &work.repo, bot)
         .await
         .map_err(Error::cause("check-event receipts unreadable"))?;
@@ -1753,6 +1823,27 @@ fn sweep_after(settings: &Settings, now: chrono::DateTime<Utc>) -> Option<chrono
         .after(&now.with_timezone(&tz))
         .next()
         .map(|next| next.with_timezone(&Utc))
+}
+/// What a settled answer was computed with besides the repository: the
+/// build and the operator settings, less the queue's own mechanics.
+fn fingerprint(settings: &Settings) -> String {
+    use sha2::Digest;
+    let mut value = serde_json::to_value(settings).unwrap_or_default();
+    if let Some(server) = value.get_mut("server").and_then(|s| s.as_object_mut()) {
+        for key in [
+            "sweepCron",
+            "sweepTimezone",
+            "pollSecs",
+            "coalescingMs",
+            "batchSize",
+            "workers",
+            "triggers",
+        ] {
+            server.remove(key);
+        }
+    }
+    let digest = sha2::Sha256::digest(format!("{}\n{value}", env!("CARGO_PKG_VERSION")).as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 /// The server's wall clock.
 fn now() -> DateTime<Utc> {

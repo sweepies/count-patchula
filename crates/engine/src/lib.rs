@@ -5,18 +5,19 @@ mod inputs;
 mod lookup;
 mod overrides;
 mod poll;
+mod reevaluate;
 mod replay;
 mod report;
 pub mod repository;
 pub mod settings;
 #[cfg(test)]
 mod state_parity;
-mod sweep;
 mod write;
 #[cfg(feature = "testing")]
-pub use replay::with_unlisted_replay_read;
+pub use reevaluate::{CONFIG_ABSENT, ReplayTime, replay_time, replaying, report_hash};
+pub use reevaluate::{UNCONFIGURED, Verdict};
 #[cfg(feature = "testing")]
-pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
+pub use replay::with_unlisted_replay_read;
 #[cfg(feature = "testing")]
 pub use write::{recheck_changes, rechecked};
 
@@ -158,9 +159,19 @@ pub struct Watch {
 /// The bound of a watched input outside a server: the default
 /// `server.pollSecs`.
 pub const DEFAULT_POLL_MS: i64 = 3_600_000;
-/// Each complete repository's inputs from a run, by repository: what its
-/// answer was computed from, for the server's watch and input rows.
-pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
+/// What a run settles for one repository: a complete answer's inputs, for
+/// the server's watch and input rows, the answer for its settled row, and
+/// whether the run merged a pull request of his.
+#[derive(Clone, Debug)]
+pub struct Settle {
+    pub inputs: Option<Vec<patchula_cache::watch::Input>>,
+    pub answer: patchula_cache::settled::Answer,
+    pub merged: bool,
+}
+/// Each repository's settle from a run, by repository.
+pub type Settled = BTreeMap<String, Settle>;
+/// Each complete repository's inputs from a lookup, by repository.
+pub type Inputs = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
 /// The Count's open PRs in each repository as its run left them
 /// (`patchula_update::open`), by repository; a repository whose run cannot
 /// name them all is absent.
@@ -177,7 +188,7 @@ pub struct Ran {
     pub visibility: BTreeMap<String, bool>,
 }
 /// The inputs of each repository in `work` that ended complete.
-fn settled(work: &mut [Work]) -> Settled {
+fn inputs(work: &mut [Work]) -> Inputs {
     work.iter_mut()
         .filter(|w| w.report.status == Status::Complete)
         .filter_map(|w| Some((w.report.repository.clone(), w.inputs.take()?)))
@@ -195,13 +206,20 @@ struct Work {
     snapshot: patchula_update::Snapshot,
     inventory: Option<patchula_update::Inventory>,
     controls: patchula_update::dashboard::Controls,
-    /// [`sweep::hash`] of the lookup-stage report row, before the write
-    /// path adds its tooling and warnings; the sweep compares its own.
+    /// [`reevaluate::hash`] of the lookup-stage report row, before the write
+    /// path adds its tooling and warnings; the replay compares its own.
     lookup_hash: String,
     /// When a `prs.perHour` hold could first lift — the oldest counted
-    /// PR's `created_at` plus the hour — set by the write path for
-    /// [`Engine::record_quiet`]'s `next_due`.
+    /// PR's `created_at` plus the hour — set by the write path for the
+    /// settled due time.
     per_hour_due: Option<chrono::DateTime<chrono::Utc>>,
+    /// The demand the planner's plans made, set by the write path and
+    /// marked done from its branch actions.
+    demand: Option<reevaluate::Demand>,
+    /// The hash of the dashboard content the plans render.
+    dashboard: Option<String>,
+    /// What the run's inventory saw, for the probe.
+    observation: Option<patchula_update::observe::Observation>,
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
@@ -274,6 +292,9 @@ impl Work {
             controls: patchula_update::dashboard::Controls::default(),
             lookup_hash: String::new(),
             per_hour_due: None,
+            demand: None,
+            dashboard: None,
+            observation: None,
             private: None,
             inputs: None,
             local: false,
@@ -589,25 +610,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 43;
+    const VERSION: u32 = 44;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 46;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 46;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 43;
+    const VERSION: u32 = 44;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -1058,9 +1079,9 @@ impl Engine {
         &self,
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(Report, Settled)> {
+    ) -> Result<(Report, Inputs)> {
         let (report, mut work) = self.lookup_work_at(options, now, false, true).await?;
-        Ok((report, settled(&mut work)))
+        Ok((report, inputs(&mut work)))
     }
     /// A run; `record` builds what each complete repository read, which is
     /// otherwise empty.
@@ -1137,7 +1158,40 @@ impl Engine {
         let mut branches = Vec::new();
         let mut pull_requests = Vec::new();
         let mut open = OpenPulls::new();
-        for (w, mut done) in written {
+        let mut wrote = BTreeMap::new();
+        for (mut w, mut done) in written {
+            let name = w.report.repository.clone();
+            let merged = done
+                .pull_requests
+                .iter()
+                .any(|action| action.status == PullRequestStatus::Merged);
+            let changed = done.dashboard_written
+                || done.branches.iter().any(|action| {
+                    matches!(
+                        action.status,
+                        BranchStatus::Created
+                            | BranchStatus::Updated
+                            | BranchStatus::Rebased
+                            | BranchStatus::Merged
+                            | BranchStatus::Deleted
+                    )
+                })
+                || done.pull_requests.iter().any(|action| {
+                    matches!(
+                        action.status,
+                        PullRequestStatus::Created
+                            | PullRequestStatus::Updated
+                            | PullRequestStatus::Closed
+                            | PullRequestStatus::Merged
+                    )
+                });
+            wrote.insert(name, (changed, merged));
+            if let Some(demand) = &mut done.demand {
+                demand.settle(&done.branches);
+            }
+            w.demand = done.demand.take();
+            w.dashboard = done.dashboard.take();
+            w.observation = done.observation.take();
             if let Some(mut pulls) = done.open {
                 // A PR the run closed or merged is no longer open, whatever
                 // view the write left of it, nor is one whose head branch
@@ -1160,11 +1214,25 @@ impl Engine {
             pull_requests.append(&mut done.pull_requests);
         }
         write.record_runs(&mut work).await;
-        let settled = if record {
-            settled(&mut work)
-        } else {
-            Settled::new()
-        };
+        let mut settled = Settled::new();
+        if record && !dry_run {
+            for w in &mut work {
+                let name = w.report.repository.clone();
+                let (changed, merged) = wrote.get(&name).copied().unwrap_or_default();
+                let answer = self.answer(w, changed, now).await?;
+                let inputs = (w.report.status == Status::Complete)
+                    .then(|| w.inputs.take())
+                    .flatten();
+                settled.insert(
+                    name,
+                    Settle {
+                        inputs,
+                        answer,
+                        merged,
+                    },
+                );
+            }
+        }
         let visibility = work
             .iter()
             .filter_map(|w| Some((w.report.repository.clone(), w.private?)))
@@ -1193,6 +1261,54 @@ impl Engine {
             open,
             visibility,
         })
+    }
+    /// Writes what `ran` settles into the settled table, as a server's
+    /// settle would, for the installation the engine's watch names. Test
+    /// builds only.
+    #[cfg(feature = "testing")]
+    pub async fn settle_ran(&self, ran: &Ran, now: chrono::DateTime<chrono::Utc>) -> Result<()> {
+        let installation = self.watch.map_or(1, |watch| watch.installation);
+        for (repo, settle) in &ran.settled {
+            if let Some(inputs) = &settle.inputs {
+                self.cache
+                    .settle_inputs(installation, repo, inputs.clone(), now.timestamp_millis())
+                    .await?;
+            }
+            self.cache
+                .settle_row(
+                    installation,
+                    repo,
+                    patchula_cache::settled::Update::Ran(settle.answer.clone()),
+                    now.timestamp_millis(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+    /// Writes what a replay's verdict settles into the settled table, as a
+    /// server's settle would. Test builds only.
+    #[cfg(feature = "testing")]
+    pub async fn settle_verdict(
+        &self,
+        repo: &str,
+        verdict: &Verdict,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        if let Verdict::Settled(Some((evaluated, due))) = verdict {
+            let installation = self.watch.map_or(1, |watch| watch.installation);
+            self.cache
+                .settle_row(
+                    installation,
+                    repo,
+                    patchula_cache::settled::Update::Replayed {
+                        evaluated: evaluated.clone(),
+                        due: *due,
+                    },
+                    now.timestamp_millis(),
+                )
+                .await?;
+        }
+        Ok(())
     }
     /// When this repository last completed a real run. Schedule windows are
     /// due when one of their times falls between that run and this one.
