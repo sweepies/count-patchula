@@ -186,15 +186,21 @@ impl Poller {
         let polled = match kind {
             Kind::Catalog => {
                 // A mise listing is made for a repository that reads it.
+                // Only a mise row can need one, so no other row reads them.
+                let installation = parse_scope(scope).map(|(installation, _)| installation);
                 let mut dependents = Vec::with_capacity(rows.len());
                 for row in rows {
-                    let found = match parse_scope(scope) {
-                        Some((installation, _)) => self
+                    let found = match installation {
+                        Some(installation) if row.source == "mise" => self
                             .cache
                             .watch_dependents(row.id, installation)
                             .await
-                            .unwrap_or_default(),
-                        None => Vec::new(),
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(target: "patchula_server", %error,
+                                    "cannot read a mise row's dependents; it is left to the runs");
+                                Vec::new()
+                            }),
+                        _ => Vec::new(),
                     };
                     dependents.push(found);
                 }

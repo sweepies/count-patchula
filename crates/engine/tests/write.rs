@@ -3435,9 +3435,11 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
             stop_after: (method, path),
             stopped: Default::default(),
         });
-        Engine::with_transport("offline-installation", cache.clone(), 4, halt)
-            .unwrap()
-            .with_versions_host(false)
+        watched(
+            Engine::with_transport("offline-installation", cache.clone(), 4, halt)
+                .unwrap()
+                .with_versions_host(false),
+        )
     };
     let now = chrono::Utc::now();
     let options = || Options {

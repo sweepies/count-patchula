@@ -593,16 +593,36 @@ impl Client {
         let reading = access.reading();
         let mut records = BTreeMap::<String, Option<Arc<Advisory>>>::new();
         let mut missing = BTreeSet::new();
-        for (id, modified) in latest {
-            let scope = AdvisoryScope {
-                id: id.clone(),
-                share: reading.clone(),
-            };
-            match self.cache.state::<Stored>(&scope).await? {
-                Some(stored) if stored.modified == modified => {
-                    records.insert(id, stored.advisory.map(Arc::new));
+        // Read across the cache's readers at once, as the listings are.
+        let latest: Vec<(String, String)> = latest.into_iter().collect();
+        let read: Vec<(String, Option<Option<Advisory>>)> = stream::iter(0..latest.len())
+            .map(|at| {
+                let (id, modified) = &latest[at];
+                let scope = AdvisoryScope {
+                    id: id.clone(),
+                    share: reading.clone(),
+                };
+                async move {
+                    let stored = self.cache.state::<Stored>(&scope).await?;
+                    Ok::<_, Error>((
+                        id.clone(),
+                        stored
+                            .filter(|stored| stored.modified == *modified)
+                            .map(|stored| stored.advisory),
+                    ))
                 }
-                _ => {
+            })
+            .buffer_unordered(ADVISORY_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<_>>()?;
+        for (id, stored) in read {
+            match stored {
+                Some(advisory) => {
+                    records.insert(id, advisory.map(Arc::new));
+                }
+                None => {
                     missing.insert(id);
                 }
             }

@@ -243,7 +243,9 @@ proposals never name such a release.
 
 ## Bounds
 
-Every watched row's bound is one poll interval, and a change the poller
+Every watched catalog and digest row's bound is one poll interval (a
+vulnerable dependency's catalog takes `advisoryFreshnessSecs` when that is
+shorter, and an OSV query has `advisoryFreshnessSecs`), and a change the poller
 finds waits for the next sweep, since nothing wakes the repository yet. A
 release, prerelease or deprecation is therefore acted on within `pollSecs`
 plus one sweep, up to two hours at the defaults, whatever the repository

@@ -294,10 +294,20 @@ impl Engine {
                         .min()
                         .and_then(crate::catalogs::reuse_hours)
                         .is_some();
-                let source = askers
+                // A forge ref only when every asker reads it from its
+                // forge's tag catalog: any other asker needs the ref polled.
+                let source = if askers
                     .iter()
-                    .find_map(|asker| asker.catalog)
-                    .map_or("github", Source::as_str);
+                    .all(|asker| asker.catalog == Some(Source::ForgeTags))
+                {
+                    forge
+                } else {
+                    askers
+                        .iter()
+                        .filter_map(|asker| asker.catalog)
+                        .find(|catalog| *catalog != Source::ForgeTags)
+                        .map_or("github", Source::as_str)
+                };
                 rows.push(digest(
                     if tag { Kind::Tag } else { Kind::Ref },
                     Some(scope.clone()),

@@ -253,8 +253,8 @@ struct Replayed {
     /// Something it read was not in the store, or an input it read is not
     /// one its last settle listed fresh.
     missed: bool,
-    /// Every row its last settle listed was inside its bound, unwatched
-    /// rows and failed reads excluded.
+    /// Every row its last settle listed was inside its bound; a row with no
+    /// bound or a failed read counts as outside it.
     bounded: bool,
     /// What it missed, for the replay check's finding.
     why: String,

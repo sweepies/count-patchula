@@ -151,7 +151,8 @@ pub struct Watch {
     /// The installation the engine runs for, which owns its scoped rows.
     pub installation: u64,
     /// `server.pollSecs` in milliseconds: the bound of every watched
-    /// catalog and digest.
+    /// digest and catalog. A vulnerable catalog takes the shorter
+    /// `http.advisoryFreshnessSecs` when that is set below it.
     pub poll_ms: i64,
 }
 /// The bound of a watched input outside a server: the default

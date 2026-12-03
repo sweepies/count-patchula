@@ -339,9 +339,10 @@ impl Engines {
         if repositories.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let Ok(mut slot) = self.engine(id, settings).await else {
-            return;
-        };
+        let mut slot = self
+            .engine(id, settings)
+            .await
+            .expect("the replay check builds its engine");
         slot.engine().set_watch(Some(watch(id, settings)));
         let engine = slot.engine();
         let before = engine.request_count().await;
