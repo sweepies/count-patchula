@@ -75,6 +75,7 @@ impl Batch for Recording {
     }
 }
 
+pub use super::TimerTick;
 pub use super::differential::{Collect, checked as differentials, enable as enable_differential};
 pub use crate::poller::Tick;
 pub use crate::probe::ProbeTick;
@@ -84,9 +85,9 @@ pub struct Server {
     runner: Arc<Recording>,
     router: Router,
     cache: Cache,
-    app: Arc<App>,
     poller: crate::poller::Poller,
     prober: crate::probe::Prober,
+    timer: Timer,
 }
 
 impl Server {
@@ -132,6 +133,7 @@ impl Server {
         .with_app(app.clone())
         .with_acknowledger(engines.clone())
         .with_visibility(engines.clone());
+        let timer = Timer::new(app.clone(), cache.clone());
         Self {
             runner: Arc::new(Recording {
                 inner: engines,
@@ -140,9 +142,9 @@ impl Server {
             }),
             router: router(webhook, Arc::new(AtomicBool::new(true))),
             cache,
-            app,
             poller,
             prober,
+            timer,
         }
     }
 
@@ -175,18 +177,43 @@ impl Server {
         std::mem::take(&mut *self.runner.settled.lock().expect("settle log"))
     }
 
-    /// Queues the sweep the way the maintenance task does when `sweepCron`
-    /// comes due: one discovery row per allowed installation the App lists.
-    pub async fn sweep(&self, settings: &Settings) -> Result<(), Error> {
-        let ids: Vec<u64> = self
-            .app
-            .installations()
+    /// Runs one timer tick at the current clock, as the maintenance task
+    /// would: queues what is due, starts discovery where it is due, and
+    /// wakes the dependents of watch rows the poller fell behind on.
+    pub async fn tick(&self, settings: &Settings) -> Result<TimerTick, Error> {
+        self.timer.tick(settings, now()).await
+    }
+
+    /// Queues every settled repository for a replay, as if each were due
+    /// now: what the hourly sweep used to do. Test builds only, for
+    /// scenarios that check what a replay of everything costs.
+    pub async fn replay_all(&self, settings: &Settings) -> Result<(), Error> {
+        let rows = self
+            .cache
+            .settled_rows()
             .await
-            .map_err(Error::cause("installation listing failed"))?
-            .into_iter()
-            .filter(|id| settings.installation_allowed(*id))
-            .collect();
-        enqueue_sweep(&self.cache, &ids, settings).await
+            .map_err(Error::cause("cannot read settled rows"))?;
+        for row in rows.into_iter().filter(|row| row.configured.is_some()) {
+            self.cache
+                .enqueue(
+                    None,
+                    vec![Work::new(row.installation, row.repo)],
+                    [Cause::Due(patchula_cache::settled::DueReason::Uncomputable)],
+                    now().timestamp_millis(),
+                    settings.server.coalescing_ms as i64,
+                )
+                .await
+                .map_err(Error::cause("cannot queue replays"))?;
+        }
+        Ok(())
+    }
+
+    /// The earliest instant anything the server schedules comes due.
+    pub async fn next_wake(&self) -> Result<Option<i64>, Error> {
+        self.cache
+            .next_wake()
+            .await
+            .map_err(Error::cause("cannot read the next wake"))
     }
 
     /// Posts a webhook delivery through the real router and returns its
@@ -212,9 +239,4 @@ impl Server {
             &mut *self.runner.batches.lock().expect("batch log"),
         ))
     }
-}
-
-/// When `sweepCron` next fires after `now`; `None` when it never does.
-pub fn sweep_after(settings: &Settings, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    super::sweep_after(settings, now)
 }

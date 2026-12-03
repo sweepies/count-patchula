@@ -1585,7 +1585,9 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
         .enqueue(
             None,
             vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Sweep],
+            [patchula_cache::queue::Cause::Upstream(
+                patchula_cache::watch::Kind::Catalog,
+            )],
             0,
             0,
         )
@@ -1766,7 +1768,9 @@ async fn shutdown_finishes_batch_or_requeues_at_deadline() {
             .enqueue(
                 None,
                 vec![Work::new(1, "owner/repo")],
-                [patchula_cache::queue::Cause::Sweep],
+                [patchula_cache::queue::Cause::Upstream(
+                    patchula_cache::watch::Kind::Catalog,
+                )],
                 0,
                 0,
             )
@@ -1817,7 +1821,9 @@ async fn sigterm_during_batch_retains_unfinished_work() {
         .enqueue(
             None,
             vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Sweep],
+            [patchula_cache::queue::Cause::Upstream(
+                patchula_cache::watch::Kind::Catalog,
+            )],
             0,
             0,
         )
@@ -1852,20 +1858,65 @@ async fn sigterm_during_batch_retains_unfinished_work() {
     assert!(!state.accepting.load(Ordering::Acquire));
     assert_eq!(state.cache.claim_batch(i64::MAX, 1).await.unwrap().len(), 1);
 }
-#[test]
-fn cron_obeys_timezone_and_can_be_disabled() {
-    let mut settings = settings();
-    settings.server.sweep_cron = Some("0 0 9 * * *".into());
-    settings.server.sweep_timezone = "America/New_York".into();
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-15T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+/// The timer queues a settled repository once its due time passes, with
+/// the due time's reason, and starts an installation's discovery at once
+/// when nothing of it is settled, then once per freshness interval.
+#[tokio::test]
+async fn the_timer_runs_due_repositories_and_discovers_once_per_interval() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    github.state().installations = vec![1, 2];
+    let transport: Arc<dyn Transport> = github.clone();
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    cache
+        .settle_row(
+            1,
+            "owner/repo",
+            Update::Ran(patchula_cache::settled::Answer {
+                configured: true,
+                due: Some((100_000, patchula_cache::settled::DueReason::ReleaseAge)),
+                ..Default::default()
+            }),
+            0,
+        )
+        .await
+        .unwrap();
+    let timer = Timer::new(lookup_app(transport, 1), cache.clone());
+    let settings = settings();
+    let at = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap();
+    let fresh = settings.server.freshness_secs as i64 * 1000;
+    // Installation 2 has nothing settled: it is discovered at once.
+    let tick = timer.tick(&settings, at(50_000)).await.unwrap();
+    assert_eq!((tick.due, tick.discovered), (0, 1));
+    let mut discovered = tick.discovered;
+    let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
+    assert_eq!(claims[0].work, Work::new(2, ""));
+    cache
+        .finish_work(Finish::Done.all(claims), Default::default(), 50_000, 0)
+        .await
+        .unwrap();
+    // The settled repository runs at its due time, for its reason.
+    let tick = timer.tick(&settings, at(100_000)).await.unwrap();
+    assert_eq!(tick.due, 1);
+    discovered += tick.discovered;
+    let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
     assert_eq!(
-        sweep_after(&settings, now).unwrap().to_rfc3339(),
-        "2026-10-15T13:00:00+00:00"
+        claims[0].attribution.causes,
+        [Cause::Due(patchula_cache::settled::DueReason::ReleaseAge)].into()
     );
-    settings.server.sweep_cron = None;
-    assert!(sweep_after(&settings, now).is_none());
+    cache
+        .finish_work(Finish::Done.all(claims), Default::default(), 100_000, 0)
+        .await
+        .unwrap();
+    // Over two intervals each installation is discovered exactly twice.
+    let mut now = 100_001;
+    while now < 50_000 + 2 * fresh {
+        let tick = timer.tick(&settings, at(now)).await.unwrap();
+        assert_eq!(tick.due, 0);
+        discovered += tick.discovered;
+        now += fresh / 120;
+    }
+    assert_eq!(discovered, 4);
+    patchula_testkit::transcripts::check(&transcripts());
 }
 #[tokio::test]
 async fn report_directory_preserves_versioned_contract() {
@@ -2765,7 +2816,9 @@ async fn a_batch_releases_its_claim_before_recording() {
         .enqueue(
             None,
             vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Sweep],
+            [patchula_cache::queue::Cause::Upstream(
+                patchula_cache::watch::Kind::Catalog,
+            )],
             0,
             0,
         )
@@ -2977,7 +3030,7 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
         &cache,
         &claimed(
             &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Sweep),
+            &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
         ),
         &settings,
     )
@@ -3069,7 +3122,7 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
             &cache,
             &claimed(
                 &[Work::new(1, "owner/repo")],
-                &Attribution::cause(Cause::Sweep),
+                &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
             ),
             &settings,
         )
@@ -3209,7 +3262,10 @@ async fn a_sweep_over_quiet_repositories_makes_no_requests() {
     let outcome = ran(
         &runner,
         &cache,
-        &claimed(&work, &Attribution::cause(Cause::Sweep)),
+        &claimed(
+            &work,
+            &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
+        ),
         &settings,
     )
     .await;

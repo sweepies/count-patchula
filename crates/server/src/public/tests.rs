@@ -226,7 +226,9 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
         .enqueue(
             None,
             vec![Work::new(1, "acme/app")],
-            [patchula_cache::queue::Cause::Sweep],
+            [patchula_cache::queue::Cause::Upstream(
+                patchula_cache::watch::Kind::Catalog,
+            )],
             0,
             0,
         )

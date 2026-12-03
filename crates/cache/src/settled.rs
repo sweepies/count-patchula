@@ -320,6 +320,116 @@ impl Cache {
         })
         .await
     }
+    /// Queues every repository whose due time has passed by `now` with
+    /// [`Cause::Due`](crate::queue::Cause::Due) and clears its due time,
+    /// which the settle that follows writes again. Returns how many.
+    pub async fn enqueue_due(&self, now: i64, coalesce_ms: i64) -> Result<usize> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let due: Vec<(i64, String, Option<i64>)> = {
+                let mut query = tx.prepare(
+                    "SELECT installation,repo,due_reason FROM fleet_settled \
+                     WHERE due_at IS NOT NULL AND due_at<=?1",
+                )?;
+                query
+                    .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            for (installation, repo, reason) in &due {
+                let reason = DueReason::from_stored(*reason).unwrap_or(DueReason::Uncomputable);
+                crate::queue::enqueue_in(
+                    &tx,
+                    &crate::queue::Work::new(*installation as u64, repo.clone()),
+                    &crate::queue::Attribution::cause(crate::queue::Cause::Due(reason)),
+                    now + coalesce_ms,
+                )?;
+                tx.execute(
+                    "UPDATE fleet_settled SET due_at=NULL WHERE installation=?1 AND repo=?2",
+                    params![installation, repo],
+                )?;
+            }
+            tx.commit()?;
+            Ok(due.len())
+        })
+        .await
+    }
+    /// The watch rows with dependents whose next poll is more than
+    /// `overdue_ms` past at `now` with no failure recorded — the poller is
+    /// behind on them, not backing off — each with its dependents.
+    pub async fn overdue_watches(
+        &self,
+        now: i64,
+        overdue_ms: i64,
+    ) -> Result<Vec<(i64, Vec<(u64, String)>)>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare(
+                "SELECT w.id,i.installation,i.repo FROM fleet_watch w \
+                 JOIN fleet_inputs i ON i.watch=w.id \
+                 WHERE w.poll_at<?1 AND w.failures=0 ORDER BY w.id",
+            )?;
+            let mut rows: Vec<(i64, Vec<(u64, String)>)> = Vec::new();
+            for row in query.query_map([now - overdue_ms], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (watch, installation, repo) = row?;
+                match rows.last_mut() {
+                    Some((last, readers)) if *last == watch => readers.push((installation, repo)),
+                    _ => rows.push((watch, vec![(installation, repo)])),
+                }
+            }
+            Ok(rows)
+        })
+        .await
+    }
+    /// The earliest instant anything the server schedules comes due: a
+    /// claimable queue row, a settled due time, a watch row's poll or a
+    /// probe. `None` when nothing is scheduled.
+    pub async fn next_wake(&self) -> Result<Option<i64>> {
+        self.read(move |store| {
+            Ok(store.conn.query_row(
+                "SELECT min(at) FROM (\
+                 SELECT min(available_at) AS at FROM server_work WHERE claimed IS NULL \
+                 UNION ALL SELECT min(due_at) FROM fleet_settled \
+                 UNION ALL SELECT min(probe_at) FROM fleet_settled WHERE configured IS NOT NULL \
+                 UNION ALL SELECT min(poll_at) FROM fleet_watch WHERE poll_at<9223372036854775807)",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+    /// How many repositories of the installation have settled rows.
+    pub async fn settled_count(&self, installation: u64) -> Result<usize> {
+        self.read(move |store| {
+            Ok(store.conn.query_row(
+                "SELECT count(*) FROM fleet_settled WHERE installation=?1",
+                [installation as i64],
+                |r| r.get::<_, i64>(0),
+            )? as usize)
+        })
+        .await
+    }
+    /// Whether the repository's settled inputs include one nothing polls.
+    pub async fn reads_unwatched(&self, installation: u64, repo: &str) -> Result<bool> {
+        let repo = repo.to_owned();
+        self.read(move |store| {
+            Ok(store
+                .conn
+                .query_row(
+                    "SELECT 1 FROM fleet_inputs WHERE installation=?1 AND repo=?2 \
+                     AND max_age_ms=0 LIMIT 1",
+                    params![installation as i64, repo],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        })
+        .await
+    }
     /// Every settled row, in installation and name order.
     pub async fn settled_rows(&self) -> Result<Vec<Row>> {
         self.read(move |store| {

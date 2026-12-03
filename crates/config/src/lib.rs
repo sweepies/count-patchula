@@ -17,6 +17,7 @@ pub use model::*;
 pub use patchula_words::Window;
 pub use virtual_files::load_files;
 
+use chrono::Timelike;
 use chrono::{DateTime, Duration, Utc};
 use miette::{Diagnostic, IntoDiagnostic, NamedSource, SourceSpan, WrapErr};
 use std::path::{Component, Path, PathBuf};
@@ -174,6 +175,50 @@ pub fn window_after(window: &Window, from: DateTime<Utc>) -> Option<DateTime<Utc
         .map(|instant| instant.with_timezone(&Utc))
 }
 
+/// Whether `instant` (a whole minute) is one of the window's cron times.
+fn window_includes(window: &Window, instant: DateTime<Utc>) -> bool {
+    window_after(window, instant - Duration::minutes(1)) == Some(instant)
+}
+
+/// A window's next edge strictly after `from`, and whether it is an
+/// opening: an opening is a cron time whose previous minute is not one; a
+/// closing is the minute after the last of a run of consecutive times.
+/// Inside a run that does not close within 1,500 minutes, the answer is
+/// `from` plus a day, a closing. A window that cannot be read has none.
+pub fn next_edge(window: &Window, from: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
+    // Inside a run of times: the next edge is its closing. `from`'s own
+    // minute counts, as `due` counts it.
+    let minute = from
+        .with_second(0)
+        .and_then(|minute| minute.with_nanosecond(0))
+        .unwrap_or(from);
+    if window_includes(window, minute) {
+        let mut instant = minute;
+        for _ in 0..1500 {
+            let next = instant + Duration::minutes(1);
+            if !window_includes(window, next) {
+                return Some((next, false));
+            }
+            instant = next;
+        }
+        return Some((from + Duration::days(1), false));
+    }
+    // Outside: the next time is an opening, since the minute before it is
+    // at or before `from` and not one.
+    window_after(window, from).map(|first| (first, true))
+}
+
+/// FNV-1a over `parts`: stable across processes and releases, unlike
+/// std's hasher, for the offsets that spread repositories apart.
+pub fn fnv(parts: &[&[u8]]) -> u64 {
+    parts
+        .iter()
+        .flat_map(|part| part.iter())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
 impl Config {
     /// Whether any update this config plans can merge on its own: a merge
     /// policy, a security merge, a rule's merge, or the batch PR's.
@@ -183,17 +228,30 @@ impl Config {
             || self.rules.iter().any(|rule| rule.apply.merge == Some(true))
             || self.prs.batch_merge
     }
-    /// The windows lockfile maintenance runs in: `defaults.windows`, or Monday
-    /// 00:00 to 04:00 UTC when the repository sets none.
-    pub fn maintenance_windows(&self) -> Vec<Window> {
-        if self.defaults.windows.is_empty() {
-            vec![Window {
-                cron: vec!["* 0-3 * * 1".into()],
-                zone: "UTC".into(),
-            }]
-        } else {
-            self.defaults.windows.clone()
+    /// The windows lockfile maintenance runs in: `defaults.windows`, or,
+    /// when the repository sets none, Monday from 00:00 UTC plus an offset
+    /// of up to four hours fixed by the repository's name, to 04:00 UTC.
+    /// The offset spreads every repository's refresh over the morning; the
+    /// same rule holds for the server, the CLI and the Action.
+    pub fn maintenance_windows(&self, repository: &str) -> Vec<Window> {
+        if !self.defaults.windows.is_empty() {
+            return self.defaults.windows.clone();
         }
+        let offset = fnv(&[repository.to_ascii_lowercase().as_bytes()]) % 240;
+        let (hour, minute) = (offset / 60, offset % 60);
+        let mut cron = Vec::new();
+        if minute == 0 {
+            cron.push(format!("* {hour}-3 * * 1"));
+        } else {
+            cron.push(format!("{minute}-59 {hour} * * 1"));
+            if hour < 3 {
+                cron.push(format!("* {}-3 * * 1", hour + 1));
+            }
+        }
+        vec![Window {
+            cron,
+            zone: "UTC".into(),
+        }]
     }
 }
 

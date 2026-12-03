@@ -13,9 +13,9 @@ pub enum Priority {
     Person = 0,
     /// A completed check event, the Count's own merge, an advisory.
     Check = 1,
-    /// Everything else: the sweep, discovery, the probe, due times.
+    /// Everything else: discovery, the probe, due times, changed inputs.
     #[default]
-    Sweep = 2,
+    Background = 2,
 }
 impl Priority {
     /// What the queue stored; an unknown value waits behind all of them.
@@ -23,7 +23,7 @@ impl Priority {
         match value {
             0 => Self::Person,
             1 => Self::Check,
-            _ => Self::Sweep,
+            _ => Self::Background,
         }
     }
 }
@@ -67,8 +67,6 @@ pub enum Cause {
     Unwatched,
     /// The store fell behind and cannot answer.
     StaleStore,
-    /// The scheduled sweep.
-    Sweep,
 }
 /// How much a run must read afresh, weakest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,7 +81,7 @@ pub enum Entry {
 impl Cause {
     pub fn entry(&self) -> Entry {
         match self {
-            Self::Upstream(_) | Self::Due(_) | Self::Sweep => Entry::Replay,
+            Self::Upstream(_) | Self::Due(_) => Entry::Replay,
             Self::Push
             | Self::PullRequest
             | Self::Dashboard
@@ -106,7 +104,7 @@ impl Cause {
             Self::Check { .. } | Self::OwnWrite | Self::Upstream(crate::watch::Kind::Advisory) => {
                 Priority::Check
             }
-            _ => Priority::Sweep,
+            _ => Priority::Background,
         }
     }
 }
@@ -627,7 +625,13 @@ mod tests {
             .unwrap();
         for delivery in ["first", "second"] {
             cache
-                .enqueue(Some(delivery.into()), work(), [Cause::Sweep], 0, 0)
+                .enqueue(
+                    Some(delivery.into()),
+                    work(),
+                    [Cause::Upstream(crate::watch::Kind::Catalog)],
+                    0,
+                    0,
+                )
                 .await
                 .unwrap();
         }
@@ -638,7 +642,13 @@ mod tests {
         );
         assert!(claims[0].attribution.causes.contains(&Cause::Discovery));
         cache
-            .enqueue(Some("followup".into()), work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                Some("followup".into()),
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -671,11 +681,20 @@ mod tests {
             .await
             .unwrap();
         cache
-            .enqueue_attributed(None, work(), 0, 0, Attribution::cause(Cause::Sweep))
+            .enqueue_attributed(
+                None,
+                work(),
+                0,
+                0,
+                Attribution::cause(Cause::Upstream(crate::watch::Kind::Catalog)),
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 1).await.unwrap();
-        assert_eq!(claims[0].attribution.causes, BTreeSet::from([Cause::Sweep]));
+        assert_eq!(
+            claims[0].attribution.causes,
+            BTreeSet::from([Cause::Upstream(crate::watch::Kind::Catalog)])
+        );
         assert!(claims[0].attribution.deliveries.is_empty());
     }
     fn work() -> Vec<Work> {
@@ -709,7 +728,13 @@ mod tests {
         // The done run answered the first event; the second waits, retried.
         assert_eq!(claims[0].check_prs(), Some(BTreeSet::from([2])));
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -723,7 +748,13 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         for work in [Work::new(1, "one/a"), Work::new(2, "two/a")] {
             cache
-                .enqueue(None, vec![work], [Cause::Sweep], 0, 0)
+                .enqueue(
+                    None,
+                    vec![work],
+                    [Cause::Upstream(crate::watch::Kind::Catalog)],
+                    0,
+                    0,
+                )
                 .await
                 .unwrap();
         }
@@ -731,7 +762,13 @@ mod tests {
         assert_eq!(first[0].work.installation, 1);
         // Installation 1 has more work, but its batch is still running.
         cache
-            .enqueue(None, vec![Work::new(1, "one/b")], [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                vec![Work::new(1, "one/b")],
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let second = cache.claim_batch(0, 10).await.unwrap();
@@ -750,29 +787,59 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         assert!(
             cache
-                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 100, 10)
+                .enqueue(
+                    Some("delivery".into()),
+                    work(),
+                    [Cause::Upstream(crate::watch::Kind::Catalog)],
+                    100,
+                    10
+                )
                 .await
                 .unwrap()
         );
         assert!(
             !cache
-                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 100, 10)
+                .enqueue(
+                    Some("delivery".into()),
+                    work(),
+                    [Cause::Upstream(crate::watch::Kind::Catalog)],
+                    100,
+                    10
+                )
                 .await
                 .unwrap()
         );
         cache
-            .enqueue(None, work(), [Cause::Sweep], 105, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                105,
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(cache.queue_len().await.unwrap(), 1);
         assert!(cache.claim_batch(109, 10).await.unwrap().is_empty());
         let batch = cache.claim_batch(110, 10).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 111, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                111,
+                10,
+            )
             .await
             .unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 112, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                112,
+                10,
+            )
             .await
             .unwrap();
         assert!(cache.claim_batch(130, 10).await.unwrap().is_empty());
@@ -795,7 +862,13 @@ mod tests {
         let path = directory.path().join("cache.sqlite");
         let cache = Cache::open(&path, Default::default()).await.unwrap();
         cache
-            .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                Some("delivery".into()),
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
@@ -804,7 +877,13 @@ mod tests {
         cache.recover_work(0).await.unwrap();
         assert!(
             !cache
-                .enqueue(Some("delivery".into()), work(), [Cause::Sweep], 0, 0)
+                .enqueue(
+                    Some("delivery".into()),
+                    work(),
+                    [Cause::Upstream(crate::watch::Kind::Catalog)],
+                    0,
+                    0
+                )
                 .await
                 .unwrap()
         );
@@ -825,7 +904,13 @@ mod tests {
     async fn a_shutdown_releases_its_claims_without_counting_a_failure() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
@@ -880,7 +965,13 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         let repos = [Work::new(1, "o/broken"), Work::new(1, "o/fine")];
         cache
-            .enqueue(None, repos.to_vec(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                repos.to_vec(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let mut now = 0;
@@ -924,7 +1015,13 @@ mod tests {
         assert_eq!(causes(&cache).await, 0);
         // A later failure starts over at a minute.
         cache
-            .enqueue(None, vec![repos[0].clone()], [Cause::Sweep], now, 0)
+            .enqueue(
+                None,
+                vec![repos[0].clone()],
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                now,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(now, 10).await.unwrap();
@@ -945,14 +1042,26 @@ mod tests {
     async fn a_new_trigger_brings_a_backed_off_retry_forward() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let now = fail_times(&cache, 4).await;
         // Eight minutes of backoff remain; a push waits only for coalescing.
         let pushed = now - retry_delay_ms(1, "owner/repo", 4) + 1_000;
         cache
-            .enqueue(None, work(), [Cause::Sweep], pushed, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                pushed,
+                10,
+            )
             .await
             .unwrap();
         assert!(cache.claim_batch(pushed + 9, 10).await.unwrap().is_empty());
@@ -962,12 +1071,24 @@ mod tests {
     async fn work_that_arrives_during_a_failed_run_waits_only_for_coalescing() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 5, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                5,
+                10,
+            )
             .await
             .unwrap();
         cache
@@ -980,7 +1101,13 @@ mod tests {
     async fn a_requeue_retries_after_a_minute_without_counting_as_a_failure() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
@@ -1023,7 +1150,13 @@ mod tests {
     async fn requeues_count_in_a_row_and_done_or_a_failure_resets_them() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let mut now = 0;
@@ -1040,7 +1173,13 @@ mod tests {
         let claims = cache.claim_batch(now, 10).await.unwrap();
         assert_eq!(claims[0].requeues, MAX_REQUEUES);
         cache
-            .enqueue(None, work(), [Cause::Sweep], now, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                now,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -1074,7 +1213,13 @@ mod tests {
     async fn release_keeps_the_requeue_streak_and_recovery_resets_it() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
@@ -1116,13 +1261,25 @@ mod tests {
     async fn a_success_resets_the_backoff_of_work_that_arrived_during_it() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let now = fail_times(&cache, 3).await;
         let claims = cache.claim_batch(now, 10).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], now, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                now,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -1143,12 +1300,24 @@ mod tests {
     async fn work_that_arrived_before_a_crash_keeps_its_time_but_the_crash_counts() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(cache.claim_batch(0, 10).await.unwrap().len(), 1);
         cache
-            .enqueue(None, work(), [Cause::Sweep], 5, 10)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                5,
+                10,
+            )
             .await
             .unwrap();
         cache.recover_work(100).await.unwrap();
@@ -1171,7 +1340,7 @@ mod tests {
         };
         // The sweep's row was queued first; a person's still claims ahead.
         for (repo, cause) in [
-            ("owner/swept", Cause::Sweep),
+            ("owner/swept", Cause::Upstream(crate::watch::Kind::Catalog)),
             ("owner/checked", check),
             ("owner/clicked", Cause::Push),
         ] {
@@ -1189,7 +1358,13 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         // The sweep queued at 0; the person's trigger came at 100.
         cache
-            .enqueue(None, vec![Work::new(1, "one/swept")], [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                vec![Work::new(1, "one/swept")],
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -1216,7 +1391,13 @@ mod tests {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         // A person's trigger upgrades queued sweep work.
         cache
-            .enqueue(None, work(), [Cause::Sweep], 0, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                0,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -1228,7 +1409,13 @@ mod tests {
         // A sweep never downgrades queued person work, and a check event
         // does not either.
         cache
-            .enqueue(None, work(), [Cause::Sweep], 5, 0)
+            .enqueue(
+                None,
+                work(),
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
+                5,
+                0,
+            )
             .await
             .unwrap();
         cache
@@ -1264,7 +1451,7 @@ mod tests {
             .enqueue(
                 None,
                 vec![Work::new(2, "other/swept")],
-                [Cause::Sweep],
+                [Cause::Upstream(crate::watch::Kind::Catalog)],
                 0,
                 0,
             )
@@ -1340,6 +1527,6 @@ mod tests {
         let cache = Cache::open(&path, Default::default()).await.unwrap();
         let claims = cache.claim_batch(0, 10).await.unwrap();
         assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].priority, Priority::Sweep);
+        assert_eq!(claims[0].priority, Priority::Background);
     }
 }

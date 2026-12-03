@@ -42,7 +42,8 @@ async fn engine(fake: Arc<Sandbox>) -> Engine {
         .with_versions_host(false);
     engine.set_watch(Some(Watch {
         installation: 1,
-        poll_ms: FRESH_MS,
+        fresh_ms: FRESH_MS,
+        spread_ms: 0,
     }));
     engine
 }
@@ -77,7 +78,10 @@ async fn poll(engine: &Engine, now: chrono::DateTime<chrono::Utc>) {
         .unwrap();
         results.push((row.id, polled.into_iter().next().unwrap_or(Poll::Failed)));
     }
-    cache.polled(results, now.timestamp_millis()).await.unwrap();
+    cache
+        .polled(results, now.timestamp_millis(), 0)
+        .await
+        .unwrap();
 }
 
 /// The replay's verdict for `demo/app` at `now`, after the poller kept

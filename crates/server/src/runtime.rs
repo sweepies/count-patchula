@@ -24,7 +24,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     path::PathBuf,
-    str::FromStr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -591,6 +590,18 @@ impl Batch for Engines {
                 let entries = patchula_engine::installation_repositories(&client)
                     .await
                     .map_err(Error::cause("installation discovery failed"))?;
+                // Only a repository new to the installation runs now: a
+                // known one has its settled row, which its own due time,
+                // changes and the probe wake.
+                let known: BTreeSet<String> = self
+                    .cache
+                    .repositories()
+                    .await
+                    .map_err(Error::cause("cannot read recorded repositories"))?
+                    .into_iter()
+                    .filter(|row| row.installation == id)
+                    .map(|row| row.repo)
+                    .collect();
                 for entry in &entries {
                     let repo = entry.full_name.as_str();
                     if settings.allows(id, repo) {
@@ -598,7 +609,9 @@ impl Batch for Engines {
                         // Unknown visibility counts as private, which the public API hides.
                         let private = entry.private.unwrap_or(true);
                         listed.push((repo.clone(), private));
-                        repos.push(Work::new(id, repo));
+                        if !known.contains(&repo) {
+                            repos.push(Work::new(id, repo));
+                        }
                     }
                 }
                 self.cache
@@ -969,7 +982,8 @@ impl Engines {
 fn watch(id: u64, settings: &Settings) -> patchula_engine::Watch {
     patchula_engine::Watch {
         installation: id,
-        poll_ms: settings.server.poll_secs as i64 * 1000,
+        fresh_ms: settings.server.freshness_secs as i64 * 1000,
+        spread_ms: settings.server.window_spread_secs as i64 * 1000,
     }
 }
 /// The engine key for installation `id` under `settings`: the `http`
@@ -1639,32 +1653,18 @@ async fn maintenance(
 ) {
     let mut probe_at = tokio::time::Instant::now();
     let mut watch_at = tokio::time::Instant::now() + WATCH_PASS;
-    // The first sweep is the next one the schedule names, never one at startup:
-    // queued work survives restarts, and the readiness probe below checks the
-    // installations straight away.
-    let mut next_sweep = sweep_after(&settings.current(), now());
-    let mut schedule = (
-        settings.current().server.sweep_cron,
-        settings.current().server.sweep_timezone,
-    );
+    let timer = Timer::new(app.clone(), cache.clone());
     loop {
         if *stop.borrow() {
             break;
         }
         let current = settings.current();
-        let new_schedule = (
-            current.server.sweep_cron.clone(),
-            current.server.sweep_timezone.clone(),
-        );
-        if new_schedule != schedule {
-            next_sweep = sweep_after(&current, now());
-            schedule = new_schedule;
+        // The timer asks nothing of GitHub but an occasional installation
+        // listing: it queues what is due and starts discovery.
+        if let Err(error) = timer.tick(&current, now()).await {
+            tracing::error!(target: "patchula_server", %error, "timer tick failed");
         }
-        let sweep_due = next_sweep.is_some_and(|next| next <= now());
-        if sweep_due || tokio::time::Instant::now() >= probe_at {
-            // A sweep is done once it is queued; a token probe failing after
-            // that marks the server unready but does not queue it again.
-            let mut swept = false;
+        if tokio::time::Instant::now() >= probe_at {
             let result = async {
                 app.bot_login()
                     .await
@@ -1687,10 +1687,6 @@ async fn maintenance(
                         "no allowed App installations available for token probe",
                     ));
                 }
-                if sweep_due {
-                    enqueue_sweep(&cache, &ids, &current).await?;
-                    swept = true;
-                }
                 for id in &ids {
                     app.installation(*id)
                         .token()
@@ -1700,25 +1696,167 @@ async fn maintenance(
                 Ok(())
             }
             .await;
-            let success = result.is_ok();
-            ready.store(success, Ordering::Release);
+            ready.store(result.is_ok(), Ordering::Release);
             if let Err(error) = result {
-                tracing::error!(target: "patchula_server", %error, "readiness/sweep probe failed");
+                tracing::error!(target: "patchula_server", %error, "readiness probe failed");
             }
             probe_at = tokio::time::Instant::now() + Duration::from_secs(30);
-            if sweep_due {
-                next_sweep = if swept {
-                    sweep_after(&current, now())
-                } else {
-                    Some(now() + chrono::Duration::seconds(60))
-                };
-            }
         }
         if tokio::time::Instant::now() >= watch_at {
             watch_at = tokio::time::Instant::now() + WATCH_PASS;
             watch_pass(&cache).await;
         }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = stop.changed() => {} }
+    }
+}
+
+/// What one timer tick queued.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TimerTick {
+    /// Repositories whose due time passed.
+    pub due: usize,
+    /// Installations whose discovery started.
+    pub discovered: usize,
+    /// Repositories a poller fallen behind left without fresh inputs.
+    pub stale: usize,
+}
+
+/// The timer: queues settled repositories whose due time passed, starts
+/// each installation's discovery once per freshness interval at an offset
+/// of its own (at once for an installation nothing is settled for), and,
+/// when the poller has fallen more than an interval behind on a watch row
+/// without a failure to explain it, queues that row's dependents once per
+/// interval. It makes no request but the App's installation listing, at
+/// most once per interval.
+pub(crate) struct Timer {
+    app: Arc<App>,
+    cache: Cache,
+    state: Mutex<TimerState>,
+}
+#[derive(Default)]
+struct TimerState {
+    /// The allowed installations and when they were listed.
+    installations: Option<(Vec<u64>, i64)>,
+    /// Each installation's next discovery.
+    discovery: BTreeMap<u64, i64>,
+    /// When each overdue watch row last woke its dependents.
+    stale: BTreeMap<i64, i64>,
+}
+impl Timer {
+    pub(crate) fn new(app: Arc<App>, cache: Cache) -> Self {
+        Self {
+            app,
+            cache,
+            state: Mutex::default(),
+        }
+    }
+    pub(crate) async fn tick(
+        &self,
+        settings: &Settings,
+        now: DateTime<Utc>,
+    ) -> Result<TimerTick, Error> {
+        let now_ms = now.timestamp_millis();
+        let fresh_ms = settings.server.freshness_secs as i64 * 1000;
+        let coalesce = settings.server.coalescing_ms as i64;
+        let mut tick = TimerTick {
+            due: self
+                .cache
+                .enqueue_due(now_ms, coalesce)
+                .await
+                .map_err(Error::cause("cannot queue due repositories"))?,
+            ..TimerTick::default()
+        };
+        let mut state = self.state.lock().await;
+        let listed = state
+            .installations
+            .as_ref()
+            .is_some_and(|(_, at)| now_ms - at < fresh_ms);
+        if !listed {
+            let ids: Vec<u64> = self
+                .app
+                .installations()
+                .await
+                .map_err(Error::cause("installation listing failed"))?
+                .into_iter()
+                .filter(|id| settings.installation_allowed(*id))
+                .collect();
+            state.installations = Some((ids, now_ms));
+        }
+        let ids = state
+            .installations
+            .as_ref()
+            .map(|(ids, _)| ids.clone())
+            .unwrap_or_default();
+        let mut discover = Vec::new();
+        for id in ids {
+            let next = match state.discovery.get(&id) {
+                Some(next) => *next,
+                None => {
+                    let settled = self
+                        .cache
+                        .settled_count(id)
+                        .await
+                        .map_err(Error::cause("cannot count settled repositories"))?;
+                    if settled == 0 {
+                        now_ms
+                    } else {
+                        let offset =
+                            patchula_config::fnv(&[&id.to_le_bytes()]) % fresh_ms.max(1) as u64;
+                        now_ms + offset as i64
+                    }
+                }
+            };
+            if next <= now_ms {
+                discover.push(Work::new(id, String::new()));
+                state.discovery.insert(id, now_ms + fresh_ms);
+            } else {
+                state.discovery.insert(id, next);
+            }
+        }
+        if !discover.is_empty() {
+            tick.discovered = discover.len();
+            self.cache
+                .enqueue(None, discover, [Cause::Discovery], now_ms, coalesce)
+                .await
+                .map_err(Error::cause("cannot queue discovery"))?;
+        }
+        let overdue = self
+            .cache
+            .overdue_watches(now_ms, fresh_ms)
+            .await
+            .map_err(Error::cause("cannot read overdue watch rows"))?;
+        let mut stale = Vec::new();
+        for (watch, readers) in overdue {
+            if state
+                .stale
+                .get(&watch)
+                .is_some_and(|at| now_ms - at < fresh_ms)
+            {
+                continue;
+            }
+            state.stale.insert(watch, now_ms);
+            stale.extend(readers);
+        }
+        stale.sort();
+        stale.dedup();
+        tick.stale = stale.len();
+        for (installation, repo) in stale {
+            self.cache
+                .enqueue(
+                    None,
+                    vec![Work::new(installation, repo)],
+                    [Cause::StaleStore],
+                    now_ms,
+                    coalesce,
+                )
+                .await
+                .map_err(Error::cause("cannot queue stale repositories"))?;
+        }
+        if tick.stale > 0 {
+            tracing::warn!(target: "patchula_server", repositories = tick.stale,
+                "the poller is an interval behind; repositories that read its rows run in full");
+        }
+        Ok(tick)
     }
 }
 /// How often the maintenance task prunes watch rows without dependents and
@@ -1751,23 +1889,6 @@ async fn watch_pass(cache: &Cache) {
             tracing::warn!(target: "patchula_server", error_kind = error.kind(), "cannot summarize watch rows");
         }
     }
-}
-/// Queues the sweep: one discovery row per installation in `ids`.
-async fn enqueue_sweep(cache: &Cache, ids: &[u64], settings: &Settings) -> Result<(), Error> {
-    cache
-        .enqueue_attributed(
-            None,
-            ids.iter()
-                .copied()
-                .map(|id| Work::new(id, String::default()))
-                .collect(),
-            now().timestamp_millis(),
-            settings.server.coalescing_ms as i64,
-            Attribution::cause(Cause::Sweep),
-        )
-        .await
-        .map(|_| ())
-        .map_err(Error::cause("cannot persist cron sweep"))
 }
 /// Whether a queued item runs: anything but a check event does, and a
 /// check event does when the repository's settled answer reads checks
@@ -1816,14 +1937,6 @@ async fn check_candidate(
     }
     Ok(false)
 }
-fn sweep_after(settings: &Settings, now: chrono::DateTime<Utc>) -> Option<chrono::DateTime<Utc>> {
-    let schedule = patchula_config::schedule(settings.server.sweep_cron.as_deref()?, true).ok()?;
-    let tz = chrono_tz::Tz::from_str(&settings.server.sweep_timezone).ok()?;
-    schedule
-        .after(&now.with_timezone(&tz))
-        .next()
-        .map(|next| next.with_timezone(&Utc))
-}
 /// What a settled answer was computed with besides the repository: the
 /// build and the operator settings, less the queue's own mechanics.
 fn fingerprint(settings: &Settings) -> String {
@@ -1831,9 +1944,8 @@ fn fingerprint(settings: &Settings) -> String {
     let mut value = serde_json::to_value(settings).unwrap_or_default();
     if let Some(server) = value.get_mut("server").and_then(|s| s.as_object_mut()) {
         for key in [
-            "sweepCron",
-            "sweepTimezone",
-            "pollSecs",
+            "freshnessSecs",
+            "windowSpreadSecs",
             "coalescingMs",
             "batchSize",
             "workers",

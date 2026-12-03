@@ -2233,8 +2233,9 @@ async fn actions_lock_maintenance_commits_only_the_lock() {
         .unwrap()
         .with_versions_host(false)
         .with_lockfile_runner(runner);
-    // Monday inside the default maintenance window keeps the plan unheld.
-    let now = "2026-10-12T01:00:00Z".parse().unwrap();
+    // Monday's last minute before 04:00 UTC is inside every repository's
+    // default maintenance window, whatever its offset.
+    let now = "2026-10-12T03:59:00Z".parse().unwrap();
     let report = engine
         .run_at(
             Options {
@@ -3133,8 +3134,9 @@ async fn lockfile_maintenance_plans_and_a_missing_runner_fails_the_branch() {
         .with_versions_host(false);
     let mut config = checkbox_config();
     config.lockfiles.refresh = true;
-    // Monday inside the default maintenance window keeps the plan unheld.
-    let now = "2026-10-12T01:00:00Z".parse().unwrap();
+    // Monday's last minute before 04:00 UTC is inside every repository's
+    // default maintenance window, whatever its offset.
+    let now = "2026-10-12T03:59:00Z".parse().unwrap();
     let report = engine
         .run_at(
             Options {
@@ -3346,7 +3348,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
 fn watched(mut engine: Engine) -> Engine {
     engine.set_watch(Some(patchula_engine::Watch {
         installation: 1,
-        poll_ms: 6 * 3_600_000,
+        fresh_ms: 6 * 3_600_000,
+        spread_ms: 0,
     }));
     engine
 }

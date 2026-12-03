@@ -95,7 +95,7 @@ impl Prober {
         now: DateTime<Utc>,
     ) -> Result<ProbeTick, Error> {
         let now_ms = now.timestamp_millis();
-        let fresh_ms = settings.server.poll_secs as i64 * 1000;
+        let fresh_ms = settings.server.freshness_secs as i64 * 1000;
         let mut tick = ProbeTick::default();
         let installations = self
             .cache
@@ -116,9 +116,20 @@ impl Prober {
                 tick.yielded += 1;
                 continue;
             }
+            // Paced over the interval: at most twice the installation's
+            // share of a tick, and never less than a full query, so a start
+            // with every row due spreads its first round instead of bursting.
+            let settled = self
+                .cache
+                .settled_count(id)
+                .await
+                .map_err(Error::cause("cannot count settled repositories"))?;
+            let fresh = fresh_ms.max(1);
+            let share = (2 * settled as i64 * TICK.as_millis() as i64 + fresh - 1) / fresh;
+            let limit = (share as usize).clamp(CONFIGURED, DUE);
             let due = self
                 .cache
-                .probe_due(id, now_ms, DUE)
+                .probe_due(id, now_ms, limit)
                 .await
                 .map_err(Error::cause("cannot read due probes"))?;
             if due.is_empty() {

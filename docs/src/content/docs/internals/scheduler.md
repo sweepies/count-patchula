@@ -1,6 +1,6 @@
 ---
 title: "Poller"
-description: "How the server re-reads watched catalogs, OSV queries and digests once for the fleet, and how runs and quiet checks read them from the store."
+description: "How the server re-reads watched inputs once for the fleet, wakes the repositories a change affects, runs due repositories, and probes for lost webhooks."
 ---
 `patchula serve` keeps one row per catalog, OSV query, git ref, mutable tag,
 image tag, mise listing and flake input any repository's answer was computed
@@ -12,8 +12,10 @@ read to the same `catalog` and `osv-listing` state a run would. Runs serve
 fresh catalogs and OSV listings from the store, and read through when a row
 is past its bound or its view lacks the versions a run needs. A replay
 reads only the store: anything it cannot find there makes its repository
-run in full. The sweep still runs on `sweepCron`; a change the poller finds
-only updates its row, and nothing is woken by it yet.
+run in full. A changed row wakes the repositories that read it, a
+[timer](#the-timer) runs repositories whose due time passed, and the
+[catch-up probe](#the-catch-up-probe) finds what a lost webhook would have
+said; nothing runs on a schedule of its own.
 
 The CLI and the Action have no poller. They keep the reuse rules in [catalog
 views](/internals/cache/#catalog-views-and-release-age) and the OSV
@@ -23,15 +25,15 @@ listing's freshness window, and write no watch rows.
 
 | Input | Watched | Bound |
 |---|---|---|
-| Catalog | yes | one poll interval, `server.pollSecs` (an hour by default), whatever the dependents wait |
-| Catalog a dependency with an open advisory reads | yes | `pollSecs`, or `http.advisoryFreshnessSecs` when that is shorter |
+| Catalog | yes | one poll interval, `server.freshnessSecs` (an hour by default), whatever the dependents wait |
+| Catalog a dependency with an open advisory reads | yes | `freshnessSecs`, or `http.advisoryFreshnessSecs` when that is shorter |
 | OSV query (direct, lockfile and SBOM packages) | yes | `http.advisoryFreshnessSecs` |
-| Git ref, mutable tag, image tag | yes | `pollSecs` |
-| mise listing, flake input | yes | `pollSecs` |
+| Git ref, mutable tag, image tag | yes | `freshnessSecs` |
+| mise listing, flake input | yes | `freshnessSecs` |
 | Forge ref | no | — (its forge's tag catalog carries it) |
 
 The bound is uniform: a release-age wait no longer relaxes a catalog's
-bound, so every watched catalog is confirmed within `pollSecs` and a
+bound, so every watched catalog is confirmed within `freshnessSecs` and a
 release is seen within the same time for every repository. A forge
 action's catalog has that bound too.
 
@@ -84,11 +86,15 @@ though a `304` still saves the body.
 
 A success replaces the row's `content` (a hash of the answer, the same hash
 a run's input records), sets `observed_at` to now and `changed_at` when the
-content differs, resets `failures`, and schedules the next poll inside the
-bound: `now + max_age_ms`, less up to a tenth of it, spread by the row so
-rows observed together are not all due in one tick. Polling slightly early
-is what lets a run at any moment find the row fresh while the poller keeps
-up. A failure keeps the content, counts the failure and retries after a
+content differs, resets `failures`, and schedules the next poll at the
+row's phase: a slot fixed by a hash of its key in every period of its bound
+less a margin (a twentieth of the bound, 30 seconds to five minutes). Each
+row is re-read once per period whatever its observations, so requests to a
+host spread evenly over the period instead of bunching where rows were
+first read, lateness does not accumulate, and a run at any moment finds the
+row fresh while the poller keeps up. A content change, in the same
+transaction, queues every repository that read something else from the row
+(`Upstream`), which the replay then re-evaluates. A failure keeps the content, counts the failure and retries after a
 minute, doubling each time up to the row's bound (or a minute, for a bound
 shorter than that). A row the poller cannot
 read (its installation is no longer served, its scope no longer matches the
@@ -147,8 +153,8 @@ the run posts the query as before.
 run reads again the catalog of each dependency with an open advisory, and
 of each forge action, whose first read came from the store. On the server
 it serves the stored view when its watch row was confirmed within the
-vulnerable bound (`pollSecs`, or `advisoryFreshnessSecs` when shorter; a
-forge action's catalog keeps `pollSecs`) and reads through otherwise. The
+vulnerable bound (`freshnessSecs`, or `advisoryFreshnessSecs` when shorter; a
+forge action's catalog keeps `freshnessSecs`) and reads through otherwise. The
 first run after an advisory appears reads the catalog live unless its row
 is already that fresh; its settle records the vulnerable bound, and the
 poller keeps the row inside it from then on. A fix PR is still written from
@@ -173,8 +179,8 @@ of every row it read.
 
 ## Quiet checks read only the store
 
-A sweep's quiet check replays each candidate's lookup from its stored
-extraction (see [the quiet sweep](/internals/engine/)) and reads nothing
+A replay re-evaluates each candidate's lookup from its stored
+extraction (see [the replay](/internals/engine/#the-replay)) and reads nothing
 live. It takes catalogs from their stored views and OSV listings from
 `osv-listing` state inside their bounds, advisory records from
 `osv-advisory` state, SBOMs from what the HTTP cache holds fresh or
@@ -217,8 +223,8 @@ poller replaced meanwhile.
 When any of them differs, the run settles and writes nothing derived from
 the stale catalog: the repository's write stops there and it ends
 [`stale`](/reference/report/#repositories), naming the catalogs that
-changed. A stale repository records no schedule turn and no stored answer
-for the sweep, and the server runs it again after a minute, as it does for
+changed. A stale repository records no schedule turn and no settled
+answer, and the server runs it again after a minute, as it does for
 any other race. The fresh views are stored when they can be, and the
 catalogs that changed are remembered for the repository (`changed-catalogs`
 state): its next run reads them live in its lookup, as a manual retry
@@ -245,26 +251,20 @@ proposals never name such a release.
 
 ## Bounds
 
-Every watched catalog and digest row's bound is one poll interval (a
-vulnerable dependency's catalog takes `advisoryFreshnessSecs` when that is
-shorter, and an OSV query has `advisoryFreshnessSecs`), and a change the poller
-finds waits for the next sweep, since nothing wakes the repository yet. A
-release, prerelease or deprecation is therefore acted on within `pollSecs`
-plus one sweep, up to two hours at the defaults, whatever the repository
-waits; before the poller, a catalog with a wait could be up to
-`reuse_hours(waitHours)` old. A moved git tag or image tag is acted on
-within `pollSecs` plus one sweep as well, where runs before read every
-hinted digest on every sweep. A fix for a known advisory is seen within
-the vulnerable bound plus one sweep. Advisory listings keep their bound,
-`advisoryFreshnessSecs` plus one sweep.
-
-Once a changed row wakes the repositories that read it, these bounds come
-back to about one poll interval plus the wake delay.
+Every watched catalog and digest row's bound is the freshness interval F
+(`freshnessSecs`; a vulnerable dependency's catalog takes
+`advisoryFreshnessSecs` when that is shorter, and an OSV query has
+`advisoryFreshnessSecs`), and a change wakes the repositories that read it
+at once. A release, prerelease, deprecation or moved tag is therefore acted
+on within F, whatever the repository waits, and an advisory within its own
+bound. A release reaching its `waitHours`, a window opening and an hourly
+quota freeing run at their due time. A lost webhook is found within F by
+the probe.
 
 A repository without a config reads no catalog or advisory. Once its
 settled row says so, the replay settles it without a request (see [the replay](/internals/engine/#the-replay)),
 so a config added by a push whose webhook was lost is acted on once the
-probe sees it, within `pollSecs` plus one sweep; with the webhook it is
+probe sees it, within `freshnessSecs`; with the webhook it is
 acted on at once when `triggers.push` is on.
 
 ## Causes
@@ -274,7 +274,7 @@ Each queued repository keeps its causes (`patchula_cache::queue::Cause`, in
 
 | Entry | Causes |
 |---|---|
-| Replay: re-evaluate from the store, run only if the plans ask | the sweep, a due time, a changed watch row |
+| Replay: re-evaluate from the store, run only if the plans ask | a due time, a changed watch row |
 | Inventory: run | a push, a pull request or dashboard control, a check, the App adding the repository, discovery, the probe, the Count's own merge |
 | Full: run with live reads | operator settings, a retry, recovered work, a manual run, an unwatched input, a stale store |
 
@@ -307,7 +307,10 @@ plus one; any other prefix is its directory plus a search for the rest,
 a page of 100, with the matches filtered by the prefix after. A repository without a config is asked only for
 `HEAD:patchula.pkl`.
 
-The same answer sets the next probe an interval (`server.pollSecs`) on. A
+The same answer sets the next probe an interval (`server.freshnessSecs`) on.
+Each tick takes at most twice the installation's share of the interval
+(and never less than one full query), so a start with every repository due
+spreads its first round instead of bursting. A
 difference queues the repository with `Probe`, an inventory entry. A run
 that wrote leaves no observation, since its writes moved what it read, so
 its first probe queues it to read what it left; that run writes nothing
@@ -323,11 +326,30 @@ count and points at info level.
 The probe does not see repository settings, checks or reviews; those wait
 for the repository's next run.
 
-## Not yet
+## The timer
 
-- A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep (see [bounds](#bounds)). Due times
-  are recorded but only the sweep acts on them.
-- With the sweep still hourly, a run reads through any row past its bound.
-  The guard that enqueues the fleet when the oldest overdue `poll_at` is more
-  than two intervals late belongs with the timer that replaces the sweep.
+The maintenance task ticks every second. Each tick queues every settled
+repository whose due time passed (`Due(reason)`, a replay entry) and
+clears the due time, which the settle that follows writes again. It starts
+each installation's discovery once per F at an offset of its own (at once
+for an installation nothing is settled for, such as on a first start), and
+discovery queues only repositories new to the installation: a known one
+has its settled row, its own due times, the changes it reads and the
+probe. It lists the App's installations at most once per F.
+
+Due times come from the answer ([the replay](/internals/engine/#the-replay)):
+a held-back release's eligibility, a lockfile defer, an hourly PR quota,
+an interval on for an input nothing polls, and each schedule window's next
+opening and closing. A window's edges move by a fixed per-repository offset
+within `server.windowSpreadSecs`, so repositories sharing a window start
+apart and in the same order every time; the settle at the closing records
+the turn past the window's times, so a later release waits for the next
+opening. Lockfile maintenance's default window opens on Monday at 00:00 UTC
+plus an offset of up to four hours fixed by the repository's name, closing
+at 04:00, for the CLI and the Action as well.
+
+If the poller falls more than an interval behind on a watch row with
+dependents and no failure to explain it, the timer queues those dependents
+with `StaleStore`, a full entry that reads live, once per interval per row,
+and logs a warning. A failing row is backing off, not behind: its
+dependents read through it as a run always does.

@@ -114,7 +114,7 @@ wrote), whether the answer reads checks (`may_merge`), and its due time:
 the earliest instant time alone can change the answer — a held-back
 release's eligibility, a schedule window, a lockfile defer, an hourly PR
 quota freeing — never earlier than now plus the freshness interval
-(`server.pollSecs`) when the instant has passed or cannot be computed. A
+(`server.freshnessSecs`) when the instant has passed or cannot be computed. A
 run that finds no `patchula.pkl` settles just that; a run that does not
 complete settles no answer and is due again an interval later. The queue
 writes the row in the transaction that finishes the claim, so a run that
@@ -130,7 +130,7 @@ all reads the inventory once the scan ends.
 
 ### The replay
 
-A claim whose causes are only the sweep, a due time or a changed watch row
+A claim whose causes are only a due time or a changed watch row
 is re-evaluated
 from the store first (`Engine::reevaluate`, `crates/engine/src/reevaluate.rs`):
 candidates are rebuilt from the cached config and extraction at the

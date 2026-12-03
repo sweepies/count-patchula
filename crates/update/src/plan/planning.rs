@@ -64,8 +64,10 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
         public_only: Default::default(),
     }
 }
+/// Monday's last minute before 04:00 UTC: inside every repository's
+/// default maintenance window, whatever its offset.
 fn monday() -> chrono::DateTime<chrono::Utc> {
-    "2026-10-19T01:00:00Z".parse().unwrap()
+    "2026-10-19T03:59:00Z".parse().unwrap()
 }
 
 #[tokio::test]

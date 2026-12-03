@@ -213,9 +213,12 @@ impl Harness {
         patchula_cache::clock::freeze(ms);
     }
 
-    /// Queues the sweep and runs the queue dry.
+    /// Runs a timer tick, queues a replay of every settled repository (what
+    /// the hourly sweep used to do, which these scenarios measure), and
+    /// runs the queue dry.
     async fn sweep(&self) {
-        self.server.sweep(&self.settings).await.unwrap();
+        self.server.tick(&self.settings).await.unwrap();
+        self.server.replay_all(&self.settings).await.unwrap();
         for batch in self.server.drain(&self.settings).await.unwrap() {
             assert!(!batch.failed, "{batch:?}");
         }
@@ -569,7 +572,10 @@ async fn a_failing_poll_keeps_the_content_and_backs_off_to_the_bound() {
     h.poll().await;
     let (_, _, failures, poll_at, observed) = h.rows(1).remove(0);
     assert_eq!((failures, observed), (0, Some(at)));
-    assert!(poll_at > at + HOUR_MS * 9 / 10 - 1 && poll_at <= at + HOUR_MS);
+    assert!(
+        poll_at > at && poll_at <= at + HOUR_MS,
+        "the next slot of its phase"
+    );
     patchula_testkit::transcripts::check(&transcripts());
 }
 

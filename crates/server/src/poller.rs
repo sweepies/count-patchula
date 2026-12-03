@@ -33,6 +33,8 @@ pub struct Tick {
     pub sources: BTreeMap<(Kind, String), usize>,
     /// Rows whose content changed.
     pub changed: usize,
+    /// Repositories those changes queued.
+    pub woken: usize,
     /// Rows whose read failed.
     pub failed: usize,
     /// Rows left to the runs that list them.
@@ -49,6 +51,7 @@ impl Tick {
             *self.sources.entry(key.clone()).or_default() += count;
         }
         self.changed += other.changed;
+        self.woken += other.woken;
         self.failed += other.failed;
         self.deferred += other.deferred;
         self.due += other.due;
@@ -138,10 +141,15 @@ impl Poller {
         }
         let polled = self
             .cache
-            .polled(results, now.timestamp_millis())
+            .polled(
+                results,
+                now.timestamp_millis(),
+                settings.server.coalescing_ms as i64,
+            )
             .await
             .map_err(Error::cause("cannot record polls"))?;
         tick.changed = polled.changed;
+        tick.woken = polled.woken;
         tick.failed = polled.failed;
         let polls: BTreeMap<&str, usize> = tick
             .polls
