@@ -899,6 +899,50 @@ mod tests {
         assert_eq!(rows, [(700, 2), (0, 0), (600, 8)]);
     }
 
+    /// Migration 023 rewrites queued work caused by the retired dashboard
+    /// due time as unsettled work, keeping the dashboard tick's own cause,
+    /// so the queue still claims it.
+    #[tokio::test]
+    async fn migration_023_keeps_queued_dashboard_work_claimable() {
+        use crate::queue::{Cause, Work};
+        use crate::settled::DueReason;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite");
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        cache
+            .enqueue(
+                None,
+                vec![Work::new(1, "acme/board")],
+                [Cause::Due(DueReason::Unsettled), Cause::Dashboard],
+                0,
+                0,
+            )
+            .await
+            .unwrap();
+        cache
+            .call(|store| {
+                rewind(store, 22)?;
+                // What a cause of the retired reason looks like on disk.
+                let changed = store.conn.execute(
+                    "UPDATE server_work_causes SET attribution = \
+                     replace(attribution, '{\"Due\":\"Unsettled\"}', '{\"Due\":\"Dashboard\"}')",
+                    [],
+                )?;
+                assert_eq!(changed, 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(cache);
+        let cache = Cache::open(&path, Options::default()).await.unwrap();
+        let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(
+            claims[0].attribution.causes,
+            [Cause::Due(DueReason::Unsettled), Cause::Dashboard].into()
+        );
+    }
+
     /// Migration 019 counts a repository stored private as private from the
     /// migration on, and a public one as having no private evidence.
     #[tokio::test]
