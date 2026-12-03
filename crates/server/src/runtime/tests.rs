@@ -997,8 +997,15 @@ async fn database_busy_has_a_stable_error_kind_and_does_not_consume_the_delivery
     assert_eq!(cache.queue_len().await.unwrap(), 0);
 }
 
-/// A poller over `cache` with nothing to poll: the watch tables are empty.
-fn idle_tasks(cache: &Cache) -> (Arc<crate::poller::Poller>, Arc<crate::probe::Prober>) {
+/// The poller, prober and timer over `cache`, with nothing to poll: the
+/// watch tables are empty.
+fn idle_tasks(
+    cache: &Cache,
+) -> (
+    Arc<crate::poller::Poller>,
+    Arc<crate::probe::Prober>,
+    Arc<Timer>,
+) {
     let transport: Arc<dyn Transport> = Arc::new(FakeGitHub::new("owner/repo"));
     let app = lookup_app(transport.clone(), 1);
     (
@@ -1008,12 +1015,33 @@ fn idle_tasks(cache: &Cache) -> (Arc<crate::poller::Poller>, Arc<crate::probe::P
             cache.clone(),
         )),
         Arc::new(crate::probe::Prober::new(
-            app,
+            app.clone(),
             transport,
             cache.clone(),
             "patchula[bot]".into(),
         )),
+        // The timer's App reaches nothing: no installation is listed, so
+        // nothing is discovered.
+        Arc::new(Timer::new(
+            lookup_app(Arc::new(Unreachable), 1),
+            cache.clone(),
+        )),
     )
+}
+
+/// A transport every request fails on.
+struct Unreachable;
+impl Transport for Unreachable {
+    fn send(&self, _: reqwest::Request) -> patchula_http::Exchange<'_> {
+        Box::pin(async {
+            Ok(patchula_http::Response {
+                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                headers: Default::default(),
+                body: Vec::new(),
+                stale: None,
+            })
+        })
+    }
 }
 fn settings() -> Settings {
     let dir = tempfile::tempdir().unwrap();
@@ -1907,11 +1935,11 @@ async fn the_timer_runs_due_repositories_and_discovers_once_per_interval() {
         .finish_work(Finish::Done.all(claims), Default::default(), 100_000, 0)
         .await
         .unwrap();
-    // Over two intervals each installation is discovered exactly twice.
+    // Over two intervals each installation is discovered exactly twice
+    // (and the claim that settled nothing comes due again an interval on).
     let mut now = 100_001;
     while now < 50_000 + 2 * fresh {
         let tick = timer.tick(&settings, at(now)).await.unwrap();
-        assert_eq!(tick.due, 0);
         discovered += tick.discovered;
         now += fresh / 120;
     }

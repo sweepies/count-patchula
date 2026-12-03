@@ -382,22 +382,27 @@ impl Engine {
     /// Re-evaluates each repository from the store, as of `now`, and says
     /// whether it must run. A server engine only: it reads the settled
     /// table of its installation. A repository settled without a run has
-    /// its schedule turn recorded. `fingerprint` names the build and
-    /// operator settings the server runs with: an answer settled under any
-    /// other runs.
+    /// its schedule turn recorded. `fired` names, per repository, the due
+    /// time that queued it, if one did: it is due whatever its row says
+    /// now. `fingerprint` names the build and operator settings the server
+    /// runs with: an answer settled under any other runs.
     pub async fn reevaluate(
         &self,
         repositories: &[String],
+        fired: &BTreeMap<String, DueReason>,
         now: DateTime<Utc>,
         fingerprint: &str,
     ) -> Result<BTreeMap<String, Verdict>> {
         #[cfg(not(feature = "testing"))]
-        return Ok(self.replay(repositories, now, Some(fingerprint)).await?.0);
+        return Ok(self
+            .replay(repositories, fired, now, Some(fingerprint))
+            .await?
+            .0);
         #[cfg(feature = "testing")]
         {
             let started = tokio::time::Instant::now();
             let verdicts = self
-                .replay(repositories, now, Some(fingerprint))
+                .replay(repositories, fired, now, Some(fingerprint))
                 .await
                 .map(|(verdicts, _)| verdicts);
             let micros = started.elapsed().as_micros() as u64;
@@ -428,7 +433,9 @@ impl Engine {
         repositories: &[String],
         now: DateTime<Utc>,
     ) -> Result<Vec<String>> {
-        let (_, replayed) = self.replay(repositories, now, None).await?;
+        let (_, replayed) = self
+            .replay(repositories, &BTreeMap::new(), now, None)
+            .await?;
         Ok(replayed
             .into_iter()
             .filter(|(_, replayed)| replayed.bounded && replayed.missed)
@@ -446,6 +453,7 @@ impl Engine {
     async fn replay(
         &self,
         repositories: &[String],
+        fired: &BTreeMap<String, DueReason>,
         now: DateTime<Utc>,
         fingerprint: Option<&str>,
     ) -> Result<(BTreeMap<String, Verdict>, BTreeMap<String, Replayed>)> {
@@ -479,7 +487,11 @@ impl Engine {
                 run(&mut verdicts, repo, "settings-changed");
                 continue;
             }
-            let due = row.due_at.is_some_and(|due| now_ms >= due);
+            // What fired the claim counts, whatever the row says now: the
+            // timer moved the row's due time on when it queued it.
+            let fired = fired.get(repo.as_str()).copied();
+            let due = fired.is_some() || row.due_at.is_some_and(|due| now_ms >= due);
+            let due_reason = fired.or(row.due_reason);
             match row.configured {
                 None => run(&mut verdicts, repo, "no-stored-answer"),
                 // The head is not read here, so a config a push added
@@ -492,7 +504,7 @@ impl Engine {
                     (Some(_), Some(_), Some(_))
                         if due
                             && matches!(
-                                row.due_reason,
+                                due_reason,
                                 Some(DueReason::Dashboard | DueReason::PerHour)
                             ) =>
                     {

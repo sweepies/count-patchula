@@ -328,9 +328,17 @@ for the repository's next run.
 
 ## The timer
 
-The maintenance task ticks every second. Each tick queues every settled
-repository whose due time passed (`Due(reason)`, a replay entry) and
-clears the due time, which the settle that follows writes again. It starts
+A task of its own, supervised like the poller and the probe (a timer that
+stops stops the server), ticks every second. Each tick queues every
+settled repository whose due time passed (`Due(reason)`, a replay entry,
+which tells the replay what fired) and moves the due time an interval on;
+the settle that follows writes the real one, and a claim that settles
+nothing is not queued again every tick. Rows nothing has settled yet (a
+first start, the first start after the upgrade) are spread over F at a
+fixed per-repository offset instead of all running at once. When the
+operator settings (less the queue's own) or the build differ from those a
+settled answer was computed with, the timer makes that answer due within F
+at its offset (`Due(Settings)`), and its replay runs it. It starts
 each installation's discovery once per F at an offset of its own (at once
 for an installation nothing is settled for, such as on a first start), and
 discovery queues only repositories new to the installation: a known one

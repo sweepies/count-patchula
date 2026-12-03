@@ -30,9 +30,11 @@ pub enum DueReason {
     Uncomputable,
     /// The dashboard's content changed since the last run.
     Dashboard,
+    /// The operator settings or the build changed since the answer.
+    Settings,
 }
 impl DueReason {
-    const ALL: [DueReason; 9] = [
+    const ALL: [DueReason; 10] = [
         DueReason::Unsettled,
         DueReason::NoAnswer,
         DueReason::ReleaseAge,
@@ -42,6 +44,7 @@ impl DueReason {
         DueReason::Unwatched,
         DueReason::Uncomputable,
         DueReason::Dashboard,
+        DueReason::Settings,
     ];
     fn stored(self) -> i64 {
         Self::ALL.iter().position(|r| *r == self).unwrap_or(0) as i64
@@ -49,6 +52,19 @@ impl DueReason {
     fn from_stored(value: Option<i64>) -> Option<Self> {
         Self::ALL.get(usize::try_from(value?).ok()?).copied()
     }
+}
+
+/// A repository's fixed offset within `span_ms`: FNV-1a over its
+/// installation and name, the same every time.
+fn spread(installation: u64, repo: &str, span_ms: i64) -> i64 {
+    let hash = installation
+        .to_le_bytes()
+        .iter()
+        .chain(repo.to_ascii_lowercase().as_bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    (hash % span_ms.max(1) as u64) as i64
 }
 
 /// What the catch-up probe found different from a settled observation.
@@ -321,9 +337,12 @@ impl Cache {
         .await
     }
     /// Queues every repository whose due time has passed by `now` with
-    /// [`Cause::Due`](crate::queue::Cause::Due) and clears its due time,
-    /// which the settle that follows writes again. Returns how many.
-    pub async fn enqueue_due(&self, now: i64, coalesce_ms: i64) -> Result<usize> {
+    /// [`Cause::Due`](crate::queue::Cause::Due), which tells the replay
+    /// what fired, and moves its due time `fallback_ms` on: the settle that
+    /// follows writes the real one, and a claim that settles nothing (a
+    /// repository the allowlist no longer admits) is not queued every tick.
+    /// Returns how many.
+    pub async fn enqueue_due(&self, now: i64, coalesce_ms: i64, fallback_ms: i64) -> Result<usize> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             let due: Vec<(i64, String, Option<i64>)> = {
@@ -344,8 +363,8 @@ impl Cache {
                     now + coalesce_ms,
                 )?;
                 tx.execute(
-                    "UPDATE fleet_settled SET due_at=NULL WHERE installation=?1 AND repo=?2",
-                    params![installation, repo],
+                    "UPDATE fleet_settled SET due_at=?3 WHERE installation=?1 AND repo=?2",
+                    params![installation, repo, now + fallback_ms],
                 )?;
             }
             tx.commit()?;
@@ -399,6 +418,72 @@ impl Cache {
                 [],
                 |r| r.get(0),
             )?)
+        })
+        .await
+    }
+    /// Spreads the rows nothing has settled yet and that are due at once
+    /// (a first start, the first start after the upgrade, a discovery that
+    /// listed many) over `fresh_ms`, each at a fixed offset of its own, so
+    /// they do not all run together. Returns how many.
+    pub async fn spread_unsettled(&self, now: i64, fresh_ms: i64) -> Result<usize> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let rows: Vec<(i64, String)> = {
+                let mut query = tx.prepare(
+                    "SELECT installation,repo FROM fleet_settled \
+                     WHERE configured IS NULL AND due_at=0",
+                )?;
+                query
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            for (installation, repo) in &rows {
+                let offset = spread(*installation as u64, repo, fresh_ms);
+                tx.execute(
+                    "UPDATE fleet_settled SET due_at=?3 WHERE installation=?1 AND repo=?2",
+                    params![installation, repo, now + offset],
+                )?;
+            }
+            tx.commit()?;
+            Ok(rows.len())
+        })
+        .await
+    }
+    /// Makes every settled answer computed under another fingerprint than
+    /// `fingerprint` due within `fresh_ms`, each at a fixed offset of its
+    /// own (sooner when it is due sooner anyway), so a settings change or
+    /// a release runs the fleet spread over the interval. Returns how many.
+    pub async fn reschedule_fingerprint(
+        &self,
+        fingerprint: String,
+        now: i64,
+        fresh_ms: i64,
+    ) -> Result<usize> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let rows: Vec<(i64, String, Option<i64>)> = {
+                let mut query = tx.prepare(
+                    "SELECT installation,repo,due_at FROM fleet_settled \
+                     WHERE configured IS NOT NULL AND fingerprint IS NOT ?1",
+                )?;
+                query
+                    .query_map([&fingerprint], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            let mut moved = 0;
+            for (installation, repo, due_at) in &rows {
+                let at = now + spread(*installation as u64, repo, fresh_ms);
+                if due_at.is_some_and(|due| due <= at) {
+                    continue;
+                }
+                moved += tx.execute(
+                    "UPDATE fleet_settled SET due_at=?3,due_reason=?4 \
+                     WHERE installation=?1 AND repo=?2",
+                    params![installation, repo, at, DueReason::Settings.stored()],
+                )?;
+            }
+            tx.commit()?;
+            Ok(moved)
         })
         .await
     }

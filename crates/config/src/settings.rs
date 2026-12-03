@@ -42,12 +42,15 @@ const REMOVED: [(&str, &str); 3] = [
 ];
 
 /// Whether `source` assigns the property `field` names (its last segment).
+/// A line comment or a doc comment never counts.
 fn assigns(source: &str, field: &str) -> bool {
     let leaf = field.rsplit('.').next().unwrap_or(field);
     source.match_indices(leaf).any(|(offset, _)| {
+        let line = &source[source[..offset].rfind('\n').map_or(0, |at| at + 1)..offset];
         let before = source[..offset].chars().next_back();
         let after = source[offset + leaf.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        !line.contains("//")
+            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
             && (after.starts_with('=') || after.starts_with('{'))
     })
 }
@@ -814,6 +817,8 @@ mod tests {
             let message = format!("{:?}", load(body).unwrap_err());
             assert!(message.contains(replacement), "{body}: {message}");
         }
+        // A comment naming one is no assignment.
+        assert!(load("// pollSecs = 3600 was replaced\nconcurrency = 4").is_ok());
     }
     #[test]
     fn reports_kept_is_read_and_bounded() {

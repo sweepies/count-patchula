@@ -89,7 +89,7 @@ async fn poll(engine: &Engine, now: chrono::DateTime<chrono::Utc>) {
 async fn replay(engine: &Engine, now: &str) -> Verdict {
     poll(engine, at(now)).await;
     let verdict = engine
-        .reevaluate(&["demo/app".into()], at(now), "")
+        .reevaluate(&["demo/app".into()], &Default::default(), at(now), "")
         .await
         .unwrap()
         .remove("demo/app")
@@ -687,7 +687,12 @@ async fn a_repository_with_a_mise_tool_replays_without_running_mise() {
     fake.github.state().log.clear();
     // Inside the bound, without a poll: the store answers.
     let verdict = engine
-        .reevaluate(&["demo/app".into()], at("2026-10-15T00:30:00Z"), "")
+        .reevaluate(
+            &["demo/app".into()],
+            &Default::default(),
+            at("2026-10-15T00:30:00Z"),
+            "",
+        )
         .await
         .unwrap()
         .remove("demo/app")

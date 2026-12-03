@@ -224,6 +224,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         cache.clone(),
         bot.clone(),
     ));
+    let timer = Arc::new(Timer::new(app.clone(), cache.clone()));
     let ready = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind(options.listen)
         .await
@@ -260,7 +261,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         webhook,
         ready,
         runner,
-        (poller, prober),
+        (poller, prober, timer),
         signal(),
         options.shutdown_timeout,
         stop,
@@ -633,6 +634,7 @@ impl Batch for Engines {
             }
             let mut repositories = Vec::new();
             let mut replay = Vec::new();
+            let mut fired = BTreeMap::new();
             for claim in claims
                 .iter()
                 .filter(|c| !c.work.repo.is_empty() && settings.allows(id, &c.work.repo))
@@ -647,6 +649,20 @@ impl Batch for Engines {
                     // re-evaluated from the store first.
                     if claim.entry() == Entry::Replay {
                         replay.push(claim.work.repo.clone());
+                        // The replay is told which due time fired, since
+                        // the timer moved the row's on.
+                        if let Some(reason) =
+                            claim
+                                .attribution
+                                .causes
+                                .iter()
+                                .find_map(|cause| match cause {
+                                    Cause::Due(reason) => Some(*reason),
+                                    _ => None,
+                                })
+                        {
+                            fired.insert(claim.work.repo.clone(), reason);
+                        }
                     } else {
                         repositories.push(claim.work.repo.clone());
                     }
@@ -659,7 +675,7 @@ impl Batch for Engines {
                     slot.engine().set_watch(Some(watch(id, settings)));
                     let verdicts = slot
                         .engine()
-                        .reevaluate(&replay, now(), &fingerprint(settings))
+                        .reevaluate(&replay, &fired, now(), &fingerprint(settings))
                         .await;
                     slot.finish();
                     verdicts
@@ -1533,7 +1549,11 @@ async fn run_until(
     webhook: Webhook,
     ready: Arc<AtomicBool>,
     runner: Arc<dyn Batch>,
-    (poller, prober): (Arc<crate::poller::Poller>, Arc<crate::probe::Prober>),
+    (poller, prober, timer): (
+        Arc<crate::poller::Poller>,
+        Arc<crate::probe::Prober>,
+        Arc<Timer>,
+    ),
     shutdown: impl Future<Output = ()>,
     timeout: Duration,
     stop: watch::Sender<bool>,
@@ -1548,6 +1568,8 @@ async fn run_until(
     // The probe is supervised the same way: without it a lost webhook
     // would go unseen.
     let mut probing = tokio::spawn(prober.run(webhook.settings.clone(), stopped.clone()));
+    // And the timer: without it nothing due would run.
+    let mut timing = tokio::spawn(timer.run(webhook.settings.clone(), stopped.clone()));
     let mut worker = tokio::spawn(workers(
         cache.clone(),
         webhook.settings.clone(),
@@ -1571,6 +1593,7 @@ async fn run_until(
         result = &mut worker => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("queue worker stopped unexpectedly"))); },
         result = &mut polling => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("poller stopped unexpectedly"))); },
         result = &mut probing => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("prober stopped unexpectedly"))); },
+        result = &mut timing => { failure = Some(result.ok().and_then(Result::err).unwrap_or(Error::new("timer stopped unexpectedly"))); },
         _ = &mut server => { failure = Some(Error::new("HTTP server stopped unexpectedly")); },
     }
     accepting.store(false, Ordering::Release);
@@ -1614,12 +1637,16 @@ async fn run_until(
     server.abort();
     polling.abort();
     probing.abort();
+    timing.abort();
     // The `select!` above may already have taken a failed task's result.
     if !polling.is_finished() {
         let _ = (&mut polling).await;
     }
     if !probing.is_finished() {
         let _ = (&mut probing).await;
+    }
+    if !timing.is_finished() {
+        let _ = (&mut timing).await;
     }
     // Whatever the deadline cut short, no acknowledgement outlives the
     // work it could race.
@@ -1653,17 +1680,11 @@ async fn maintenance(
 ) {
     let mut probe_at = tokio::time::Instant::now();
     let mut watch_at = tokio::time::Instant::now() + WATCH_PASS;
-    let timer = Timer::new(app.clone(), cache.clone());
     loop {
         if *stop.borrow() {
             break;
         }
         let current = settings.current();
-        // The timer asks nothing of GitHub but an occasional installation
-        // listing: it queues what is due and starts discovery.
-        if let Err(error) = timer.tick(&current, now()).await {
-            tracing::error!(target: "patchula_server", %error, "timer tick failed");
-        }
         if tokio::time::Instant::now() >= probe_at {
             let result = async {
                 app.bot_login()
@@ -1741,8 +1762,28 @@ struct TimerState {
     discovery: BTreeMap<u64, i64>,
     /// When each overdue watch row last woke its dependents.
     stale: BTreeMap<i64, i64>,
+    /// The settings and build fingerprint last applied to the settled rows.
+    fingerprint: Option<String>,
 }
 impl Timer {
+    /// Ticks every second until `stop`; a tick that fails is logged and the
+    /// next one tries again. Supervised: a timer that panics stops the
+    /// server.
+    pub(crate) async fn run(
+        self: Arc<Self>,
+        settings: Reload,
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<(), Error> {
+        loop {
+            if *stop.borrow() {
+                return Ok(());
+            }
+            if let Err(error) = self.tick(&settings.current(), now()).await {
+                tracing::error!(target: "patchula_server", %error, "timer tick failed");
+            }
+            tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = stop.changed() => {} }
+        }
+    }
     pub(crate) fn new(app: Arc<App>, cache: Cache) -> Self {
         Self {
             app,
@@ -1758,15 +1799,35 @@ impl Timer {
         let now_ms = now.timestamp_millis();
         let fresh_ms = settings.server.freshness_secs as i64 * 1000;
         let coalesce = settings.server.coalescing_ms as i64;
+        let mut state = self.state.lock().await;
+        // A settings change or a new build runs every answer computed
+        // with something else, spread over the interval.
+        let current = fingerprint(settings);
+        if state.fingerprint.as_deref() != Some(current.as_str()) {
+            let moved = self
+                .cache
+                .reschedule_fingerprint(current.clone(), now_ms, fresh_ms)
+                .await
+                .map_err(Error::cause("cannot reschedule changed answers"))?;
+            if moved > 0 {
+                tracing::info!(target: "patchula_server", repositories = moved,
+                    "operator settings or the build changed; repositories run spread over the interval");
+            }
+            state.fingerprint = Some(current);
+        }
+        // What nothing has settled yet starts spread over the interval.
+        self.cache
+            .spread_unsettled(now_ms, fresh_ms)
+            .await
+            .map_err(Error::cause("cannot spread unsettled repositories"))?;
         let mut tick = TimerTick {
             due: self
                 .cache
-                .enqueue_due(now_ms, coalesce)
+                .enqueue_due(now_ms, coalesce, fresh_ms)
                 .await
                 .map_err(Error::cause("cannot queue due repositories"))?,
             ..TimerTick::default()
         };
-        let mut state = self.state.lock().await;
         let listed = state
             .installations
             .as_ref()

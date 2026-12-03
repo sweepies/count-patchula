@@ -117,6 +117,7 @@ fn repo(name: &str, installation: u64, wait: u32, deps: &[(usize, &str)]) -> Rep
         pushes: 0,
         installation,
         dashboard: false,
+        extra: Default::default(),
     }
 }
 
@@ -180,7 +181,7 @@ impl Harness {
         std::fs::write(
             &path,
             format!(
-                "amends \"PatchulaSettings.pkl\"\n{registries}\nserver {{\n  coalescingMs = 0\n}}\n"
+                "amends \"PatchulaSettings.pkl\"\n{registries}\nserver {{\n  coalescingMs = 0\n  windowSpreadSecs = 0\n}}\n"
             ),
         )
         .unwrap();
@@ -219,6 +220,15 @@ impl Harness {
     async fn sweep(&self) {
         self.server.tick(&self.settings).await.unwrap();
         self.server.replay_all(&self.settings).await.unwrap();
+        for batch in self.server.drain(&self.settings).await.unwrap() {
+            assert!(!batch.failed, "{batch:?}");
+        }
+    }
+
+    /// Runs a timer tick and the queue dry: what the server's timer and
+    /// workers do at the current clock.
+    async fn tick(&self) {
+        self.server.tick(&self.settings).await.unwrap();
         for batch in self.server.drain(&self.settings).await.unwrap() {
             assert!(!batch.failed, "{batch:?}");
         }
@@ -976,6 +986,60 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         "{pulls:#?}"
     );
     assert_eq!(pulls.len(), h.open_pulls("a").len());
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Through the real timer: a release a closed window holds is planned and
+/// held; the window's opening is the repository's due time, the timer
+/// queues it, its replay finds the plan unheld, and the run writes the PR.
+#[tokio::test(start_paused = true)]
+async fn the_timer_runs_a_held_plan_at_its_window_opening() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
+    let mut a = repo("a", 1, 0, &[(pad, "1.0.0")]);
+    a.extra.1 = "\n  windows { new { cron { \"0 3 * * *\" }\n zone = \"UTC\" } }".into();
+    let h = Harness::new(world, &[a], "").await;
+    h.tick().await;
+    assert!(h.open_pulls("a").is_empty(), "held by the window");
+    let mut h = h;
+    h.at(start() + HOUR_MS);
+    h.poll().await;
+    h.tick().await;
+    assert!(h.open_pulls("a").is_empty(), "still closed");
+    h.at(start() + 3 * HOUR_MS);
+    h.poll().await;
+    let tick = h.server.tick(&h.settings).await.unwrap();
+    assert_eq!(tick.due, 1, "the opening is due");
+    for batch in h.server.drain(&h.settings).await.unwrap() {
+        assert!(!batch.failed, "{batch:?}");
+    }
+    assert_eq!(h.open_pulls("a").len(), 1, "the window's PR is written");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// Through the real timer: `prs.perHour` admits one of two updates; the
+/// rollover an hour after its PR is the repository's due time, the timer
+/// queues it, and the run writes the second PR.
+#[tokio::test(start_paused = true)]
+async fn the_timer_runs_a_per_hour_hold_at_its_rollover() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
+    let dog = world.add(npm("dog", &["3.0.0", "3.1.0"]));
+    let mut a = repo("a", 1, 0, &[(pad, "1.0.0"), (dog, "3.0.0")]);
+    a.extra.0 = "\n  perHour = 1".into();
+    let mut h = Harness::new(world, &[a], "").await;
+    h.tick().await;
+    assert_eq!(h.open_pulls("a").len(), 1, "one PR an hour");
+    h.at(start() + HOUR_MS + 1);
+    h.poll().await;
+    let tick = h.server.tick(&h.settings).await.unwrap();
+    assert_eq!(tick.due, 1, "the rollover is due");
+    for batch in h.server.drain(&h.settings).await.unwrap() {
+        assert!(!batch.failed, "{batch:?}");
+    }
+    assert_eq!(h.open_pulls("a").len(), 2, "the held update is written");
     patchula_testkit::transcripts::check(&transcripts());
 }
 
