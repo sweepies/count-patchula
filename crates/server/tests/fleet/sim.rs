@@ -218,8 +218,8 @@ impl Bounds {
             | Event::Prerelease
             | Event::Deprecation
             | Event::ActionTagMove
-            | Event::ImageTagMove => "freshnessSecs + slack",
-            Event::Eligible => "slack",
+            | Event::ImageTagMove => "freshnessSecs + slack (dashboard-only: + freshnessSecs)",
+            Event::Eligible => "slack (dashboard-only: + freshnessSecs)",
             Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + slack",
             Event::Push
             | Event::PersonMerge
@@ -482,6 +482,11 @@ pub struct Day {
     /// repositories that came out quiet.
     pub replay_ms: u64,
     pub quiet_replay_ms: u64,
+    /// Wall milliseconds quiet checks took, the repositories they
+    /// re-evaluated, and those that settled without a run.
+    pub replay_wall_ms: u64,
+    pub replayed: u64,
+    pub replay_settled: u64,
     /// Full runs by cause: the claim's priority, and for a sweep claim the
     /// quiet check's verdict.
     pub causes: BTreeMap<String, usize>,
@@ -574,7 +579,9 @@ impl Pending {
             Reach::Package(package) => names(package, group),
             Reach::Pull(branch) => match group {
                 Group::Row | Group::Branch(_) => true,
-                Group::Dependency(dep) => names(dep, &Group::Branch(branch.clone())),
+                Group::Dependency(dep) | Group::Dashboard(dep) => {
+                    names(dep, &Group::Branch(branch.clone()))
+                }
             },
         }
     }
@@ -587,7 +594,9 @@ impl Pending {
 /// Whether `group` is a difference in `package`'s entry or PR.
 fn names(package: &str, group: &Group) -> bool {
     match group {
-        Group::Dependency(dep) => dep == package || dep.ends_with(&format!("/{package}")),
+        Group::Dependency(dep) | Group::Dashboard(dep) => {
+            dep == package || dep.ends_with(&format!("/{package}"))
+        }
         Group::Branch(branch) => {
             let slug = package.replace(['/', '.'], "-");
             branch.contains(&format!("/{slug}-")) || branch.contains(&format!("-{slug}-"))
@@ -601,6 +610,11 @@ fn names(package: &str, group: &Group) -> bool {
 enum Group {
     /// A dependency's report entry, by package.
     Dependency(String),
+    /// A dependency's entry that differs only in what the dashboard alone
+    /// shows (`metadata.heldBack`), by package. The replay that notices it
+    /// settles with the repository due within F, so it may take F longer
+    /// than its event's bound.
+    Dashboard(String),
     /// A PR the Count should have open and has not, or the reverse.
     Branch(String),
     /// Anything else in the report row: the commit, warnings, failures.
@@ -611,6 +625,7 @@ impl std::fmt::Display for Group {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Group::Dependency(dep) => write!(f, "dependency {dep}"),
+            Group::Dashboard(dep) => write!(f, "dashboard entry of {dep}"),
             Group::Branch(branch) => write!(f, "PR {branch}"),
             Group::Row => f.write_str("row"),
         }
@@ -656,7 +671,7 @@ impl Track {
         &mut self,
         repo: &str,
         now: i64,
-        sweep: i64,
+        bounds: &Bounds,
         groups: BTreeMap<Group, String>,
     ) -> Booked {
         let last = std::mem::replace(&mut self.last, now);
@@ -678,7 +693,7 @@ impl Track {
                 .collect();
             let diff = format!("healed by {}, last {diff}", world::iso(now));
             findings.extend(judge(
-                repo, &group, since, &diff, &covering, now, sweep, reported,
+                repo, &group, since, &diff, &covering, now, bounds, reported,
             ));
         }
         let (active, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.at <= now);
@@ -719,7 +734,7 @@ impl Track {
                 &self.seen[&group].1,
                 &covering,
                 now,
-                sweep,
+                bounds,
                 reported,
             ) {
                 self.reported.insert(group);
@@ -740,14 +755,21 @@ fn judge(
     diff: &str,
     covering: &[&Pending],
     now: i64,
-    sweep: i64,
+    bounds: &Bounds,
     reported: bool,
 ) -> Option<Violation> {
-    let deadline = covering
-        .iter()
-        .map(|p| p.deadline())
-        .max()
-        .unwrap_or(since + sweep + SLACK_MS);
+    // The replay brings a dashboard-only difference up to date within F of
+    // noticing it, so it has F beyond the event's own bound.
+    let lag = match group {
+        Group::Dashboard(_) => bounds.poll,
+        _ => 0,
+    };
+    let deadline = lag
+        + covering
+            .iter()
+            .map(|p| p.deadline())
+            .max()
+            .unwrap_or(since + bounds.sweep + SLACK_MS);
     if reported || now <= deadline {
         return None;
     }
@@ -794,6 +816,10 @@ struct Sim {
     /// Repositories a run left stale, which the server runs again once the
     /// requeue delay passes, and when that is.
     requeued: (BTreeSet<String>, Option<i64>),
+    /// Repositories a drain claimed since the last check: the oracle
+    /// checks each the instant its claim settled, so a difference a run or
+    /// replay healed is seen healed then, not at the next hourly check.
+    ran: BTreeSet<String>,
     moves: u32,
     advisories: u32,
     /// `patchula_engine::rechecked` at the last drain.
@@ -951,6 +977,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         checks: (0, 0),
         rows: BTreeMap::new(),
         requeued: (BTreeSet::new(), None),
+        ran: BTreeSet::new(),
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
@@ -1227,12 +1254,15 @@ impl Sim {
                 self.probe().await;
                 self.fire(event).await;
             }
+            self.requeued.1 = None;
+            self.wake().await;
             let names: Vec<String> = std::mem::take(&mut self.requeued.0)
+                .into_iter()
+                .chain(std::mem::take(&mut self.ran))
+                .collect::<BTreeSet<_>>()
                 .into_iter()
                 .filter(|name| self.tracks.contains_key(name))
                 .collect();
-            self.requeued.1 = None;
-            self.wake().await;
             if step >= next_check {
                 self.hourly().await;
                 next_check += HOUR_MS;
@@ -1305,6 +1335,7 @@ impl Sim {
             BTreeMap::new();
         for claim in batches.iter().flat_map(|batch| &batch.claims) {
             if !claim.work.repo.is_empty() {
+                self.ran.insert(claim.work.repo.to_ascii_lowercase());
                 claimed_causes
                     .entry(claim.work.repo.clone())
                     .or_default()
@@ -1424,6 +1455,9 @@ impl Sim {
         day.recheck_changes += changes - since_changes;
         day.replay_ms += (replay.all - since_replay.all) / 1000;
         day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
+        day.replay_wall_ms += (replay.wall - since_replay.wall) / 1000;
+        day.replayed += replay.repositories - since_replay.repositories;
+        day.replay_settled += replay.settled - since_replay.settled;
         for (key, count) in github {
             *day.github.entry(key).or_default() += count;
         }
@@ -2126,7 +2160,7 @@ impl Sim {
             self.checks.1 += 1;
         }
         let track = self.tracks.get_mut(repo).expect("a tracked repository");
-        let booked = track.observe(repo, self.now, self.bounds.sweep, groups);
+        let booked = track.observe(repo, self.now, &self.bounds, groups);
         for (event, age) in booked.absorbed {
             self.staleness.entry(event.name()).or_default().push(age);
         }
@@ -2268,8 +2302,25 @@ fn differences(
         .map(|key| {
             let (old, new) = (old_deps.get(key), new_deps.get(key));
             let package = old.or(new).unwrap().0.clone();
+            let dashboard_only = match (old, new) {
+                (Some(old), Some(new)) => {
+                    let without = |value: &serde_json::Value| {
+                        let mut value = value.clone();
+                        if let Some(metadata) = value["metadata"].as_object_mut() {
+                            metadata.remove("heldBack");
+                        }
+                        value
+                    };
+                    without(&old.1) == without(&new.1)
+                }
+                _ => false,
+            };
             (
-                Group::Dependency(package),
+                if dashboard_only {
+                    Group::Dashboard(package)
+                } else {
+                    Group::Dependency(package)
+                },
                 format!(
                     "settled {} / oracle {}",
                     old.map_or("-".into(), |d| d.1.to_string()),
@@ -2373,7 +2424,9 @@ pub fn summary(outcome: &Outcome) -> String {
         }
         out.push('\n');
     }
-    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s");
+    out.push_str(
+        "\nday\treplayed\treplay_settled\treplay_s\tquiet_replay_s\treplay_wall_ms\tfull_run_s",
+    );
     let replay_hosts: BTreeSet<&String> = outcome
         .days
         .iter()
@@ -2385,9 +2438,12 @@ pub fn summary(outcome: &Outcome) -> String {
     out.push('\n');
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!(
-            "{index}\t{}\t{}\t{}",
+            "{index}\t{}\t{}\t{}\t{}\t{}\t{}",
+            day.replayed,
+            day.replay_settled,
             day.replay_ms / 1000,
             day.quiet_replay_ms / 1000,
+            day.replay_wall_ms,
             (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000
         ));
         for host in &replay_hosts {
@@ -2569,7 +2625,7 @@ mod tests {
 
     fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
         let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
-        track.observe("o/r", now, HOUR_MS, groups.collect())
+        track.observe("o/r", now, &BOUNDS, groups.collect())
     }
 
     fn set(branches: &[&str]) -> BTreeSet<String> {

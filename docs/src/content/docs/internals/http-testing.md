@@ -204,7 +204,8 @@ with today's.
 
 ### The oracle
 
-After each event and every hour, the oracle builds a fresh
+After each event, after each step's workers for every repository they
+claimed, and every hour, the oracle builds a fresh
 engine with an empty cache for each installation, from the same operator
 settings and App, and dry-runs that installation's affected repositories at
 the simulated instant. It compares two
@@ -227,7 +228,9 @@ things for each configured repository:
   open it still takes one of the limit's slots. The cost: a plan
   reopened on such a branch for a newer release goes unchecked.
 
-A difference is attributed to a dependency (by package), a PR branch (by
+A difference is attributed to a dependency (by package), a dependency's
+dashboard entry (by package, when the entry differs only in
+`metadata.heldBack`, which only the dashboard shows), a PR branch (by
 the package it names) or the rest of the row (a package file's presence
 follows from its dependencies and is not part of it), and each event covers the
 differences its package can explain. A push with its webhook covers
@@ -257,6 +260,9 @@ The bounds, from the code and the default settings:
 | Merge or close of the Count's PR with every delivery lost | catch-up probe (`freshnessSecs`) + slack |
 | Push adding `patchula.pkl`, with webhook | slack |
 | Push adding `patchula.pkl`, without webhook | catch-up probe (`freshnessSecs`) + slack |
+
+A dashboard-entry difference has `freshnessSecs` beyond its event's bound:
+the replay that notices it settles with the repository due within F.
 
 A delivered GitHub-side event covers every difference in its repository,
 as does a push adding a config. A lost merge or close of the Count's PR
@@ -357,7 +363,9 @@ not count them against the primary rate limit. Call sites come from
 around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
-full runs by cause (the claim's strongest cause, and for a replay the
+the repositories the replay re-evaluated and those it settled, with the
+replay's tokio and wall time (the tokio time stays near zero, since a
+replay reads only the store); full runs by cause (the claim's strongest cause, and for a replay the
 replay's verdict: no stored answer, a due time, no stored config,
 extraction or demand, an incomplete answer, a failed plan, a new or
 changed plan, a plan gone) and how many of each wrote on GitHub; full runs by restore
