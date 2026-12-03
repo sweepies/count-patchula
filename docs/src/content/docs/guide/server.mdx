@@ -273,7 +273,8 @@ find there runs it), and runs only when its plans ask for something its last run
 new or changed update to write, or an obsolete PR to close. A new answer
 that asks for nothing, such as a release still under its `waitHours`, is
 settled without a run; when the repository keeps a dashboard and the
-dashboard would change, it runs within `freshnessSecs`.
+dashboard would change, it runs at once, so the dashboard shows a change
+within `freshnessSecs` of it.
 
 A completed check runs a repository only when its answer reads checks
 (auto-merge or a batch PR) and the check is on one of his PRs. The

@@ -230,13 +230,17 @@ struct Watched {
 
 /// Replaces `repo`'s input rows with `inputs`, writing only the rows that
 /// changed, and brings each watch row's content to the newest observation
-/// and its bound to the shortest among its dependents.
+/// and its bound to the shortest among its dependents. A row the settle
+/// moves to new content wakes every other repository that read something
+/// else from it, `coalesce_ms` on, as a poll that found the change would:
+/// the next poll finds the row as the run left it and wakes nobody.
 pub(crate) fn settle(
     tx: &Transaction<'_>,
     installation: u64,
     repo: &str,
     inputs: &[Input],
     now: i64,
+    coalesce_ms: i64,
 ) -> Result<Settled> {
     let started = std::time::Instant::now();
     let mut wanted: BTreeMap<i64, (Option<&str>, i64)> = BTreeMap::new();
@@ -252,6 +256,7 @@ pub(crate) fn settle(
              changed_at=CASE WHEN content IS ?2 THEN changed_at ELSE ?3 END,\
              observed_at=?4,poll_at=?5,failures=?6,orphaned_at=NULL WHERE id=?1",
         )?;
+        let mut readers = tx.prepare_cached(OTHER_READERS)?;
         for input in inputs {
             let scope = scope_column(installation, input.scope.as_deref());
             let kind = input.kind.stored();
@@ -271,12 +276,25 @@ pub(crate) fn settle(
             let observed_at = input.observed_at.filter(|_| input.content.is_some());
             let id = match found {
                 Some(row) => {
-                    // Only a newer observation moves the row: a run that
-                    // read the store, or an older view, read what the row
-                    // already holds or something the poller has since
-                    // replaced.
+                    // Only an observation at least as new moves the row: a
+                    // run that read the store, or an older view, read what
+                    // the row already holds or something the poller has
+                    // since replaced. One from the same instant as the
+                    // row's was stored after it, so it is what the store
+                    // holds.
                     let newer =
-                        observed_at.is_some_and(|at| row.observed_at.is_none_or(|seen| at > seen));
+                        observed_at.is_some_and(|at| row.observed_at.is_none_or(|seen| at >= seen));
+                    if newer && input.content != row.content {
+                        wake_readers(
+                            tx,
+                            &mut readers,
+                            row.id,
+                            input.kind,
+                            input.content.as_deref(),
+                            (installation, repo),
+                            now + coalesce_ms,
+                        )?;
+                    }
                     if newer || row.orphaned {
                         let (content, observed_at, failures) = if newer {
                             (input.content.as_deref(), observed_at, 0)
@@ -376,6 +394,39 @@ pub(crate) fn settle(
         micros: started.elapsed().as_micros() as u64,
     })
 }
+
+/// Wakes, at `at`, every repository but `except` that read something other
+/// than `content` from watch row `id`, which just changed to it.
+fn wake_readers(
+    tx: &Transaction<'_>,
+    readers: &mut rusqlite::CachedStatement<'_>,
+    id: i64,
+    kind: Kind,
+    content: Option<&str>,
+    except: (u64, &str),
+    at: i64,
+) -> Result<usize> {
+    let cause = crate::queue::Attribution::cause(crate::queue::Cause::Upstream(kind));
+    let woken: Vec<(i64, String)> = readers
+        .query_map(params![id, content, except.0 as i64, except.1], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    for (installation, repo) in &woken {
+        crate::queue::enqueue_in(
+            tx,
+            &crate::queue::Work::new(*installation as u64, repo.clone()),
+            &cause,
+            at,
+        )?;
+    }
+    Ok(woken.len())
+}
+
+/// The readers of a watch row other than one repository, by what they
+/// read: [`wake_readers`]' query.
+const OTHER_READERS: &str = "SELECT installation,repo FROM fleet_inputs WHERE watch=?1 \
+     AND read IS NOT ?2 AND NOT (installation=?3 AND repo=?4)";
 
 /// Brings each of `watches`' bound to the shortest among its dependents,
 /// and its next poll with it, after any change to their input rows: a
@@ -534,6 +585,78 @@ pub(crate) const LISTED_INPUTS: &str = "SELECT w.kind,w.scope,w.key,w.content,w.
      w.max_age_ms,i.max_age_ms FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
      WHERE i.installation=?1 AND i.repo=?2";
 
+impl Cache {
+    /// Records what a run read fresh outside its settle (the catalogs a
+    /// write reads again first) on the watch rows `repo` reads under
+    /// `kind` and each key: a row whose observation is no newer than
+    /// `observed_at` and whose content differs takes the new content and
+    /// wakes, `coalesce_ms` on, every other repository that read something
+    /// else from it, as a poll that found the change would. Without it the
+    /// store would hold content the row never names, and the next poll,
+    /// finding the store's content, would wake nobody. Returns the
+    /// repositories woken.
+    pub async fn observed_reads(
+        &self,
+        installation: u64,
+        repo: &str,
+        kind: Kind,
+        observed: Vec<(String, String)>,
+        observed_at: i64,
+        coalesce_ms: i64,
+    ) -> Result<usize> {
+        let repo = repo.to_owned();
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let mut woken = 0;
+            {
+                let mut rows = tx.prepare_cached(
+                    "SELECT w.id,w.content,w.observed_at,w.max_age_ms FROM fleet_inputs i \
+                     JOIN fleet_watch w ON w.id=i.watch \
+                     WHERE i.installation=?1 AND i.repo=?2 AND w.kind=?3 AND w.key=?4",
+                )?;
+                let mut update = tx.prepare_cached(
+                    "UPDATE fleet_watch SET content=?2,changed_at=?3,observed_at=?3,poll_at=?4,\
+                     failures=0 WHERE id=?1",
+                )?;
+                let mut readers = tx.prepare_cached(OTHER_READERS)?;
+                for (key, content) in &observed {
+                    let found: Vec<(i64, Option<String>, Option<i64>, i64)> = rows
+                        .query_map(
+                            params![installation as i64, repo, kind.stored(), key],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )?
+                        .collect::<std::result::Result<_, _>>()?;
+                    for (id, held, seen, max_age_ms) in found {
+                        if held.as_deref() == Some(content.as_str())
+                            || seen.is_some_and(|seen| seen > observed_at)
+                        {
+                            continue;
+                        }
+                        update.execute(params![
+                            id,
+                            content,
+                            observed_at,
+                            next_poll(key, Some(observed_at), max_age_ms)
+                        ])?;
+                        woken += wake_readers(
+                            &tx,
+                            &mut readers,
+                            id,
+                            kind,
+                            Some(content),
+                            (installation, &repo),
+                            observed_at + coalesce_ms,
+                        )?;
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(woken)
+        })
+        .await
+    }
+}
+
 #[cfg(feature = "testing")]
 impl Cache {
     /// Settles `repo`'s `inputs` in `installation` at `now`, as a claim
@@ -548,7 +671,7 @@ impl Cache {
         let repo = repo.to_owned();
         self.call(move |store| {
             let tx = store.conn.transaction()?;
-            let settled = settle(&tx, installation, &repo, &inputs, now)?;
+            let settled = settle(&tx, installation, &repo, &inputs, now, 0)?;
             tx.commit()?;
             Ok(settled)
         })
@@ -1033,8 +1156,8 @@ mod tests {
         cache
             .call(move |store| {
                 let tx = store.conn.transaction()?;
-                settle(&tx, 1, "o/a", &tx_inputs, 0)?;
-                settle(&tx, 2, "p/a", &tx_inputs, 0)?;
+                settle(&tx, 1, "o/a", &tx_inputs, 0, 0)?;
+                settle(&tx, 2, "p/a", &tx_inputs, 0, 0)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -1212,13 +1335,18 @@ mod tests {
             Some(vec![input(Kind::Catalog, "left-pad", "c1")]),
         )
         .await;
-        run(
-            &cache,
-            "o/new",
-            Finish::Done,
-            Some(vec![input(Kind::Catalog, "left-pad", "c2")]),
-        )
-        .await;
+        // A reader that already holds the content the poll will find: its
+        // older observation leaves the row as it was.
+        let mut older = input(Kind::Catalog, "left-pad", "c2");
+        older.observed_at = Some(-1);
+        run(&cache, "o/new", Finish::Done, Some(vec![older])).await;
+        assert!(
+            cache
+                .claim_batch(i64::MAX / 2, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let id = cache.due_watches(i64::MAX - 1, 10).await.unwrap()[0].id;
         let polled = cache
             .polled(
@@ -1278,6 +1406,74 @@ mod tests {
             observed_at: Some(observed_at),
             ..input(Kind::Catalog, key, "c")
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_moves_a_row_wakes_its_other_readers() {
+        let cache = cache().await;
+        for repo in ["o/a", "o/b"] {
+            run(
+                &cache,
+                repo,
+                Finish::Done,
+                Some(vec![input(Kind::Catalog, "left-pad", "c1")]),
+            )
+            .await;
+        }
+        // A run reads newer content than the row holds: the row moves, and
+        // the repository that read the old content runs, coalescing on.
+        let mut newer = input(Kind::Catalog, "left-pad", "c2");
+        newer.observed_at = Some(5);
+        cache
+            .repositories_added(1, vec![("o/c".into(), false)], 0)
+            .await
+            .unwrap();
+        cache
+            .enqueue(
+                None,
+                vec![Work::new(1, "o/c")],
+                [crate::queue::Cause::Manual],
+                0,
+                0,
+            )
+            .await
+            .unwrap();
+        let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
+        cache
+            .finish_work(
+                Finish::Done.all(claims),
+                BTreeMap::from([("o/c".to_owned(), only_inputs(vec![newer]))]),
+                10,
+                30,
+            )
+            .await
+            .unwrap();
+        assert!(cache.claim_batch(39, 10).await.unwrap().is_empty());
+        let mut woken: Vec<String> = cache
+            .claim_batch(40, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|claim| claim.work.repo)
+            .collect();
+        woken.sort();
+        assert_eq!(woken, ["o/a", "o/b"]);
+        // The poll that follows finds the row as the run left it.
+        let id = cache.due_watches(i64::MAX - 1, 10).await.unwrap()[0].id;
+        let polled = cache
+            .polled(
+                vec![(
+                    id,
+                    Poll::Observed {
+                        content: "c2".into(),
+                    },
+                )],
+                50,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(polled.woken, 0);
     }
 
     #[tokio::test]

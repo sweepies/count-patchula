@@ -150,9 +150,10 @@ with no prefetch and no request. The verdict:
   obsolete pull request to close). Otherwise it settles: the new hash and
   turn are recorded, with a due time rebuilt from the new answer. When the
   repository keeps a dashboard and the dashboard content the new plans
-  render differs from what the last run left, the due time is at most an
-  interval away, so a run brings the dashboard up to date within it.
-- **A due time for an hourly PR quota or the dashboard:** runs.
+  render differs from what the last run left, it runs instead: the poll
+  that woke it noticed the change within the interval, so the dashboard
+  shows it within F.
+- **A due time for an hourly PR quota:** runs.
 - **An answer settled under other operator settings or another build** (the
   row's fingerprint): runs.
 - **A store miss**, or an input that is not one the last settle listed

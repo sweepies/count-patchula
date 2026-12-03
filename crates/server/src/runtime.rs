@@ -1000,6 +1000,7 @@ fn watch(id: u64, settings: &Settings) -> patchula_engine::Watch {
         installation: id,
         fresh_ms: settings.server.freshness_secs as i64 * 1000,
         spread_ms: settings.server.window_spread_secs as i64 * 1000,
+        coalesce_ms: settings.server.coalescing_ms as i64,
     }
 }
 /// The engine key for installation `id` under `settings`: the `http`

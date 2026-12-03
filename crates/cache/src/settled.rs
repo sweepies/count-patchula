@@ -28,13 +28,11 @@ pub enum DueReason {
     Unwatched,
     /// An instant could not be computed.
     Uncomputable,
-    /// The dashboard's content changed since the last run.
-    Dashboard,
     /// The operator settings or the build changed since the answer.
     Settings,
 }
 impl DueReason {
-    const ALL: [DueReason; 10] = [
+    const ALL: [DueReason; 9] = [
         DueReason::Unsettled,
         DueReason::NoAnswer,
         DueReason::ReleaseAge,
@@ -43,7 +41,6 @@ impl DueReason {
         DueReason::PerHour,
         DueReason::Unwatched,
         DueReason::Uncomputable,
-        DueReason::Dashboard,
         DueReason::Settings,
     ];
     fn stored(self) -> i64 {
@@ -120,7 +117,8 @@ pub struct Answer {
     /// When a `prs.perHour` hold frees, which only a run computes.
     pub per_hour_due: Option<i64>,
     /// How long after the settle the probe first reads the repository: at
-    /// once after a run that wrote, so a run reads what it left; an
+    /// once after a run that wrote but could not read what it left, so a
+    /// run reads it; an
     /// interval on when the run could not observe what the probe compares,
     /// so it never runs in a loop.
     pub probe_after_ms: i64,

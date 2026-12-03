@@ -41,8 +41,12 @@ pub(super) struct Written {
     pub(super) dashboard: Option<String>,
     /// What the run's inventory saw, before any write.
     pub(super) observation: Option<patchula_update::observe::Observation>,
+    /// The login the inventory read as.
+    pub(super) actor: Option<String>,
     /// The run created or edited the dashboard issue.
     pub(super) dashboard_written: bool,
+    /// The catalogs its write read again and found changed.
+    pub(super) changed: std::collections::BTreeSet<super::LookupKey>,
 }
 
 /// A write step's failure, with the severity the report gives it declared
@@ -130,6 +134,7 @@ impl Write<'_> {
         let mut controls = std::mem::take(&mut work.controls);
         let mut snapshot = std::mem::take(&mut work.snapshot);
         let inventory = work.inventory.take();
+        written.actor = inventory.as_ref().map(|inventory| inventory.actor.clone());
         written.observation = inventory.as_ref().and_then(|inventory| {
             patchula_update::observe::Observation::of(inventory, &config.prs.branch)
         });
@@ -335,6 +340,36 @@ impl Write<'_> {
                 if !patchula_http::site::shadowed() {
                     RECHECK_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                // The rows the run reads take what it found, and wake the
+                // other repositories that read the old content: the store
+                // already holds the new.
+                if let Some(watch) = self.engine.watch
+                    && let Err(error) = self
+                        .engine
+                        .cache
+                        .observed_reads(
+                            watch.installation,
+                            &repo.repository,
+                            patchula_cache::watch::Kind::Catalog,
+                            changed
+                                .iter()
+                                .map(|(key, content)| {
+                                    (crate::inputs::catalog_key(key), content.clone())
+                                })
+                                .collect(),
+                            self.now.timestamp_millis(),
+                            watch.coalesce_ms,
+                        )
+                        .await
+                {
+                    repo.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("changed catalogs not recorded on their watch rows: {error}"),
+                    ));
+                }
+                let changed: std::collections::BTreeSet<super::LookupKey> =
+                    changed.into_keys().collect();
+                written.changed = changed.clone();
                 if let Err(error) = self
                     .engine
                     .remember_changed(&repo.repository, &changed)
@@ -524,7 +559,7 @@ impl Write<'_> {
         plans: &[Plan],
         reused: &[Reused],
         via: Option<&patchula_datasource::MiseRepository>,
-    ) -> std::collections::BTreeSet<super::LookupKey> {
+    ) -> std::collections::BTreeMap<super::LookupKey, String> {
         let mut evaluated = std::collections::BTreeMap::new();
         for plan in plans {
             if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
@@ -546,7 +581,7 @@ impl Write<'_> {
                 }
             }
         }
-        let mut changed = std::collections::BTreeSet::new();
+        let mut changed = std::collections::BTreeMap::new();
         if evaluated.is_empty() {
             return changed;
         }
@@ -594,9 +629,11 @@ impl Write<'_> {
             if !self.engine.read_fresh(key).await {
                 continue;
             }
-            let content = patchula_manager::hash_json(fresh).ok();
-            if content.as_deref() != evaluated.get(key).map(|hash| &**hash) {
-                changed.insert(key.clone());
+            let Ok(content) = patchula_manager::hash_json(fresh) else {
+                continue;
+            };
+            if Some(content.as_str()) != evaluated.get(key).map(|hash| &**hash) {
+                changed.insert(key.clone(), content);
             }
         }
         changed

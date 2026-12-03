@@ -28,20 +28,48 @@ struct Replayed {
     why: String,
 }
 
-/// Tokio time replays took, in microseconds, since the process started.
+/// What replays took since the process started: tokio time and wall
+/// time in microseconds, and the repositories they re-evaluated. A replay
+/// reads only the store, so under a paused clock its tokio time is what
+/// its few store waits took and its wall time is its CPU.
 #[cfg(feature = "testing")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplayTime {
-    /// Every replay's time.
+    /// Every replay's tokio time.
     pub all: u64,
-    /// Each replay's time shared out over the batch's repositories, summed
-    /// for those that settled without a run.
+    /// Each replay's tokio time shared out over the batch's repositories,
+    /// summed for those that settled without a run.
     pub quiet: u64,
+    /// Every replay's wall time.
+    pub wall: u64,
+    /// Repositories re-evaluated, and those that settled without a run.
+    pub repositories: u64,
+    pub settled: u64,
 }
 
 #[cfg(feature = "testing")]
-static REPLAY_TIME: std::sync::Mutex<ReplayTime> =
-    std::sync::Mutex::new(ReplayTime { all: 0, quiet: 0 });
+static REPLAY_TIME: std::sync::Mutex<ReplayTime> = std::sync::Mutex::new(ReplayTime {
+    all: 0,
+    quiet: 0,
+    wall: 0,
+    repositories: 0,
+    settled: 0,
+});
+
+/// The report row each replay settled a new answer with, by repository,
+/// since the last [`take_replayed_rows`]: the answer the server now holds
+/// for it, which no run wrote. Test builds only.
+#[cfg(feature = "testing")]
+static REPLAYED_ROWS: std::sync::Mutex<BTreeMap<String, patchula_report::Repository>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Takes the report rows replays settled since the last call: the fleet
+/// oracle compares a repository settled without a run against the answer
+/// its replay settled, not its last run's. Test builds only.
+#[cfg(feature = "testing")]
+pub fn take_replayed_rows() -> BTreeMap<String, patchula_report::Repository> {
+    std::mem::take(&mut *REPLAYED_ROWS.lock().expect("replayed rows"))
+}
 
 /// The replays' time so far. Test builds only.
 #[cfg(feature = "testing")]
@@ -401,6 +429,7 @@ impl Engine {
         #[cfg(feature = "testing")]
         {
             let started = tokio::time::Instant::now();
+            let wall = std::time::Instant::now();
             let verdicts = self
                 .replay(repositories, fired, now, Some(fingerprint))
                 .await
@@ -408,6 +437,8 @@ impl Engine {
             let micros = started.elapsed().as_micros() as u64;
             let mut time = REPLAY_TIME.lock().expect("replay time");
             time.all += micros;
+            time.wall += wall.elapsed().as_micros() as u64;
+            time.repositories += repositories.len() as u64;
             if let Ok(verdicts) = &verdicts
                 && !repositories.is_empty()
             {
@@ -415,6 +446,7 @@ impl Engine {
                     .values()
                     .filter(|v| matches!(v, Verdict::Settled(_)))
                     .count();
+                time.settled += settled as u64;
                 time.quiet += micros * settled as u64 / repositories.len() as u64;
             }
             verdicts
@@ -502,11 +534,7 @@ impl Engine {
                 }
                 Some(true) => match (&row.evaluated, &row.head, &row.branch) {
                     (Some(_), Some(_), Some(_))
-                        if due
-                            && matches!(
-                                due_reason,
-                                Some(DueReason::Dashboard | DueReason::PerHour)
-                            ) =>
+                        if due && matches!(due_reason, Some(DueReason::PerHour)) =>
                     {
                         run(&mut verdicts, repo, "next-due");
                     }
@@ -605,7 +633,6 @@ impl Engine {
                 },
             );
         }
-        let fresh_ms = self.fresh_ms();
         let write = write::Write::new(self, now, true, false);
         for work in tail.work {
             let name = work.report.repository.clone();
@@ -652,6 +679,20 @@ impl Engine {
                 run(&mut verdicts, &name, why);
                 continue;
             }
+            // A dashboard whose content moved since the last run runs now:
+            // the poll that woke the repository noticed the change within
+            // the freshness interval, so the dashboard shows it within F.
+            let dashboard = dashboard_hash(
+                &work.report,
+                config,
+                &plans,
+                self.recheck,
+                self.advertised_server.as_deref(),
+            );
+            if dashboard.is_some() && dashboard != row.dashboard {
+                run(&mut verdicts, &name, "dashboard-changed");
+                continue;
+            }
             let maintenance_success = self.maintenance_success(&name, config).await?;
             let per_hour = row
                 .per_hour_due
@@ -661,31 +702,21 @@ impl Engine {
                 .cache
                 .reads_unwatched(watch.installation, &name)
                 .await?;
-            let mut next = next_due(
+            let next = next_due(
                 &work.report,
                 config,
                 maintenance_success,
                 per_hour,
                 &self.timing(&name, now, unwatched),
             );
-            // A dashboard whose content moved since the last run is brought
-            // up to date by a run within the freshness interval.
-            let dashboard = dashboard_hash(
-                &work.report,
-                config,
-                &plans,
-                self.recheck,
-                self.advertised_server.as_deref(),
-            );
-            if dashboard.is_some() && dashboard != row.dashboard {
-                let at = match (row.due_reason, row.due_at) {
-                    (Some(DueReason::Dashboard), Some(at)) if at > now_ms => at,
-                    _ => now_ms + fresh_ms,
-                };
-                let candidate = (at, DueReason::Dashboard);
-                next = Some(next.map_or(candidate, |due| due.min(candidate)));
-            }
             verdict(&name, "idle");
+            #[cfg(feature = "testing")]
+            if fingerprint.is_some() {
+                REPLAYED_ROWS
+                    .lock()
+                    .expect("replayed rows")
+                    .insert(name.clone(), work.report.clone());
+            }
             self.record_turn(&name, now).await;
             verdicts.insert(name, Verdict::Settled(Some((evaluated, next))));
         }
@@ -821,14 +852,32 @@ impl Engine {
             .map(serde_json::to_string)
             .transpose()?;
         answer.dashboard = work.dashboard.clone();
-        answer.observation = (!wrote)
-            .then(|| work.observation.as_ref().map(serde_json::to_string))
-            .flatten()
+        // A run that wrote reads what it left with the probe's own
+        // selection; one whose read failed is probed at once, which runs it
+        // again to read it.
+        let observation = if wrote {
+            match (&work.observation, &work.actor) {
+                (Some(before), Some(actor)) => {
+                    patchula_update::observe::after_write(
+                        &self.github,
+                        &work.report.repository,
+                        &before.prefix,
+                        actor,
+                    )
+                    .await
+                }
+                _ => None,
+            }
+        } else {
+            work.observation.clone()
+        };
+        answer.observation = observation
+            .as_ref()
+            .map(serde_json::to_string)
             .transpose()?;
-        // A run that wrote is probed at once, which runs it again to read
-        // what it left; one that could not observe everything waits an
-        // interval, so it never runs in a loop.
-        answer.probe_after_ms = if wrote {
+        // One that could not observe everything waits an interval, so it
+        // never runs in a loop.
+        answer.probe_after_ms = if wrote && answer.observation.is_none() {
             0
         } else if answer.observation.is_some() {
             patchula_cache::settled::PROBE_AFTER_RUN_MS

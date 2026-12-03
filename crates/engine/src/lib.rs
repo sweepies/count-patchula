@@ -14,6 +14,8 @@ pub mod settings;
 mod state_parity;
 mod write;
 #[cfg(feature = "testing")]
+pub use reevaluate::take_replayed_rows;
+#[cfg(feature = "testing")]
 pub use reevaluate::{CONFIG_ABSENT, ReplayTime, replay_time, replaying, report_hash};
 pub use reevaluate::{UNCONFIGURED, Verdict};
 #[cfg(feature = "testing")]
@@ -159,6 +161,9 @@ pub struct Watch {
     /// `server.windowSpreadSecs` in milliseconds: how far past a schedule
     /// window's opening a repository's own start may lie.
     pub spread_ms: i64,
+    /// `server.coalescingMs`: how long a repository a changed watch row
+    /// wakes waits for more changes before it runs.
+    pub coalesce_ms: i64,
 }
 /// The freshness interval outside a server: the default
 /// `server.freshnessSecs`.
@@ -224,6 +229,9 @@ struct Work {
     dashboard: Option<String>,
     /// What the run's inventory saw, for the probe.
     observation: Option<patchula_update::observe::Observation>,
+    /// The login the run's inventory read as, which a run that wrote
+    /// filters his issues by when it observes what it left.
+    actor: Option<String>,
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
@@ -299,6 +307,7 @@ impl Work {
             demand: None,
             dashboard: None,
             observation: None,
+            actor: None,
             private: None,
             inputs: None,
             local: false,
@@ -614,25 +623,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 48;
+    const VERSION: u32 = 49;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 46;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -1154,10 +1163,36 @@ impl Engine {
             .collect()
             .await;
         finished.sort_by(|a, b| a.0.cmp(&b.0));
-        let written: Vec<(Work, write::Written)> = finished
+        let mut written: Vec<(Work, write::Written)> = finished
             .into_iter()
             .map(|(_, done)| done)
             .collect::<Result<_>>()?;
+        // A catalog one repository's write found changed was read stale by
+        // every repository of the batch that read it: none settles an
+        // answer from it, each runs again and reads it live, as the one
+        // that found it does.
+        let changed: BTreeSet<LookupKey> = written
+            .iter()
+            .flat_map(|(_, done)| done.changed.iter().cloned())
+            .collect();
+        if !changed.is_empty() {
+            for (w, _) in &mut written {
+                let read: Vec<&str> = w
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
+                    .filter(|key| changed.contains(*key))
+                    .map(|key| key.1.name.as_str())
+                    .collect();
+                if !read.is_empty() {
+                    let reason = format!(
+                        "the catalog of {} changed after the run read it",
+                        read.join(", ")
+                    );
+                    stale(&mut w.report, reason);
+                }
+            }
+        }
         let mut work = Vec::with_capacity(written.len());
         let mut branches = Vec::new();
         let mut pull_requests = Vec::new();
@@ -1196,6 +1231,7 @@ impl Engine {
             w.demand = done.demand.take();
             w.dashboard = done.dashboard.take();
             w.observation = done.observation.take();
+            w.actor = done.actor.take();
             if let Some(mut pulls) = done.open {
                 // A PR the run closed or merged is no longer open, whatever
                 // view the write left of it, nor is one whose head branch

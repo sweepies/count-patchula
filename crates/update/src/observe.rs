@@ -102,3 +102,194 @@ impl Observation {
         self
     }
 }
+
+/// How a repository's branches under a prefix are asked for: `refPrefix`
+/// takes whole directories, so a prefix ending in `/` is asked for
+/// exactly; any other is its directory plus a search for the rest, which
+/// the prefix filters after.
+pub struct RefScope {
+    /// `refs/heads/` relative, empty or ending in `/`.
+    pub base: String,
+    pub query: Option<String>,
+}
+impl RefScope {
+    pub fn of(prefix: &str) -> Self {
+        let cut = prefix.rfind('/').map_or(0, |at| at + 1);
+        let (base, rest) = prefix.split_at(cut);
+        Self {
+            base: base.to_owned(),
+            query: (!rest.is_empty()).then(|| rest.to_owned()),
+        }
+    }
+}
+
+/// One repository's selection in an observing query, with its variables
+/// suffixed `index`: the default branch and head, the branches under
+/// `prefix` (`first` of them) with their first two open pull requests,
+/// and the issues `$a` (an `IssueFilters` the query declares once)
+/// admits. The catch-up probe batches it; a run that wrote sends it
+/// alone.
+pub struct Selection {
+    pub declarations: String,
+    pub fields: String,
+    pub variables: Vec<(String, serde_json::Value)>,
+}
+pub fn selection(index: usize, prefix: &str, first: usize) -> Selection {
+    let scope = RefScope::of(prefix);
+    Selection {
+        declarations: format!("$p{index}: String!, $q{index}: String, $f{index}: Int!"),
+        fields: format!(
+            "nameWithOwner defaultBranchRef {{ name target {{ oid }} }} \
+             refs(refPrefix: $p{index}, query: $q{index}, first: $f{index}) {{ \
+             pageInfo {{ hasNextPage }} nodes {{ name target {{ oid }} \
+             associatedPullRequests(states: [OPEN], first: 2) {{ pageInfo {{ hasNextPage }} \
+             nodes {{ number headRefOid updatedAt }} }} }} }} \
+             issues(states: [OPEN], filterBy: $a, first: 100) {{ \
+             pageInfo {{ hasNextPage }} nodes {{ number updatedAt }} }}"
+        ),
+        variables: vec![
+            (
+                format!("p{index}"),
+                serde_json::json!(format!("refs/heads/{}", scope.base)),
+            ),
+            (format!("q{index}"), serde_json::json!(scope.query)),
+            (format!("f{index}"), serde_json::json!(first.clamp(1, 100))),
+        ],
+    }
+}
+
+/// What an observing selection's answer for one repository holds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    Observed(Observation),
+    /// More branches under the prefix than the page asked for.
+    MoreRefs,
+    /// More open issues of his than one page.
+    MoreIssues,
+    /// A connection missing, null or with an element that did not decode:
+    /// never read as empty.
+    Unreadable,
+}
+
+/// The observation in `repo`, one repository's answer to [`selection`]
+/// under `prefix`.
+pub fn read(repo: &serde_json::Value, prefix: &str) -> Read {
+    use serde_json::Value;
+    let refs = &repo["refs"];
+    let issues = &repo["issues"];
+    let readable = |nodes: &Value| {
+        nodes
+            .as_array()
+            .is_some_and(|n| n.iter().all(Value::is_object))
+    };
+    if !readable(&refs["nodes"])
+        || !readable(&issues["nodes"])
+        || refs["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|node| !readable(&node["associatedPullRequests"]["nodes"]))
+    {
+        return Read::Unreadable;
+    }
+    match refs["pageInfo"]["hasNextPage"].as_bool() {
+        Some(false) => {}
+        Some(true) => return Read::MoreRefs,
+        None => return Read::Unreadable,
+    }
+    let scope = RefScope::of(prefix);
+    let mut seen = Vec::new();
+    for node in refs["nodes"].as_array().into_iter().flatten() {
+        let Some(name) = node["name"].as_str() else {
+            return Read::Unreadable;
+        };
+        // Names come relative to `refPrefix`; a search may return names
+        // the prefix does not start, which the prefix decides.
+        let name = format!("{}{name}", scope.base);
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        let pulls = &node["associatedPullRequests"];
+        let Some(more) = pulls["pageInfo"]["hasNextPage"].as_bool() else {
+            return Read::Unreadable;
+        };
+        seen.push(ObservedRef {
+            more,
+            name,
+            oid: node["target"]["oid"].as_str().map(str::to_owned),
+            pulls: pulls["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|pr| {
+                    (
+                        pr["number"].as_i64().unwrap_or_default(),
+                        pr["headRefOid"].as_str().unwrap_or_default().to_owned(),
+                        pr["updatedAt"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect(),
+        });
+    }
+    match issues["pageInfo"]["hasNextPage"].as_bool() {
+        Some(false) => {}
+        Some(true) => return Read::MoreIssues,
+        None => return Read::Unreadable,
+    }
+    Read::Observed(
+        Observation {
+            prefix: prefix.to_owned(),
+            branch: repo["defaultBranchRef"]["name"].as_str().map(str::to_owned),
+            head: repo["defaultBranchRef"]["target"]["oid"]
+                .as_str()
+                .map(str::to_owned),
+            refs: seen,
+            issues: issues["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|issue| {
+                    (
+                        issue["number"].as_i64().unwrap_or_default(),
+                        issue["updatedAt"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect(),
+        }
+        .sorted(),
+    )
+}
+
+/// What a run that wrote leaves for the probe: `repository` read again
+/// with the probe's own selection once its writes are done, so the probe
+/// compares GitHub with what the run left rather than running it again to
+/// find out. `actor` is the run's login, which his issues are filtered by.
+/// `None` when the answer could not be read whole.
+pub async fn after_write(
+    client: &patchula_github::Client,
+    repository: &str,
+    prefix: &str,
+    actor: &str,
+) -> Option<Observation> {
+    let (owner, name) = repository.split_once('/')?;
+    let selection = selection(0, prefix, 100);
+    let mut variables = serde_json::Map::new();
+    variables.insert("o0".into(), serde_json::json!(owner));
+    variables.insert("n0".into(), serde_json::json!(name));
+    variables.insert("a".into(), serde_json::json!({ "createdBy": actor }));
+    variables.extend(selection.variables);
+    let query = format!(
+        "query Observe($o0: String!, $n0: String!, {}, $a: IssueFilters) {{ \
+         r0: repository(owner: $o0, name: $n0) {{ {} }} }}",
+        selection.declarations, selection.fields
+    );
+    let mut data: serde_json::Map<String, serde_json::Value> =
+        patchula_http::site::scope("observe", client.graphql(&query, variables.into()))
+            .await
+            .ok()?;
+    let repo = data.remove("r0")?;
+    match read(&repo, prefix) {
+        Read::Observed(observation) => Some(observation),
+        _ => None,
+    }
+}

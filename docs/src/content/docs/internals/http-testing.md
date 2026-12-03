@@ -204,7 +204,8 @@ with today's.
 
 ### The oracle
 
-After each event and every hour, the oracle builds a fresh
+After each event, after each step's workers for every repository they
+claimed, and every hour, the oracle builds a fresh
 engine with an empty cache for each installation, from the same operator
 settings and App, and dry-runs that installation's affected repositories at
 the simulated instant. It compares two
@@ -357,7 +358,9 @@ not count them against the primary rate limit. Call sites come from
 around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
-full runs by cause (the claim's strongest cause, and for a replay the
+the repositories the replay re-evaluated and those it settled, with the
+replay's tokio and wall time (the tokio time stays near zero, since a
+replay reads only the store); full runs by cause (the claim's strongest cause, and for a replay the
 replay's verdict: no stored answer, a due time, no stored config,
 extraction or demand, an incomplete answer, a failed plan, a new or
 changed plan, a plan gone) and how many of each wrote on GitHub; full runs by restore

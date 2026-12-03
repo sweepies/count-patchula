@@ -1919,18 +1919,21 @@ impl FakeGitHub {
         let nodes: Vec<_> = repo
             .refs
             .iter()
-            .filter_map(|(name, oid)| Some((name.strip_prefix(prefix)?, oid)))
-            .filter(|(name, _)| {
+            .filter_map(|(full, oid)| Some((full, full.strip_prefix(prefix)?, oid)))
+            .filter(|(_, name, _)| {
                 query
                     .as_ref()
                     .is_none_or(|query| name.to_lowercase().contains(query))
             })
-            .map(|(name, oid)| {
+            .map(|(full, name, oid)| {
                 let commit = &repo.commits[oid];
+                // A pull request's `head.ref` is the branch's whole short
+                // name, whatever `refPrefix` the names are relative to.
+                let branch = full.strip_prefix("refs/heads/").unwrap_or(full);
                 let prs: Vec<_> = repo
                     .prs
                     .values()
-                    .filter(|p| p["state"] == "open" && p["head"]["ref"] == name)
+                    .filter(|p| p["state"] == "open" && p["head"]["ref"] == branch)
                     .map(|p| pull_node(p, state))
                     .collect();
                 json!({"__typename":"Ref","name":name,
@@ -1944,7 +1947,7 @@ impl FakeGitHub {
                           // interface; `GpgSignature` carries `isValid`.
                           "signature":{"__typename":"GpgSignature","isValid":!state.settings.unsigned}},
                        "associatedPullRequests":{"__typename":"PullRequestConnection","nodes":prs,
-                          "pageInfo":{"__typename":"PageInfo","hasNextPage":state.settings.pr_next_page.as_deref() == Some(name)}}})
+                          "pageInfo":{"__typename":"PageInfo","hasNextPage":state.settings.pr_next_page.as_deref() == Some(branch)}}})
             })
             .collect();
         // `ref_page_size` simulates GitHub serving a shorter page than
