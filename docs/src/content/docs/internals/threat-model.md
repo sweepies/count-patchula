@@ -196,8 +196,8 @@ history GitHub cannot compare leaves the branch alone.
     records the tip's tree at the plan's paths, so deciding whether the
     plan is already on the branch needs no tree read. A receipt that cannot
     decide, a missing one, another identity's, a different tip, an
-    incomplete inventory, or a branch whose pull requests the inventory
-    could not fully read takes the full check.
+    incomplete inventory, or a branch whose pull requests or labels the
+    inventory could not fully read takes the full check.
 - A branch decided unchanged is not written, so nothing is leased; the
   pull request's fresh read before its edit and auto-merge's pin to the
   head commit still apply.
