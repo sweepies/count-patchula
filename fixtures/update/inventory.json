@@ -20,7 +20,7 @@
         "body": {
           "format": "json",
           "value": {
-            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
+            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
             "variables": {
               "closed": [],
               "cursor": null,
@@ -49,7 +49,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 12 Nov 2026 16:26:32 GMT"
+            "Wed, 02 Dec 2026 19:19:28 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -73,13 +73,13 @@
             "deny"
           ],
           "x-github-edge-region": [
-            "fra"
+            "switzerlandnorth"
           ],
           "x-github-media-type": [
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "CCBE:23B0A0:48DB98:6C68D2:6AF5E8B7"
+            "8C34:11B0C2:F932:1BB4C:6B106F3E"
           ],
           "x-oauth-scopes": [
             "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
@@ -88,16 +88,16 @@
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4830"
+            "4884"
           ],
           "x-ratelimit-reset": [
-            "1794500987"
+            "1796241337"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "170"
+            "116"
           ],
           "x-xss-protection": [
             "0"
@@ -133,11 +133,6 @@
                       "nodes": [
                         {
                           "statusCheckRollup": {
-                            "state": "PENDING"
-                          }
-                        },
-                        {
-                          "statusCheckRollup": {
                             "state": "SUCCESS"
                           }
                         },
@@ -159,6 +154,11 @@
                         {
                           "statusCheckRollup": {
                             "state": "SUCCESS"
+                          }
+                        },
+                        {
+                          "statusCheckRollup": {
+                            "state": "FAILURE"
                           }
                         },
                         {
@@ -183,7 +183,7 @@
                         }
                       ]
                     },
-                    "oid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9"
+                    "oid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90"
                   }
                 },
                 "deleteBranchOnMerge": true,
@@ -195,7 +195,7 @@
                         "__typename": "Bot",
                         "login": "renovate"
                       },
-                      "body": "This issue lists Renovate updates and detected dependencies. Read the [Dependency Dashboard](https://docs.renovatebot.com/key-concepts/dashboard/) docs to learn more.<br>[View this repository on the Mend.io Web Portal](https://developer.mend.io/github/renovatebot/github-action).\n\n## Abandoned Dependencies\n\nThe following dependencies have not received updates for an extended period and may be unmaintained.\n\n> [!NOTE]\n> Packages are marked as abandoned when they exceed the [`abandonmentThreshold`](https://docs.renovatebot.com/configuration-options/ since their last release. Unlike deprecated packages with official notices, abandonment is detected by release inactivity.\n> \n<details>\n<summary>View abandoned dependencies (2)</summary>\n\n| Datasource | Package | Last Updated |\n|------------|------|-------------|\n| github-actions | [hkusu/review-assign-action](https://redirect.github.com/hkusu/review-assign-action) | `2024-02-14` |\n| npm | [husky](https://redirect.github.com/typicode/husky) | `2024-11-18` |\n\n</details>\n\n\n## Pending Approval\n\nThe following branches are pending approval. To create them, click on a checkbox below.\n\n - [ ] <!-- approve-branch=renovate/typescript-7.x -->build(deps): update dependency typescript to v7\n - [ ] <!-- approve-branch=renovate/major-typesnode-26.x -->chore(deps): update dependency @types/node to v26\n - [ ] <!-- approve-branch=renovate/actions-checkout-7.x -->chore(deps): update dependency actions/checkout to v7\n - [ ] <!-- approve-branch=renovate/conventional-changelog-conventionalcommits-10.x -->chore(deps): update dependency conventional-changelog-conventionalcommits to v10\n - [ ] <!-- approve-branch=renovate/majornode-26.x -->chore(deps): update node.js to v26\n - [ ] <!-- approve-branch=renovate/pnpm-12.x -->chore(deps): update pnpm to v12\n - [ ] <!-- approve-branch=renovate/ubuntu-26.x -->ci(deps): update dependency ubuntu to v26\n - [ ] <!-- approve-all-pending-prs -->\ud83d\udd10 **Create all pending approval PRs at once** \ud83d\udd10\n\n## Awaiting Schedule\n\nThe following updates are awaiting their schedule. To get an update now, click on a checkbox below.\n\n - [ ] <!-- unschedule-branch=renovate/lock-file-maintenance -->build(deps): lock file maintenance\n\n## Pending Status Checks\n\nThe following updates await pending status checks. To force their creation now, click on a checkbox below.\n\n - [ ] <!-- unpend-branch=renovate/tsconfig-node24-24.x -->chore(deps): update dependency @tsconfig/node24 to v24.0.6\n - [ ] <!-- unpend-branch=renovate/tsconfig-strictest-2.x -->chore(deps): update dependency @tsconfig/strictest to v2.0.9\n - [ ] <!-- unpend-branch=renovate/linters -->chore(deps): update linters (`oxfmt`, `oxlint`)\n\n## Detected Dependencies\n\n<details><summary>github-actions (3)</summary>\n<blockquote>\n\n<details><summary>.github/actions/setup-node/action.yml (4)</summary>\n\n - `actions/cache v6.1.0@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`\n - `pnpm/action-setup v6.1.1@73e46992e05b19abd31f2f3c20e0e7370d762115`\n - `actions/setup-node v7.1.0@949feb2413d6458794dcd2491c4babbbce0c15c1`\n - `actions/cache v6.1.0@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`\n\n</details>\n\n<details><summary>.github/workflows/build.yml (11)</summary>\n\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `wagoid/commitlint-github-action v6.2.1@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `zizmorcore/zizmor-action v0.8.1@45d7276c9ca790aabd705e31ca99c6185c3e76dd`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `actions/checkout v7.0.1@3d3c42e5aac5ba805825da76410c181273ba90b1`\n - `ghcr.io/zizmorcore/zizmor 1.32.0`\n - `ghcr.io/renovatebot/renovate 44.236.2@sha256:55deecada47b7a8b1bf07218c91fd62f380d374a2b87e08570af5bfcd63c34d8`\n\n</details>\n\n<details><summary>.github/workflows/pr-auto.yml (2)</summary>\n\n - `hkusu/review-assign-action v1.4.0@5bee595fdb9765d4a0bd35724b6302fa15569158`\n - `ubuntu 24.04` \u2192 [Updates: `26.04`]\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>nodenv (1)</summary>\n<blockquote>\n\n<details><summary>.node-version (1)</summary>\n\n - `node 24.22.3` \u2192 [Updates: `26.13.1`]\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>npm (1)</summary>\n<blockquote>\n\n<details><summary>package.json (25)</summary>\n\n - `@actions/core 3.0.1`\n - `@actions/exec 3.0.0`\n - `@commitlint/cli 21.2.4`\n - `@commitlint/config-conventional 21.2.4`\n - `@containerbase/oxlint-plugin 1.1.0`\n - `@semantic-release/git 11.0.1`\n - `@semantic-release/github 12.0.10`\n - `@semantic-release/npm 13.2.0`\n - `@tsconfig/node24 24.0.5` \u2192 [Updates: `24.0.6`]\n - `@tsconfig/strictest 2.0.8` \u2192 [Updates: `2.0.9`]\n - `@types/node 24.19.2` \u2192 [Updates: `26.6.6`]\n - `conventional-changelog-conventionalcommits 9.3.1` \u2192 [Updates: `10.4.1`]\n - `esbuild 0.28.2`\n - `husky 9.1.7`\n - `lint-staged 17.6.0`\n - `npm-run-all2 9.0.4`\n - `oxfmt 0.76.0` \u2192 [Updates: `0.78.0`]\n - `oxlint 1.91.0` \u2192 [Updates: `1.93.0`]\n - `oxlint-tsgolint 7.0.2006`\n - `rimraf 6.1.4`\n - `semantic-release 25.0.9`\n - `typescript 5.9.3` \u2192 [Updates: `7.0.2`]\n - `node >=24.11.0`\n - `pnpm ^10.0.0` \u2192 [Updates: `^12.0.0`]\n - `pnpm 10.34.9` \u2192 [Updates: `12.18.0`]\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>regex (9)</summary>\n<blockquote>\n\n<details><summary>.github/workflows/build.yml (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 44.236.2`\n\n</details>\n\n<details><summary>action.yml (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 44`\n\n</details>\n\n<details><summary>README.md (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 44.236.2`\n\n</details>\n\n<details><summary>README.md (31)</summary>\n\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v6.1.0` \u2192 [Updates: `v7.0.1`]\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v46.3.13`\n - `actions/checkout v7.0.1`\n - `actions/cache v6.1.0`\n - `renovatebot/github-action v46.3.13`\n - `actions/cache v6.1.0`\n - `renovatebot/github-action v46.3.13`\n\n</details>\n\n<details><summary>README.md (16)</summary>\n\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n - `renovatebot/github-action v46.3.13`\n\n</details>\n\n<details><summary>README.md (2)</summary>\n\n - `ghcr.io/renovatebot/renovate 44.236.2`\n - `ghcr.io/renovatebot/renovate 44.236.2`\n\n</details>\n\n<details><summary>src/docker.ts (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 44`\n\n</details>\n\n<details><summary>tools/tsconfig.json (1)</summary>\n\n - `@tsconfig/node24 24`\n\n</details>\n\n<details><summary>tsconfig.json (1)</summary>\n\n - `@tsconfig/node24 24`\n\n</details>\n\n</blockquote>\n</details>\n\n---\n\n- [ ] <!-- manual job -->Check this box to trigger a request for Renovate to run again on this repository\n\n",
+                      "body": "This issue lists Renovate updates and detected dependencies. Read the [Dependency Dashboard](https://docs.renovatebot.com/key-concepts/dashboard/) docs to learn more.<br>[View this repository on the Mend.io Web Portal](https://developer.mend.io/github/renovatebot/github-action).\n\n## Deprecations / Replacements\n> [!WARNING]\n> The following dependencies are either deprecated or have replacements available.\n\n| Datasource | Package | Replacement PR? |\n|------------|------|--------------|\n| npm | [@tsconfig/node24](https://redirect.github.com/tsconfig/bases) | ![Available](https://img.shields.io/badge/available-green?style=flat-square) |\n| regex | [@tsconfig/node24](https://redirect.github.com/tsconfig/bases) | ![Available](https://img.shields.io/badge/available-green?style=flat-square) |\n\n## Abandoned Dependencies\n\nThe following dependencies have not received updates for an extended period and may be unmaintained.\n\n> [!NOTE]\n> Packages are marked as abandoned when they exceed the [`abandonmentThreshold`](https://docs.renovatebot.com/configuration-options/ since their last release. Unlike deprecated packages with official notices, abandonment is detected by release inactivity.\n> \n<details>\n<summary>View abandoned dependencies (1)</summary>\n\n| Datasource | Package | Last Updated |\n|------------|------|-------------|\n| npm | [husky](https://redirect.github.com/typicode/husky) | `2024-11-18` |\n\n</details>\n\n\n## Pending Approval\n\nThe following branches are pending approval. To create them, click on a checkbox below.\n\n - [ ] <!-- approve-branch=renovate/tsconfig-node24-replacement -->chore(deps): replace dependency @tsconfig/node24 with @tsconfig/node26\n - [ ] <!-- approve-branch=renovate/typescript-7.x -->build(deps): update dependency typescript to v7\n - [ ] <!-- approve-branch=renovate/major-typesnode-26.x -->chore(deps): update dependency @types/node to v26\n - [ ] <!-- approve-branch=renovate/conventional-changelog-conventionalcommits-10.x -->chore(deps): update dependency conventional-changelog-conventionalcommits to v10\n - [ ] <!-- approve-branch=renovate/major-semantic-release-monorepo -->chore(deps): update dependency semantic-release to v26\n - [ ] <!-- approve-branch=renovate/majornode-26.x -->chore(deps): update node.js to v26\n - [ ] <!-- approve-branch=renovate/pnpm-12.x -->chore(deps): update pnpm to v12\n - [ ] <!-- approve-branch=renovate/docs-actions-checkout-7.x -->docs: update references to actions/checkout to v7\n - [ ] <!-- approve-all-pending-prs -->🔐 **Create all pending approval PRs at once** 🔐\n\n## Awaiting Schedule\n\nThe following updates are awaiting their schedule. To get an update now, click on a checkbox below.\n\n - [ ] <!-- unschedule-branch=renovate/lock-file-maintenance -->build(deps): lock file maintenance\n\n## Pending Status Checks\n\nThe following updates await pending status checks. To force their creation now, click on a checkbox below.\n\n - [ ] <!-- unpend-branch=renovate/lint-staged-17.x -->chore(deps): update dependency lint-staged to v17.6.3\n - [ ] <!-- unpend-branch=renovate/oxlint-tsgolint-7.x -->chore(deps): update dependency oxlint-tsgolint to v7.0.2009\n - [ ] <!-- unpend-branch=renovate/commitlint-monorepo -->chore(deps): update commitlint monorepo to v21.3.0 (`@commitlint/cli`, `@commitlint/config-conventional`)\n - [ ] <!-- unpend-branch=renovate/linters -->chore(deps): update linters (`oxfmt`, `oxlint`)\n\n## Detected Dependencies\n\n<details><summary>github-actions (2)</summary>\n<blockquote>\n\n<details><summary>.github/actions/setup-node/action.yml (4)</summary>\n\n - `actions/cache v6.1.0@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`\n - `pnpm/action-setup v6.1.1@73e46992e05b19abd31f2f3c20e0e7370d762115`\n - `actions/setup-node v7.2.0@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`\n - `actions/cache v6.1.0@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`\n\n</details>\n\n<details><summary>.github/workflows/build.yml (11)</summary>\n\n - `actions/checkout v7.0.1`\n - `actions/checkout v7.0.1`\n - `wagoid/commitlint-github-action v6.2.1`\n - `actions/checkout v7.0.1`\n - `actions/checkout v7.0.1`\n - `zizmorcore/zizmor-action v0.9.2`\n - `actions/checkout v7.0.1`\n - `actions/checkout v7.0.1`\n - `actions/checkout v7.0.1`\n - `ghcr.io/zizmorcore/zizmor 1.33.1`\n - `ghcr.io/renovatebot/renovate 45.12.1@sha256:2b85a6298319d2e1261293e00cec9009cbf47915f69828219e7c87c1b861f8ce`\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>nodenv (1)</summary>\n<blockquote>\n\n<details><summary>.node-version (1)</summary>\n\n - `node 24.23.0` → [Updates: `26.14.0`]\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>npm (1)</summary>\n<blockquote>\n\n<details><summary>package.json (25)</summary>\n\n - `@actions/core 3.0.1`\n - `@actions/exec 3.0.0`\n - `@commitlint/cli 21.2.4` → [Updates: `21.3.0`]\n - `@commitlint/config-conventional 21.2.4` → [Updates: `21.3.0`]\n - `@containerbase/oxlint-plugin 1.1.0`\n - `@semantic-release/git 11.0.1`\n - `@semantic-release/github 12.0.11`\n - `@semantic-release/npm 13.2.0`\n - `@tsconfig/node24 24.0.6` → [Updates: `26.0.0`]\n - `@tsconfig/strictest 2.0.9`\n - `@types/node 24.19.4` → [Updates: `26.6.10`]\n - `conventional-changelog-conventionalcommits 9.3.1` → [Updates: `10.4.1`]\n - `esbuild 0.28.2`\n - `husky 9.1.7`\n - `lint-staged 17.6.2` → [Updates: `17.6.3`]\n - `npm-run-all2 9.1.0`\n - `oxfmt 0.80.0` → [Updates: `0.81.0`]\n - `oxlint 1.95.0` → [Updates: `1.96.0`]\n - `oxlint-tsgolint 7.0.2008` → [Updates: `7.0.2009`]\n - `rimraf 6.1.4`\n - `semantic-release 25.0.9` → [Updates: `26.0.1`]\n - `typescript 5.9.3` → [Updates: `7.0.2`]\n - `node >=24.11.0`\n - `pnpm ^10.0.0` → [Updates: `^12.0.0`]\n - `pnpm 10.34.9` → [Updates: `12.23.0`]\n\n</details>\n\n</blockquote>\n</details>\n\n<details><summary>regex (9)</summary>\n<blockquote>\n\n<details><summary>.github/workflows/build.yml (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 45.12.1`\n\n</details>\n\n<details><summary>action.yml (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 45`\n\n</details>\n\n<details><summary>README.md (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 45.12.1`\n\n</details>\n\n<details><summary>README.md (31)</summary>\n\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v6.1.0` → [Updates: `v7.0.1`]\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `renovatebot/github-action v48.0.1`\n - `actions/checkout v7.0.1`\n - `actions/cache v6.1.0`\n - `renovatebot/github-action v48.0.1`\n - `actions/cache v6.1.0`\n - `renovatebot/github-action v48.0.1`\n\n</details>\n\n<details><summary>README.md (16)</summary>\n\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n - `renovatebot/github-action v48.0.1`\n\n</details>\n\n<details><summary>README.md (2)</summary>\n\n - `ghcr.io/renovatebot/renovate 45.12.1`\n - `ghcr.io/renovatebot/renovate 45.12.1`\n\n</details>\n\n<details><summary>src/docker.ts (1)</summary>\n\n - `ghcr.io/renovatebot/renovate 45`\n\n</details>\n\n<details><summary>tools/tsconfig.json (1)</summary>\n\n - `@tsconfig/node24 24` → [Updates: `26`]\n\n</details>\n\n<details><summary>tsconfig.json (1)</summary>\n\n - `@tsconfig/node24 24` → [Updates: `26`]\n\n</details>\n\n</blockquote>\n</details>\n\n---\n\n- [ ] <!-- manual job -->Check this box to trigger a request for Renovate to run again on this repository\n\n",
                       "id": "MDU6SXNzdWU2MDk1ODgxNjY=",
                       "number": 31,
                       "state": "OPEN",
@@ -211,17 +211,6 @@
                       "number": 548,
                       "state": "OPEN",
                       "title": "Add config validation option"
-                    },
-                    {
-                      "author": {
-                        "__typename": "User",
-                        "login": "HonkingGoose"
-                      },
-                      "body": "Split off from #722.\r\n\r\n> we probably should suggest pin and provide a regex manager to auto update as preset\r\n\r\nI like this idea, here's a really rough draft for it. \ud83d\ude04 \r\n\r\nTodo:\r\n\r\n- [ ] Decide on pinning to just a `v1.2.3` version, or to a full checksum\r\n- [ ] Create a [Regex Manager Preset](https://docs.renovatebot.com/presets-regexManagers/) to help users update their GitHub Action Renovate version\r\n- [ ] Link to the new Regex Manager Preset docs\r\n- [ ] Create Renovate config example in a `json` codeblock which uses the new preset\r\n\r\n@viceice wanted this to go in a seperate PR, so I'm making this issue to track the work.\r\n",
-                      "id": "I_kwDODxC6q85m90qi",
-                      "number": 756,
-                      "state": "OPEN",
-                      "title": "Update readme after \"update Renovate version\" regex preset is created"
                     },
                     {
                       "author": {
@@ -255,21 +244,10 @@
                       "number": 948,
                       "state": "OPEN",
                       "title": "Support `docker-cmd` option for renovate-config-validator"
-                    },
-                    {
-                      "author": {
-                        "__typename": "User",
-                        "login": "jamietanna"
-                      },
-                      "body": "As part of the next major version, we should introduce a change to the default user-agent header the Action configures.\n\nNow [`userAgent`](https://docs.renovatebot.com/self-hosted-configuration/ is templateable, we can use i.e.\n\n```\nRenovate/{{renovateVersion}} (https://github.com/renovatebot/github-action)\n```\n\nThis may aid with operators of registries, etc, who can then see better where Renovate-initiated traffic comes from.\n",
-                      "id": "I_kwDODxC6q88AAAABFoLb9A",
-                      "number": 1044,
-                      "state": "OPEN",
-                      "title": "feat!: change default User Agent"
                     }
                   ],
                   "pageInfo": {
-                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0wNi0xNlQwODo1Njo0OVrPAAAAARaC2_Q=",
+                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNS0wNy0zMFQwMTo0NDowN1rOwzr61Q==",
                     "hasNextPage": false
                   }
                 },
@@ -290,13 +268,15 @@
                             "baseRepository": {
                               "nameWithOwner": "Karinza38/github-action"
                             },
-                            "body": "See [Commits](/Karinza38/github-action/pull/62/commits) and [Changes](/Karinza38/github-action/pull/62/files) for more details.\n\n-----\nCreated by [<img src=\"https://prod.download/pull-18h-svg\" valign=\"bottom\"/> **pull[bot]**](https://github.com/wei/pull) (v2.0.0-alpha.1)\n\n_Can you help keep this open source service alive? **[\ud83d\udc96 Please sponsor : )](https://prod.download/pull-pr-sponsor)**_",
+                            "body": "See [Commits](/Karinza38/github-action/pull/62/commits) and [Changes](/Karinza38/github-action/pull/62/files) for more details.\n\n-----\nCreated by [<img src=\"https://prod.download/pull-18h-svg\" valign=\"bottom\"/> **pull[bot]**](https://github.com/wei/pull) (v2.0.0-alpha.1)\n\n_Can you help keep this open source service alive? **[💖 Please sponsor : )](https://prod.download/pull-pr-sponsor)**_",
+                            "createdAt": "2024-12-31T14:14:01Z",
                             "headRefName": "main",
-                            "headRefOid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9",
+                            "headRefOid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90",
                             "headRepository": {
                               "nameWithOwner": "renovatebot/github-action"
                             },
                             "id": "PR_kwDONU9yns6Gf13m",
+                            "isDraft": false,
                             "labels": {
                               "nodes": [
                                 {
@@ -307,8 +287,11 @@
                                 "hasNextPage": false
                               }
                             },
+                            "mergeStateStatus": "UNSTABLE",
+                            "mergeable": "MERGEABLE",
                             "number": 62,
                             "title": "[pull] main from renovatebot:main",
+                            "updatedAt": "2026-12-02T13:22:36Z",
                             "url": "https://github.com/Karinza38/github-action/pull/62"
                           }
                         ],
@@ -327,11 +310,11 @@
                         "committer": {
                           "user": null
                         },
-                        "message": "ci(deps): update ghcr.io/renovatebot/renovate docker tag to v44.236.2\n\n| datasource | package                      | from     | to       |\n| ---------- | ---------------------------- | -------- | -------- |\n| docker     | ghcr.io/renovatebot/renovate | 44.235.4 | 44.236.2 |",
-                        "oid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9",
+                        "message": "ci(deps): update ghcr.io/renovatebot/renovate docker tag to v45.12.1\n\n| datasource | package                      | from    | to      |\n| ---------- | ---------------------------- | ------- | ------- |\n| docker     | ghcr.io/renovatebot/renovate | 45.11.2 | 45.12.1 |",
+                        "oid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90",
                         "signature": "[REDACTED]",
                         "tree": {
-                          "oid": "f3ee301855319132b9e6d8ee38b16477c34fb81c"
+                          "oid": "ac8359e6f319c35a28c25d1309b1fce1c30c977e"
                         }
                       }
                     },
@@ -355,11 +338,11 @@
                             "login": "github-actions[bot]"
                           }
                         },
-                        "message": "skip: merge (acc72df346ae9699374010ce0dcc3c12b74ae23a) [skip release]",
-                        "oid": "b1a44d76ce78cd524015416a4f39f1033fc29c7e",
+                        "message": "skip: merge (6e4b56e5e3a1df567ebce0856cc02922dcae0d90) [skip release]",
+                        "oid": "4fb783b11e56a4e0a4b0203e08730808943fba85",
                         "signature": "[REDACTED]",
                         "tree": {
-                          "oid": "bf9f57aa31bff430aeef3cdf28ec53fe3b5afb2a"
+                          "oid": "eac4b5f56af887c4798d870b1a18b43b27768770"
                         }
                       }
                     }
@@ -397,7 +380,7 @@
         "body": {
           "format": "json",
           "value": {
-            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
+            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
             "variables": {
               "closed": [],
               "cursor": null,
@@ -428,7 +411,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 12 Nov 2026 16:26:33 GMT"
+            "Wed, 02 Dec 2026 19:19:29 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -452,13 +435,13 @@
             "deny"
           ],
           "x-github-edge-region": [
-            "fra"
+            "switzerlandnorth"
           ],
           "x-github-media-type": [
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "CCBE:23B0A0:48E55E:6C77F4:6AF5E8B8"
+            "8C34:11B0C2:F9A0:1BC22:6B106F40"
           ],
           "x-oauth-scopes": [
             "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
@@ -467,16 +450,16 @@
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4827"
+            "4881"
           ],
           "x-ratelimit-reset": [
-            "1794500987"
+            "1796241337"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "173"
+            "119"
           ],
           "x-xss-protection": [
             "0"
@@ -512,11 +495,6 @@
                       "nodes": [
                         {
                           "statusCheckRollup": {
-                            "state": "PENDING"
-                          }
-                        },
-                        {
-                          "statusCheckRollup": {
                             "state": "SUCCESS"
                           }
                         },
@@ -538,6 +516,11 @@
                         {
                           "statusCheckRollup": {
                             "state": "SUCCESS"
+                          }
+                        },
+                        {
+                          "statusCheckRollup": {
+                            "state": "FAILURE"
                           }
                         },
                         {
@@ -562,7 +545,7 @@
                         }
                       ]
                     },
-                    "oid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9"
+                    "oid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90"
                   }
                 },
                 "deleteBranchOnMerge": true,
@@ -591,13 +574,15 @@
                             "baseRepository": {
                               "nameWithOwner": "Karinza38/github-action"
                             },
-                            "body": "See [Commits](/Karinza38/github-action/pull/62/commits) and [Changes](/Karinza38/github-action/pull/62/files) for more details.\n\n-----\nCreated by [<img src=\"https://prod.download/pull-18h-svg\" valign=\"bottom\"/> **pull[bot]**](https://github.com/wei/pull) (v2.0.0-alpha.1)\n\n_Can you help keep this open source service alive? **[\ud83d\udc96 Please sponsor : )](https://prod.download/pull-pr-sponsor)**_",
+                            "body": "See [Commits](/Karinza38/github-action/pull/62/commits) and [Changes](/Karinza38/github-action/pull/62/files) for more details.\n\n-----\nCreated by [<img src=\"https://prod.download/pull-18h-svg\" valign=\"bottom\"/> **pull[bot]**](https://github.com/wei/pull) (v2.0.0-alpha.1)\n\n_Can you help keep this open source service alive? **[💖 Please sponsor : )](https://prod.download/pull-pr-sponsor)**_",
+                            "createdAt": "2024-12-31T14:14:01Z",
                             "headRefName": "main",
-                            "headRefOid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9",
+                            "headRefOid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90",
                             "headRepository": {
                               "nameWithOwner": "renovatebot/github-action"
                             },
                             "id": "PR_kwDONU9yns6Gf13m",
+                            "isDraft": false,
                             "labels": {
                               "nodes": [
                                 {
@@ -608,8 +593,11 @@
                                 "hasNextPage": false
                               }
                             },
+                            "mergeStateStatus": "UNSTABLE",
+                            "mergeable": "MERGEABLE",
                             "number": 62,
                             "title": "[pull] main from renovatebot:main",
+                            "updatedAt": "2026-12-02T13:22:36Z",
                             "url": "https://github.com/Karinza38/github-action/pull/62"
                           }
                         ],
@@ -628,11 +616,11 @@
                         "committer": {
                           "user": null
                         },
-                        "message": "ci(deps): update ghcr.io/renovatebot/renovate docker tag to v44.236.2\n\n| datasource | package                      | from     | to       |\n| ---------- | ---------------------------- | -------- | -------- |\n| docker     | ghcr.io/renovatebot/renovate | 44.235.4 | 44.236.2 |",
-                        "oid": "9e4cad21de6d039b080dc3bd7c651788b7dd72a9",
+                        "message": "ci(deps): update ghcr.io/renovatebot/renovate docker tag to v45.12.1\n\n| datasource | package                      | from    | to      |\n| ---------- | ---------------------------- | ------- | ------- |\n| docker     | ghcr.io/renovatebot/renovate | 45.11.2 | 45.12.1 |",
+                        "oid": "6e4b56e5e3a1df567ebce0856cc02922dcae0d90",
                         "signature": "[REDACTED]",
                         "tree": {
-                          "oid": "f3ee301855319132b9e6d8ee38b16477c34fb81c"
+                          "oid": "ac8359e6f319c35a28c25d1309b1fce1c30c977e"
                         }
                       }
                     },
@@ -656,11 +644,11 @@
                             "login": "github-actions[bot]"
                           }
                         },
-                        "message": "skip: merge (acc72df346ae9699374010ce0dcc3c12b74ae23a) [skip release]",
-                        "oid": "b1a44d76ce78cd524015416a4f39f1033fc29c7e",
+                        "message": "skip: merge (6e4b56e5e3a1df567ebce0856cc02922dcae0d90) [skip release]",
+                        "oid": "4fb783b11e56a4e0a4b0203e08730808943fba85",
                         "signature": "[REDACTED]",
                         "tree": {
-                          "oid": "bf9f57aa31bff430aeef3cdf28ec53fe3b5afb2a"
+                          "oid": "eac4b5f56af887c4798d870b1a18b43b27768770"
                         }
                       }
                     }

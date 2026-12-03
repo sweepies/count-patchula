@@ -22,7 +22,8 @@ use patchula_cache::{
     Cache,
     repositories::{Row, Run},
 };
-use patchula_github::Client;
+use patchula_engine::OpenPulls;
+use patchula_github::{Client, model};
 use patchula_report::{
     BranchStatus, LookupFailure, PackageFile, PullRequestAction, Report, Status,
 };
@@ -111,70 +112,36 @@ struct Action<'a> {
     status: patchula_report::PullRequestStatus,
     reason: Option<&'a str>,
 }
-/// The pull-request fields the public API publishes, as GitHub sent them.
-#[derive(Deserialize)]
-struct GithubPull {
-    number: Option<u64>,
-    html_url: Option<String>,
-    title: Option<String>,
-    body: Option<String>,
-    draft: Option<bool>,
-    labels: Option<Vec<GithubLabel>>,
-    head: Option<GithubSide>,
-    base: Option<GithubSide>,
-    created_at: Option<String>,
-    updated_at: Option<String>,
-    mergeable: Option<bool>,
-    mergeable_state: Option<String>,
-    auto_merge: Option<Value>,
-}
-#[derive(Deserialize)]
-struct GithubLabel {
-    name: Option<String>,
-}
-#[derive(Deserialize)]
-struct GithubSide {
-    #[serde(rename = "ref")]
-    reference: Option<String>,
-    sha: Option<String>,
-}
 /// The one repository field record() reads.
 #[derive(Deserialize)]
 struct RepoVisibility {
     private: Option<bool>,
 }
 impl<'a> PullRequest<'a> {
-    fn new(pr: &Value, actions: &[&'a PullRequestAction]) -> Option<Self> {
-        let pr = GithubPull::deserialize(pr).ok()?;
-        let number = pr.number?;
-        Some(Self {
-            number,
-            url: pr.html_url,
-            branch: pr.head.as_ref().and_then(|head| head.reference.clone()),
-            title: pr.title,
-            body: pr.body,
+    fn new(pr: &model::PullRequest, actions: &[&'a PullRequestAction]) -> Self {
+        Self {
+            number: pr.number,
+            url: Some(pr.html_url.clone()),
+            branch: Some(pr.head.branch.clone()),
+            title: Some(pr.title.clone()),
+            body: pr.body.clone(),
             draft: pr.draft.unwrap_or(false),
-            labels: pr
-                .labels
-                .iter()
-                .flatten()
-                .filter_map(|label| label.name.clone())
-                .collect(),
-            head_sha: pr.head.as_ref().and_then(|head| head.sha.clone()),
-            base: pr.base.as_ref().and_then(|base| base.reference.clone()),
-            created_at: pr.created_at,
-            updated_at: pr.updated_at,
+            labels: pr.labels.iter().map(|label| label.name.clone()).collect(),
+            head_sha: Some(pr.head.sha.clone()),
+            base: Some(pr.base.branch.clone()),
+            created_at: pr.created_at.clone(),
+            updated_at: pr.updated_at.clone(),
             mergeable: pr.mergeable,
-            mergeable_state: pr.mergeable_state,
+            mergeable_state: pr.mergeable_state.clone(),
             auto_merge: pr.auto_merge.is_some(),
             action: actions
                 .iter()
-                .find(|action| action.number == Some(number))
+                .find(|action| action.number == Some(pr.number))
                 .map(|action| Action {
                     status: action.status,
                     reason: action.reason.as_deref(),
                 }),
-        })
+        }
     }
 }
 #[derive(Serialize)]
@@ -285,24 +252,28 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
     repo
 }
 
-/// Most open PRs read for one repository.
+/// Most open PRs listed for one repository the run left no view of.
 const PULL_PAGES: u32 = 10;
 /// Repositories recorded at once, and each repository's pull request reads
 /// in flight at once: the record only reads GitHub, so it fans out within
 /// bounds.
 const RECORD_FANOUT: usize = 4;
 
-/// Records every repository in a writing run's report, for a run that
-/// started at `started`. A repository whose visibility cannot be read is
-/// recorded as private, so it stays hidden. One the server has not listed
-/// yet is added if `member` confirms it belongs to the installation, so a run
-/// before the first discovery still shows.
+/// Records every repository in a run's report, for a run that started at
+/// `started`. Its open PRs are the ones the run left (`open`); only a
+/// repository the run left no view of lists them from GitHub. A repository
+/// whose visibility cannot be read is recorded as private, so it stays
+/// hidden. One the server has not listed yet is added if `member` confirms
+/// it belongs to the installation, so a run before the first discovery
+/// still shows.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record(
     cache: &Cache,
     client: &Client,
     bot: &str,
     installation: u64,
     report: &Report,
+    open: &OpenPulls,
     started: DateTime<Utc>,
     member: &Member,
 ) {
@@ -315,6 +286,7 @@ pub(crate) async fn record(
                 installation,
                 report.actions.as_ref(),
                 repo,
+                open.get(&repo.repository).map(Vec::as_slice),
                 started,
                 member,
             )
@@ -331,6 +303,7 @@ async fn record_repository(
     installation: u64,
     actions: Option<&patchula_report::Actions>,
     repo: &patchula_report::Repository,
+    open: Option<&[model::PullRequest]>,
     started: DateTime<Utc>,
     member: &Member,
 ) {
@@ -348,11 +321,14 @@ async fn record_repository(
         .iter()
         .filter(|pr| pr.repository == name)
         .collect();
-    let pulls = open_pulls(client, bot, name).await;
-    let pull_requests: Option<Vec<_>> = pulls.as_ref().map(|pulls| {
-        pulls
+    let pulls = match open {
+        Some(open) => Some(open.to_vec()),
+        None => listed(client, bot, name).await,
+    };
+    let pull_requests: Option<Vec<_>> = pulls.map(|pulls| {
+        newest_first(pulls)
             .iter()
-            .filter_map(|pr| PullRequest::new(pr, &pull_actions))
+            .map(|pr| PullRequest::new(pr, &pull_actions))
             .collect()
     });
     let branches = actions
@@ -462,9 +438,16 @@ async fn record_repository(
     }
 }
 
-/// The Count's open PRs in `repo`, each read on its own for its merge state.
-/// None when GitHub would not list them.
-async fn open_pulls(client: &Client, bot: &str, repo: &str) -> Option<Vec<Value>> {
+/// Open PRs newest first, as GitHub lists them.
+fn newest_first(mut pulls: Vec<model::PullRequest>) -> Vec<model::PullRequest> {
+    pulls.sort_by_key(|pr| std::cmp::Reverse(pr.number));
+    pulls
+}
+
+/// The Count's open PRs in `repo` as GitHub lists them, each read on its
+/// own for its merge state: for a repository the run left no view of. None
+/// when GitHub would not list them.
+async fn listed(client: &Client, bot: &str, repo: &str) -> Option<Vec<model::PullRequest>> {
     let mut owned = Vec::new();
     for page in 1..=PULL_PAGES {
         let response = client
@@ -475,28 +458,76 @@ async fn open_pulls(client: &Client, bot: &str, repo: &str) -> Option<Vec<Value>
             .ok()?;
         let pulls: Vec<Value> = serde_json::from_slice(&response.body).ok()?;
         let full = pulls.len() == 100;
-        // Each owned PR, with its number for the read of its own.
         owned.extend(pulls.into_iter().filter_map(|pr| {
-            let pull = patchula_github::model::PullRequest::deserialize(&pr).ok()?;
-            patchula_update::pull_requests::owned_pr(&pull, bot, repo).then_some((pull.number, pr))
+            let pull = model::PullRequest::deserialize(&pr).ok()?;
+            patchula_update::pull_requests::owned_pr(&pull, bot, repo).then_some(pull)
         }));
         if !full {
             break;
         }
     }
     let owned = futures_util::stream::iter(owned)
-        .map(|(number, pr)| async move {
+        .map(|listed| async move {
             client
-                .get(&format!("repos/{repo}/pulls/{number}"))
+                .get(&format!("repos/{repo}/pulls/{}", listed.number))
                 .await
                 .ok()
-                .and_then(|response| serde_json::from_slice::<Value>(&response.body).ok())
-                .unwrap_or(pr)
+                .and_then(|response| serde_json::from_slice(&response.body).ok())
+                .unwrap_or(listed)
         })
         .buffered(RECORD_FANOUT)
         .collect::<Vec<_>>()
         .await;
     Some(owned)
+}
+
+/// Test builds' differential: the open PRs a run left must be what listing
+/// and reading every PR right after it shows, field for field. `client`
+/// sends uncounted reads. Returns each repository that differs, with both
+/// views.
+#[cfg(feature = "testing")]
+pub(crate) async fn differences(
+    client: &Client,
+    bot: &str,
+    report: &Report,
+    open: &OpenPulls,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for (repo, pulls) in open {
+        let view = |pulls: Vec<model::PullRequest>| {
+            serde_json::to_value(
+                newest_first(pulls)
+                    .iter()
+                    .map(|pr| PullRequest::new(pr, &[]))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("serializable pull requests")
+        };
+        let run = view(pulls.clone());
+        let listed = listed(client, bot, repo).await.map(view);
+        if listed.as_ref() != Some(&run) {
+            let actions = report.actions.as_ref().map(|actions| {
+                let branches: Vec<_> = actions
+                    .branches
+                    .iter()
+                    .filter(|b| &b.repository == repo)
+                    .map(|b| format!("{} {}", b.branch, b.status))
+                    .collect();
+                let pulls: Vec<_> = actions
+                    .pull_requests
+                    .iter()
+                    .filter(|p| &p.repository == repo)
+                    .map(|p| format!("{} #{:?} {}", p.branch, p.number, p.status))
+                    .collect();
+                (branches, pulls)
+            });
+            found.push(format!(
+                "{repo}: the run left {run}, a listing shows {}; the run's actions: {actions:?}",
+                listed.unwrap_or(Value::Null)
+            ));
+        }
+    }
+    found
 }
 
 struct Reject(StatusCode, &'static str, &'static str);

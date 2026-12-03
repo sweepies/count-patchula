@@ -304,6 +304,25 @@ deletion whose lease the branch's head no longer satisfies — someone pushed
 to it after the inventory read — re-reads that head and leaves the branch
 when it is gone or no longer provably his; one still his moved under the
 run, which ends stale.
+
 PR lifecycle, labels and auto-merge
 are in [branches and PRs](/guide/pull-requests/) and
 [auto-merge](/guide/auto-merge/).
+
+**Open PRs for the public record.** `Engine::run_settled_at` also returns,
+per repository, the Count's open PRs as the run left them
+(`patchula_update::open`): a run settled from receipts gives the
+inventory's PRs with the settlement's changes (auto-merge it turned on); a
+write-path run gives the lifecycle's PRs, which its listing or the
+inventory supplied and every write's answer replaced, with mergeability
+taken from the inventory for a PR whose head no write moved; a run whose
+lookup didn't complete writes nothing and gives the inventory's, but only
+when the inventory stands in for the REST listings by the same test as
+above (`Inventory::covers`). A repository without a config reads no
+inventory, so the server lists and reads its PRs. PRs the run
+closed or merged, and PRs whose head branch it deleted, are dropped. The
+inventory query carries `isDraft`, `createdAt`, `updatedAt`, `mergeable`
+and `mergeStateStatus` for this; no write decision reads them. An
+inventory that doesn't stand in, an unreadable lifecycle listing, or a
+step that failed leaves no view, and the server lists and reads the PRs
+instead.

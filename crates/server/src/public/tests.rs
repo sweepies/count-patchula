@@ -119,6 +119,7 @@ async fn recorded(github: &Arc<FakeGitHub>) -> Cache {
         "patchula[bot]",
         1,
         &report(),
+        &OpenPulls::new(),
         Utc::now(),
         // Discovery has not listed acme/late yet; acme/stranger is not ours.
         &|repo: String| Box::pin(async move { repo == "acme/late" }),
@@ -213,6 +214,7 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
         "patchula[bot]",
         1,
         &report(),
+        &OpenPulls::new(),
         Utc::now(),
         // Discovery has not listed acme/late yet; acme/stranger is not ours.
         &|repo: String| Box::pin(async move { repo == "acme/late" }),
@@ -266,7 +268,8 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
     assert_eq!(detail["branches"][0]["files"], json!(["Cargo.toml"]));
     let pulls = detail["pullRequests"].as_array().unwrap();
     assert_eq!(pulls.len(), 2, "only the Count's open PRs");
-    let serde = &pulls[0];
+    let pull = |number: u64| pulls.iter().find(|pr| pr["number"] == number).unwrap();
+    let serde = pull(5);
     assert_eq!(serde["number"], 5);
     assert_eq!(serde["url"], "https://github.com/acme/app/pull/5");
     assert_eq!(serde["branch"], "patchula/serde-2.x");
@@ -289,7 +292,7 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
         serde["action"],
         json!({"status": "created", "reason": null})
     );
-    let held = &pulls[1];
+    let held = pull(6);
     assert_eq!(held["number"], 6);
     assert_eq!(
         (&held["mergeable"], &held["action"]),
@@ -472,6 +475,7 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
         "patchula[bot]",
         1,
         &report,
+        &OpenPulls::new(),
         Utc::now(),
         &|_: String| Box::pin(async { false }),
     )

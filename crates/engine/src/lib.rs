@@ -26,8 +26,8 @@ use patchula_http::{Cached, MAX_CONCURRENCY, PhaseTrace, Transport};
 use patchula_lookup::{Evaluation, Evaluator};
 use patchula_manager::{Dependency, Extraction, Scanner};
 use patchula_report::{
-    Current, Dependency as ReportDependency, LookupFailure, PackageFile, Report, Repository,
-    SCHEMA_VERSION, Scope, Status, Warning,
+    BranchStatus, Current, Dependency as ReportDependency, LookupFailure, PackageFile,
+    PullRequestStatus, Report, Repository, SCHEMA_VERSION, Scope, Status, Warning,
 };
 use patchula_words::{
     DependencyKind, LookupErrorKind, Recheck, ResolutionKind, Source, Update as UpdateKind,
@@ -157,6 +157,10 @@ pub const DEFAULT_POLL_MS: i64 = 3_600_000;
 /// Each complete repository's inputs from a run, by repository: what its
 /// answer was computed from, for the server's watch and input rows.
 pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
+/// The Count's open PRs in each repository as its run left them
+/// (`patchula_update::open`), by repository; a repository whose run cannot
+/// name them all is absent.
+pub type OpenPulls = BTreeMap<String, Vec<patchula_github::model::PullRequest>>;
 /// The inputs of each repository in `work` that ended complete.
 fn settled(work: &mut [Work]) -> Settled {
     work.iter_mut()
@@ -542,25 +546,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 39;
+    const VERSION: u32 = 40;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 43;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 43;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 39;
+    const VERSION: u32 = 40;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -988,17 +992,18 @@ impl Engine {
     ) -> Result<Report> {
         self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, false)
             .await
-            .map(|(report, _)| report)
+            .map(|(report, _, _)| report)
     }
     /// A run, with what each repository that ended it complete read, for
-    /// the server to settle as its input rows.
+    /// the server to settle as its input rows, and the Count's open PRs as
+    /// the run left them, for its public record.
     pub async fn run_settled_at(
         &self,
         options: Options,
         dry_run: bool,
         allow_lockfile_pending: bool,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(Report, Settled)> {
+    ) -> Result<(Report, Settled, OpenPulls)> {
         self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, true)
             .await
     }
@@ -1022,7 +1027,7 @@ impl Engine {
         allow_lockfile_pending: bool,
         now: chrono::DateTime<chrono::Utc>,
         record: bool,
-    ) -> Result<(Report, Settled)> {
+    ) -> Result<(Report, Settled, OpenPulls)> {
         if options.local.is_some() && !dry_run {
             return Err(Error::Configuration(
                 "a local directory is never written; read it with lookup or run --dry-run".into(),
@@ -1051,7 +1056,28 @@ impl Engine {
                 let write = &write;
                 async move {
                     let name = work.report.repository.clone();
-                    let done = write.repository(&mut work).await.map(|done| (work, done));
+                    // A repository without a config, or one the lookup did
+                    // not complete, writes nothing: the inventory, if read
+                    // unfiltered, still shows every open PR of his.
+                    let idle = match work.inventory.as_ref() {
+                        Some(inventory)
+                            if work.config.is_none() || work.report.status != Status::Complete =>
+                        {
+                            // A receipts read that fails leaves no view:
+                            // the record lists instead.
+                            patchula_update::open::unwritten(&self.cache, inventory, &name)
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        _ => None,
+                    };
+                    let done = write.repository(&mut work).await.map(|mut done| {
+                        if done.open.is_none() {
+                            done.open = idle;
+                        }
+                        (work, done)
+                    });
                     (name, done)
                 }
             })
@@ -1066,7 +1092,25 @@ impl Engine {
         let mut work = Vec::with_capacity(written.len());
         let mut branches = Vec::new();
         let mut pull_requests = Vec::new();
+        let mut open = OpenPulls::new();
         for (w, mut done) in written {
+            if let Some(mut pulls) = done.open {
+                // A PR the run closed or merged is no longer open, whatever
+                // view the write left of it, nor is one whose head branch
+                // it deleted: GitHub closes that PR.
+                pulls.retain(|pr| {
+                    !done.pull_requests.iter().any(|action| {
+                        action.number == Some(pr.number)
+                            && matches!(
+                                action.status,
+                                PullRequestStatus::Closed | PullRequestStatus::Merged
+                            )
+                    }) && !done.branches.iter().any(|action| {
+                        action.branch == pr.head.branch && action.status == BranchStatus::Deleted
+                    })
+                });
+                open.insert(w.report.repository.clone(), pulls);
+            }
             work.push(w);
             branches.append(&mut done.branches);
             pull_requests.append(&mut done.pull_requests);
@@ -1095,7 +1139,7 @@ impl Engine {
             stats.phase_micros.insert("total".into(), micros(started));
         }
         report.validate()?;
-        Ok((report, settled))
+        Ok((report, settled, open))
     }
     /// When this repository last completed a real run. Schedule windows are
     /// due when one of their times falls between that run and this one.

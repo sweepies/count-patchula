@@ -83,6 +83,11 @@ query InventoryNextQuery(
                         headRefName
                         headRefOid
                         baseRefName
+                        isDraft
+                        createdAt
+                        updatedAt
+                        mergeable
+                        mergeStateStatus
                         author {
                             __typename
                             login

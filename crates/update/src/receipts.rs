@@ -422,6 +422,26 @@ pub struct InventoryPr {
     pub head_ref_oid: String,
     /// `PullRequest.baseRefName` — `String!`.
     pub base_ref_name: String,
+    // The five fields below feed only the server's public record, never
+    // a write decision, so a node that lacks one still tracks: it reads as
+    // REST's `null`.
+    /// `PullRequest.isDraft` — `Boolean!`.
+    #[serde(default)]
+    pub is_draft: Option<bool>,
+    /// `PullRequest.createdAt` — `DateTime!`, verbatim.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// `PullRequest.updatedAt` — `DateTime!`, verbatim.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// `PullRequest.mergeable` — `MergeableState!`: `MERGEABLE`,
+    /// `CONFLICTING`, or `UNKNOWN` while GitHub computes it.
+    #[serde(default)]
+    pub mergeable: Option<String>,
+    /// `PullRequest.mergeStateStatus` — `MergeStateStatus!`, REST's
+    /// `mergeable_state` in upper case.
+    #[serde(default)]
+    pub merge_state_status: Option<String>,
     /// `PullRequest.author` — `Actor`, nullable.
     pub author: Option<Actor>,
     /// `PullRequest.headRepository` — `Repository`, nullable.
@@ -968,6 +988,20 @@ impl Inventory {
         });
         (!outside).then(|| self.names_under(prefix).collect())
     }
+    /// Whether this inventory names every branch and open pull request of
+    /// his a REST listing would act on ([`Listing::Inventory`]): the test
+    /// the receipts path and the write path decide on, read against the
+    /// receipts under the prefix a narrowed walk ran with.
+    pub async fn covers(&self, cache: &Cache, repository: &str) -> Result<bool, Error> {
+        let receipts = match &self.ref_filter {
+            Some(prefix) => cache
+                .state::<Receipts>(&receipts_scope(repository, prefix))
+                .await?
+                .unwrap_or_default(),
+            None => Receipts::default(),
+        };
+        Ok(self.gap(&receipts).is_none())
+    }
     /// Why this inventory cannot stand in for the REST listings of open
     /// pull requests and branches, or `None` when it can. The one
     /// definition both the receipts path and the full write path use.
@@ -1234,6 +1268,34 @@ impl Inventory {
     }
 }
 
+/// A write receipt for `branch` under `prefix`, for tests that need a
+/// receipted branch a narrowed walk may miss.
+#[cfg(test)]
+pub(crate) async fn seed_written(
+    cache: &Cache,
+    repository: &str,
+    prefix: &str,
+    branch: &str,
+) -> Result<(), Error> {
+    let mut receipts = Receipts::default();
+    receipts.writes.insert(
+        branch.into(),
+        Receipt {
+            actor: "patchula[bot]".into(),
+            commit: "c".repeat(40),
+            tree: "t".repeat(40),
+            base: "b".repeat(40),
+            intent: String::new(),
+            pr: Value::Null,
+            fingerprint: String::new(),
+            files: Vec::new(),
+        },
+    );
+    cache
+        .set_state(&receipts_scope(repository, prefix), &receipts)
+        .await
+        .map_err(Error::Cache)
+}
 /// `walk`'s failure: an inventory error, or a login hint the answer's
 /// `viewer.login` disproves.
 enum ReadFailure {
@@ -2108,6 +2170,7 @@ mod tests {
             "headRefName": "patchula/serde-1.0.1",
             "headRefOid": "abc123",
             "baseRefName": "main",
+            "isDraft": false, "createdAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-01T00:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "author": { "__typename": "User", "login": "patchula[bot]" },
             "headRepository": { "nameWithOwner": "acme/repo" },
             "baseRepository": { "nameWithOwner": "acme/repo" },

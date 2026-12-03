@@ -372,7 +372,7 @@ a batch.
 | `lookupFailures` | dependencies whose lookup failed, as in the [report](/reference/report/#lookup-failures) |
 | `packageFiles` | each package file's dependencies and their updates, as in the [report](/reference/report/) |
 | `branches` | each update branch the run planned: `branch`, `status`, `reason`, `message`, `baseCommit`, `commit`, `lockfilePending`, and the `files` it changes, without diffs |
-| `pullRequests` | the Count's open PRs, read from GitHub after the run; `null` if GitHub would not list them |
+| `pullRequests` | the Count's open PRs as the run left them, newest first; `null` if GitHub would not list them |
 | `merged` | up to 20 PRs the Count merged himself: `number`, `title`, `url`, and `mergedAt` when GitHub recorded it |
 
 Each open PR has `number`, `url`, `branch`, `title`, `body`, `draft`, `labels`,
@@ -380,6 +380,21 @@ Each open PR has `number`, `url`, `branch`, `title`, `body`, `draft`, `labels`,
 `autoMerge`, and `action`: what the run did to it (`{"status", "reason"}`), or
 `null` if the run left it alone. GitHub works out `mergeable` and
 `mergeableState` in the background, so either can be `null`.
+
+The server doesn't read the PRs again to record them: it takes them from what
+the run read and wrote. A PR the run wrote shows GitHub's answer to that write,
+and one it left alone shows how GitHub showed it when the run started, so
+`mergeable`, `mergeableState`, `updatedAt` and checks-driven states can be a
+few seconds older than the end of the run. They are brought up to date by the
+repository's next run: one that a [trigger](#what-starts-a-batch) starts (a
+closed PR or completed checks on one of his PRs, say, while that trigger is
+on) or the sweep. An edit no trigger covers waits for the sweep. A PR whose
+head branch the run deleted is gone, since GitHub closes it. Only when a
+repository's run can't name every open PR (a repository without a config, a
+repository whose run failed during its writes, or a branch with more open PRs
+or labels than one page holds) does the server list the open PRs from GitHub
+and read each one. A batch that fails as a whole records nothing, and the
+previous record stays.
 
 A dashboard that merges sends GitHub's
 `PUT /repos/{owner}/{repo}/pulls/{number}/merge` with its own token, passing

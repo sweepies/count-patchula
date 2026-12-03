@@ -308,7 +308,7 @@ fn pr_checkbox_requires_bot_author_same_repository_and_a_valid_ownership_marker(
         };
         let pr = json!({"number":7,"id":"pr-7","url":"https://github.com/demo/app/pull/7",
             "title":"Update","body":body,"headRefName":"patchula/fixture","headRefOid":"oid",
-            "baseRefName":"main","author":{"__typename":"Bot","login":if case == "foreign" {"other"} else {"patchula"}},
+            "baseRefName":"main","isDraft":false,"createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"__typename":"Bot","login":if case == "foreign" {"other"} else {"patchula"}},
             "headRepository":{"nameWithOwner":if case == "fork" {"other/app"} else {"demo/app"}},"baseRepository":{"nameWithOwner":"demo/app"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
         let inventory = Inventory {
             actor: "patchula[bot]".into(),

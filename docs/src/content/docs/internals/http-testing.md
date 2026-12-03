@@ -280,6 +280,16 @@ fleet scenarios and the simulation) without cases of its own. A finding
 fails the test; the simulation collects them instead and reports them with
 its other numbers.
 
+The same place checks the public record. The open PRs the run left for its
+record (`patchula_update::open`, `Engine::run_settled_at`) must equal, field
+for field, what the old record path shows at that instant: a listing of
+open PRs and a read of each of the Count's, sent uncounted through the same
+refusing transport on an empty cache, so no conditional read the server
+makes later answers differently. Every repository the run left a view of is
+checked, an empty view included, which must meet an empty listing. It runs
+while the run's repository locks are still held, and the differential's
+switch turns it off too.
+
 `reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
 (`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
 hour by default; `pollSecs` is an hour by default; slack is five minutes,

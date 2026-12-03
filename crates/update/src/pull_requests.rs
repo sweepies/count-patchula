@@ -199,6 +199,21 @@ pub(crate) fn tracked_pr(pr: &crate::receipts::InventoryPr) -> Option<Tracked> {
             .auto_merge_request
             .is_some()
             .then_some(model::AutoMerge {}),
+        draft: pr.is_draft,
+        created_at: pr.created_at.clone(),
+        updated_at: pr.updated_at.clone(),
+        // While GitHub computes mergeability, REST answers `null` where
+        // GraphQL answers `UNKNOWN`; `mergeable_state` is the same enum in
+        // lower case.
+        mergeable: match pr.mergeable.as_deref() {
+            Some("MERGEABLE") => Some(true),
+            Some("CONFLICTING") => Some(false),
+            _ => None,
+        },
+        mergeable_state: pr
+            .merge_state_status
+            .as_ref()
+            .map(|s| s.to_ascii_lowercase()),
         ..projected(Projected {
             id: pr.id.clone(),
             number: pr.number as u64,
@@ -715,6 +730,21 @@ impl Lifecycle {
         self.actions
             .retain(|a| !actions.iter().any(|m| m.branch == a.branch));
         self.actions.extend(actions);
+    }
+    /// The open PRs of his the reads and writes left, or `None` when an
+    /// element of the reads was unreadable.
+    pub fn open_pulls(&self) -> Option<Vec<model::PullRequest>> {
+        self.complete.then(|| {
+            self.prs
+                .iter()
+                .filter(|p| p.pr.state == "open" && owned_pr(&p.pr, &self.actor, &self.repo))
+                .map(|p| p.pr.clone())
+                .collect()
+        })
+    }
+    /// The repository the lifecycle runs on.
+    pub fn repository(&self) -> &str {
+        &self.repo
     }
     pub fn dashboard_prs(&self) -> Vec<Tracked> {
         self.prs
@@ -1689,6 +1719,7 @@ mod tracked_tests {
             "title": "chore(deps): bump serde", "body": "Bumps.",
             "headRefName": "patchula/serde-2.x", "headRefOid": "s",
             "baseRefName": "main",
+            "isDraft": false, "createdAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-01T00:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "author": {"__typename": "Bot", "login": "patchula"},
             "headRepository": {"nameWithOwner": "o/r"},
             "baseRepository": {"nameWithOwner": "o/r"},

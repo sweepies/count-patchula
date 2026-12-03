@@ -661,17 +661,18 @@ impl Batch for Engines {
                 #[cfg(feature = "testing")]
                 let result = {
                     let result = Box::pin(run).await;
-                    if let Ok((report, settled)) = &result {
+                    if let Ok((report, settled, open)) = &result {
                         self.differential(id, settings, report, settled, at).await;
+                        self.record_check(id, settings, report, open).await;
                     }
                     result
                 };
                 slot.finish();
                 result
             };
-            let (result, settled) = match result {
-                Ok((report, settled)) => (Ok(report), settled),
-                Err(error) => (Err(error), Default::default()),
+            let (result, settled, open) = match result {
+                Ok((report, settled, open)) => (Ok(report), settled, open),
+                Err(error) => (Err(error), Default::default(), Default::default()),
             };
             // The record runs past the batch's end so its reads never hold
             // the batch's claims; the worker spawns it after the claims
@@ -679,7 +680,7 @@ impl Batch for Engines {
             let record = result
                 .as_ref()
                 .ok()
-                .map(|report| self.record_job(id, client.clone(), report.clone(), started));
+                .map(|report| self.record_job(id, client.clone(), report.clone(), open, started));
             let report = match &result {
                 Ok(report) => report.clone(),
                 Err(error) => {
@@ -723,13 +724,14 @@ impl Engines {
         id: u64,
         client: Client,
         report: Report,
+        open: patchula_engine::OpenPulls,
         started: DateTime<Utc>,
     ) -> RecordJob {
         let (cache, bot, member) = (self.cache.clone(), self.bot_login.clone(), self.member(id));
         RecordJob(Box::pin(async move {
             patchula_http::site::scope(
                 "record",
-                crate::public::record(&cache, &client, &bot, id, &report, started, &member),
+                crate::public::record(&cache, &client, &bot, id, &report, &open, started, &member),
             )
             .await;
         }))
@@ -997,7 +999,7 @@ impl crate::remote::Runner for Engines {
         use crate::remote::Mode;
         Box::pin(async move {
             let started = now();
-            let report = {
+            let (report, open) = {
                 let _held = self.hold(installation, &repositories).await;
                 // The installation's own lock, so a remote run never races its
                 // queued batches.
@@ -1012,10 +1014,24 @@ impl crate::remote::Runner for Engines {
                 };
                 // A remote run reads as the CLI does, never from the store.
                 slot.engine().set_watch(None);
+                // A real run also hands back the open PRs it left, which
+                // its public record publishes.
                 let result = match mode {
-                    Mode::Lookup => slot.engine().lookup_at(options, now()).await,
-                    Mode::DryRun => slot.engine().run_at(options, true, false, now()).await,
-                    Mode::Run => slot.engine().run_at(options, false, false, now()).await,
+                    Mode::Lookup => slot
+                        .engine()
+                        .lookup_at(options, now())
+                        .await
+                        .map(|report| (report, Default::default())),
+                    Mode::DryRun => slot
+                        .engine()
+                        .run_at(options, true, false, now())
+                        .await
+                        .map(|report| (report, Default::default())),
+                    Mode::Run => slot
+                        .engine()
+                        .run_settled_at(options, false, false, now())
+                        .await
+                        .map(|(report, _, open)| (report, open)),
                 }
                 .map_err(|error| {
                     tracing::error!(target: "patchula_server", installation, %error,
@@ -1038,7 +1054,7 @@ impl crate::remote::Runner for Engines {
                             "remote run not recorded for the public API");
                     }
                     Ok(client) => {
-                        self.record_job(installation, client, report.clone(), started)
+                        self.record_job(installation, client, report.clone(), open, started)
                             .0
                             .await
                     }

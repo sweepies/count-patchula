@@ -26,6 +26,8 @@ struct Sent {
     path: String,
     /// It carried an `Authorization` header.
     credential: bool,
+    /// The call site it was sent from.
+    site: Option<&'static str>,
 }
 
 /// Notes every request but the differential's, then routes it to the
@@ -43,6 +45,7 @@ impl Transport for Recorder {
             host: request.url().host_str().unwrap_or_default().to_owned(),
             path: request.url().path().to_owned(),
             credential: request.headers().contains_key("authorization"),
+            site: patchula_http::site::current(),
         });
         self.hosts.send(request)
     }
@@ -718,5 +721,118 @@ async fn a_new_reader_is_held_to_its_own_bound() {
         pulls.iter().any(|branch| branch.contains("left-pad")),
         "{pulls:?}"
     );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// The open PRs the public record published for `repo`.
+async fn published(h: &Harness, repo: &str) -> Vec<serde_json::Value> {
+    let row = h
+        .server
+        .cache()
+        .repository(&format!("{OWNER}/{repo}"))
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_slice(&row.snapshot.unwrap()).unwrap();
+    snapshot["pullRequests"].as_array().unwrap().clone()
+}
+
+/// The public record publishes the open PRs each run left, without listing
+/// or reading them again: through a run that opens, one that updates, one
+/// that closes, a PR a person merged, a draft, failing checks and a
+/// repository without PRs. Every run here passes the record differential,
+/// which compares that view with the old listing and per-PR reads.
+#[tokio::test(start_paused = true)]
+async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
+    let cat = world.add(npm("cat", &["2.0.0", "2.1.0"]));
+    let dog = world.add(npm("dog", &["3.0.0", "3.1.0"]));
+    let mut repos = [
+        repo("a", 1, 0, &[(pad, "1.0.0"), (cat, "2.0.0"), (dog, "3.0.0")]),
+        repo("b", 1, 0, &[(pad, "1.1.0")]),
+    ];
+    let mut h = Harness::new(world, &repos, "").await;
+    let record_reads = |sent: &[Sent]| -> Vec<String> {
+        sent.iter()
+            .filter(|s| s.site == Some("record") && s.path.contains("/pulls"))
+            .map(|s| s.path.clone())
+            .collect()
+    };
+    // A run that opens a PR per dependency; b is up to date.
+    h.sweep().await;
+    assert_eq!(h.open_pulls("a").len(), 3);
+    assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
+    assert_eq!(published(&h, "a").await.len(), 3);
+    assert_eq!(published(&h, "b").await, Vec::<serde_json::Value>::new());
+    // A person merges one PR, marks one a draft and fails another's checks.
+    let merged = {
+        let mut state = h.github.state();
+        let prs = &mut state
+            .repositories
+            .get_mut(&format!("{OWNER}/a"))
+            .unwrap()
+            .prs;
+        let number = |prs: &BTreeMap<u64, serde_json::Value>, dep: &str| {
+            *prs.iter()
+                .find(|(_, pr)| pr["head"]["ref"].as_str().unwrap().contains(dep))
+                .unwrap()
+                .0
+        };
+        let (cat, dog) = (number(prs, "cat"), number(prs, "dog"));
+        let merged = prs.get_mut(&cat).unwrap();
+        merged["state"] = serde_json::json!("closed");
+        merged["merged_at"] = serde_json::json!(START);
+        prs.get_mut(&dog).unwrap()["draft"] = serde_json::json!(true);
+        let pad = number(prs, "left-pad");
+        prs.get_mut(&pad).unwrap()["mergeable_state"] = serde_json::json!("unstable");
+        cat
+    };
+    // Past the six-hour bound every repository runs in full.
+    h.at(start() + 7 * HOUR_MS);
+    h.sweep().await;
+    assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
+    let pulls = published(&h, "a").await;
+    assert!(
+        pulls.iter().all(|pr| pr["number"] != merged),
+        "the merged PR is gone: {pulls:#?}"
+    );
+    assert!(pulls.iter().any(|pr| pr["draft"] == true));
+    assert!(pulls.iter().any(|pr| pr["mergeableState"] == "unstable"));
+    // A release updates the left-pad PR.
+    {
+        let mut world = h.world.lock().unwrap();
+        let mut release = npm("x", &["1.2.0"]).versions.remove(0);
+        release.published = start() + 7 * HOUR_MS;
+        world.packages[pad].versions.push(release);
+    }
+    h.at(start() + 14 * HOUR_MS);
+    h.poll().await;
+    h.sweep().await;
+    assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
+    assert!(
+        published(&h, "a")
+            .await
+            .iter()
+            .any(|pr| pr["title"].as_str().unwrap().contains("1.2.0"))
+    );
+    // A person's push takes dog to 3.1.0: the run closes its PR.
+    repos[0].deps.insert(dog, "3.1.0".into());
+    repos[0].pushes += 1;
+    let files = repos[0].files(&h.world.lock().unwrap());
+    h.github
+        .seed_files_on(&repos[0].name, "main", &repos[0].head(), &files, vec![]);
+    h.at(start() + 21 * HOUR_MS);
+    h.sweep().await;
+    assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
+    let pulls = published(&h, "a").await;
+    assert!(
+        pulls
+            .iter()
+            .all(|pr| !pr["branch"].as_str().unwrap().contains("dog")),
+        "{pulls:#?}"
+    );
+    assert_eq!(pulls.len(), h.open_pulls("a").len());
     patchula_testkit::transcripts::check(&transcripts());
 }

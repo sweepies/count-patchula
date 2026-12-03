@@ -256,7 +256,7 @@ impl Engines {
             std::sync::atomic::Ordering::Relaxed,
         );
         let writes = std::mem::take(&mut *shadow.writes.lock().expect("shadow writes"));
-        let (cold, _) = cold.expect("the differential's cold run");
+        let (cold, _, _) = cold.expect("the differential's cold run");
         let row = |report: &Report, repo: &str| {
             report
                 .repositories
@@ -322,5 +322,57 @@ impl Engines {
             }
         });
         assert!(collected, "the differential: {}", findings.join("\n"));
+    }
+
+    /// The public record's differential: the open PRs the run left must
+    /// equal what the old record's listing and per-PR reads show at the
+    /// same instant, the run's locks still held. Reads go through
+    /// [`Shadow`] on an empty cache, so no conditional read the server
+    /// makes later answers differently.
+    pub(super) async fn record_check(
+        &self,
+        id: u64,
+        settings: &Settings,
+        report: &Report,
+        open: &patchula_engine::OpenPulls,
+    ) {
+        if open.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("the record check's cache directory");
+        let cache = Cache::open(
+            dir.path().join("cache.sqlite"),
+            patchula_cache::Options::default(),
+        )
+        .await
+        .expect("the record check opens its cache");
+        let shadow: Arc<dyn Transport> = Arc::new(Shadow {
+            inner: self.transport.clone(),
+            writes: Default::default(),
+        });
+        let client = installation_client(&self.app, id, &cache, settings, &shadow)
+            .expect("the record check builds its client");
+        let mut findings = site::shadow(crate::public::differences(
+            &client,
+            &self.bot_login,
+            report,
+            open,
+        ))
+        .await;
+        if findings.is_empty() {
+            return;
+        }
+        let collected = KNOWN.with(|known| match known.borrow_mut().as_mut() {
+            None => false,
+            Some(collector) => {
+                collector.seen.append(&mut findings);
+                true
+            }
+        });
+        assert!(
+            collected,
+            "the record differential: {}",
+            findings.join("\n")
+        );
     }
 }
