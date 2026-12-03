@@ -2,10 +2,12 @@
 title: "Poller"
 description: "How the server re-reads watched catalogs, OSV queries and digests once for the fleet, and how runs and quiet checks read them from the store."
 ---
-`patchula serve` keeps one row per catalog, OSV query, git ref, mutable tag
-and image tag any repository's answer was computed from (the [watch and
-input rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each
-row once for the whole fleet, within one poll interval, and writes what it
+`patchula serve` keeps one row per catalog, OSV query, git ref, mutable tag,
+image tag, mise listing and flake input any repository's answer was computed
+from (the [watch and input rows](/internals/cache/#watch-and-input-rows)). A
+poller re-reads each row once for the whole fleet, within its own bound (one
+poll interval for catalogs and digests, `advisoryFreshnessSecs` for OSV
+queries; see [what is watched](#what-is-watched)), and writes what it
 read to the same `catalog` and `osv-listing` state a run would. Runs serve
 fresh catalogs and OSV listings from the store, and read through when a row
 is past its bound or its view lacks the versions a run needs. A quiet check
