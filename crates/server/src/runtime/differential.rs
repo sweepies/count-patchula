@@ -325,13 +325,15 @@ impl Engines {
     }
 
     /// The replay's assertion: straight after installation `id`'s claims
-    /// settled `repositories`, a replay of them, at the same instant, sends
+    /// settled `repositories`, a replay of them at `at`, the instant the run
+    /// evaluated at, sends
     /// no request and misses nothing for a repository whose settled rows are
     /// all inside their bound. Panics with what missed, or collects it.
     pub(super) async fn replay_check(
         &self,
         id: u64,
         repositories: Vec<String>,
+        at: DateTime<Utc>,
         settings: &Settings,
     ) {
         if repositories.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -344,7 +346,7 @@ impl Engines {
         let engine = slot.engine();
         let before = engine.request_count().await;
         let findings = engine
-            .replay_findings(&repositories, now())
+            .replay_findings(&repositories, at)
             // Its debug events are the check's, not the server's quiet
             // sweep's: a simulation leaves out what this span holds.
             .instrument(tracing::debug_span!(

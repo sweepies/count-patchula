@@ -120,8 +120,8 @@ for batches the sweep alone claimed: candidates are rebuilt from the cached
 config and extraction without a head check, and the report is re-evaluated
 by a replay that [reads only the
 store](/internals/scheduler/#quiet-checks-read-only-the-store): catalogs,
-OSV listings, advisory records, SBOMs and digests inside their bounds, with
-no prefetch and no request, so a quiet repository makes none at all. A
+OSV listings, advisory records and digests inside their bounds, SBOMs
+cached within one poll interval, with no prefetch and no request, so a quiet repository makes none at all. A
 repository stays in the quiet set when its rebuilt report hashes the same,
 the replay missed nothing it read and every input it read is one its last
 settle listed with the same content inside its bound, its `next_due` has

@@ -101,6 +101,13 @@ pub(crate) fn unlisted(reads: &Reads, work: &[Work]) -> Vec<String> {
     uncovered(reads, work.iter().flat_map(|w| w.inputs.iter().flatten()))
 }
 
+/// The bound of a vulnerable dependency's catalog: the catalog's `bound`,
+/// or the advisory window when shorter. A window of 0 reuses nothing, so
+/// the catalog is read live.
+fn vulnerable_bound(bound: i64, advisory: i64) -> i64 {
+    bound.min(advisory).max(0)
+}
+
 /// A digest read's content: the digest, or nothing for a failed read.
 fn digest_content(found: Option<&std::result::Result<String, Failure>>) -> Option<String> {
     found.and_then(|result| result.as_ref().ok()).cloned()
@@ -137,13 +144,10 @@ impl Engine {
     /// [`Engine::catalog_bound`], or `http.advisoryFreshnessSecs` when that
     /// is shorter, so a fix release is seen as soon as a new advisory is.
     pub(crate) fn vulnerable_bound(&self, key: &LookupKey) -> i64 {
-        let bound = self.catalog_bound(key);
-        let advisory = self.http.advisory_freshness().as_millis() as i64;
-        if bound > 0 && advisory > 0 {
-            bound.min(advisory)
-        } else {
-            bound
-        }
+        vulnerable_bound(
+            self.catalog_bound(key),
+            self.http.advisory_freshness().as_millis() as i64,
+        )
     }
 
     /// Each repository's inputs, by repository, from its plan record, the
@@ -323,6 +327,14 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vulnerable_catalog_takes_the_shorter_bound_and_a_zero_window_reads_live() {
+        let hour = 3_600_000;
+        assert_eq!(vulnerable_bound(hour, 1_800_000), 1_800_000);
+        assert_eq!(vulnerable_bound(hour, 2 * hour), hour);
+        assert_eq!(vulnerable_bound(hour, 0), 0, "advisoryFreshnessSecs = 0");
+    }
 
     fn input(kind: Kind, key: String) -> Input {
         Input {

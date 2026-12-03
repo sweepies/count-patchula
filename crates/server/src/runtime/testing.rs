@@ -62,9 +62,10 @@ impl Batch for Recording {
         &'a self,
         id: u64,
         settled: Vec<String>,
+        at: DateTime<Utc>,
         settings: &'a Settings,
     ) -> BoxFuture<'a, ()> {
-        self.inner.replay_settled(id, settled, settings)
+        self.inner.replay_settled(id, settled, at, settings)
     }
 }
 

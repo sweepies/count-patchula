@@ -175,7 +175,11 @@ A sweep's quiet check replays each candidate's lookup from its stored
 extraction (see [the quiet sweep](/internals/engine/)) and reads nothing
 live. It takes catalogs from their stored views and OSV listings from
 `osv-listing` state inside their bounds, advisory records from
-`osv-advisory` state, SBOMs from what the HTTP cache holds fresh, and git
+`osv-advisory` state, SBOMs from what the HTTP cache holds fresh or
+fetched within one poll interval (a referrers list's
+`registryFreshnessSecs` or a registry's short cache-control would
+otherwise expire under fresh watch rows; the next full run reads them
+again), and git
 refs, mutable tags and image tags from the watch rows its candidates' last
 settles listed, confirmed within their bound. A public image row stands in
 only where no operator entry of the installation covers the manifest URL,

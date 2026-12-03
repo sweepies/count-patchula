@@ -308,12 +308,13 @@ impl Client {
         client.http = client.http.revalidating();
         client
     }
-    /// A client whose HTTP reads answer only from what the cache holds
-    /// fresh ([`patchula_http::Cached::stored_only`]): a read that would
-    /// reach upstream fails and sends nothing.
-    pub fn stored_only(&self) -> Self {
+    /// A client whose HTTP reads answer only from the cache: what it holds
+    /// fresh, or fetched less than `within` ago
+    /// ([`patchula_http::Cached::stored_only`]). A read that would reach
+    /// upstream fails and sends nothing.
+    pub fn stored_only(&self, within: std::time::Duration) -> Self {
         let mut client = self.clone();
-        client.http = client.http.stored_only();
+        client.http = client.http.stored_only(within);
         client
     }
     /// The stored `S` while it is inside the FRESH_MS window and this run

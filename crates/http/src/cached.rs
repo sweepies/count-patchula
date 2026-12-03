@@ -400,9 +400,10 @@ pub struct Cached {
     /// A scoped manual retry: cached documents are revalidated, never served
     /// fresh.
     revalidating: bool,
-    /// A quiet check's replay: only fresh cached answers are served, and a
-    /// read that would reach upstream ends in [`Error::NotStored`] instead.
-    stored_only: bool,
+    /// A quiet check's replay: only cached answers are served, fresh ones
+    /// and those fetched within this many seconds, and a read that would
+    /// reach upstream ends in [`Error::NotStored`] instead.
+    stored_within: Option<i64>,
 }
 impl Cached {
     /// A scoped manual retry revalidates cached documents, preserving validators,
@@ -411,18 +412,20 @@ impl Cached {
         Self {
             inner: self.inner.clone(),
             revalidating: true,
-            stored_only: self.stored_only,
+            stored_within: self.stored_within,
         }
     }
-    /// A handle that answers only from what the cache holds fresh: a read
-    /// that would ask upstream (or mint a registry token to) fails with
+    /// A handle that answers only from the cache: an entry still fresh, or
+    /// one fetched less than `within` ago whatever its expiry. A read that
+    /// would ask upstream (or mint a registry token to) fails with
     /// [`Error::NotStored`] and sends nothing. A quiet check's replay reads
-    /// through it, so what the store cannot answer is a miss.
-    pub fn stored_only(&self) -> Self {
+    /// through it with the watch rows' bound, so what the store cannot
+    /// answer is a miss.
+    pub fn stored_only(&self, within: Duration) -> Self {
         Self {
             inner: self.inner.clone(),
             revalidating: false,
-            stored_only: true,
+            stored_within: Some(within.as_secs().min(i64::MAX as u64) as i64),
         }
     }
     /// Whether this handle is a scoped manual retry.
@@ -455,7 +458,7 @@ impl Cached {
                 reads: Reads::default(),
             }),
             revalidating: false,
-            stored_only: false,
+            stored_within: None,
         })
     }
     fn host(&self, url: &Url) -> Result<Arc<Host>, Error> {
@@ -567,7 +570,7 @@ impl Cached {
         url: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Response, Error> {
-        if self.stored_only {
+        if self.stored_within.is_some() {
             return Err(Error::NotStored);
         }
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
@@ -659,7 +662,7 @@ impl Cached {
                 .as_deref()
                 .unwrap_or(""),
             self.revalidating,
-            self.stored_only,
+            self.stored_within.is_some(),
         );
         // Boxed: the fetch future is large and would otherwise sit inline in
         // every caller's future as well as in `coalesce`'s.
@@ -685,7 +688,7 @@ impl Cached {
         url: &str,
         credentials: Option<(&str, &str)>,
     ) -> Result<Response, Error> {
-        if self.stored_only {
+        if self.stored_within.is_some() {
             return Err(Error::NotStored);
         }
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
@@ -757,7 +760,7 @@ impl Cached {
             "{url}\n{accept}\n{}:{}:{}",
             derived.representation(),
             self.revalidating,
-            self.stored_only
+            self.stored_within.is_some()
         );
         // Coalesce overlapping callers even when upstream requires revalidation.
         // A later sequential call still observes normal HTTP freshness rules.
@@ -868,7 +871,13 @@ impl Cached {
     /// None when the read must ask upstream.
     fn fresh(&self, prepared: &Prepared) -> Option<Result<Response, Error>> {
         let entry = prepared.cached.as_ref()?;
-        if !prepared.ttl.is_some_and(|ttl| ttl > 0) || prepared.no_cache || self.revalidating {
+        // A store-only read takes an entry fetched within its window too.
+        let within = self
+            .stored_within
+            .is_some_and(|window| prepared.now.saturating_sub(entry.fetched_at) < window);
+        if (!prepared.ttl.is_some_and(|ttl| ttl > 0) || prepared.no_cache) && !within
+            || self.revalidating
+        {
             return None;
         }
         self.inner.cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -911,7 +920,7 @@ impl Cached {
         if let Some(answer) = self.fresh(&prepared) {
             return answer;
         }
-        if self.stored_only {
+        if self.stored_within.is_some() {
             return Err(Error::NotStored);
         }
         let Prepared {

@@ -1548,10 +1548,14 @@ impl Engine {
         reads: BTreeMap<(String, String, String), bool>,
         sent: &Mutex<BTreeSet<Sent>>,
     ) -> ImageSboms {
-        // A replay reads only SBOMs the cache holds fresh; one it does not,
-        // or one a retry wants read again, is a miss for its image.
+        // A replay reads only SBOMs the cache holds: fresh, or fetched
+        // within one poll interval, the watch rows' bound (a referrers list
+        // or a registry's short cache-control would otherwise expire under a
+        // fresh row). One it does not, or one a retry wants read again, is a
+        // miss for its image.
         if let Some(replay) = crate::replay::current() {
-            let stored = &self.sources.stored_only();
+            let within = std::time::Duration::from_millis(self.poll_bound().max(0) as u64);
+            let stored = &self.sources.stored_only(within);
             return stream::iter(reads)
                 .map(|((package, digest, platform), revalidate)| async move {
                     let result = if revalidate {
