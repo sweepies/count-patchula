@@ -1606,8 +1606,9 @@ impl Walk {
 impl crate::write::Receipted {
     /// The branches whose write receipt proves them the Count's at the
     /// inventory's tip: the receipt names `inventory.actor` and the commit
-    /// and tree the inventory found at the branch, and every ref the walk
-    /// returned decoded. Any other branch takes the full check. Receipts
+    /// and tree the inventory found at the branch, every ref the walk
+    /// returned decoded, and the branch's pull requests and their labels
+    /// read in full (it is not `unsettled`). Any other branch takes the full check. Receipts
     /// saved before their shape recorded the tip's tree miss the cache
     /// (`VERSION`), so their branches take it too.
     pub async fn read(
@@ -1629,6 +1630,10 @@ impl crate::write::Receipted {
             .writes
             .into_iter()
             .filter(|(_, receipt)| receipt.actor == inventory.actor)
+            // A branch whose pull requests or labels did not read in full
+            // is not settled from the inventory anywhere; neither is its
+            // ownership.
+            .filter(|(branch, _)| !inventory.unsettled.contains(branch))
             .filter_map(|(branch, receipt)| {
                 let tip = inventory
                     .refs
@@ -2270,7 +2275,8 @@ mod tests {
 
     /// Only a write receipt for this run's identity, naming the commit and
     /// tree the inventory found at its branch, in an inventory whose every
-    /// ref decoded, lets a rewrite skip the branch's history reads.
+    /// ref decoded and whose pull requests on that branch read in full,
+    /// lets a rewrite skip the branch's history reads.
     #[tokio::test]
     async fn receipted_needs_the_identity_tip_and_every_ref() {
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
@@ -2322,6 +2328,9 @@ mod tests {
         assert!(!vouched("patchula[bot]", &inventory("c2", "t1", true)).await);
         assert!(!vouched("patchula[bot]", &inventory("c1", "t2", true)).await);
         assert!(!vouched("patchula[bot]", &inventory("c1", "t1", false)).await);
+        let mut unsettled = inventory("c1", "t1", true);
+        unsettled.unsettled.insert("patchula/x".into());
+        assert!(!vouched("patchula[bot]", &unsettled).await);
         let none =
             crate::write::Receipted::read(&cache, "o/r", "other/", &inventory("c1", "t1", true))
                 .await

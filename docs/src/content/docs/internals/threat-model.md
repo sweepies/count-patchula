@@ -169,7 +169,7 @@ appears.
 
 ## Branch ownership
 
-The Count rewrites, closes and deletes only branches that are provably his.
+The Count rewrites and deletes only branches that are provably his.
 A branch is his when every commit on it since the base its tip records is
 authored by the run's identity, committed by it or GitHub, signed and
 verified, and carries his trailers. A human's commit, an unsigned one, or
@@ -195,8 +195,9 @@ history GitHub cannot compare leaves the branch alone.
     read: together they prove what the reads would. The receipt also
     records the tip's tree at the plan's paths, so deciding whether the
     plan is already on the branch needs no tree read. A receipt that cannot
-    decide, a missing one, another identity's, a different tip or an
-    incomplete inventory takes the full check.
+    decide, a missing one, another identity's, a different tip, an
+    incomplete inventory, or a branch whose pull requests the inventory
+    could not fully read takes the full check.
 - A branch decided unchanged is not written, so nothing is leased; the
   pull request's fresh read before its edit and auto-merge's pin to the
   head commit still apply.

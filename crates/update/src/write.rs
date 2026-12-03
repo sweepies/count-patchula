@@ -81,7 +81,8 @@ pub(crate) struct Proof {
 
 /// The branches this run may rewrite without reading their history: each
 /// one's write receipt names this run's identity and the commit the
-/// inventory found at its tip, in an inventory whose every ref decoded.
+/// inventory found at its tip, in an inventory whose every ref decoded and
+/// whose read of the branch's pull requests was complete.
 /// Built by [`Receipted::read`](crate::Receipted::read); the default proves
 /// nothing, so every branch takes the full check.
 #[derive(Default)]
@@ -376,7 +377,8 @@ pub async fn apply_all(
                     json!({"input":{"repositoryId":base.node_id,"refUpdates":refs}}),
                 )
                 .await;
-            let refused = matches!(result, Err(patchula_github::Error::Graphql(_)));
+            let refused =
+                matches!(&result, Err(patchula_github::Error::Graphql(m)) if stale_lease(m));
             let error = match result {
                 Ok(value) if value.update_refs.is_some() => None,
                 Ok(_) => {
@@ -403,6 +405,20 @@ pub async fn apply_all(
         }
     }
 }
+/// GitHub's error for a stale `beforeOid` carries no type, only its
+/// generic message (or none), so that is all a lease refusal can be told
+/// by. A specific message, such as a ruleset's, is another refusal.
+const GENERIC_ERROR: &str = "Something went wrong while executing your query";
+
+/// Whether GraphQL error `messages` (joined with `; `) could be a refused
+/// lease: empty, or only GitHub's generic error.
+fn stale_lease(messages: &str) -> bool {
+    messages.is_empty()
+        || messages
+            .split("; ")
+            .all(|message| message.starts_with(GENERIC_ERROR))
+}
+
 /// What a refused `updateRefs` found at one branch it named.
 enum Refusal {
     /// The branch is where the run read it: it waited on the refused update.

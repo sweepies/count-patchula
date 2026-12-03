@@ -5650,3 +5650,62 @@ async fn a_receipted_branch_on_a_moved_base_is_decided_from_its_receipt() {
     }
     check_transcript();
 }
+
+/// A refused `updateRefs` is settled from the branch's new head only when
+/// GitHub's answer could be a stale lease: its generic error. A specific
+/// refusal, such as a ruleset's, fails the branch with GitHub's reason as
+/// before, even when the branch also moved after the inventory read.
+#[tokio::test(start_paused = true)]
+async fn an_unrelated_ref_update_error_fails_the_branch_as_before() {
+    let (_fake, report, requests, branch, _, _) =
+        rewrite_after(false, true, |fake, branch, tip| {
+            let branch = branch.to_owned();
+            let tip = tip.to_owned();
+            // The branch moves while the run builds its commit...
+            fake.github
+                .on(github::Matcher::Route {
+                    method: reqwest::Method::POST,
+                    path: "/repos/demo/sandbox/git/commits".into(),
+                })
+                .times(1)
+                .mutate(move |state, _| {
+                    let repo = state.repo_mut();
+                    let tree = repo.commits[&tip]["tree"]["sha"].clone();
+                    repo.commits.insert(
+                        "pushed".into(),
+                        json!({"sha":"pushed","tree":{"sha":tree},"message":"a human edit",
+                               "actor":"octocat","committer_login":"octocat",
+                               "parents":[{"sha":tip}],"verification":{"verified":false}}),
+                    );
+                    repo.refs
+                        .insert(format!("refs/heads/{branch}"), "pushed".into());
+                });
+            // ...and GitHub refuses the update for another reason.
+            fake.github
+                .on(github::Matcher::Graphql("updateRefs"))
+                .respond(
+                    200,
+                    json!({"errors":[{"message":"Repository rule violations found"}]}),
+                );
+        })
+        .await;
+    let action = &report.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
+    assert!(
+        action
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.ends_with("Repository rule violations found")),
+        "{action:?}"
+    );
+    // No re-read: the refusal is not a lease's.
+    let ref_read = format!(
+        "/repos/demo/sandbox/git/ref/heads/{}",
+        branch.replace('/', "%2F")
+    );
+    assert!(
+        !requests.iter().any(|(_, path, _)| *path == ref_read),
+        "{requests:?}"
+    );
+    check_transcript();
+}
