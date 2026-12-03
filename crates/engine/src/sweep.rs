@@ -391,8 +391,9 @@ impl Engine {
     }
 
     /// Whether the repository's stored answer says its last full run found
-    /// no config. The scan then starts no inventory beside its head check:
-    /// a scan that finds a config after all reads it once the scan ends.
+    /// no config. The run then reads no inventory and the scan reads the
+    /// head itself: a scan that finds a config after all reads the
+    /// inventory once the scan ends.
     pub(crate) async fn settled_unconfigured(&self, repo: &str) -> Result<bool> {
         Ok(self
             .cache

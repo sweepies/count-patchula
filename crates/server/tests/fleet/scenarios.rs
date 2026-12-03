@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 const HOUR_MS: i64 = 3_600_000;
 const BOT: &str = "patchula[bot]";
+const SECRET: &[u8] = b"scenario-secret";
 /// The scenarios start here, a Monday at midnight UTC.
 const START: &str = "2027-01-04T00:00:00Z";
 /// One scenario at a time: each freezes the process-wide clock.
@@ -167,7 +168,7 @@ impl Harness {
             recorder.clone(),
             cache,
             BOT,
-            b"scenario-secret".to_vec(),
+            SECRET.to_vec(),
             settings.clone(),
         );
         Self {
@@ -233,6 +234,42 @@ impl Harness {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// Delivers a completed check suite on PR `number` of `repo` and runs
+    /// the queue dry.
+    async fn check(&self, repo: &str, number: u64) {
+        use hmac::{KeyInit, Mac};
+        let name = format!("{OWNER}/{repo}");
+        let side = serde_json::json!({"repo": {"full_name": name}});
+        let body = serde_json::to_vec(&serde_json::json!({
+            "action": "completed",
+            "installation": {"id": 1},
+            "repository": {"full_name": name, "default_branch": "main", "private": false},
+            "sender": {"login": "octo-ci"},
+            "check_suite": {"pull_requests": [{"number": number, "head": side, "base": side}]},
+        }))
+        .unwrap();
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(SECRET).unwrap();
+        mac.update(&body);
+        let signature: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let request = axum::http::Request::post("/webhook")
+            .header("x-hub-signature-256", format!("sha256={signature}"))
+            .header("x-github-event", "check_suite")
+            .header("x-github-delivery", format!("check-{repo}-{number}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let status = self.server.deliver(request).await;
+        assert!(status.is_success(), "check delivery answered {status}");
+        for batch in self.server.drain(&self.settings).await.unwrap() {
+            assert!(!batch.failed, "{batch:?}");
+        }
     }
 
     /// The head branches of the Count's open PRs on `repo`.
@@ -834,5 +871,47 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         "{pulls:#?}"
     );
     assert_eq!(pulls.len(), h.open_pulls("a").len());
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// A full run with nothing to change sends the inventory and the public
+/// record's visibility read: the scan takes its head from the inventory and
+/// every plan restores from its receipt. A check event is answered from the
+/// receipts too, so a check on someone else's PR runs nothing and reads no
+/// PR.
+#[tokio::test(start_paused = true)]
+async fn an_unchanged_full_run_sends_only_the_inventory_and_the_visibility_read() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let x = world.add(npm("pkg-x", &["1.0.0", "1.1.0"]));
+    let repos = [repo("a", 1, 0, &[(x, "1.0.0")])];
+    let mut h = Harness::new(world, &repos, "").await;
+    h.sweep().await;
+    let ours: Vec<u64> = h.github.state().repositories[&format!("{OWNER}/a")]
+        .prs
+        .values()
+        .filter(|pr| pr["state"] == "open" && pr["user"]["login"] == BOT)
+        .filter_map(|pr| pr["number"].as_u64())
+        .collect();
+    assert_eq!(ours.len(), 1, "{ours:?}");
+    h.at(start() + HOUR_MS / 4);
+    h.sent();
+    h.check("a", ours[0]).await;
+    let sent = h.sent();
+    let github: Vec<(Option<&str>, &str)> = sent
+        .iter()
+        .filter(|s| s.host == "api.github.com")
+        .map(|s| (s.site, s.path.as_str()))
+        .collect();
+    assert_eq!(
+        github,
+        [
+            (Some("inventory"), "/graphql"),
+            (Some("record"), "/repos/fleet/a"),
+        ]
+    );
+    h.check("a", ours[0] + 100).await;
+    let sent = h.sent();
+    assert!(!sent.iter().any(|s| s.host == "api.github.com"), "{sent:?}");
     patchula_testkit::transcripts::check(&transcripts());
 }

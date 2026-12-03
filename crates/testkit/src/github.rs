@@ -326,8 +326,8 @@ pub struct Repository {
     pub releases: Vec<Value>,
     /// Merge settings on both surfaces.
     pub merge: Merge,
-    /// A `defaultBranchRef` answer used verbatim — history, rules and
-    /// refUpdateRule — replacing the synthesized one.
+    /// A `defaultBranchRef` whose history, rules and refUpdateRule replace
+    /// the synthesized answer's; the name, head and tree stay the state's.
     pub default_branch_ref: Option<Value>,
     /// Commits `compare` reports ahead of a head.
     pub history: Vec<String>,
@@ -1512,28 +1512,30 @@ impl FakeGitHub {
                 "mergeCommitAllowed" => json!(repo.merge.merge_commit),
                 "rebaseMergeAllowed" => json!(repo.merge.rebase),
                 "deleteBranchOnMerge" => json!(repo.merge.delete_branch),
-                "defaultBranchRef" => repo
-                    .default_branch_ref
-                    .clone()
-                    .filter(|_| {
-                        child.names().iter().any(|name| {
-                            ["rules", "refUpdateRule", "history", "requiresStatusChecks"]
-                                .contains(&name.as_str())
-                        })
-                    })
-                    .unwrap_or_else(|| {
-                        let oid = repo
-                            .refs
-                            .get(&format!("refs/heads/{}", repo.default_branch))
-                            .cloned()
-                            .unwrap_or_else(|| repo.base.clone());
-                        json!({"__typename":"Ref","name":repo.default_branch,
-                           "target":{"__typename":"Commit","oid":oid,
-                                     "tree":{"__typename":"Tree",
-                                         "oid":repo.commits.get(&oid)
-                                             .map(|c| c["tree"]["sha"].clone())
-                                             .unwrap_or(Value::Null)}}})
-                    }),
+                "defaultBranchRef" => {
+                    let oid = repo
+                        .refs
+                        .get(&format!("refs/heads/{}", repo.default_branch))
+                        .cloned()
+                        .unwrap_or_else(|| repo.base.clone());
+                    let mut head = json!({"__typename":"Ref","name":repo.default_branch,
+                       "target":{"__typename":"Commit","oid":oid,
+                                 "tree":{"__typename":"Tree",
+                                     "oid":repo.commits.get(&oid)
+                                         .map(|c| c["tree"]["sha"].clone())
+                                         .unwrap_or(Value::Null)}}});
+                    if let Some(over) = &repo.default_branch_ref {
+                        for key in ["rules", "refUpdateRule"] {
+                            if let Some(value) = over.get(key) {
+                                head[key] = value.clone();
+                            }
+                        }
+                        if let Some(history) = over["target"].get("history") {
+                            head["target"]["history"] = history.clone();
+                        }
+                    }
+                    head
+                }
                 "issues" => self.issues_connection(child, repo, body),
                 "refs" => self.refs_connection(child, repo, body, state),
                 "pullRequests" => self.pull_requests(child, repo, body, state),

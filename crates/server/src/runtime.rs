@@ -585,7 +585,7 @@ impl Batch for Engines {
             {
                 if patchula_http::site::scope(
                     "check-candidate",
-                    check_candidate(&client, item, &self.bot_login),
+                    check_candidate(&self.cache, &client, item, &self.bot_login),
                 )
                 .await?
                 {
@@ -661,17 +661,19 @@ impl Batch for Engines {
                 #[cfg(feature = "testing")]
                 let result = {
                     let result = Box::pin(run).await;
-                    if let Ok((report, settled, open)) = &result {
-                        self.differential(id, settings, report, settled, at).await;
-                        self.record_check(id, settings, report, open).await;
+                    if let Ok(ran) = &result {
+                        self.differential(id, settings, &ran.report, &ran.settled, at)
+                            .await;
+                        self.record_check(id, settings, &ran.report, &ran.open)
+                            .await;
                     }
                     result
                 };
                 slot.finish();
                 result
             };
-            let (result, settled, open) = match result {
-                Ok((report, settled, open)) => (Ok(report), settled, open),
+            let (result, settled, seen) = match result {
+                Ok(ran) => (Ok(ran.report), ran.settled, (ran.open, ran.visibility)),
                 Err(error) => (Err(error), Default::default(), Default::default()),
             };
             // The record runs past the batch's end so its reads never hold
@@ -680,7 +682,7 @@ impl Batch for Engines {
             let record = result
                 .as_ref()
                 .ok()
-                .map(|report| self.record_job(id, client.clone(), report.clone(), open, started));
+                .map(|report| self.record_job(id, client.clone(), report.clone(), seen, started));
             let report = match &result {
                 Ok(report) => report.clone(),
                 Err(error) => {
@@ -718,20 +720,31 @@ impl Batch for Engines {
     }
 }
 impl Engines {
-    /// Records a writing run's report for the public API.
+    /// Records a writing run's report for the public API, with each
+    /// repository's visibility as the run read it.
     fn record_job(
         &self,
         id: u64,
         client: Client,
         report: Report,
-        open: patchula_engine::OpenPulls,
+        (open, visibility): (patchula_engine::OpenPulls, BTreeMap<String, bool>),
         started: DateTime<Utc>,
     ) -> RecordJob {
         let (cache, bot, member) = (self.cache.clone(), self.bot_login.clone(), self.member(id));
         RecordJob(Box::pin(async move {
             patchula_http::site::scope(
                 "record",
-                crate::public::record(&cache, &client, &bot, id, &report, &open, started, &member),
+                crate::public::record(
+                    &cache,
+                    &client,
+                    &bot,
+                    id,
+                    &report,
+                    &open,
+                    &visibility,
+                    started,
+                    &member,
+                ),
             )
             .await;
         }))
@@ -999,7 +1012,7 @@ impl crate::remote::Runner for Engines {
         use crate::remote::Mode;
         Box::pin(async move {
             let started = now();
-            let (report, open) = {
+            let (report, seen) = {
                 let _held = self.hold(installation, &repositories).await;
                 // The installation's own lock, so a remote run never races its
                 // queued batches.
@@ -1031,7 +1044,7 @@ impl crate::remote::Runner for Engines {
                         .engine()
                         .run_settled_at(options, false, false, now())
                         .await
-                        .map(|(report, _, open)| (report, open)),
+                        .map(|ran| (ran.report, (ran.open, ran.visibility))),
                 }
                 .map_err(|error| {
                     tracing::error!(target: "patchula_server", installation, %error,
@@ -1054,7 +1067,7 @@ impl crate::remote::Runner for Engines {
                             "remote run not recorded for the public API");
                     }
                     Ok(client) => {
-                        self.record_job(installation, client, report.clone(), open, started)
+                        self.record_job(installation, client, report.clone(), seen, started)
                             .0
                             .await
                     }
@@ -1655,10 +1668,25 @@ async fn enqueue_sweep(cache: &Cache, ids: &[u64], settings: &Settings) -> Resul
         .map(|_| ())
         .map_err(Error::cause("cannot persist cron sweep"))
 }
-async fn check_candidate(client: &Client, work: &Work, bot: &str) -> Result<bool, Error> {
+/// Whether a queued item runs: anything but a check event does, and a
+/// check event does when one of its PRs is the Count's. A repository whose
+/// write receipts hold a PR of his answers from their PR numbers; any other
+/// reads each PR.
+async fn check_candidate(
+    cache: &Cache,
+    client: &Client,
+    work: &Work,
+    bot: &str,
+) -> Result<bool, Error> {
     let Some(numbers) = &work.check_prs else {
         return Ok(true);
     };
+    let receipted = patchula_update::receipted_pulls(cache, &work.repo, bot)
+        .await
+        .map_err(Error::cause("check-event receipts unreadable"))?;
+    if let Some(receipted) = receipted {
+        return Ok(numbers.iter().any(|number| receipted.contains(number)));
+    }
     for number in numbers {
         let pr = match client
             .get_fresh::<patchula_github::model::PullRequest>(&format!(

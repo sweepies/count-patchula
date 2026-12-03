@@ -29,6 +29,7 @@ use patchula_report::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(crate) struct Public {
@@ -262,8 +263,10 @@ const RECORD_FANOUT: usize = 4;
 /// Records every repository in a run's report, for a run that started at
 /// `started`. Its open PRs are the ones the run left (`open`); only a
 /// repository the run left no view of lists them from GitHub. A repository
-/// whose visibility cannot be read is recorded as private, so it stays
-/// hidden. One the server has not listed yet is added if `member` confirms
+/// the run saw private (`visibility`) is recorded private without a read;
+/// any other is read live, since it may have been made private during the
+/// run, and one whose visibility cannot be read is recorded as private, so
+/// it stays hidden. One the server has not listed yet is added if `member` confirms
 /// it belongs to the installation, so a run before the first discovery
 /// still shows.
 #[allow(clippy::too_many_arguments)]
@@ -274,6 +277,7 @@ pub(crate) async fn record(
     installation: u64,
     report: &Report,
     open: &OpenPulls,
+    visibility: &BTreeMap<String, bool>,
     started: DateTime<Utc>,
     member: &Member,
 ) {
@@ -287,6 +291,7 @@ pub(crate) async fn record(
                 report.actions.as_ref(),
                 repo,
                 open.get(&repo.repository).map(Vec::as_slice),
+                visibility.get(&repo.repository).copied(),
                 started,
                 member,
             )
@@ -304,16 +309,20 @@ async fn record_repository(
     actions: Option<&patchula_report::Actions>,
     repo: &patchula_report::Repository,
     open: Option<&[model::PullRequest]>,
+    private: Option<bool>,
     started: DateTime<Utc>,
     member: &Member,
 ) {
     let name = repo.repository.as_str();
-    let private = match client.get(&format!("repos/{name}")).await {
-        Ok(response) => serde_json::from_slice::<RepoVisibility>(&response.body)
-            .ok()
-            .and_then(|repo| repo.private)
-            .unwrap_or(true),
-        Err(_) => true,
+    let private = match private {
+        Some(true) => true,
+        _ => match client.get(&format!("repos/{name}")).await {
+            Ok(response) => serde_json::from_slice::<RepoVisibility>(&response.body)
+                .ok()
+                .and_then(|repo| repo.private)
+                .unwrap_or(true),
+            Err(_) => true,
+        },
     };
     let pull_actions: Vec<_> = actions
         .map(|a| a.pull_requests.as_slice())

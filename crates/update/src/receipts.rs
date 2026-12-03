@@ -231,6 +231,9 @@ struct ContinuationRepository {
 pub(crate) struct InventoryRepository {
     /// `Repository.id` — `ID!`.
     pub id: String,
+    /// `Repository.isPrivate` — `Boolean!`; only the first page asks.
+    #[serde(default)]
+    pub is_private: Option<bool>,
     /// `Repository.autoMergeAllowed` — `Boolean!`.
     pub auto_merge_allowed: bool,
     /// `Repository.squashMergeAllowed` — `Boolean!`.
@@ -269,9 +272,17 @@ pub(crate) struct DefaultBranchRef {
 struct DefaultTarget {
     /// `GitObject.oid` — `GitObjectID!`.
     oid: String,
+    /// `Commit.tree` — `Tree!` on commits; only the first page asks.
+    tree: Option<TreeOid>,
     /// `Commit.history` — `CommitHistoryConnection!` on commits, absent on
     /// other target types.
     history: Option<Connection>,
+}
+/// `Commit.tree` — only its `oid`.
+#[derive(Debug, Deserialize)]
+struct TreeOid {
+    /// `GitObject.oid` — `GitObjectID!`.
+    oid: String,
 }
 /// `rules.nodes` element — `RepositoryRule`: `type` is required and
 /// `parameters` a nullable `RuleParameters` union.
@@ -812,6 +823,8 @@ pub struct DefaultBranch {
     pub name: Option<String>,
     /// `defaultBranchRef.target.oid`.
     pub oid: Option<String>,
+    /// The head commit's tree, when the target is a commit.
+    pub tree: Option<String>,
     /// `target.history` read element-wise; `None` when the response carried
     /// no list, so absent and empty stay distinct.
     pub history: Option<Page<DefaultCommit>>,
@@ -829,6 +842,11 @@ impl DefaultBranch {
         Self {
             name: Some(head.name),
             oid: head.target.as_ref().map(|t| t.oid.clone()),
+            tree: head
+                .target
+                .as_ref()
+                .and_then(|t| t.tree.as_ref())
+                .map(|tree| tree.oid.clone()),
             history: head
                 .target
                 .and_then(|t| t.history)
@@ -855,8 +873,12 @@ pub struct Inventory {
     /// The PRs this actor merged last, oldest first — the cached auto-merge
     /// history, not part of the GraphQL response.
     pub merged_prs: Vec<crate::automerge::MergedPr>,
-    /// The default branch's head, for the freshness check and tooling.
+    /// The default branch's head, for the freshness check and tooling. A
+    /// server run's scan extracts at this head.
     pub default_branch: DefaultBranch,
+    /// `Repository.isPrivate` as the first page answered; `None` when the
+    /// response carried no repository.
+    pub private: Option<bool>,
     /// The `refs(query:)` the walk ran with, if it narrowed the branch
     /// list to a prefix: `Some` means `refs` omits every branch whose name
     /// falls outside the prefix. A walk narrows only while a walk of every
@@ -1045,22 +1067,21 @@ impl Inventory {
         .read(client, cache, head)
         .await
     }
-    /// Everything a read beside the scan's head check needs from the
-    /// cache, and the credential's token, gathered before the scan starts:
-    /// the read's first poll then reaches the transport unless the GitHub
-    /// governor holds it (every permit in flight, a rate-limit cooldown)
-    /// or another installation's token is minting, so it goes out with the
-    /// head check's however fast the scan ends. The
-    /// branch prefix is `declared` (an override's `prs.branch`), else the
-    /// prefix the repository's most recent write receipts were saved
-    /// under, else the bundled schema's default.
-    pub async fn beside(
+    /// The read a server run's scan takes its head from: no head is known
+    /// yet, so the first page's answer anchors the per-page race checks,
+    /// and the scan extracts at [`DefaultBranch::oid`]. The branch prefix
+    /// is `declared` (an override's `prs.branch`), else the prefix the
+    /// repository's most recent write receipts were saved under, else the
+    /// bundled schema's default; it is returned beside the inventory, and
+    /// the caller must compare it with the scanned config's `prs.branch`
+    /// before trusting the read. A mismatch reads again with
+    /// [`Inventory::read`], anchored at the scanned head.
+    pub async fn read_ahead(
         client: &Client,
         cache: &Cache,
         repository: &str,
         declared: Option<&str>,
-    ) -> Result<Beside, Error> {
-        client.ready().await?;
+    ) -> Result<(Self, String), Error> {
         let saved = cache
             .state::<ReceiptsPrefix>(&crate::repository_scope(repository))
             .await?;
@@ -1071,8 +1092,11 @@ impl Inventory {
                 |saved| saved.prefix.clone(),
             ),
         };
-        let prepared = Prepared::look_up(client, cache, repository, &prefix, saved).await?;
-        Ok(Beside { prefix, prepared })
+        let inventory = Prepared::look_up(client, cache, repository, &prefix, saved)
+            .await?
+            .read(client, cache, Head::FirstPage)
+            .await?;
+        Ok((inventory, prefix))
     }
     async fn walk(
         client: &Client,
@@ -1121,6 +1145,7 @@ impl Inventory {
             ..Self::default()
         };
         let repository_data = data.repository.unwrap_or_default();
+        result.private = repository_data.is_private;
         result.merge_settings = crate::automerge::Settings::from_graphql(&repository_data);
         let branch = DefaultBranch::read(repository_data.default_branch_ref);
         if let Head::Scan { name, oid } = head {
@@ -1184,13 +1209,15 @@ impl Inventory {
             }
             let repository_data = data.repository.unwrap_or_default();
             result.merge_settings = crate::automerge::Settings::from_graphql(&repository_data);
-            let branch = DefaultBranch::read(repository_data.default_branch_ref);
+            let mut branch = DefaultBranch::read(repository_data.default_branch_ref);
             Self::head_check(
                 result.default_branch.name.as_deref(),
                 result.default_branch.oid.as_deref(),
                 branch.name.as_deref(),
                 branch.oid.as_deref(),
             )?;
+            // The same commit, so the same tree; only the first page asks.
+            branch.tree = result.default_branch.tree.take();
             result.default_branch = branch;
             result.closed = Page::nodes(
                 &data
@@ -1217,7 +1244,7 @@ impl Inventory {
     }
     /// The race check every page makes: the default branch's name and head
     /// OID must still be the walk's anchor — the scan's answer, or the
-    /// first page's when the read ran beside the scan.
+    /// first page's when the read ran ahead of the scan.
     fn head_check(
         expected_name: Option<&str>,
         expected_oid: Option<&str>,
@@ -1306,30 +1333,6 @@ pub(crate) async fn seed_written(
 enum ReadFailure {
     Error(Error),
     WrongActor,
-}
-/// An inventory read prepared to run beside the scan's head check: its
-/// cache lookups are done, so [`read`](Self::read) waits on nothing of its
-/// own before its first request — only the GitHub client's governor and
-/// token, which [`Inventory::beside`] readied.
-pub struct Beside {
-    prefix: String,
-    prepared: Prepared,
-}
-impl Beside {
-    /// The branch prefix the read walks under. The caller must compare it
-    /// with the scanned config's `prs.branch` before trusting the read.
-    pub fn prefix(&self) -> &str {
-        &self.prefix
-    }
-    /// The read: no head is known yet, so the first page's answer anchors
-    /// the per-page race checks instead. The caller must compare the
-    /// result's [`DefaultBranch::name`] and [`DefaultBranch::oid`] with
-    /// what the scan found — a difference means this read answered for
-    /// another head, and the inventory must be read again with
-    /// [`Inventory::read`].
-    pub async fn read(&self, client: &Client, cache: &Cache) -> Result<Inventory, Error> {
-        self.prepared.read(client, cache, Head::FirstPage).await
-    }
 }
 /// A read's arguments with its cache lookups done. The credential's
 /// remembered actor filters the issue walk; a missing or disproven hint
@@ -1477,9 +1480,9 @@ enum Head<'a> {
         name: Option<&'a str>,
         oid: Option<&'a str>,
     },
-    /// Whatever the first page answers: the read runs beside the scan's
-    /// head check, so nothing is known yet. The walk stays self-consistent
-    /// and the caller compares the result with the scan's head itself.
+    /// Whatever the first page answers: the read runs ahead of the scan,
+    /// so nothing is known yet. The walk stays self-consistent and the
+    /// scan extracts at the head it answered.
     FirstPage,
 }
 impl From<Error> for ReadFailure {
@@ -1569,6 +1572,36 @@ pub async fn stored_receipts(
         .state::<Receipts>(&receipts_scope(repository, prefix))
         .await?
         .map(|receipts| serde_json::to_value(receipts).expect("serializable receipts")))
+}
+/// The numbers of `actor`'s open PRs the repository's most recent write
+/// receipts hold, or `None` when they hold none: no prefix marker, no
+/// receipts under the prefix the marker names, or none of `actor`'s PRs. A PR of his that the last
+/// write left unreceipted (unverified, or its release notes unsettled) is
+/// not among them, so the caller waits for the repository's next run.
+pub async fn receipted_pulls(
+    cache: &Cache,
+    repository: &str,
+    actor: &str,
+) -> Result<Option<BTreeSet<u64>>, Error> {
+    let Some(prefix) = cache
+        .state::<ReceiptsPrefix>(&crate::repository_scope(repository))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(receipts) = cache
+        .state::<Receipts>(&receipts_scope(repository, &prefix.prefix))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let numbers: BTreeSet<u64> = receipts
+        .writes
+        .values()
+        .filter(|receipt| receipt.actor == actor)
+        .filter_map(|receipt| receipt.pr["number"].as_u64())
+        .collect();
+    Ok(Some(numbers).filter(|numbers| !numbers.is_empty()))
 }
 /// One connection's walk: the last cursor sent, the cursors already seen
 /// (a repeat fails rather than looping) and the nodes gathered so far.
@@ -2336,5 +2369,52 @@ mod tests {
                 .await
                 .unwrap();
         assert!(none.0.is_empty());
+    }
+
+    /// Check events answer from the newest receipts only when they hold a
+    /// PR of the actor's: none at all, an empty set or only another
+    /// identity's PRs leave the caller to read each PR.
+    #[tokio::test]
+    async fn receipted_pulls_are_some_only_with_a_pr_of_the_actor() {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let repo = "acme/app";
+        let actor = "patchula[bot]";
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let save = |receipts: Receipts| {
+            let cache = cache.clone();
+            async move {
+                cache
+                    .set_state(&receipts_scope(repo, "patchula/"), &receipts)
+                    .await
+                    .unwrap();
+                mark_prefix(&cache, repo, "patchula/").await.unwrap();
+            }
+        };
+        save(Receipts::default()).await;
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let receipt = |author: &str| Receipt {
+            actor: author.into(),
+            commit: "c1".into(),
+            tree: "t1".into(),
+            base: "base".into(),
+            intent: String::new(),
+            pr: json!({"number": 7}),
+            fingerprint: String::new(),
+            files: Vec::new(),
+            tip: serde_json::from_value(json!({"leaves":{},"whole":true})).unwrap(),
+        };
+        let mut receipts = Receipts::default();
+        receipts
+            .writes
+            .insert("patchula/x".into(), receipt("someone"));
+        save(receipts).await;
+        assert_eq!(receipted_pulls(&cache, repo, actor).await.unwrap(), None);
+        let mut receipts = Receipts::default();
+        receipts.writes.insert("patchula/x".into(), receipt(actor));
+        save(receipts).await;
+        assert_eq!(
+            receipted_pulls(&cache, repo, actor).await.unwrap(),
+            Some(BTreeSet::from([7]))
+        );
     }
 }

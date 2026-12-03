@@ -111,6 +111,16 @@ detail.
 - the sweep schedule. Starting the server does not sweep; queued work survives
   restarts.
 
+Whether a completed check is on one of his PRs is answered from the write
+receipts the server keeps for the repository, with no GitHub request; a
+repository with no receipted PR of his has the PR read instead. A PR his
+last run opened but left without a receipt (one it could not verify, or
+whose release notes it has to fetch again) isn't recognised, and waits for
+the repository's next run. After a `prs.branch` change, check events keep
+answering from the receipts under the old prefix until a run saves receipts
+under the new one, so a PR receipted only under the new prefix waits for that
+run too.
+
 Each trigger can be turned off under `triggers`. Events from the App itself,
 disallowed repositories and unrelated events are acknowledged and ignored.
 
@@ -429,7 +439,10 @@ Discovery and installation events decide which repositories are listed:
   server has not listed yet adds it hidden, so a run or sweep that read it as
   public just before cannot show it afterwards;
 - a run can hide a repository but never show it, since a webhook may have
-  changed it during the run.
+  changed it during the run. The record reads the repository's visibility
+  from GitHub when it stores the run, so one made private during the run is
+  stored without what credentials found. A repository the run already saw
+  private skips that read: private stays private.
 
 These sources can disagree, so the server keeps, for each repository, when it
 last had evidence that the repository is private. Evidence of private always

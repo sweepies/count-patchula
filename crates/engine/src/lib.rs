@@ -161,6 +161,17 @@ pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
 /// (`patchula_update::open`), by repository; a repository whose run cannot
 /// name them all is absent.
 pub type OpenPulls = BTreeMap<String, Vec<patchula_github::model::PullRequest>>;
+/// A run: its report, each complete repository's inputs, the Count's open
+/// PRs as it left them, and each repository's visibility as it read it.
+pub struct Ran {
+    pub report: Report,
+    pub settled: Settled,
+    pub open: OpenPulls,
+    /// `true` for a private repository, from the head read the scan
+    /// extracted at (a writing run's inventory); a repository the run never
+    /// read the head of is absent.
+    pub visibility: BTreeMap<String, bool>,
+}
 /// The inputs of each repository in `work` that ended complete.
 fn settled(work: &mut [Work]) -> Settled {
     work.iter_mut()
@@ -409,6 +420,34 @@ impl Lookups {
 type ImageSboms =
     BTreeMap<(String, String, String), std::result::Result<patchula_datasource::ImageSbom, String>>;
 
+/// A default branch head a scan extracts at.
+pub(crate) struct ScanHead {
+    pub(crate) branch: String,
+    pub(crate) commit: String,
+    pub(crate) tree: String,
+    /// The repository's visibility, when the head read reported it.
+    pub(crate) private: Option<bool>,
+}
+impl ScanHead {
+    /// The head an inventory read: the scan of a server run extracts at it.
+    pub(crate) fn of(inventory: &patchula_update::Inventory) -> Result<Self> {
+        let head = &inventory.default_branch;
+        let (Some(branch), Some(commit)) = (head.name.clone(), head.oid.clone()) else {
+            return Err(Error::Invalid("repository has no default branch".into()));
+        };
+        let tree = head
+            .tree
+            .clone()
+            .ok_or_else(|| Error::Invalid("default branch head is not a commit".into()))?;
+        Ok(Self {
+            branch,
+            commit,
+            tree,
+            private: inventory.private,
+        })
+    }
+}
+
 /// The SBOM side of one image digest on `platforms`.
 fn image_side(
     sboms: &ImageSboms,
@@ -546,25 +585,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 41;
+    const VERSION: u32 = 42;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 44;
+    const VERSION: u32 = 45;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 41;
+    const VERSION: u32 = 42;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -992,18 +1031,19 @@ impl Engine {
     ) -> Result<Report> {
         self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, false)
             .await
-            .map(|(report, _, _)| report)
+            .map(|ran| ran.report)
     }
     /// A run, with what each repository that ended it complete read, for
     /// the server to settle as its input rows, and the Count's open PRs as
-    /// the run left them, for its public record.
+    /// the run left them and each repository's visibility as the run read
+    /// it, for its public record.
     pub async fn run_settled_at(
         &self,
         options: Options,
         dry_run: bool,
         allow_lockfile_pending: bool,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(Report, Settled, OpenPulls)> {
+    ) -> Result<Ran> {
         self.run_recorded_at(options, dry_run, allow_lockfile_pending, now, true)
             .await
     }
@@ -1027,7 +1067,7 @@ impl Engine {
         allow_lockfile_pending: bool,
         now: chrono::DateTime<chrono::Utc>,
         record: bool,
-    ) -> Result<(Report, Settled, OpenPulls)> {
+    ) -> Result<Ran> {
         if options.local.is_some() && !dry_run {
             return Err(Error::Configuration(
                 "a local directory is never written; read it with lookup or run --dry-run".into(),
@@ -1121,6 +1161,10 @@ impl Engine {
         } else {
             Settled::new()
         };
+        let visibility = work
+            .iter()
+            .filter_map(|w| Some((w.report.repository.clone(), w.private?)))
+            .collect();
         report.repositories = work.into_iter().map(|w| w.report).collect();
         branches.sort_by(|a, b| (&a.repository, &a.branch).cmp(&(&b.repository, &b.branch)));
         report.actions = Some(patchula_report::Actions {
@@ -1139,7 +1183,12 @@ impl Engine {
             stats.phase_micros.insert("total".into(), micros(started));
         }
         report.validate()?;
-        Ok((report, settled, open))
+        Ok(Ran {
+            report,
+            settled,
+            open,
+            visibility,
+        })
     }
     /// When this repository last completed a real run. Schedule windows are
     /// due when one of their times falls between that run and this one.
@@ -1551,13 +1600,33 @@ impl Engine {
                 .set_state(&hint_scope, &BranchHint(branch.clone()))
                 .await?;
         }
+        self.scan_at(
+            repo,
+            override_config,
+            ScanHead {
+                branch,
+                commit,
+                tree: tree_sha,
+                private,
+            },
+        )
+        .await
+    }
+    /// The scan of `repo` at a head already read: a server run's comes
+    /// from its inventory, so the scan sends no head request of its own.
+    async fn scan_at(
+        &self,
+        repo: &str,
+        override_config: Option<&Config>,
+        head: ScanHead,
+    ) -> Result<Work> {
         let mut report = repo_report(repo, Status::Complete, None);
-        report.default_branch = Some(branch);
-        report.commit = Some(commit.clone());
+        report.default_branch = Some(head.branch);
+        report.commit = Some(head.commit.clone());
         let mut work = self
-            .extract(repo, override_config, report, commit, &tree_sha)
+            .extract(repo, override_config, report, head.commit, &head.tree)
             .await?;
-        work.private = private;
+        work.private = head.private;
         Ok(work)
     }
     /// A repository read from disk: the same config discovery, file selection

@@ -120,6 +120,7 @@ async fn recorded(github: &Arc<FakeGitHub>) -> Cache {
         1,
         &report(),
         &OpenPulls::new(),
+        &BTreeMap::new(),
         Utc::now(),
         // Discovery has not listed acme/late yet; acme/stranger is not ours.
         &|repo: String| Box::pin(async move { repo == "acme/late" }),
@@ -215,6 +216,7 @@ async fn anyone_reads_what_the_last_run_left_of_public_repositories() {
         1,
         &report(),
         &OpenPulls::new(),
+        &BTreeMap::new(),
         Utc::now(),
         // Discovery has not listed acme/late yet; acme/stranger is not ours.
         &|repo: String| Box::pin(async move { repo == "acme/late" }),
@@ -454,51 +456,78 @@ async fn only_a_private_repository_is_stored_without_what_credentials_found() {
     let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
         "repositories": [repository("acme/app"), repository("acme/secret")]}))
     .unwrap();
-    let cache = Cache::open(":memory:", CacheOptions::default())
-        .await
+    // With no answer from the run both are read live. A run that saw
+    // acme/secret private skips its read. A run that saw it public (made
+    // private since) still reads it live, and it is withheld all the same.
+    let mut fakes = Vec::new();
+    for (seen_private, reads) in [(None, 2), (Some(true), 1), (Some(false), 2)] {
+        let cache = Cache::open(":memory:", CacheOptions::default())
+            .await
+            .unwrap();
+        let known = ["acme/app", "acme/secret"]
+            .map(|repo| (repo.to_owned(), false))
+            .to_vec();
+        cache.repositories_added(1, known, 0).await.unwrap();
+        let github = github();
+        let client = Client::with_transport(
+            "offline-test-token",
+            cache.clone(),
+            patchula_github::Options::default(),
+            github.clone(),
+        )
         .unwrap();
-    let known = ["acme/app", "acme/secret"]
-        .map(|repo| (repo.to_owned(), false))
-        .to_vec();
-    cache.repositories_added(1, known, 0).await.unwrap();
-    let github = github();
-    let client = Client::with_transport(
-        "offline-test-token",
-        cache.clone(),
-        patchula_github::Options::default(),
-        github,
-    )
-    .unwrap();
-    record(
-        &cache,
-        &client,
-        "patchula[bot]",
-        1,
-        &report,
-        &OpenPulls::new(),
-        Utc::now(),
-        &|_: String| Box::pin(async { false }),
-    )
-    .await;
-    let snapshot = |repo: &'static str| {
-        let cache = cache.clone();
-        async move {
-            let row = cache.repository(repo).await.unwrap().unwrap();
-            String::from_utf8(row.snapshot.unwrap()).unwrap()
-        }
-    };
-    // The public repository shows the update, as its dashboard does.
-    let app = snapshot("acme/app").await;
-    assert!(
-        app.contains("1.1.0") && app.contains("registry said hello"),
-        "{app}"
-    );
-    // The private one is stored without it or the warning that quotes the
-    // registry, in case it later becomes public.
-    let secret = snapshot("acme/secret").await;
-    assert!(
-        secret.contains(chart) && !secret.contains("1.1.0") && !secret.contains("registry said"),
-        "{secret}"
-    );
+        let visibility: BTreeMap<String, bool> = seen_private
+            .map(|private| {
+                BTreeMap::from([
+                    ("acme/app".to_owned(), false),
+                    ("acme/secret".to_owned(), private),
+                ])
+            })
+            .unwrap_or_default();
+        record(
+            &cache,
+            &client,
+            "patchula[bot]",
+            1,
+            &report,
+            &OpenPulls::new(),
+            &visibility,
+            Utc::now(),
+            &|_: String| Box::pin(async { false }),
+        )
+        .await;
+        let snapshot = |repo: &'static str| {
+            let cache = cache.clone();
+            async move {
+                let row = cache.repository(repo).await.unwrap().unwrap();
+                String::from_utf8(row.snapshot.unwrap()).unwrap()
+            }
+        };
+        // The public repository shows the update, as its dashboard does.
+        let app = snapshot("acme/app").await;
+        assert!(
+            app.contains("1.1.0") && app.contains("registry said hello"),
+            "{app}"
+        );
+        // The private one is stored without it or the warning that quotes the
+        // registry, in case it later becomes public.
+        let secret = snapshot("acme/secret").await;
+        assert!(
+            secret.contains(chart)
+                && !secret.contains("1.1.0")
+                && !secret.contains("registry said"),
+            "{secret}"
+        );
+        let metadata = github
+            .state()
+            .log
+            .iter()
+            .filter(|(method, path, _)| {
+                method == "GET" && matches!(path.as_str(), "/repos/acme/app" | "/repos/acme/secret")
+            })
+            .count();
+        assert_eq!(metadata, reads, "{seen_private:?}");
+        fakes.push(github);
+    }
     patchula_testkit::transcripts::check(&transcripts());
 }

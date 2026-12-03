@@ -256,7 +256,7 @@ impl Engines {
             std::sync::atomic::Ordering::Relaxed,
         );
         let writes = std::mem::take(&mut *shadow.writes.lock().expect("shadow writes"));
-        let (cold, _, _) = cold.expect("the differential's cold run");
+        let cold = cold.expect("the differential's cold run").report;
         let row = |report: &Report, repo: &str| {
             report
                 .repositories
