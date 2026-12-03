@@ -197,17 +197,22 @@ impl Engines {
         settled: &patchula_engine::Settled,
         at: DateTime<Utc>,
     ) {
-        if settled.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        // Only a complete answer is a fixpoint to check.
+        let repositories: Vec<String> = settled
+            .iter()
+            .filter(|(_, settle)| settle.inputs.is_some())
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        if repositories.is_empty() || !ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let repositories: Vec<String> = settled.keys().cloned().collect();
         // Removed after the cold run, with the engine and its cache gone.
         let dir = tempfile::tempdir().expect("the differential's cache directory");
         let cache = self
             .cache
             .copy_without(
                 &dir.path().join("cache.sqlite"),
-                &[patchula_engine::QUIET_RUN],
+                &[patchula_engine::CONFIG_ABSENT],
             )
             .await
             .expect("the differential copies the cache");

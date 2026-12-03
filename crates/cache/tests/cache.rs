@@ -634,7 +634,13 @@ async fn migration_counts_requeues_on_new_and_eleven_schema_queues() {
     let directory = tempfile::tempdir().unwrap();
     let fresh = cache(&directory).await;
     fresh
-        .enqueue(None, vec![Work::repository(1, "owner/repo")], 0, 0)
+        .enqueue(
+            None,
+            vec![Work::new(1, "owner/repo")],
+            [patchula_cache::queue::Cause::Sweep],
+            0,
+            0,
+        )
         .await
         .unwrap();
     let claims = fresh.claim_batch(0, 1).await.unwrap();

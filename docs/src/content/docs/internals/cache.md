@@ -564,6 +564,43 @@ watch rows by kind, the input rows and the dependents per watch row that
 has any (maximum, and median and 90th percentile by nearest rank). Each settle logs its repository's input
 count by kind at debug level.
 
+## The settled table
+
+`fleet_settled` (migration 022) holds one row per repository in
+`server_repositories`: triggers insert a row when a repository is listed,
+move it when it changes installation and delete it when the listing goes,
+so a listed repository always has one. A new row has nothing settled
+(`configured` NULL) and is due at once. Only the server writes it; the CLI
+and the Action keep `last-run` and never see it.
+
+The queue's `finish_work` writes a row in the transaction that finishes
+its claim, for a claim that finishes done with a settle from its batch:
+
+- **A run** writes its answer: the credential scope, the fingerprint of
+  the build and the operator settings it ran with (less the queue's own
+  settings), whether the head has a config, the head and branch, the
+  report hash as both `evaluated` and `written`, the demand its plans made,
+  the hash of the dashboard content they render, what its inventory saw for
+  the probe (`observation`, NULL when it wrote), whether the answer reads
+  checks, the due time and its reason, and when an hourly PR quota frees. A
+  configured run that did not complete settles no hash and is due an
+  interval later; a run that found no config settles that, with no due
+  time. A claim that fails or is requeued leaves the row unchanged.
+- **A replay that settled** writes the hash it reached as `evaluated`, so
+  `written` differs while a new answer waits for a run, and its due time.
+
+Every run or replay write bumps `version`; probe results do not. The probe's columns are `probe_at`, when it
+next reads the repository, `verified_at`, when GitHub last matched the
+observation, and `probe_failures`; a probe result applies only to the
+version it read. A claim that fails, is requeued or does not run leaves the
+row as it was, and a repository removed while it ran has no row left to
+write.
+
+The queue's causes (`server_work_causes`) are typed (`Cause`, serialised
+as JSON per generation); migration 022 rewrote every stored cause to
+`Recovered`, which runs in full, and dropped `server_work.check_prs`: a
+check event's pull requests are its cause.
+
 ## mise listings
 
 What `mise ls-remote --json` printed is stored as `mise-ls-remote` state, since

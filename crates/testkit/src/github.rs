@@ -1468,6 +1468,9 @@ impl FakeGitHub {
         }
         FieldAnswer::Data(match field.name.as_str() {
             "viewer" => json!({"__typename":viewer_typename(&state.actor),"login":state.actor}),
+            // A fixed budget: the probe reads its cost and what is left.
+            "rateLimit" => json!({"__typename":"RateLimit","cost":1,"remaining":5000,
+                "limit":5000,"resetAt":"2100-01-01T00:00:00Z"}),
             "nodes" => self.closed_prs(body, state),
             "repository" => self.repository(field, body, state),
             name => panic!("unmodeled GraphQL root field {name}"),
@@ -1506,6 +1509,7 @@ impl FakeGitHub {
             let key = child.key.clone();
             let value = match child.name.as_str() {
                 "id" => json!(repo.node_id),
+                "nameWithOwner" => json!(name),
                 "isPrivate" => json!(repo.private),
                 "autoMergeAllowed" => json!(repo.merge.auto_merge),
                 "squashMergeAllowed" => json!(repo.merge.squash),
@@ -1567,6 +1571,25 @@ impl FakeGitHub {
     /// then reads as a commit.
     fn object_field(&self, field: &GqlField, repo: &Repository, body: &Value) -> Value {
         let names = field.names();
+        // `HEAD:<path>`: the blob at that path in the default branch's tree.
+        if let Some(path) = field
+            .arg("expression", body)
+            .and_then(|expression| expression.strip_prefix("HEAD:"))
+        {
+            let head = repo
+                .refs
+                .get(&format!("refs/heads/{}", repo.default_branch))
+                .unwrap_or(&repo.base);
+            return repo
+                .commits
+                .get(head)
+                .and_then(|commit| commit["tree"]["sha"].as_str())
+                .and_then(|tree| repo.trees.get(tree))
+                .and_then(Value::as_array)
+                .and_then(|tree| tree.iter().find(|entry| entry["path"] == path))
+                .map(|entry| json!({"__typename":"Blob","oid":entry["sha"]}))
+                .unwrap_or(Value::Null);
+        }
         if let Some(expression) = field.arg("expression", body) {
             let sha = (expression.len() == 40
                 && expression.bytes().all(|b| b.is_ascii_hexdigit())
@@ -2042,7 +2065,7 @@ impl FakeGitHub {
         } else {
             json!({"__typename":"User","login":actor})
         };
-        let issue = json!({"number":number,"id":format!("dashboard-{number}"),"title":body["title"],"body":body["body"],"state":"OPEN","author":author});
+        let issue = json!({"number":number,"id":format!("dashboard-{number}"),"title":body["title"],"body":body["body"],"state":"OPEN","author":author,"updatedAt":now().to_rfc3339()});
         repo.issues.insert(number, issue.clone());
         json(201, issue)
     }
@@ -2100,6 +2123,7 @@ impl FakeGitHub {
         if body["state"] == "closed" {
             issue["state"] = json!("CLOSED");
         }
+        issue["updatedAt"] = json!(now().to_rfc3339());
         json(200, issue.clone())
     }
     fn merge_pull(&self, n: u64, body: &Value, repo: &mut Repository, actor: &str) -> Response {

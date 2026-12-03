@@ -8,6 +8,7 @@ pub mod clock;
 pub mod installations;
 pub mod queue;
 pub mod repositories;
+pub mod settled;
 mod store;
 pub mod watch;
 
@@ -821,6 +822,13 @@ mod tests {
     /// table, 016's counter and triggers and 015's column and index go
     /// first, since adding them again would fail.
     fn rewind(store: &Store, version: i64) -> Result<()> {
+        if version < 22 {
+            store.conn.execute_batch(
+                "DROP TRIGGER fleet_settled_listed; DROP TRIGGER fleet_settled_moved; \
+                 DROP TRIGGER fleet_settled_removed; DROP TABLE fleet_settled; \
+                 ALTER TABLE server_work ADD COLUMN check_prs TEXT;",
+            )?;
+        }
         if version < 20 {
             store
                 .conn

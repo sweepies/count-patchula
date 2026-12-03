@@ -20,7 +20,7 @@
         "body": {
           "format": "json",
           "value": {
-            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        isPrivate\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    tree {\n                        oid\n                    }\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
+            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        isPrivate\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    tree {\n                        oid\n                    }\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                updatedAt\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
             "variables": {
               "closed": [],
               "cursor": null,
@@ -49,7 +49,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 03 Dec 2026 01:17:09 GMT"
+            "Thu, 03 Dec 2026 05:25:31 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -79,7 +79,7 @@
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "83BA:23C016:37F92B:55C25D:6B10C313"
+            "C5BC:2B61DB:180D395:244B93B:6B10FD49"
           ],
           "x-oauth-scopes": [
             "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
@@ -88,16 +88,16 @@
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4883"
+            "4886"
           ],
           "x-ratelimit-reset": [
-            "1796263078"
+            "1796277571"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "117"
+            "114"
           ],
           "x-xss-protection": [
             "0"
@@ -203,7 +203,8 @@
                       "id": "MDU6SXNzdWU2MDk1ODgxNjY=",
                       "number": 31,
                       "state": "OPEN",
-                      "title": "Dependency Dashboard"
+                      "title": "Dependency Dashboard",
+                      "updatedAt": "2026-12-02T13:23:06Z"
                     },
                     {
                       "author": {
@@ -214,7 +215,8 @@
                       "id": "MDU6SXNzdWU5MzIzMzI5MDA=",
                       "number": 548,
                       "state": "OPEN",
-                      "title": "Add config validation option"
+                      "title": "Add config validation option",
+                      "updatedAt": "2026-11-27T10:54:10Z"
                     },
                     {
                       "author": {
@@ -225,7 +227,8 @@
                       "id": "I_kwDODxC6q85-qfAZ",
                       "number": 817,
                       "state": "OPEN",
-                      "title": "docker-cmd-file not working"
+                      "title": "docker-cmd-file not working",
+                      "updatedAt": "2026-11-27T10:47:40Z"
                     },
                     {
                       "author": {
@@ -236,7 +239,8 @@
                       "id": "I_kwDODxC6q86sf5S3",
                       "number": 915,
                       "state": "OPEN",
-                      "title": "Retry docker image pull on failure"
+                      "title": "Retry docker image pull on failure",
+                      "updatedAt": "2026-11-27T10:46:30Z"
                     },
                     {
                       "author": {
@@ -247,7 +251,8 @@
                       "id": "I_kwDODxC6q87DOvrV",
                       "number": 948,
                       "state": "OPEN",
-                      "title": "Support `docker-cmd` option for renovate-config-validator"
+                      "title": "Support `docker-cmd` option for renovate-config-validator",
+                      "updatedAt": "2026-11-27T10:46:19Z"
                     }
                   ],
                   "pageInfo": {
@@ -384,7 +389,7 @@
         "body": {
           "format": "json",
           "value": {
-            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        isPrivate\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    tree {\n                        oid\n                    }\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
+            "query": "query InventoryQuery(\n    $owner: String!\n    $name: String!\n    $prefix: String!\n    $closed: [ID!]!\n    $issueFilter: IssueFilters\n    $refQuery: String\n) {\n    viewer {\n        login\n    }\n    nodes(ids: $closed) {\n        __typename\n        ... on PullRequest {\n            id\n            number\n            state\n            merged\n            body\n            headRefName\n            author {\n                __typename\n                login\n            }\n            headRepository {\n                nameWithOwner\n            }\n            baseRepository {\n                nameWithOwner\n            }\n        }\n    }\n    repository(owner: $owner, name: $name) {\n        id\n        isPrivate\n        autoMergeAllowed\n        squashMergeAllowed\n        mergeCommitAllowed\n        rebaseMergeAllowed\n        deleteBranchOnMerge\n        defaultBranchRef {\n            name\n            target {\n                __typename\n                oid\n                ... on Commit {\n                    tree {\n                        oid\n                    }\n                    history(first: 10) {\n                        nodes {\n                            statusCheckRollup {\n                                state\n                            }\n                        }\n                    }\n                }\n            }\n            rules(first: 100) {\n                pageInfo {\n                    hasNextPage\n                }\n                nodes {\n                    type\n                    parameters {\n                        __typename\n                        ... on RequiredStatusChecksParameters {\n                            requiredStatusChecks {\n                                context\n                            }\n                        }\n                        ... on PullRequestParameters {\n                            requiredApprovingReviewCount\n                        }\n                    }\n                }\n            }\n            refUpdateRule {\n                requiredStatusCheckContexts\n                requiredApprovingReviewCount\n            }\n        }\n        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                id\n                number\n                title\n                body\n                state\n                updatedAt\n                author {\n                    __typename\n                    login\n                }\n            }\n        }\n        refs(refPrefix: $prefix, query: $refQuery, first: 100) {\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n            nodes {\n                name\n                target {\n                    __typename\n                    ... on Commit {\n                        oid\n                        message\n                        tree {\n                            oid\n                        }\n                        author {\n                            user {\n                                login\n                            }\n                        }\n                        committer {\n                            user {\n                                login\n                            }\n                        }\n                        signature {\n                            __typename\n                            isValid\n                        }\n                    }\n                }\n                associatedPullRequests(states: [OPEN], first: 2) {\n                    pageInfo {\n                        hasNextPage\n                    }\n                    nodes {\n                        number\n                        id\n                        url\n                        title\n                        body\n                        headRefName\n                        headRefOid\n                        baseRefName\n                        isDraft\n                        createdAt\n                        updatedAt\n                        mergeable\n                        mergeStateStatus\n                        author {\n                            __typename\n                            login\n                        }\n                        headRepository {\n                            nameWithOwner\n                        }\n                        baseRepository {\n                            nameWithOwner\n                        }\n                        labels(first: 100) {\n                            pageInfo {\n                                hasNextPage\n                            }\n                            nodes {\n                                name\n                            }\n                        }\n                        autoMergeRequest {\n                            enabledAt\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n",
             "variables": {
               "closed": [],
               "cursor": null,
@@ -415,7 +420,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 03 Dec 2026 01:17:10 GMT"
+            "Thu, 03 Dec 2026 05:25:33 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -445,7 +450,7 @@
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "83BA:23C016:38048E:55D3C1:6B10C315"
+            "C5BC:2B61DB:180DF63:244CA7C:6B10FD4C"
           ],
           "x-oauth-scopes": [
             "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
@@ -454,16 +459,16 @@
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4913"
+            "4883"
           ],
           "x-ratelimit-reset": [
-            "1796260896"
+            "1796277571"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "87"
+            "117"
           ],
           "x-xss-protection": [
             "0"

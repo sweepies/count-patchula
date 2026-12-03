@@ -10,7 +10,7 @@ poll interval for catalogs and digests, `advisoryFreshnessSecs` for OSV
 queries; see [what is watched](#what-is-watched)), and writes what it
 read to the same `catalog` and `osv-listing` state a run would. Runs serve
 fresh catalogs and OSV listings from the store, and read through when a row
-is past its bound or its view lacks the versions a run needs. A quiet check
+is past its bound or its view lacks the versions a run needs. A replay
 reads only the store: anything it cannot find there makes its repository
 run in full. The sweep still runs on `sweepCron`; a change the poller finds
 only updates its row, and nothing is woken by it yet.
@@ -261,16 +261,73 @@ the vulnerable bound plus one sweep. Advisory listings keep their bound,
 Once a changed row wakes the repositories that read it, these bounds come
 back to about one poll interval plus the wake delay.
 
-A repository without a config reads no catalog or advisory. The sweep
-skips it between its six-hourly full runs
-(see the [quiet sweep](/internals/engine/)), so a config added by a push
-whose webhook was lost is acted on within six hours plus one sweep; with
-the webhook it is acted on at once.
+A repository without a config reads no catalog or advisory. Once its
+settled row says so, the replay settles it without a request (see [the replay](/internals/engine/#the-replay)),
+so a config added by a push whose webhook was lost is acted on once the
+probe sees it, within `pollSecs` plus one sweep; with the webhook it is
+acted on at once when `triggers.push` is on.
+
+## Causes
+
+Each queued repository keeps its causes (`patchula_cache::queue::Cause`, in
+`server_work_causes`), and a claim's entry is the strongest among them:
+
+| Entry | Causes |
+|---|---|
+| Replay: re-evaluate from the store, run only if the plans ask | the sweep, a due time, a changed watch row |
+| Inventory: run | a push, a pull request or dashboard control, a check, the App adding the repository, discovery, the probe, the Count's own merge |
+| Full: run with live reads | operator settings, a retry, recovered work, a manual run, an unwatched input, a stale store |
+
+The queue's priority follows from the causes: a person's first, then checks,
+his own merges and advisories, then everything else. A check event runs
+the repository only when its settled answer reads checks (auto-merge or a
+batch's green proofs) and one of its PRs is his; a repository nothing has
+settled yet only needs the PR to be his. Of the Count's own
+deliveries, a push to the default branch and the `closed` delivery of his
+merged PR run the repository (`OwnWrite`) while `triggers.push` and
+`triggers.pullRequestClosed` are on, and a run that merged a PR is
+queued again with `OwnWrite` when its claim finishes. A run merges a PR
+once, so none of these loops.
+
+## The catch-up probe
+
+A task of its own beside the poller, supervised the same way. Every ten
+seconds it takes, per allowed installation, up to 200 of the settled
+repositories whose `probe_at` has passed and that nothing has queued,
+oldest first, and reads them in one
+GraphQL query per 25 configured or 50 unconfigured repositories, with the
+installation's client. Owner, name, branch prefix and the issue filter are
+variables; nothing from a config is written into the query text. For a
+configured repository it reads the default branch and its head, the
+branches under the receipts' prefix with their tips and open PRs (number,
+head and `updatedAt`), and his open issues with their `updatedAt`, and
+compares them with the observation the last run left. A prefix ending in
+`/` is asked for as a `refPrefix`, as many branches as the last run saw
+plus one; any other prefix is its directory plus a search for the rest,
+a page of 100, with the matches filtered by the prefix after. A repository without a config is asked only for
+`HEAD:patchula.pkl`.
+
+The same answer sets the next probe an interval (`server.pollSecs`) on. A
+difference queues the repository with `Probe`, an inventory entry. A run
+that wrote leaves no observation, since its writes moved what it read, so
+its first probe queues it to read what it left; that run writes nothing
+and leaves one. A repository the probe cannot read twice in a row is
+queued too. A repository the allowlist no longer admits is passed over
+until its next probe time. A result is applied only to the row version it
+read and only while the queue holds nothing for the repository. Each query reads
+`rateLimit`; while an installation has less than half its GraphQL budget
+left, the probe sends nothing more for it, that round's remaining batches
+included, until the budget resets. A round that sends queries logs their
+count and points at info level.
+
+The probe does not see repository settings, checks or reviews; those wait
+for the repository's next run.
 
 ## Not yet
 
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep (see [bounds](#bounds)).
+  change is acted on at the next sweep (see [bounds](#bounds)). Due times
+  are recorded but only the sweep acts on them.
 - With the sweep still hourly, a run reads through any row past its bound.
   The guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.

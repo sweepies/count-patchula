@@ -91,6 +91,7 @@ query InventoryQuery(
                 title
                 body
                 state
+                updatedAt
                 author {
                     __typename
                     login

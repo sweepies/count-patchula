@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 pub const ORPHAN_MS: i64 = 7 * 24 * 3_600_000;
 
 /// What a watch row watches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Kind {
     /// A package's catalog.
     Catalog,
@@ -836,6 +838,13 @@ mod tests {
         Cache::open(":memory:", Options::default()).await.unwrap()
     }
 
+    fn only_inputs(inputs: Vec<Input>) -> crate::settled::Settle {
+        crate::settled::Settle {
+            inputs: Some(inputs),
+            update: None,
+            follow: Vec::new(),
+        }
+    }
     /// Claims `repo`'s queued work and finishes it as `finish`, settling
     /// `inputs` when given.
     async fn run(
@@ -849,12 +858,18 @@ mod tests {
             .await
             .unwrap();
         cache
-            .enqueue(None, vec![Work::repository(1, repo)], 0, 0)
+            .enqueue(
+                None,
+                vec![Work::new(1, repo)],
+                [crate::queue::Cause::Sweep],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
         let settle = inputs
-            .map(|inputs| BTreeMap::from([(repo.to_owned(), inputs)]))
+            .map(|inputs| BTreeMap::from([(repo.to_owned(), only_inputs(inputs))]))
             .unwrap_or_default();
         cache
             .finish_work(finish.all(claims), settle, 0, 0)
@@ -1034,7 +1049,13 @@ mod tests {
             .await
             .unwrap();
         cache
-            .enqueue(None, vec![Work::repository(1, "o/a")], 0, 0)
+            .enqueue(
+                None,
+                vec![Work::new(1, "o/a")],
+                [crate::queue::Cause::Sweep],
+                0,
+                0,
+            )
             .await
             .unwrap();
         let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
@@ -1045,7 +1066,7 @@ mod tests {
             .unwrap();
         let settle = BTreeMap::from([(
             "o/a".to_owned(),
-            vec![input(Kind::Catalog, "left-pad", "c1")],
+            only_inputs(vec![input(Kind::Catalog, "left-pad", "c1")]),
         )]);
         let settled = cache
             .finish_work(Finish::Done.all(claims), settle, 0, 0)

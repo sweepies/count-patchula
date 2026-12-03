@@ -237,6 +237,11 @@ impl Harness {
         self.server.poll(&self.settings).await.unwrap()
     }
 
+    /// Runs one probe tick; what it finds is queued for the next drain.
+    async fn probe(&self) -> patchula_server::testing::ProbeTick {
+        self.server.probe(&self.settings).await.unwrap()
+    }
+
     /// The requests sent since the last call, taken.
     fn sent(&self) -> Vec<Sent> {
         std::mem::take(&mut *self.recorder.sent.lock().unwrap())
@@ -761,9 +766,9 @@ async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// Opens a PR for `left-pad` 1.1.0, polls past the sweep's six-hour bound,
-/// ticks the PR's batch box and, when `deprecate`, deprecates 1.1.0; then
-/// sweeps, and runs what the sweep left stale. Whether a batch PR is open
+/// Opens a PR for `left-pad` 1.1.0, polls, ticks the PR's batch box (its
+/// delivery lost) and, when `deprecate`, deprecates 1.1.0; then probes,
+/// which sees the PR moved, sweeps, and runs what the sweep left stale. Whether a batch PR is open
 /// after, and the harness, kept until the caller checks the transcript.
 async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let mut world = World::default();
@@ -791,6 +796,7 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .expect("the PR offers the batch box")
             .to_owned();
         pr["body"] = serde_json::json!(body.replace(&line, &line.replacen("- [ ]", "- [x]", 1)));
+        pr["updated_at"] = serde_json::json!("2027-01-04T07:00:00Z");
     }
     if deprecate {
         h.world.lock().unwrap().packages[pad]
@@ -799,7 +805,12 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .deprecated = true;
     }
     let rechecked = patchula_engine::rechecked();
-    h.sweep().await;
+    // The run that opened the PR wrote, so the probe runs it to read what
+    // it left, ticked box included.
+    assert_eq!(h.probe().await.different, 1);
+    for batch in h.server.drain(&h.settings).await.unwrap() {
+        assert!(!batch.failed, "{batch:?}");
+    }
     assert_eq!(patchula_engine::rechecked() - rechecked, 1);
     assert_eq!(h.requeued().await, usize::from(deprecate));
     assert_eq!(h.requeued().await, 0, "settled");
@@ -911,8 +922,9 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         prs.get_mut(&pad).unwrap()["mergeable_state"] = serde_json::json!("unstable");
         cat
     };
-    // Past the six-hour bound every repository runs in full.
+    // The probe finds the merged PR gone and runs the repository.
     h.at(start() + 7 * HOUR_MS);
+    h.probe().await;
     h.sweep().await;
     assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
     let pulls = published(&h, "a").await;
@@ -945,7 +957,9 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
     let files = repos[0].files(&h.world.lock().unwrap());
     h.github
         .seed_files_on(&repos[0].name, "main", &repos[0].head(), &files, vec![]);
+    // Its delivery was lost: the probe sees the head move.
     h.at(start() + 21 * HOUR_MS);
+    h.probe().await;
     h.sweep().await;
     assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
     let pulls = published(&h, "a").await;
@@ -956,6 +970,57 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         "{pulls:#?}"
     );
     assert_eq!(pulls.len(), h.open_pulls("a").len());
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+/// A push whose delivery was lost is found by the catch-up probe: a run
+/// that wrote nothing leaves an observation the probe matches, and once a
+/// person pushes, the probe's next look differs and runs the repository,
+/// which settles the new head.
+#[tokio::test(start_paused = true)]
+async fn the_probe_runs_a_repository_whose_push_was_lost() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let pad = world.add(npm("left-pad", &["1.0.0"]));
+    let mut repos = [repo("a", 1, 0, &[(pad, "1.0.0")])];
+    let mut h = Harness::new(world, &repos, "").await;
+    h.sweep().await;
+    let name = repos[0].name.clone();
+    let head = |h: &Harness| {
+        let cache = h.server.cache().clone();
+        let name = name.clone();
+        async move { cache.settled(1, &name).await.unwrap().unwrap().head }
+    };
+    assert_eq!(head(&h).await, Some(repos[0].head()));
+    // Branches that only contain the prefix are not his: the probe asks
+    // for the prefix's directory, so they never read as new branches.
+    {
+        let mut state = h.github.state();
+        let repo = state.repositories.get_mut(&name).unwrap();
+        let tip = repos[0].head();
+        for branch in ["fix/patchula/a", "fix/patchula/b"] {
+            repo.refs
+                .insert(format!("refs/heads/{branch}"), tip.clone());
+        }
+    }
+    h.at(start() + HOUR_MS);
+    let tick = h.probe().await;
+    assert_eq!((tick.same, tick.different), (1, 0), "{tick:?}");
+    // A person pushes; GitHub never delivers it.
+    repos[0].pushes += 1;
+    let files = repos[0].files(&h.world.lock().unwrap());
+    h.github
+        .seed_files_on(&repos[0].name, "main", &repos[0].head(), &files, vec![]);
+    // Not due yet: the probe looks again an interval after it matched.
+    h.at(start() + HOUR_MS + HOUR_MS / 2);
+    assert_eq!(h.probe().await.queries, 0);
+    h.at(start() + 2 * HOUR_MS + 1);
+    let tick = h.probe().await;
+    assert_eq!((tick.same, tick.different), (0, 1), "{tick:?}");
+    for batch in h.server.drain(&h.settings).await.unwrap() {
+        assert!(!batch.failed, "{batch:?}");
+    }
+    assert_eq!(head(&h).await, Some(repos[0].head()));
     patchula_testkit::transcripts::check(&transcripts());
 }
 

@@ -666,7 +666,7 @@ impl Engine {
         // The sweep replays this stage against its stored answer: hash each
         // row now, before the write path adds its tooling and warnings.
         for work in &mut work {
-            work.lookup_hash = crate::sweep::hash(&work.report)?;
+            work.lookup_hash = crate::reevaluate::hash(&work.report)?;
         }
         Ok(LookupTail {
             lookups,
