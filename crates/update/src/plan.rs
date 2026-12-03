@@ -391,6 +391,14 @@ impl Plan {
     pub(crate) fn set_tip(&mut self, tip: crate::write::TipTree) {
         self.tip = Some(tip);
     }
+    /// The plan's commit was never published: GitHub refused the ref
+    /// update. `head` is the branch's head as read afterwards.
+    pub(crate) fn unpublished(&mut self, head: Option<String>) {
+        self.action.commit = None;
+        self.action.previous_commit = head;
+        self.tree = None;
+        self.tip = None;
+    }
     /// The PR a verified write receipt restored with this plan.
     pub fn restored_pr(&self) -> Option<&crate::pull_requests::Tracked> {
         match &self.stage {

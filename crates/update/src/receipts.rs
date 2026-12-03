@@ -1292,6 +1292,8 @@ pub(crate) async fn seed_written(
             pr: Value::Null,
             fingerprint: String::new(),
             files: Vec::new(),
+            tip: serde_json::from_value(json!({"leaves":{},"whole":false}))
+                .expect("an empty tip tree"),
         },
     );
     cache

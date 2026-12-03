@@ -178,7 +178,9 @@ history GitHub cannot compare leaves the branch alone.
 - **Before a rewrite** he proves the branch his in one of two ways, and
   either way the ref moves only through `updateRefs` leased on the tip he
   decided about (`beforeOid`), so a push after that read, by anyone, makes
-  GitHub refuse the update and the branch fails for that run.
+  GitHub refuse the update. He then reads the branch again: a new head that
+  is not provably his leaves the branch protected, and one still his ends
+  the run stale.
   - **Full check:** read the branch ref, its tip commit, the compare from
     the recorded base to the tip, and the tree when the plan may already be
     on it.

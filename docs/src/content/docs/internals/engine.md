@@ -216,8 +216,13 @@ it read the repository metadata, and before each deletion it reads the
 default head again; once that has moved, it deletes nothing more. A failed
 ownership probe fails cleanup before any deletion. The ref
 update never names the default branch, because a no-op update of it is rejected
-by rulesets that require pull requests. A rejected update reports GitHub's
-GraphQL error messages. Writes never enter the read cache, and transport or server
+by rulesets that require pull requests. The mutation is atomic, so a
+refused lease moves none of its refs. The writer then reads each named
+branch again: one whose new head is not provably his is protected, exactly
+as the full check would leave it; one still his that moved or was deleted,
+and the branches that only waited on the refused update, end stale for a
+rerun. A rejected update no branch's move explains, or one whose re-read
+fails, reports GitHub's GraphQL error messages. Writes never enter the read cache, and transport or server
 failures are not retried: the next run reconciles the ref.
 
 **Races.** Every step's outcome is one of three severities: an error, a

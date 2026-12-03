@@ -5532,46 +5532,77 @@ async fn a_branch_the_receipt_cannot_vouch_for_takes_the_full_check() {
 }
 
 /// A push after the inventory read and before the ref update is refused by
-/// the lease on the receipted tip: the branch fails as any refused lease
-/// does.
+/// the lease on the receipted tip. The branch is read again: a head that is
+/// not provably his leaves the branch protected, exactly as the full check
+/// would have; a head still his moved under the run, which ends stale for a
+/// rerun.
 #[tokio::test(start_paused = true)]
 async fn a_push_after_the_inventory_is_refused_by_the_lease() {
     use github::Matcher;
-    let (_fake, report, requests, branch, tip, tree) =
-        rewrite_after(false, true, |fake, branch, tip| {
-            let branch = branch.to_owned();
-            let tip = tip.to_owned();
-            fake.github
-                .on(Matcher::Graphql("updateRefs"))
-                .times(1)
-                .mutate(move |state, _| {
-                    let repo = state.repo_mut();
-                    let tree = repo.commits[&tip]["tree"]["sha"].clone();
-                    repo.commits.insert(
-                        "human".into(),
-                        json!({"sha":"human","tree":{"sha":tree},"message":"a human edit",
-                           "actor":"octocat","committer_login":"octocat",
-                           "parents":[{"sha":tip}],"verification":{"verified":false}}),
-                    );
-                    repo.refs
-                        .insert(format!("refs/heads/{branch}"), "human".into());
-                });
-        })
-        .await;
-    assert_eq!(
-        history_reads(&requests, &branch, &tip, &tree),
-        Vec::<&str>::new()
-    );
-    assert_eq!(ref_updates(&requests)[0]["beforeOid"], tip.as_str());
-    let action = &report.actions.as_ref().unwrap().branches[0];
-    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
-    assert!(
-        action
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.contains("atomic batch ref lease failed")),
-        "{action:?}"
-    );
+    let mut keep = Vec::new();
+    for human in [true, false] {
+        let (fake, report, requests, branch, tip, tree) =
+            rewrite_after(false, true, |fake, branch, tip| {
+                let branch = branch.to_owned();
+                let tip = tip.to_owned();
+                fake.github
+                    .on(Matcher::Graphql("updateRefs"))
+                    .times(1)
+                    .mutate(move |state, _| {
+                        let repo = state.repo_mut();
+                        let tree = repo.commits[&tip]["tree"]["sha"].clone();
+                        let base = repo.base.clone();
+                        let pushed = if human {
+                            json!({"sha":"pushed","tree":{"sha":tree},"message":"a human edit",
+                                   "actor":"octocat","committer_login":"octocat",
+                                   "parents":[{"sha":tip}],"verification":{"verified":false}})
+                        } else {
+                            // Another run as the same identity rewrote it.
+                            json!({"sha":"pushed","tree":{"sha":tree},
+                                   "message":format!("update\n\nPatchula: v1\nPatchula-Branch: b\nPatchula-Base: {base}"),
+                                   "parents":[{"sha":base}],"verification":{"verified":true}})
+                        };
+                        repo.commits.insert("pushed".into(), pushed);
+                        repo.refs
+                            .insert(format!("refs/heads/{branch}"), "pushed".into());
+                    });
+            })
+            .await;
+        keep.push(fake);
+        // Nothing of the receipted tip is read; after the refusal the branch
+        // is read once, and only its new head is proved.
+        let reads = history_reads(&requests, &branch, &tip, &tree);
+        assert!(
+            reads
+                .iter()
+                .all(|path| !path.contains(tip.as_str()) && !path.contains(tree.as_str())),
+            "human={human}: {reads:?}"
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|path| path.contains("/git/ref/heads/"))
+                .count(),
+            1,
+            "human={human}: {reads:?}"
+        );
+        assert_eq!(ref_updates(&requests)[0]["beforeOid"], tip.as_str());
+        let action = &report.actions.as_ref().unwrap().branches[0];
+        let repository = &report.repositories[0];
+        if human {
+            // The same outcome as a protected branch from the full check.
+            assert_eq!(action.status, BranchStatus::Protected, "{action:?}");
+            assert_eq!(
+                repository.reason.as_deref(),
+                Some("one or more branch actions failed or were protected; inspect actions"),
+                "{repository:?}"
+            );
+        } else {
+            assert_eq!(action.status, BranchStatus::Stale, "{action:?}");
+            assert_eq!(repository.status, Status::Stale, "{repository:?}");
+        }
+        assert_eq!(action.commit, None, "{action:?}");
+    }
     check_transcript();
 }
 

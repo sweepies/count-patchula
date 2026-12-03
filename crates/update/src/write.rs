@@ -376,6 +376,7 @@ pub async fn apply_all(
                     json!({"input":{"repositoryId":base.node_id,"refUpdates":refs}}),
                 )
                 .await;
+            let refused = matches!(result, Err(patchula_github::Error::Graphql(_)));
             let error = match result {
                 Ok(value) if value.update_refs.is_some() => None,
                 Ok(_) => {
@@ -386,13 +387,84 @@ pub async fn apply_all(
                 )),
             };
             if let Some(error) = error {
-                for p in chunk.iter_mut().filter(|p| eligible(p)) {
-                    p.error(error.clone());
+                let named: Vec<&mut Plan> = chunk.iter_mut().filter(|p| eligible(p)).collect();
+                let settled = refused
+                    && patchula_http::site::scope(
+                        "lease-refused",
+                        settle_refused(client, &base.repository, &base.actor, named),
+                    )
+                    .await;
+                if !settled {
+                    for p in chunk.iter_mut().filter(|p| eligible(p)) {
+                        p.error(error.clone());
+                    }
                 }
             }
         }
     }
 }
+/// What a refused `updateRefs` found at one branch it named.
+enum Refusal {
+    /// The branch is where the run read it: it waited on the refused update.
+    Waited,
+    /// The branch was deleted after the run read it.
+    Gone,
+    /// The branch moved and its new head is still provably his.
+    Moved,
+    /// The branch moved and its new head is not provably his.
+    NotHis,
+}
+
+/// A refused `updateRefs` moved none of its refs: the mutation is atomic.
+/// Re-read each branch it named against the head the run leased on. A
+/// branch whose new head is not provably his is someone else's now, and
+/// its plan is protected, as the full check would have left it. A branch
+/// still his but moved, or deleted, moved under the run, and the branches
+/// that waited on the refused update did not move at all: those end stale
+/// for a rerun. Returns `false`, leaving the caller to fail the plans, when
+/// no branch moved — the refusal is not a lease's — or a re-read failed.
+async fn settle_refused(client: &Client, repo: &str, actor: &str, plans: Vec<&mut Plan>) -> bool {
+    let mut found = Vec::new();
+    for plan in &plans {
+        let head = match client
+            .get_fresh::<GitRef>(&ref_path(repo, &plan.action().branch))
+            .await
+        {
+            Ok(reference) => Some(reference.object.sha),
+            Err(patchula_github::Error::Status(404)) => None,
+            Err(_) => return false,
+        };
+        let refusal = match &head {
+            head if head.as_deref() == plan.action().previous_commit.as_deref() => Refusal::Waited,
+            None => Refusal::Gone,
+            Some(head) => match crate::cleanup::owned(client, repo, head, actor).await {
+                Ok(true) => Refusal::Moved,
+                Ok(false) => Refusal::NotHis,
+                Err(_) => return false,
+            },
+        };
+        found.push((head, refusal));
+    }
+    if found
+        .iter()
+        .all(|(_, refusal)| matches!(refusal, Refusal::Waited))
+    {
+        return false;
+    }
+    for (plan, (head, refusal)) in plans.into_iter().zip(found) {
+        plan.unpublished(head);
+        match refusal {
+            Refusal::Waited => plan.stale("another branch in the atomic ref update moved; rerun"),
+            Refusal::Gone => plan.stale("branch deleted before its rewrite; rerun"),
+            Refusal::Moved => plan.stale("branch moved before its rewrite; rerun"),
+            Refusal::NotHis => plan.protect(
+                "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
+            ),
+        }
+    }
+    true
+}
+
 async fn apply_inner(
     client: &Client,
     plan: &mut Plan,
