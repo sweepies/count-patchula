@@ -241,12 +241,12 @@ The bounds, from the code and the default settings:
 
 | Event | Bound |
 | --- | --- |
-| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack; `pollSecs` + sweep + slack with no wait |
+| Publish, prerelease, deprecation | `pollSecs` + sweep + slack, whatever the wait |
 | Release reaching `waitHours` | sweep + slack (`next_due`) |
 | Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
 | Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
-| Moved action tag, moved image tag | sweep + slack |
+| Moved action tag, moved image tag | `pollSecs` + sweep + slack |
 | A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
 | Merge or close of the Count's PR with every delivery lost | catch-up: `FULL_RUN` (6 h) + sweep + slack |
 | Push adding `patchula.pkl`, with webhook | slack |
@@ -280,6 +280,14 @@ fleet scenarios and the simulation) without cases of its own. A finding
 fails the test; the simulation collects them instead and reports them with
 its other numbers.
 
+The same place, once the run's claims have settled, checks the replay: a
+quiet check of the settled repositories at that instant must send no
+request, and one whose settled rows are all inside their bound must miss
+nothing in the store (`Engine::replay_findings`, see [quiet checks read
+only the store](/internals/scheduler/#quiet-checks-read-only-the-store)).
+A test can make a replay read an image tag no input lists
+(`patchula_engine::with_unlisted_replay_read`), which the check fails.
+
 The same place checks the public record. The open PRs the run left for its
 record (`patchula_update::open`, `Engine::run_settled_at`) must equal, field
 for field, what the old record path shows at that instant: a listing of
@@ -290,19 +298,16 @@ checked, an empty view included, which must meet an empty listing. It runs
 while the run's repository locks are still held, and the differential's
 switch turns it off too.
 
-`reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
-(`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
-hour by default; `pollSecs` is an hour by default; slack is five minutes,
-for the minute rounding of event times. The simulation prints the table
-with its values.
+The sweep is `sweepCron`'s interval, an hour by default; `pollSecs` is an
+hour by default; slack is five minutes, for the minute rounding of event
+times. The simulation prints the table with its values.
 
-The no-wait catalog bound is interim. A run serves a catalog the poller
-confirmed within `pollSecs`, so a release published just after the last
-poll is seen by the next poll and acted on at the sweep after it: up to
-two hours at the defaults, where a run reading the catalog every sweep
-took one. Once a changed row wakes the repositories that read it, the
-bound returns to about one poll interval plus the wake delay
-([poller](/internals/scheduler/#bounds)).
+The poll-interval bounds are interim. A run or quiet check serves what the
+poller confirmed within `pollSecs`, so a release published, or a tag moved,
+just after the last poll is seen by the next poll and acted on at the sweep
+after it: up to two hours at the defaults. Once a changed row wakes the
+repositories that read it, the bound returns to about one poll interval
+plus the wake delay ([poller](/internals/scheduler/#bounds)).
 
 ### Running it
 

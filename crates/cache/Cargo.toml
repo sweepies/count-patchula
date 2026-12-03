@@ -18,7 +18,9 @@ paused-clock = []
 # simulated days; adds `clock::freeze`. A normal build never resolves it.
 sim-clock = []
 # Test builds' cache copies (`Cache::copy_without`), for the server's
-# differential. A normal build never resolves it.
+# differential, and `Cache::settle_inputs`, which settles a run's inputs
+# without the server's queue for the engine's tests. A normal build never
+# resolves it.
 testing = []
 
 [dependencies]

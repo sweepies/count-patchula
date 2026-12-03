@@ -3,10 +3,11 @@
 //! tag) and each repository's input rows (`fleet_inputs`, repository → watch
 //! row, with the content hash the run read).
 //!
-//! Only the server writes them. The poller re-reads the catalog and OSV
-//! rows that are due ([`Cache::due_watches`], [`Cache::polled`]), and runs
-//! read a row's freshness before serving a catalog from the store
-//! ([`Cache::freshness`]). A complete
+//! Only the server writes them. The poller re-reads the rows that are due
+//! ([`Cache::due_watches`], [`Cache::polled`]), runs read a row's freshness
+//! before serving a catalog from the store ([`Cache::freshness`]), and a
+//! quiet check's replay reads a repository's rows ([`Cache::listed_inputs`]).
+//! A complete
 //! run replaces its repository's input rows in the transaction that finishes
 //! its queue claim ([`Cache::finish_work`]); a run that does not complete
 //! leaves the old rows. Removing a repository or an installation deletes its
@@ -504,7 +505,111 @@ impl Freshness {
     }
 }
 
+/// One of a repository's settled input rows with its watch row, as a
+/// quiet check's replay reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub kind: Kind,
+    /// The watch row's scope column ([`scope_column`]).
+    pub scope: String,
+    pub key: String,
+    /// The watch row's freshness: its content, when upstream last
+    /// confirmed it, and its bound.
+    pub row: Freshness,
+    /// The bound the repository's own input row carries.
+    pub max_age_ms: i64,
+}
+
+/// A repository's settled input rows joined with their watch rows.
+pub(crate) const LISTED_INPUTS: &str = "SELECT w.kind,w.scope,w.key,w.content,w.observed_at,\
+     w.max_age_ms,i.max_age_ms FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
+     WHERE i.installation=?1 AND i.repo=?2";
+
+#[cfg(feature = "testing")]
 impl Cache {
+    /// Settles `repo`'s `inputs` in `installation` at `now`, as a claim
+    /// that finishes done would, without the queue. Test builds only.
+    pub async fn settle_inputs(
+        &self,
+        installation: u64,
+        repo: &str,
+        inputs: Vec<Input>,
+        now: i64,
+    ) -> Result<Settled> {
+        let repo = repo.to_owned();
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            let settled = settle(&tx, installation, &repo, &inputs, now)?;
+            tx.commit()?;
+            Ok(settled)
+        })
+        .await
+    }
+}
+
+impl Cache {
+    /// The input rows `repo`'s last settle in `installation` wrote, each with
+    /// its watch row: what a quiet check's replay may read digests from.
+    pub async fn listed_inputs(&self, installation: u64, repo: &str) -> Result<Vec<Listed>> {
+        let repo = repo.to_owned();
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(LISTED_INPUTS)?;
+            let rows = query
+                .query_map(params![installation as i64, repo], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        Freshness {
+                            content: r.get(3)?,
+                            observed_at: r.get(4)?,
+                            max_age_ms: r.get(5)?,
+                        },
+                        r.get::<_, i64>(6)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(kind, scope, key, row, max_age_ms)| {
+                    Some(Listed {
+                        kind: Kind::from_stored(kind)?,
+                        scope,
+                        key,
+                        row,
+                        max_age_ms,
+                    })
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// The repositories of `installation` whose input rows list watch row
+    /// `watch`, each with whether it is private, by name: a mise listing's
+    /// poll is made for one of them, as a batch's lookup is made for a
+    /// repository that asked for the tool.
+    pub async fn watch_dependents(
+        &self,
+        watch: i64,
+        installation: u64,
+    ) -> Result<Vec<(String, bool)>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(
+                "SELECT i.repo,r.private FROM fleet_inputs i JOIN server_repositories r \
+                 ON r.repo=i.repo AND r.installation=i.installation \
+                 WHERE i.watch=?1 AND i.installation=?2 ORDER BY i.repo",
+            )?;
+            let rows = query
+                .query_map(params![watch, installation as i64], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     /// Up to `limit` watch rows due for a poll at `now`, oldest due first.
     pub async fn due_watches(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
         self.read(move |store| {

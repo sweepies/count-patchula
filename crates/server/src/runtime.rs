@@ -336,6 +336,9 @@ struct BatchOutcome {
     /// What each repository whose run completed read, by repository,
     /// lowercased; settled with its claim.
     settled: patchula_engine::Settled,
+    /// The instant the batch's run evaluated at, for the replay check.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    ran_at: Option<DateTime<Utc>>,
 }
 
 /// A batch's public record as a task not yet spawned: the report clone,
@@ -438,6 +441,18 @@ trait Batch: Send + Sync + 'static {
     }
     /// Told what the batch's finished claims settled.
     fn settled(&self, _settled: &[patchula_cache::watch::Settled]) {}
+    /// Test builds: replays installation `id`'s repositories `settled` just
+    /// settled, for the replay's assertion. The default checks nothing.
+    #[cfg(feature = "testing")]
+    fn replay_settled<'a>(
+        &'a self,
+        _id: u64,
+        _settled: Vec<String>,
+        _at: DateTime<Utc>,
+        _settings: &'a Settings,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 /// What an installation engine was built from: the `http` settings and its
 /// registry credentials.
@@ -515,6 +530,16 @@ impl Batch for Engines {
                 job.0.await;
             });
         })
+    }
+    #[cfg(feature = "testing")]
+    fn replay_settled<'a>(
+        &'a self,
+        id: u64,
+        settled: Vec<String>,
+        at: DateTime<Utc>,
+        settings: &'a Settings,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.replay_check(id, settled, at, settings))
     }
     fn drain_records(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
@@ -638,6 +663,9 @@ impl Batch for Engines {
                 }
             }
             let started = now();
+            // The instant the run evaluates at, taken once it holds its
+            // repositories and the engine slot.
+            let ran_at;
             let result = {
                 // Held before the engine, so an acknowledgement never waits
                 // on the slot while holding a repository a run wants.
@@ -645,6 +673,7 @@ impl Batch for Engines {
                 let mut slot = self.engine(id, settings).await?;
                 slot.engine().set_watch(Some(watch(id, settings)));
                 let at = now();
+                ran_at = at;
                 let run = slot.engine().run_settled_at(
                     patchula_engine::Options {
                         repositories: repositories.clone(),
@@ -708,6 +737,7 @@ impl Batch for Engines {
             output_report(&report, &settings.server).await?;
             let mut outcome = BatchOutcome::report(&report);
             outcome.record = record;
+            outcome.ran_at = Some(ran_at);
             outcome.settled = settled
                 .into_iter()
                 .map(|(repo, inputs)| (repo.to_ascii_lowercase(), inputs))
@@ -1381,6 +1411,8 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
     }
     tracing::info!(target: "patchula_server", installation = work[0].installation, entries = work.len(),
         success = !outcome.failed(), retried = retried.len(), requeued = requeued.len(), "batch finished");
+    #[cfg(feature = "testing")]
+    let ran_at = outcome.ran_at;
     // Only a claim that finishes done settles what its run read.
     let settle = finished
         .iter()
@@ -1412,6 +1444,15 @@ async fn work_once(cache: &Cache, settings: &Settings, runner: &dyn Batch) -> Re
             micros = settle.micros, "inputs settled");
     }
     runner.settled(&settled);
+    // Test builds replay what just settled: straight after a complete run,
+    // a replay finds every input inside its bound in the store.
+    #[cfg(feature = "testing")]
+    if let (Some(first), Some(at)) = (settled.first(), ran_at) {
+        let repos = settled.iter().map(|settle| settle.repo.clone()).collect();
+        runner
+            .replay_settled(first.installation, repos, at, settings)
+            .await;
+    }
     // The batch's public record spawns only now that its claims are
     // finished: waiting for a record slot can never hold queue rows.
     if let Some(job) = outcome.record {

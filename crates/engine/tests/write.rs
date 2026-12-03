@@ -3292,9 +3292,11 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         let fake = sandbox(base_files(), None, vec![]);
         keep.push(fake.clone());
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
-            .unwrap()
-            .with_versions_host(false);
+        let engine = watched(
+            Engine::with_transport("offline-installation", cache, 4, fake.clone())
+                .unwrap()
+                .with_versions_host(false),
+        );
         let now = chrono::Utc::now();
         server_acknowledged(&fake, &engine, now, None).await;
         fake.github.close_pulls_on_read();
@@ -3307,18 +3309,15 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
                 .respond(500, json!({"message":"patch boom"}));
         }
         let at = now + chrono::Duration::minutes(1);
-        let report = engine
-            .run_at(
-                Options {
-                    repositories: vec!["demo/sandbox".into()],
-                    ..Default::default()
-                },
-                false,
-                false,
-                at,
-            )
-            .await
-            .unwrap();
+        let report = settled_run(
+            &engine,
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            },
+            at,
+        )
+        .await;
         let repo = &report.repositories[0];
         let pr = fake.state().repo().prs[&1].clone();
         assert_eq!(pr["state"], "closed");
@@ -3345,6 +3344,40 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         assert_eq!(quiet.is_empty(), fails, "fails={fails}: {quiet:?}");
     }
     check_transcript();
+}
+
+/// `engine` as a server's: it serves watched rows from the store within
+/// six hours, and its quiet checks replay from it.
+fn watched(mut engine: Engine) -> Engine {
+    engine.set_watch(Some(patchula_engine::Watch {
+        installation: 1,
+        poll_ms: 6 * 3_600_000,
+    }));
+    engine
+}
+
+/// `engine`'s run of `options` at `now`, its complete repositories' inputs
+/// settled as the server's finished claim would, so a quiet check can
+/// replay them from the store.
+async fn settled_run(
+    engine: &Engine,
+    options: Options,
+    now: chrono::DateTime<chrono::Utc>,
+) -> patchula_report::Report {
+    let patchula_engine::Ran {
+        report, settled, ..
+    } = engine
+        .run_settled_at(options, false, false, now)
+        .await
+        .unwrap();
+    for (repo, inputs) in settled {
+        engine
+            .cache()
+            .settle_inputs(1, &repo, inputs, now.timestamp_millis())
+            .await
+            .unwrap();
+    }
+    report
 }
 
 /// A transport that forwards to the sandbox until it answers the request
@@ -3389,9 +3422,11 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     );
     let fake = sandbox(files, None, vec![]);
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let engine = Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
-        .unwrap()
-        .with_versions_host(false);
+    let engine = watched(
+        Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false),
+    );
     // Each stopped run gets an engine of its own over the same cache, so
     // nothing it left running ever answers again.
     let stopped_after = |method, path| {
@@ -3400,16 +3435,18 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
             stop_after: (method, path),
             stopped: Default::default(),
         });
-        Engine::with_transport("offline-installation", cache.clone(), 4, halt)
-            .unwrap()
-            .with_versions_host(false)
+        watched(
+            Engine::with_transport("offline-installation", cache.clone(), 4, halt)
+                .unwrap()
+                .with_versions_host(false),
+        )
     };
     let now = chrono::Utc::now();
     let options = || Options {
         repositories: vec!["demo/sandbox".into()],
         ..Default::default()
     };
-    let report = engine.run_at(options(), false, false, now).await.unwrap();
+    let report = settled_run(&engine, options(), now).await;
     assert_eq!(
         report.repositories[0].status,
         Status::Complete,

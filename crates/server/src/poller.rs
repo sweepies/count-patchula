@@ -1,6 +1,6 @@
-//! The poller: re-reads each watched catalog and OSV query once for the
-//! whole fleet, at the bound its dependents' runs promise, so runs and
-//! quiet checks serve them from the store. Public rows are read by an engine
+//! The poller: re-reads each watched catalog, OSV query and digest once
+//! for the whole fleet, at the bound its dependents' runs promise, so runs
+//! and quiet checks serve them from the store. Public rows are read by an engine
 //! with no registry entries and no GitHub token; a scoped row by an engine
 //! of its own installation, built from the same key as that installation's
 //! batch engine but never the batch's slot. See `internals/scheduler.md`.
@@ -124,7 +124,7 @@ impl Poller {
         let mut results = Vec::new();
         for ((kind, scope), rows) in groups {
             let keys: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
-            let polls = self.poll(settings, kind, &scope, &keys, now).await;
+            let polls = self.poll(settings, kind, &scope, &rows, &keys, now).await;
             for (row, poll) in rows.iter().zip(polls) {
                 match poll {
                     Poll::Deferred => tick.deferred += 1,
@@ -160,6 +160,7 @@ impl Poller {
         settings: &Settings,
         kind: Kind,
         scope: &str,
+        rows: &[Due],
         keys: &[String],
         now: DateTime<Utc>,
     ) -> Vec<Poll> {
@@ -183,9 +184,30 @@ impl Poller {
             return deferred();
         };
         let polled = match kind {
-            Kind::Catalog => engine.poll_catalogs(keys, public, now).await,
+            Kind::Catalog => {
+                // A mise listing is made for a repository that reads it.
+                // Only a mise row can need one, so no other row reads them.
+                let installation = parse_scope(scope).map(|(installation, _)| installation);
+                let mut dependents = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let found = match installation {
+                        Some(installation) if row.source == "mise" => self
+                            .cache
+                            .watch_dependents(row.id, installation)
+                            .await
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(target: "patchula_server", %error,
+                                    "cannot read a mise row's dependents; it is left to the runs");
+                                Vec::new()
+                            }),
+                        _ => Vec::new(),
+                    };
+                    dependents.push(found);
+                }
+                engine.poll_catalogs(keys, &dependents, public, now).await
+            }
             Kind::Advisory => engine.poll_advisories(keys, public).await,
-            Kind::Ref | Kind::Tag | Kind::Image => return deferred(),
+            Kind::Ref | Kind::Tag | Kind::Image => engine.poll_digests(kind, keys, public).await,
         };
         polled.unwrap_or_else(|error| {
             tracing::warn!(target: "patchula_server", kind = kind.name(), %error, "a poll failed");

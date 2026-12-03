@@ -255,8 +255,16 @@ nothing is stored. A scoped row is read only by its own installation's
 polling engine, built from the same operator entries and installation
 credentials as that installation's batch engine, and only while its scope
 digest matches the row's; no installation's engine ever reads another's
-rows. A repository can add rows the shared poller reads, but only rows it
-could already make its own runs read.
+rows. Git refs and tags are read with the installation token, so their rows
+are always scoped; an image tag's digest is shared only when its read sent
+no credential (an anonymous registry pull token is none). A repository can
+add rows the shared poller reads, but only rows it could already make its
+own runs read. A mise listing or flake input is polled only by its own installation's
+engine, which runs the tool exactly as that installation's batch does, for
+a repository that lists the row, so it is minted no token a batch would
+not mint. A quiet check takes digests from these rows to decide
+whether a repository runs; a pin is only ever written from a digest its
+run read itself.
 
 Permissions are not part of the scope. The endpoints the cache answers
 without asking GitHub are listed in one place,

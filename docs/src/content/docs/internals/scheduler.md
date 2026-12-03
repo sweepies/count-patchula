@@ -1,17 +1,19 @@
 ---
 title: "Poller"
-description: "How the server re-reads watched catalogs and OSV queries once for the fleet, and how runs read them from the store."
+description: "How the server re-reads watched catalogs, OSV queries and digests once for the fleet, and how runs and quiet checks read them from the store."
 ---
-`patchula serve` keeps one row per catalog and OSV query any repository's
-answer was computed from (the [watch and input
-rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each row
-once for the whole fleet, at the freshness the Count already promises, and
-writes what it read to the same `catalog` and `osv-listing` state a run
-would. Runs and quiet checks then serve fresh inputs from the store, and read
-through when a row is past its bound or its view lacks the versions a run
-needs. The sweep still runs on
-`sweepCron`; a change the poller finds only updates its row, and nothing is
-woken by it yet.
+`patchula serve` keeps one row per catalog, OSV query, git ref, mutable tag,
+image tag, mise listing and flake input any repository's answer was computed
+from (the [watch and input rows](/internals/cache/#watch-and-input-rows)). A
+poller re-reads each row once for the whole fleet, within its own bound (one
+poll interval for catalogs and digests, `advisoryFreshnessSecs` for OSV
+queries; see [what is watched](#what-is-watched)), and writes what it
+read to the same `catalog` and `osv-listing` state a run would. Runs serve
+fresh catalogs and OSV listings from the store, and read through when a row
+is past its bound or its view lacks the versions a run needs. A quiet check
+reads only the store: anything it cannot find there makes its repository
+run in full. The sweep still runs on `sweepCron`; a change the poller finds
+only updates its row, and nothing is woken by it yet.
 
 The CLI and the Action have no poller. They keep the reuse rules in [catalog
 views](/internals/cache/#catalog-views-and-release-age) and the OSV
@@ -21,25 +23,31 @@ listing's freshness window, and write no watch rows.
 
 | Input | Watched | Bound |
 |---|---|---|
-| Catalog with a release-age wait | yes | `reuse_hours(wait)`: `clamp(waitHours - 1, 1, 24)` hours |
-| Catalog with no wait | yes | one poll interval, `server.pollSecs` (an hour by default) |
+| Catalog | yes | one poll interval, `server.pollSecs` (an hour by default), whatever the dependents wait |
+| Catalog a dependency with an open advisory reads | yes | `pollSecs`, or `http.advisoryFreshnessSecs` when that is shorter |
 | OSV query (direct, lockfile and SBOM packages) | yes | `http.advisoryFreshnessSecs` |
-| mise listings and flake inputs | no | — |
-| Git refs, mutable tags, image tags | no | — |
+| Git ref, mutable tag, image tag | yes | `pollSecs` |
+| mise listing, flake input | yes | `pollSecs` |
+| Forge ref | no | — (its forge's tag catalog carries it) |
+
+The bound is uniform: a release-age wait no longer relaxes a catalog's
+bound, so every watched catalog is confirmed within `pollSecs` and a
+release is seen within the same time for every repository. A forge
+action's catalog has that bound too.
 
 A row's bound, `max_age_ms`, is the shortest among its dependents: each
 input row carries the bound its own repository's run promises (for a
-catalog, from the shortest wait among the repository's dependencies on it),
-and every settle that adds, drops or changes one recomputes the row's. A
-repository that stops reading a key, or starts waiting longer for it,
-relaxes the bound at its next complete run, and removing a repository or
-its installation relaxes it at once.
+catalog, the vulnerable bound when one of the repository's dependencies on
+it has an open advisory), and every settle that adds, drops or changes one
+recomputes the row's. A repository that stops reading a key, or whose
+advisory closes, relaxes the bound at its next complete run, and removing a
+repository or its installation relaxes it at once.
 
-mise listings and flake inputs run tools under a repository's token; they
-stay unwatched (a bound of 0), as do digests, which every run reads live.
-An unwatched input is read by runs as it was before the poller: its row is
-never polled, and a run never serves it from the store. An OSV query is
-unwatched too when `advisoryFreshnessSecs` is 0.
+A forge ref is answered from its forge's tag catalog, whose own row carries
+the bound, so its row is not polled. An unwatched input is read by runs as
+it was before the poller: its row is never polled, and a run never serves
+it from the store. An OSV query is unwatched when `advisoryFreshnessSecs`
+is 0.
 
 ## Polling
 
@@ -53,9 +61,22 @@ scope, and re-reads each group:
 - **Catalogs** go through the engine's catalog path, the one a run uses,
   with the candidates the stored view's lookup described, so the poller
   describes the same versions a batch would, and stores the view the same
-  way. A row with no stored view to describe is left to the runs.
+  way. A row with no stored view to describe is left to the runs. mise
+  listings and flake inputs are scoped rows, so their installation's own
+  engine reads them, running mise or nix exactly as that installation's
+  batch does, under the same sandbox and tool rules (see the [threat
+  model](/internals/threat-model/#how-each-tool-keeps-to-it)). A mise
+  listing whose key names an access other than the run's is made for a
+  repository of the installation that lists the row and whose own lookup
+  would have that access, with the token a batch would mint for it; a row
+  none of its dependents can be made for is left to the runs.
 - **OSV queries** go out in one `querybatch` per group (1,000 queries a
   request), through `advisory_listing`, and store `osv-listing` rows.
+- **Git refs and mutable tags** go through the batched tag read a run uses
+  for mutable tags (one GraphQL query per few dozen refs, with the REST
+  commit lookup for what it leaves unresolved), under the installation's
+  token. **Image tags** read their manifest digest from the registry, as a
+  run does. A digest row's content is the digest itself.
 
 Both read through the HTTP cache revalidating, as a manual retry does: the
 poller is what keeps rows fresh now, so a freshness floor never answers it,
@@ -87,7 +108,10 @@ model](/internals/threat-model/):
   operator settings with no registry entries and GitHub credentials that
   never yield a token, so nothing it reads can carry a credential. A view it
   reads is stored public only when no request sent one; otherwise nothing is
-  stored and the poll fails.
+  stored and the poll fails. A public image tag is one whose run sent no
+  credential (an anonymous registry pull token is none), so its digest is
+  shared across installations. Git refs and tags are read with the
+  installation token and are always scoped: a public git row fails.
 - A **scoped** row (the owning installation and a digest of its credential
   scope and registry entries) is read by that installation's own polling
   engine, built from the same key as its batch engine (the `http` settings
@@ -98,17 +122,18 @@ model](/internals/threat-model/):
 
 ## Runs read the store
 
-On the server, a queued batch's run (full or quiet) serves a catalog from
-its stored view when the view's watch row, under the same scope the view
-was read from, holds content upstream confirmed within the shorter of the
-row's bound and the run's own bound for the key (by the same rule its
-settle records), and the view's candidates cover what the run needs. The
-run's own bound counts because the row's covers only dependents already
-settled: a repository that starts reading a catalog, or waits less for it,
-is never served by a bound a slower reader set. Otherwise the run reads
-through exactly as before (the stored view inside its reuse window, else a
-lookup), stores the view, and its settle records the observation, so a late
-or stopped poller costs requests, never freshness. When it reads a key
+On the server, a queued batch's run serves a catalog from its stored view
+when the view's watch row, under the same scope the view was read from,
+holds content upstream confirmed within the shorter of the row's bound and
+the run's own bound for the key (by the same rule its settle records), and
+the view's candidates cover what the run needs. The reuse window a
+release-age wait gives the CLI does not apply to a watched key there: past
+its bound the run reads it through. The run's own bound counts because the
+row's covers only dependents already settled: a repository that starts
+reading a catalog, or gains an advisory on it, is never served by a bound
+another reader set. Otherwise the run reads through exactly as before,
+stores the view, and its settle records the observation, so a late or
+stopped poller costs requests, never freshness. When it reads a key
 through, the run describes the versions the stored view described as well
 as its own, so readers whose floors differ do not take turns reading the
 catalog through.
@@ -118,8 +143,26 @@ is the row's bound, so a run that finds the listing inside
 `advisoryFreshnessSecs` serves exactly what the watch row would; past it,
 the run posts the query as before.
 
-Manual retries (rechecks, ticked boxes, dashboard controls), the
-vulnerable-dependency second pass and remote runs still read live.
+**The vulnerable second pass is bounded.** Once the advisories are in, a
+run reads again the catalog of each dependency with an open advisory, and
+of each forge action, whose first read came from the store. On the server
+it serves the stored view when its watch row was confirmed within the
+vulnerable bound (`pollSecs`, or `advisoryFreshnessSecs` when shorter; a
+forge action's catalog keeps `pollSecs`) and reads through otherwise. The
+first run after an advisory appears reads the catalog live unless its row
+is already that fresh; its settle records the vulnerable bound, and the
+poller keeps the row inside it from then on. A fix PR is still written from
+a live read: the [live read before a
+write](#the-live-read-before-a-write) re-reads every catalog the run served
+from the store. The CLI and the Action read these catalogs live, as before.
+
+A run reads its digests live, the hinted prefetch included, and only a
+digest read live in that run is ever written into a pin. A digest the
+store holds decides whether a quiet check runs the repository, never what
+a PR pins.
+
+Manual retries (rechecks, ticked boxes, dashboard controls) and remote runs
+still read live.
 
 A settle moves a watch row only on a newer observation than the row holds:
 a run that read the store, or an older view, leaves what the poller wrote.
@@ -127,6 +170,38 @@ Likewise a poll's result is dropped for a row a run observed after the poll
 started. A row the orphan pass stopped polling is scheduled again when a run
 lists it, and removing a repository or an installation recomputes the bound
 of every row it read.
+
+## Quiet checks read only the store
+
+A sweep's quiet check replays each candidate's lookup from its stored
+extraction (see [the quiet sweep](/internals/engine/)) and reads nothing
+live. It takes catalogs from their stored views and OSV listings from
+`osv-listing` state inside their bounds, advisory records from
+`osv-advisory` state, SBOMs from what the HTTP cache holds fresh or
+fetched within one poll interval (a referrers list's
+`registryFreshnessSecs` or a registry's short cache-control would
+otherwise expire under fresh watch rows; the next full run reads them
+again), and git
+refs, mutable tags and image tags from the watch rows its candidates' last
+settles listed, confirmed within their bound. A public image row stands in
+only where no operator entry of the installation covers the manifest URL,
+as for a public catalog view.
+
+A miss — a row past its bound, a row with no content (a failed read), a
+key no settle listed, a manual retry
+— makes every candidate whose inputs name it not quiet, and it runs in full.
+A miss is not an error. So is a candidate whose replay read an input its
+last settle did not list with the same content inside its bound. A forge
+ref is the exception: it has no bound of its own, and it stands on the
+same content alone, since its forge's tag catalog supplies it and that
+catalog's row carries the bound. A miss no
+candidate's inputs account for runs all of them. The replay writes nothing:
+no hint, no catalog view, no checkbox state.
+
+Test builds check it: straight after a complete run settles, a replay of
+its repositories at the same instant sends no request, and one whose
+settled rows are all inside their bound misses nothing. It runs where the
+differential does, and the differential's switch turns it off too.
 
 ## The live read before a write
 
@@ -170,23 +245,21 @@ proposals never name such a release.
 
 ## Bounds
 
-The poller keeps each bound the Count promised before it, with one interim
-exception: a catalog with no release-age wait. A run before the poller read
-such a catalog on every sweep, so a release was seen within one sweep. Now a
-run serves the catalog the poller confirmed within `pollSecs`, and a change
-the poller finds waits for the next sweep, since nothing wakes the
-repository yet. A release, prerelease or deprecation of a no-wait package is
-therefore acted on within `pollSecs` plus one sweep, up to two hours at the
-defaults. This covers every repository whose rules give a package no wait,
-including `security.apply.waitHours = 0`. It does not delay a fix for a
-known advisory: while a dependency is vulnerable, the second pass reads its
-catalog live on every run, so a fix release is seen at the next sweep as
-before. Advisory listings keep their bound, `advisoryFreshnessSecs` plus one
-sweep, which is what runs before the poller had, and catalogs with a wait
-keep `reuse_hours(wait)` plus one sweep.
+Every watched catalog and digest row's bound is one poll interval (a
+vulnerable dependency's catalog takes `advisoryFreshnessSecs` when that is
+shorter, and an OSV query has `advisoryFreshnessSecs`), and a change the poller
+finds waits for the next sweep, since nothing wakes the repository yet. A
+release, prerelease or deprecation is therefore acted on within `pollSecs`
+plus one sweep, up to two hours at the defaults, whatever the repository
+waits; before the poller, a catalog with a wait could be up to
+`reuse_hours(waitHours)` old. A moved git tag or image tag is acted on
+within `pollSecs` plus one sweep as well, where runs before read every
+hinted digest on every sweep. A fix for a known advisory is seen within
+the vulnerable bound plus one sweep. Advisory listings keep their bound,
+`advisoryFreshnessSecs` plus one sweep.
 
-Once a changed row wakes the repositories that read it, the no-wait bound
-comes back to about one poll interval plus the wake delay.
+Once a changed row wakes the repositories that read it, these bounds come
+back to about one poll interval plus the wake delay.
 
 A repository without a config reads no catalog or advisory. The sweep
 skips it between its six-hourly full runs
@@ -196,10 +269,8 @@ the webhook it is acted on at once.
 
 ## Not yet
 
-- Digests (refs, mutable tags, image tags) are read by every run.
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep, and a no-wait catalog's bound is
-  `pollSecs` plus one sweep (see [bounds](#bounds)).
+  change is acted on at the next sweep (see [bounds](#bounds)).
 - With the sweep still hourly, a run reads through any row past its bound.
   The guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.

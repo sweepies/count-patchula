@@ -481,8 +481,9 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 The server records what each repository's answer was computed from, in two
 tables (migration 021, which rebuilt 020's with the poller's columns). Only
 the server writes them; the CLI and the Action write none. The
-[poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
-read their freshness.
+[poller](/internals/scheduler/) re-reads every watched row, runs read the
+freshness of catalog rows, and a quiet check's replay takes its digests
+from the rows its candidates' last settles listed.
 
 - `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
   an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
@@ -500,14 +501,20 @@ read their freshness.
   refs and tags, read with the installation token, always are.
   The poller's columns: `observed_at`, when upstream last confirmed the
   content (a run's own read, or a poll); `max_age_ms`, the shortest bound
-  among the row's dependents, 0 for a kind the poller does not watch;
+  among the row's dependents, 0 for an input the poller does not watch (a
+  forge ref);
   `poll_at`, the next poll (`i64::MAX` for a row nothing polls), indexed;
   and `failures`, failed polls in a row.
 - `fleet_inputs` lists, per installation and repository, the watch rows its
   last complete run read, the content hash it read from each and the bound
   (`max_age_ms`) its run promises for it. It is keyed by repository and
   indexed by watch row, the reverse lookup from a changed row to the
-  repositories that read it.
+  repositories that read it. A quiet check reads a candidate's rows joined
+  with their watch rows (`Cache::listed_inputs`).
+
+A digest row's content is the digest itself (a commit or an image
+digest), so the replay serves it as read. Every other row's content is a
+hash of the answer.
 
 A run's inputs come from the same per-repository record its lookup hint is
 saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its

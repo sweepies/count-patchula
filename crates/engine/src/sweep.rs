@@ -1,30 +1,27 @@
 //! The quiet sweep: a batch the schedule alone enqueued may finish a
-//! repository whose stored answer still stands without a GitHub request of
-//! its own. The repository's lookup runs from the extraction the last
-//! complete run cached — no head check, no inventory — and the row it
-//! produces is hashed the way the stored one was. A match means nothing
-//! changed; anything unknown, due or stale fails toward running in full.
+//! repository whose stored answer still stands without a request of its
+//! own. The repository's lookup is replayed from the extraction the last
+//! complete run cached — no head check, no inventory — reading only what
+//! the server's store holds inside its bounds (see [`crate::replay`]), and
+//! the row it produces is hashed the way the stored one was. A match, with
+//! nothing missed and every input still one the last run settled, means
+//! nothing changed; anything unknown, missed, due or stale fails toward
+//! running in full.
 use super::lookup::Scanned;
 use super::*;
 use chrono::{DateTime, Utc};
+use patchula_cache::watch::Listed;
 
 /// Every repository still runs in full at least this often: a webhook that
 /// never arrived or a change no subscribed event reports heals within the
 /// bound rather than at an unknown later run.
 const FULL_RUN: chrono::Duration = chrono::Duration::hours(6);
 
-// A simulation's measure of the quiet check: whether the current task is
-// inside one. Test builds only.
-#[cfg(feature = "testing")]
-tokio::task_local! {
-    static REPLAYING: ();
-}
-
-/// Whether the current task is inside [`Engine::sweep_quiet`]. Test builds
+/// Whether the current task is inside a quiet check's replay. Test builds
 /// only: a simulation's transport attributes requests with it.
 #[cfg(feature = "testing")]
 pub fn replaying() -> bool {
-    REPLAYING.try_with(|_| ()).is_ok()
+    crate::replay::current().is_some()
 }
 
 /// Tokio time quiet checks took, in microseconds, since the process started.
@@ -241,26 +238,52 @@ fn next_due(
     due
 }
 
+/// What a quiet check found: the repositories whose stored answer stands,
+/// and each replayed candidate with whether its replay missed the store and
+/// whether every row its last settle listed was inside its bound.
+#[derive(Default)]
+struct Checked {
+    quiet: BTreeSet<String>,
+    replayed: BTreeMap<String, Replayed>,
+}
+
+/// One candidate's replay.
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
+struct Replayed {
+    /// Something it read was not in the store, or an input it read is not
+    /// one its last settle listed fresh.
+    missed: bool,
+    /// Every row its last settle listed was inside its bound; a row with no
+    /// bound or a failed read counts as outside it.
+    bounded: bool,
+    /// What it missed, for the replay check's finding.
+    why: String,
+}
+
 impl Engine {
     /// The repositories of a sweep batch whose stored answer still stands.
-    /// Each candidate ran its lookup from the extraction the last complete
-    /// run cached — no head check, no inventory — and a repository whose
-    /// new row hashes to the stored hash is quiet. Missing or stale state,
-    /// a due time that has passed, the six-hour bound or a changed hash all
-    /// keep the repository running in full.
+    /// Each candidate's lookup is replayed from the extraction the last
+    /// complete run cached — no head check, no inventory — reading only
+    /// the store, and a repository whose new row hashes to the stored hash,
+    /// that missed nothing and whose inputs all stand is quiet. An engine
+    /// without a [`Watch`] has no settled rows, so only a repository that
+    /// reads nothing can be quiet there. Missing or stale state, a miss, a due
+    /// time that has passed, the six-hour bound or a changed hash all keep
+    /// the repository running in full.
     pub async fn sweep_quiet(
         &self,
         repositories: &[String],
         now: DateTime<Utc>,
     ) -> Result<BTreeSet<String>> {
         #[cfg(not(feature = "testing"))]
-        return self.check_quiet(repositories, now).await;
+        return Ok(self.check_quiet(repositories, now).await?.quiet);
         #[cfg(feature = "testing")]
         {
             let started = tokio::time::Instant::now();
-            let quiet = REPLAYING
-                .scope((), self.check_quiet(repositories, now))
-                .await;
+            let quiet = self
+                .check_quiet(repositories, now)
+                .await
+                .map(|checked| checked.quiet);
             let micros = started.elapsed().as_micros() as u64;
             let mut time = REPLAY_TIME.lock().expect("replay time");
             time.all += micros;
@@ -273,13 +296,34 @@ impl Engine {
         }
     }
 
-    async fn check_quiet(
+    /// The replay's test-build assertion, in its weaker correct form: a
+    /// replay straight after a complete run of `repositories`, at `now`,
+    /// finds every input it reads in the store, for each repository whose
+    /// settled rows are all inside their bound. Returns a finding per
+    /// repository whose replay missed anyway. Test builds only.
+    #[cfg(feature = "testing")]
+    pub async fn replay_findings(
         &self,
         repositories: &[String],
         now: DateTime<Utc>,
-    ) -> Result<BTreeSet<String>> {
+    ) -> Result<Vec<String>> {
+        let checked = self.check_quiet(repositories, now).await?;
+        Ok(checked
+            .replayed
+            .into_iter()
+            .filter(|(_, replayed)| replayed.bounded && replayed.missed)
+            .map(|(repo, replayed)| {
+                format!(
+                    "{repo}: its replay missed the store with every settled row inside its bound ({})",
+                    replayed.why
+                )
+            })
+            .collect())
+    }
+
+    async fn check_quiet(&self, repositories: &[String], now: DateTime<Utc>) -> Result<Checked> {
         let now_ms = now.timestamp_millis();
-        let mut quiet = BTreeSet::new();
+        let mut checked = Checked::default();
         let mut candidates = Vec::new();
         for repo in repositories {
             let scope = self.credential_scope(repo);
@@ -296,7 +340,7 @@ impl Engine {
                 // waits for that push's webhook or the six-hour bound.
                 Answer::Unconfigured => {
                     verdict(repo, "quiet");
-                    quiet.insert(repo.clone());
+                    checked.quiet.insert(repo.clone());
                 }
                 Answer::Configured { next_due, .. }
                     if next_due.is_some_and(|due| now_ms >= due) =>
@@ -308,8 +352,11 @@ impl Engine {
                 }
             }
         }
+        // Without the server's store there are no listed rows: only a
+        // repository that reads nothing can stand.
+        let installation = self.watch.map_or(0, |watch| watch.installation);
         if candidates.is_empty() {
-            return Ok(quiet);
+            return Ok(checked);
         }
         let options = Options {
             repositories: candidates.iter().map(|(repo, ..)| repo.clone()).collect(),
@@ -320,35 +367,90 @@ impl Engine {
         // cached config and extraction. A repository missing either is left
         // out of the check and runs in full.
         let mut work = Vec::new();
+        let mut listed: BTreeMap<String, Vec<Listed>> = BTreeMap::new();
         for (repo, commit, branch, _) in &candidates {
             if let Some(scanned) = self.quiet_work(repo, commit, branch).await? {
                 work.push(scanned);
+                let rows = match self.watch {
+                    Some(watch) => self.cache.listed_inputs(watch.installation, repo).await?,
+                    None => Vec::new(),
+                };
+                listed.insert(repo.clone(), rows);
             }
         }
         if work.is_empty() {
-            return Ok(quiet);
+            return Ok(checked);
         }
+        let replay = Arc::new(crate::replay::Replay::new(
+            listed.values().flatten(),
+            now_ms,
+            |url| self.http.operator_covers(url),
+        ));
         let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
         let scanned = Scanned {
             work,
             extraction: 0,
-            prefetch: self.prefetch(&discovery, &sent),
+            prefetch: super::lookup::prefetched(),
         };
-        let tail = self
-            .lookup_tail(&discovery, scanned, now, &sent, false)
-            .await?;
-        for work in tail.work {
+        crate::replay::unlisted_read(&replay, &sent);
+        let tail = crate::replay::scope(
+            replay.clone(),
+            self.lookup_tail(&discovery, scanned, now, &sent, true),
+        )
+        .await?;
+        let misses = replay.take_misses();
+        let packages: BTreeSet<&str> = tail
+            .work
+            .iter()
+            .flat_map(|work| work.dependencies.iter().map(|dep| dep.package.as_str()))
+            .collect();
+        let unattributed = crate::replay::unattributed(
+            &misses,
+            tail.work
+                .iter()
+                .flat_map(|work| work.inputs.iter().flatten()),
+            &packages,
+        );
+        for work in &tail.work {
             let name = &work.report.repository;
-            if let Some((.., report_hash)) = candidates.iter().find(|(repo, ..)| repo == name)
+            let rows = listed.get(name).map(Vec::as_slice).unwrap_or_default();
+            let inputs = work.inputs.as_deref().unwrap_or_default();
+            let touched = crate::replay::touches(
+                &misses,
+                inputs.iter(),
+                work.dependencies.iter().map(|dep| dep.package.as_str()),
+            );
+            let not_standing = crate::replay::not_standing(inputs, rows, installation, now_ms);
+            let missed = unattributed || touched || !not_standing.is_empty();
+            let bounded = rows.iter().all(|row| row.row.fresh(now_ms, row.max_age_ms));
+            let why = if missed && cfg!(feature = "testing") {
+                format!(
+                    "unattributed: {unattributed}, missed: {misses:?}, not standing: {not_standing:?}"
+                )
+            } else {
+                String::new()
+            };
+            checked.replayed.insert(
+                name.clone(),
+                Replayed {
+                    missed,
+                    bounded,
+                    why,
+                },
+            );
+            if missed {
+                verdict(name, "store-miss");
+            } else if let Some((.., report_hash)) =
+                candidates.iter().find(|(repo, ..)| repo == name)
                 && work.lookup_hash == *report_hash
             {
                 verdict(name, "quiet");
-                quiet.insert(name.clone());
+                checked.quiet.insert(name.clone());
             } else {
                 verdict(name, "answer-changed");
             }
         }
-        Ok(quiet)
+        Ok(checked)
     }
 
     /// `scan`'s cached answer for a stored commit: its saved config and

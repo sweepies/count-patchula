@@ -77,6 +77,7 @@ async fn read(engine: &Engine, wait: u32, now: DateTime<Utc>, force: bool) -> (C
             &CatalogCandidates::new(),
             now,
             true,
+            &BTreeSet::new(),
         )
         .await
         .map(|aged| (aged.catalogs, aged.evidence))
@@ -237,6 +238,7 @@ async fn read_key(
             &CatalogCandidates::new(),
             now(),
             true,
+            &BTreeSet::new(),
         )
         .await
         .unwrap();
@@ -789,6 +791,7 @@ async fn views_are_kept_per_access_and_a_repository_view_by_its_id() {
                     &CatalogCandidates::new(),
                     now(),
                     true,
+                    &BTreeSet::new(),
                 )
                 .await
                 .unwrap();
@@ -937,6 +940,7 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
                 &CatalogCandidates::from([(key.clone(), candidates)]),
                 now(),
                 true,
+                &BTreeSet::new(),
             )
             .await
             .unwrap();
