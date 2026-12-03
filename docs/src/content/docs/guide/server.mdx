@@ -385,12 +385,16 @@ The server doesn't read the PRs again to record them: it takes them from what
 the run read and wrote. A PR the run wrote shows GitHub's answer to that write,
 and one it left alone shows how GitHub showed it when the run started, so
 `mergeable`, `mergeableState`, `updatedAt` and checks-driven states can be a
-few seconds older than the end of the run. Any change to a PR starts another
-run, which records it again. A PR whose head branch the run deleted is gone,
-since GitHub closes it. Only when the run can't name every open PR (a
-repository without a config, a run that failed before or during its writes, or
-a branch with more open PRs or labels than one page holds) does the server
-list the open PRs from GitHub and read each one.
+few seconds older than the end of the run. They are brought up to date by the
+repository's next run: one that a [trigger](#what-starts-a-batch) starts (a
+closed PR or completed checks on one of his PRs, say, while that trigger is
+on) or the sweep. An edit no trigger covers waits for the sweep. A PR whose
+head branch the run deleted is gone, since GitHub closes it. Only when a
+repository's run can't name every open PR (a repository without a config, a
+repository whose run failed during its writes, or a branch with more open PRs
+or labels than one page holds) does the server list the open PRs from GitHub
+and read each one. A batch that fails as a whole records nothing, and the
+previous record stays.
 
 A dashboard that merges sends GitHub's
 `PUT /repos/{owner}/{repo}/pulls/{number}/merge` with its own token, passing

@@ -305,6 +305,10 @@ to it after the inventory read — re-reads that head and leaves the branch
 when it is gone or no longer provably his; one still his moved under the
 run, which ends stale.
 
+PR lifecycle, labels and auto-merge
+are in [branches and PRs](/guide/pull-requests/) and
+[auto-merge](/guide/auto-merge/).
+
 **Open PRs for the public record.** `Engine::run_settled_at` also returns,
 per repository, the Count's open PRs as the run left them
 (`patchula_update::open`): a run settled from receipts gives the
@@ -322,6 +326,3 @@ and `mergeStateStatus` for this; no write decision reads them. An
 inventory that doesn't stand in, an unreadable lifecycle listing, or a
 step that failed leaves no view, and the server lists and reads the PRs
 instead.
-PR lifecycle, labels and auto-merge
-are in [branches and PRs](/guide/pull-requests/) and
-[auto-merge](/guide/auto-merge/).

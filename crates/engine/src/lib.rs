@@ -157,8 +157,9 @@ pub const DEFAULT_POLL_MS: i64 = 3_600_000;
 /// Each complete repository's inputs from a run, by repository: what its
 /// answer was computed from, for the server's watch and input rows.
 pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
-/// The open PRs of his each repository's run left (`patchula_update::open`),
-/// by repository; one whose run cannot name them all is absent.
+/// The Count's open PRs in each repository as its run left them
+/// (`patchula_update::open`), by repository; a repository whose run cannot
+/// name them all is absent.
 pub type OpenPulls = BTreeMap<String, Vec<patchula_github::model::PullRequest>>;
 /// The inputs of each repository in `work` that ended complete.
 fn settled(work: &mut [Work]) -> Settled {
@@ -994,8 +995,8 @@ impl Engine {
             .map(|(report, _, _)| report)
     }
     /// A run, with what each repository that ended it complete read, for
-    /// the server to settle as its input rows, and the open PRs of his the
-    /// run left, for its public record.
+    /// the server to settle as its input rows, and the Count's open PRs as
+    /// the run left them, for its public record.
     pub async fn run_settled_at(
         &self,
         options: Options,
