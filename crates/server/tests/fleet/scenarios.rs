@@ -1094,6 +1094,36 @@ async fn the_probe_runs_a_repository_whose_push_was_lost() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
+/// A repository with an open pull request of his probes the same once a
+/// run has observed it: the probe reads that pull request on its branch
+/// as the run's inventory did, so it never queues another run.
+#[tokio::test(start_paused = true)]
+async fn the_probe_matches_a_repository_with_an_open_pull_request() {
+    let _turn = TURN.lock().await;
+    let mut world = World::default();
+    let x = world.add(npm("pkg-x", &["1.0.0", "1.1.0"]));
+    let repos = [repo("a", 1, 0, &[(x, "1.0.0")])];
+    let mut h = Harness::new(world, &repos, "").await;
+    h.sweep().await;
+    // The run that opened the pull request left no observation, so the
+    // first probe runs it once more to read what it left.
+    h.at(start() + HOUR_MS);
+    h.probe().await;
+    for batch in h.server.drain(&h.settings).await.unwrap() {
+        assert!(!batch.failed, "{batch:?}");
+    }
+    let open = h.github.state().repositories[&format!("{OWNER}/a")]
+        .prs
+        .values()
+        .filter(|pr| pr["state"] == "open")
+        .count();
+    assert_eq!(open, 1);
+    h.at(start() + 3 * HOUR_MS);
+    let tick = h.probe().await;
+    assert_eq!((tick.same, tick.different), (1, 0), "{tick:?}");
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
 /// A full run with nothing to change sends the inventory and the public
 /// record's visibility read: the scan takes its head from the inventory and
 /// every plan restores from its receipt. A check event is answered from the
