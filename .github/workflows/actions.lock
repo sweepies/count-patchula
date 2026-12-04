@@ -11,7 +11,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
-        - 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd'
+        - 'jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb'
     '.github/workflows/ci.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
@@ -19,7 +19,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'github/codeql-action@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea'
         - 'jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
-        - 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd'
+        - 'jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb'
     '.github/workflows/docs.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
@@ -119,9 +119,9 @@ dependencies:
         commit: 'sha1-924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
         owner_id: 216188
         repo_id: 738284564
-    'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd':
-        ref: 'v1.7.4'
-        commit: 'sha1-b3ef673bd77c5426927fe8836c6185cdae04c2dd'
+    'jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb':
+        ref: 'v1.7.5'
+        commit: 'sha1-00e19edad7cad5629639829cac4076ef979148eb'
         owner_id: 216188
         repo_id: 1345301886
     'jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749':

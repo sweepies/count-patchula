@@ -33,7 +33,7 @@ jobs:
         with:
           version: ${{ env.PIN_MISE }}
           cache: false
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
         continue-on-error: true
         with:
           backend: github
