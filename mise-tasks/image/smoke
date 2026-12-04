@@ -24,7 +24,8 @@ def main [--arch: string = "amd64"] {
   let image = $"patchula:smoke-($arch)"
   let platform = $"linux/($arch)"
   let annotations = ^tar --extract --to-stdout --file target/image/image.tar index.json | from json | get annotations
-  let version = $annotations."org.opencontainers.image.version"
+  # A prerelease image, X.Y.Z-rc.N, holds the patchula that X.Y.Z releases.
+  let version = $annotations."org.opencontainers.image.version" | str replace --regex '-rc\.[0-9]+$' ''
   let patchula = ^docker run --rm --platform $platform $image --version | complete
   check $"patchula --version is ($version)" ($patchula.exit_code == 0 and ($patchula.stdout | str trim) == $"patchula ($version)")
   check "git --version" ((run-in $image $platform git --version).exit_code == 0)

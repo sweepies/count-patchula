@@ -1,11 +1,21 @@
 #!/usr/bin/env nu
-#MISE description="In the release workflow: check that the pushed tag is v<version> of patchula-cli, so a tag never releases another version"
-#USAGE arg "<tag>" help="The pushed tag, such as v1.2.3"
+#MISE description="In the release workflow: check that the pushed tag is v<version> of patchula-cli, or v<version>-rc.<n> for a prerelease, so a tag never releases another version; print the version the tag publishes"
+#USAGE arg "<tag>" help="The pushed tag, such as v1.2.3 or v1.2.3-rc.1"
+#USAGE flag "--version <version>" help="Check against this version instead of patchula-cli's, for a job without the Rust toolchain"
 
-def main [tag: string] {
-  let version = ^cargo metadata --format-version 1 --no-deps --locked | from json | get packages | where name == "patchula-cli" | first | get version
-  if $tag != $"v($version)" {
-    error make --unspanned {msg: $"tag ($tag) does not match patchula-cli ($version)"}
+# A prerelease is built from the release PR's head, which already holds the
+# release's version, so its tag adds -rc.<n> to that version. A release tag
+# matches the version exactly.
+def main [tag: string, --version: string] {
+  let crate = if $version == null {
+    ^cargo metadata --format-version 1 --no-deps --locked | from json | get packages | where name == "patchula-cli" | first | get version
+  } else {
+    $version
   }
-  print $"($tag) matches patchula-cli ($version)"
+  let rc = $tag | parse --regex '^v(?<base>.+)-rc\.(?<n>[1-9][0-9]*)$'
+  let base = if ($rc | is-empty) { $tag | str replace --regex '^v' '' } else { $rc.0.base }
+  if not ($tag | str starts-with "v") or $base != $crate {
+    error make --unspanned {msg: $"tag ($tag) does not match patchula-cli ($crate)"}
+  }
+  print ($tag | str substring 1..)
 }
