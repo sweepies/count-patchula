@@ -930,9 +930,9 @@ url = "https://github.com/apple/pkl/releases/download/0.32.2/pkl-macos-aarch64"
 url_api = "https://api.github.com/repos/apple/pkl/releases/assets/663850972"
 
 [[tools.poetry]]
-version = "2.5.1"
-backend = "vfox:jdx/vfox-poetry"
-specifiers = ["2.5.1"]
+version = "2.5.2"
+backend = "pypi:poetry"
+specifiers = ["2.5.2"]
 
 [[tools.python]]
 version = "3.15.2"
