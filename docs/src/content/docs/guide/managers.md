@@ -218,9 +218,14 @@ included. Some tools are refused for safety (plugin backends, Git-ref
 installs); see [mise lookups](/guide/sources/#mise-lookups).
 
 The options stay out of the tool's branch name: `"github:org/tool[bin=tool]"`
-updates on `patchula/github-org-tool-1.x`. When the same tool appears with
-different options, each branch name keeps its options so the branches stay
-apart.
+updates on `patchula/github-org-tool-1.x`. The same tool with options that
+only change how mise installs it (`os`, `depends`, `postinstall`, `lazy`,
+`lazy_bins`, and Rust's `profile`, `components`, `targets` and
+`mr_boxington`) shares the plain tool's branch, so `rust = "1.100.0"` in one
+file and `rust = { version = "1.100.0", profile = "minimal" }` in another
+move to 1.100.1 in one PR. Any other option can change which versions mise
+lists, so the same tool with other options gets a branch of its own, whose
+name keeps its options.
 
 `http:` and `s3:` tools without `version_list_url` (or `version_prefix` for s3,
 also per platform under `platforms`) are skipped with a reason, not looked up:
