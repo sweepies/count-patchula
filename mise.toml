@@ -13,7 +13,7 @@ hk = "2.10.0"
 pkl = "0.32.2"
 jactionlint = "2.7.0"
 betterleaks = "1.10.1"
-zizmor = "1.31.1"
+zizmor = "1.33.1"
 # nu-lint publishes Linux builds only, on Codeberg; macOS builds it from crates.io.
 "forgejo:wvhulle/nu-lint" = { version = "1.9.2", api_url = "https://codeberg.org/api/v1", os = [
   "linux",
