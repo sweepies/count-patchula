@@ -3280,8 +3280,9 @@ async fn server_acknowledged(
 }
 
 /// The server's banner is up when someone closes the PR mid-run. The run
-/// leaves the PR closed and takes the banner down, and the sweep may skip
-/// the repository on that complete run's answer. When the write fails, the
+/// leaves the PR closed and takes the banner down. Its inventory saw the PR
+/// open, so the next sweep's probe finds it closed and runs the repository
+/// once more; the sweep after that may skip it. When the write fails, the
 /// repository fails and the earlier run's answer is forgotten, so the
 /// sweep runs it again instead of skipping it with the banner up. The
 /// runs read the repository's own config, so the sweep can match.
@@ -3342,7 +3343,21 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
             .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
             .await
             .unwrap();
-        assert_eq!(quiet.is_empty(), fails, "fails={fails}: {quiet:?}");
+        assert!(quiet.is_empty(), "fails={fails}: {quiet:?}");
+        if !fails {
+            let at = at + chrono::Duration::minutes(2);
+            let options = Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            };
+            let report = engine.run_at(options, false, false, at).await.unwrap();
+            assert_eq!(report.repositories[0].status, Status::Complete);
+            let quiet = engine
+                .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
+                .await
+                .unwrap();
+            assert_eq!(quiet.len(), 1, "{quiet:?}");
+        }
     }
     check_transcript();
 }

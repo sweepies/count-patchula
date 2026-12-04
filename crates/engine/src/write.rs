@@ -35,6 +35,8 @@ pub(super) struct Written {
     /// The open PRs of his the write left, when what it holds names every
     /// one (`patchula_update::open`); `None` after a step failed.
     pub(super) open: Option<Vec<patchula_github::model::PullRequest>>,
+    /// The run created, edited or closed the dashboard issue.
+    pub(super) dashboard_written: bool,
 }
 
 /// A write step's failure, with the severity the report gives it declared
@@ -122,6 +124,9 @@ impl Write<'_> {
         let mut controls = std::mem::take(&mut work.controls);
         let mut snapshot = std::mem::take(&mut work.snapshot);
         let inventory = work.inventory.take();
+        work.observed = inventory
+            .as_ref()
+            .and_then(|inventory| super::sweep::Observed::of(inventory, &config.prs.branch));
         let dependencies: Vec<Dependency> = work
             .dependencies
             .iter()
@@ -223,6 +228,7 @@ impl Write<'_> {
                         fail(repo, "auto-merge failed or was protected; inspect actions");
                     }
                     dashboard_failed(repo, &settlement);
+                    written.dashboard_written = settlement.dashboard_written;
                     // A raced auto-merge still makes the repository stale
                     // once failures have had their say: a rerun retries it.
                     if let Some(reason) = settlement
@@ -434,6 +440,7 @@ impl Write<'_> {
                 )
                 .await;
             dashboard_failed(repo, &settlement);
+            written.dashboard_written = settlement.dashboard_written;
             // A box left ticked or a banner left up must not be hidden by a
             // quiet-run answer: failing the repository records none, and
             // the server retries it.

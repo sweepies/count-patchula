@@ -1,7 +1,7 @@
 //! The quiet sweep: a repository whose stored answer stands is skipped
-//! without a GitHub request of its own, and each forcing condition — a
-//! changed answer, a passed due or the six-hour bound — keeps it running
-//! in full.
+//! with nothing but the batch's probe, and each forcing condition — a
+//! changed answer, a passed due or a probe that finds GitHub changed by
+//! anyone but the run — keeps it running in full.
 use patchula_cache::Cache;
 use patchula_engine::{Engine, Options};
 use patchula_http::{Exchange, Transport};
@@ -91,10 +91,24 @@ fn check_transcript() {
     patchula_testkit::transcripts::check(&snapshot);
 }
 
+/// The probe queries: the sweep's only GitHub requests for a repository
+/// whose stored answer stands.
+fn probes(github: &FakeGitHub) -> usize {
+    github
+        .log()
+        .iter()
+        .filter(|(_, _, body)| {
+            body["query"]
+                .as_str()
+                .is_some_and(|query| query.starts_with("query Probe("))
+        })
+        .count()
+}
+
 /// Nothing extracted and nothing pending: the sweep's answer is the stored
-/// one, reached without a single request of the repository's own.
+/// one, reached with the probe's one query and nothing else.
 #[tokio::test]
-async fn an_unchanged_repository_is_quiet_without_a_request() {
+async fn an_unchanged_repository_is_quiet_with_only_the_probe() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
     engine
@@ -102,37 +116,53 @@ async fn an_unchanged_repository_is_quiet_without_a_request() {
         .await
         .unwrap();
     fake.github.state().log.clear();
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-16T01:00:00Z"] {
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
+    }
     let requests = fake.github.requests();
-    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(probes(&fake.github), 2);
     check_transcript();
 }
 
-/// The bound on skipping: a repository with nothing due still runs in full
-/// once its last complete run is six hours old — and stays quiet just
-/// before it.
+/// A push whose webhook never arrived: the next sweep's probe finds the
+/// head moved and the repository runs in full.
 #[tokio::test]
-async fn the_six_hour_bound_forces_a_full_run() {
+async fn a_lost_push_is_caught_by_the_next_probe() {
     let fake = sandbox(BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]));
     let engine = engine(fake.clone()).await;
     engine
         .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
         .await
         .unwrap();
+    fake.github.seed_files(
+        "main",
+        "pushed",
+        &BTreeMap::from([
+            ("patchula.pkl".into(), EMPTY.to_owned()),
+            ("README.md".into(), "# app\n".into()),
+        ]),
+        vec![],
+    );
     let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T05:59:59Z"))
-        .await
-        .unwrap();
-    assert_eq!(quiet, quiet_set(&["demo/app"]));
-    let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T06:00:00Z"))
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
         .unwrap();
     assert!(quiet.is_empty());
+    // The run reads the push, and the sweep after it is quiet again.
+    engine
+        .run_at(options(), false, false, at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(quiet, quiet_set(&["demo/app"]));
     check_transcript();
 }
 
@@ -338,10 +368,10 @@ fn inventory_reads(github: &FakeGitHub) -> usize {
 }
 
 /// A repository without a config settles: its full run stores that, and
-/// the sweep skips it without a request until the six-hour bound, which
-/// runs it in full again.
+/// the sweep skips it with only the probe, which asks whether a config
+/// appeared; once a push adds one without its webhook, it runs in full.
 #[tokio::test]
-async fn a_repository_without_a_config_settles_until_the_bound() {
+async fn a_repository_without_a_config_settles_until_one_appears() {
     let fake = sandbox(BTreeMap::from([("README.md".into(), "# app\n".into())]));
     let engine = engine(fake.clone()).await;
     let report = engine
@@ -351,7 +381,7 @@ async fn a_repository_without_a_config_settles_until_the_bound() {
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Skipped, "{repo:?}");
     fake.github.state().log.clear();
-    for instant in ["2026-10-15T01:00:00Z", "2026-10-15T05:59:59Z"] {
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-16T01:00:00Z"] {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at(instant))
             .await
@@ -359,9 +389,16 @@ async fn a_repository_without_a_config_settles_until_the_bound() {
         assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
     }
     let requests = fake.github.requests();
-    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(probes(&fake.github), 2);
+    fake.github.seed_files(
+        "main",
+        "pushed",
+        &BTreeMap::from([("patchula.pkl".into(), EMPTY.to_owned())]),
+        vec![],
+    );
     let quiet = engine
-        .sweep_quiet(&["demo/app".into()], at("2026-10-15T06:00:00Z"))
+        .sweep_quiet(&["demo/app".into()], at("2026-10-16T02:00:00Z"))
         .await
         .unwrap();
     assert!(quiet.is_empty());
@@ -547,5 +584,136 @@ async fn a_same_named_dependency_from_another_source_does_not_classify_a_digest(
         .unwrap_or_else(|| panic!("the action's tag is an input: {settled:#?}"));
     assert_eq!(input.kind, patchula_cache::watch::Kind::Tag);
     assert_eq!(input.source, "github-tags");
+    check_transcript();
+}
+
+/// One update and the dashboard: the first run opens a pull request and
+/// writes the dashboard issue.
+const DASHBOARD: &str = "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0\n releaseNotes = false }\nmanagers = new Listing { \"github-actions\" }\n";
+
+/// A repository whose first run wrote two branches (the update and the
+/// pins), their pull requests and the dashboard.
+async fn written() -> (Arc<Sandbox>, Engine) {
+    let fake = sandbox(files(DASHBOARD));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &"d".repeat(40),
+        "2026-01-01T00:00:00Z",
+    );
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v22.0.0",
+        &"e".repeat(40),
+        "2026-01-02T00:00:00Z",
+    );
+    let engine = engine(fake.clone()).await;
+    let report = engine
+        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    {
+        let state = fake.github.state();
+        let repo = state.repo();
+        assert_eq!(repo.prs.len(), 2, "{:?}", report.actions);
+        assert_eq!(repo.issues.len(), 1);
+    }
+    (fake, engine)
+}
+
+/// The number of the Count's first pull request.
+fn pull(fake: &Sandbox) -> u64 {
+    *fake.github.state().repo().prs.keys().next().unwrap()
+}
+
+/// What a run that wrote left is its own: the probe accepts it, and the
+/// sweeps after it stay quiet without running the repository again.
+#[tokio::test]
+async fn a_writing_run_is_not_run_again_by_the_probe() {
+    let (fake, engine) = written().await;
+    fake.github.state().log.clear();
+    for instant in ["2026-10-15T01:00:00Z", "2026-10-15T02:00:00Z"] {
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
+    }
+    assert_eq!(probes(&fake.github), 2);
+    assert!(fake.github.writes().is_empty());
+    check_transcript();
+}
+
+/// A close of the Count's pull request whose webhook never arrived.
+#[tokio::test]
+async fn a_lost_pull_request_close_is_caught() {
+    let (fake, engine) = written().await;
+    let number = pull(&fake);
+    fake.github.state().repo_mut().prs.get_mut(&number).unwrap()["state"] = json!("closed");
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
+    check_transcript();
+}
+
+/// An edit of the Count's pull request whose webhook never arrived, the
+/// probe having accepted what the run that opened it left (`settled`) or
+/// not yet.
+async fn lost_edit(settled: bool) {
+    let (fake, engine) = written().await;
+    if settled {
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(quiet, quiet_set(&["demo/app"]));
+    }
+    let number = pull(&fake);
+    fake.github.state().repo_mut().prs.get_mut(&number).unwrap()["updated_at"] =
+        json!("2100-01-01T00:00:00Z");
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
+    check_transcript();
+}
+
+#[tokio::test]
+async fn a_lost_pull_request_edit_after_the_writing_run_is_caught() {
+    lost_edit(false).await;
+}
+
+#[tokio::test]
+async fn a_lost_pull_request_edit_after_a_settled_probe_is_caught() {
+    lost_edit(true).await;
+}
+
+/// A dashboard tick whose webhook never arrived: the issue's `updatedAt`
+/// moved past the run's writes.
+#[tokio::test]
+async fn a_lost_dashboard_tick_is_caught() {
+    let (fake, engine) = written().await;
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    {
+        let mut state = fake.github.state();
+        let issue = state.repo_mut().issues.values_mut().next().unwrap();
+        issue["updatedAt"] = json!("2100-01-01T00:00:00Z");
+    }
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
     check_transcript();
 }

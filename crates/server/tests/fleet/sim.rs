@@ -24,9 +24,6 @@ const BOT: &str = "patchula[bot]";
 const SECRET: &[u8] = b"fleet-simulation-secret";
 /// Simulated time starts here, a Monday at midnight UTC.
 const START: &str = "2027-01-04T00:00:00Z";
-/// `FULL_RUN` in `crates/engine/src/sweep.rs`: every repository runs in
-/// full at least this often, whatever the quiet check says.
-const FULL_RUN_MS: i64 = 6 * HOUR_MS;
 /// Time a settle may take after its trigger: batches run on a frozen wall
 /// clock, so this only absorbs the minute rounding of event times.
 const SLACK_MS: i64 = 5 * 60_000;
@@ -217,12 +214,11 @@ impl Bounds {
                 | Event::DashboardTick
                 | Event::CheckCompleted
                 | Event::ConfigAdded => 0,
-                // The quiet check makes no head check: the six-hour full
-                // run (the catch-up), at the sweep after it, is what sees
-                // the push, merge or close, or a config a push added to a
-                // repository that settled without one.
+                // The next sweep's probe sees the push, merge or close, or
+                // a config a push added to a repository that settled
+                // without one, and runs the repository.
                 Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                    FULL_RUN_MS + self.sweep
+                    self.sweep
                 }
                 // Hinted digests are read again on every sweep.
                 Event::ActionTagMove | Event::ImageTagMove => self.sweep,
@@ -244,7 +240,7 @@ impl Bounds {
             | Event::CheckCompleted
             | Event::ConfigAdded => "slack",
             Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                "catch-up (FULL_RUN, 6 h) + sweep + slack"
+                "sweep (its probe) + slack"
             }
             Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
         };
@@ -2606,18 +2602,22 @@ mod tests {
             .push(Pending::new(&BOUNDS, Event::DroppedPush, 0, 0, reach));
         let moved = Group::Dependency("acme/setup".to_owned());
         let other = Group::Dependency("acme/other".to_owned());
+        // The other package's difference is older than the push, so its
+        // own bound ends first.
+        observe(&mut track, -HOUR_MS, std::slice::from_ref(&other));
         let groups = [Group::Row, moved, other];
         observe(&mut track, 0, &groups);
-        let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
+        let findings = observe(&mut track, HOUR_MS / 2, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other: diff"]);
     }
 
     #[test]
-    fn a_lost_pr_close_covers_its_branch_difference_until_the_catch_up() {
+    fn a_lost_pr_close_covers_its_branch_difference_until_the_probe() {
         // A close changes no commit, so the row matches at once while the
-        // PR the server still thinks open differs. A difference in another
-        // package is not the close's to explain.
+        // PR the server still thinks open differs until the probe runs the
+        // repository. A difference in another package is not the close's
+        // to explain.
         let mut track = Track::default();
         track.pending.push(Pending::new(
             &BOUNDS,
@@ -2628,13 +2628,16 @@ mod tests {
         ));
         let branch = Group::Branch("patchula/acme-other-2.x".to_owned());
         let other = Group::Dependency("acme/other-lib".to_owned());
+        // The other package's difference is older than the close, so its
+        // own bound ends first.
+        observe(&mut track, -HOUR_MS, std::slice::from_ref(&other));
         let groups = [branch.clone(), other];
         assert!(observe(&mut track, 0, &groups).findings.is_empty());
-        let findings = observe(&mut track, 2 * HOUR_MS, &groups).findings;
+        let findings = observe(&mut track, HOUR_MS / 2, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other-lib: diff"]);
-        let Booked { absorbed, findings } = observe(&mut track, 6 * HOUR_MS, &[]);
-        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, 6 * HOUR_MS)]);
+        let Booked { absorbed, findings } = observe(&mut track, HOUR_MS, &[]);
+        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, HOUR_MS)]);
         assert!(findings.is_empty(), "{findings:?}");
     }
 }

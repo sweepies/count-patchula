@@ -241,29 +241,42 @@ beside the cache allows one server per cache; give CLI jobs a separate cache.
 ## Quiet sweeps
 
 A repository that has not moved since its last complete run does not cost
-GitHub requests during a sweep. Each complete run stores the head commit, a
+a full run during a sweep. Each complete run stores the head commit, a
 hash of the repository's report — timings, stats and evaluation timestamps
 excluded — and `next_due`, the earliest instant at which time alone can
 change the answer: a held-back release becoming eligible, an update or
 maintenance window opening, a waiting lockfile refresh, an hourly PR quota
-freeing. On a batch the
-sweep alone started, the server replays the cached extraction and catalog
-reads for every claimed repository, and one whose report hashes the same,
-is not due and ran within the last six hours is skipped with no GitHub
-request of its own beyond the hinted tag and digest refreshes every sweep
-makes — the installation's listing still costs what discovery
-always costs. Missing state, a missing cached extraction, a passed due or a
-changed answer all run the repository in full, as does any batch carrying
-more than the sweep — a delivered event, a person's trigger, a check
-callback or a discovery row — and a push the webhook missed is caught at
-the six-hour bound: the check always fails open toward running.
+freeing. It also stores what its inventory saw on GitHub: the default
+branch's head, the Count's branches with their open pull requests, and his
+open issues (the dashboard), each with GitHub's `updatedAt`, and, when the
+run wrote, what it wrote.
+
+On a batch the sweep alone started, the server first probes the batch's
+repositories in one GraphQL query and compares each answer with what the
+last run left. A repository whose head moved, or whose branches, pull
+requests or dashboard changed in a way the run's own writes do not account
+for, runs in full, as the webhook that was lost would have. The rest replay
+the cached extraction and catalog reads, and one whose report hashes the
+same and is not due is skipped with no GitHub request of its own beyond the
+probe and the hinted tag and digest refreshes every sweep makes — the
+installation's listing still costs what discovery always costs. Missing
+state, a missing cached extraction, a passed due or a changed answer all
+run the repository in full, as does any batch carrying more than the sweep
+— a delivered event, a person's trigger, a check callback or a discovery
+row. The check always fails open toward running.
+
+A lost webhook is therefore acted on at the next sweep: within about an
+hour at the default `sweepCron`. A probe that cannot read a repository
+twice in a row runs it in full. While the installation's GraphQL budget is
+under half, the probe stops until the budget resets and the sweep skips
+on the stored answers alone, so runs keep the budget.
 
 A repository without a `patchula.pkl` is visited in full once, then
-skipped by the sweep until its last full run is six hours old. A
+skipped by the sweep, whose probe asks only whether a config appeared. A
 default-branch push that adds a config runs it at once, as any
 default-branch push does while `triggers.push` is on (the default); if that
 push's webhook is lost, or `triggers.push` is off, the config is acted on
-within six hours plus one sweep, rather than at the next sweep.
+at the next sweep.
 
 ## Run from your machine
 

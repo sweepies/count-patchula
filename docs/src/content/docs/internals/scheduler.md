@@ -189,10 +189,43 @@ Once a changed row wakes the repositories that read it, the no-wait bound
 comes back to about one poll interval plus the wake delay.
 
 A repository without a config reads no catalog or advisory. The sweep
-skips it between its six-hourly full runs
+skips it while its probe finds no `patchula.pkl`
 (see the [quiet sweep](/internals/engine/)), so a config added by a push
-whose webhook was lost is acted on within six hours plus one sweep; with
-the webhook it is acted on at once.
+whose webhook was lost is acted on at the next sweep; with the webhook it
+is acted on at once.
+
+## Lost webhooks
+
+Every sweep probes the repositories it would skip: one batched GraphQL
+query per sweep batch (`server.batchSize` repositories, 32 by default)
+reads each repository's default-branch head, the Count's branches under
+his prefix with their first two open pull requests, his open issues with
+their `updatedAt`, and, for a repository without a config, whether
+`patchula.pkl` exists. Owner, name, prefix and login are variables, never
+query text. A repository whose answer differs from what its last run left
+runs in full, so a push, a pull request merge, close or edit, a dashboard
+tick or an added config whose webhook was lost is acted on within one
+sweep, about an hour.
+
+A run's inventory is read before its writes, so a run that wrote leaves
+an observation the probe would find different. The run therefore also
+stores its receipts: the tip of each branch it pushed or that it deleted
+one, the pull requests it opened and those it closed or merged, and when
+its writes ended. The probe accepts a difference that matches them — a
+branch at the tip the run pushed or gone because it deleted it, a pull
+request it closed, anything else last updated no later than the run's
+writes — and stores its answer as the new observation without running
+the repository. A pull request the run opened that is no longer open, or
+anything updated after the run's writes, runs it.
+
+The probe asks for one more branch than the run saw, so a new branch shows
+without paying for a page of a hundred. A repository with a full page of
+his branches, or a prefix that is not a directory (matched by a search),
+reads a whole page and compares only the head and issues when GitHub has
+more. A missing or null connection is never read as empty: it is a
+failed read, and a repository whose probe fails twice in a row runs in
+full. A probe answer reporting the GraphQL budget under half stops the
+probing until the budget resets.
 
 ## Not yet
 

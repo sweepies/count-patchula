@@ -106,9 +106,11 @@ scope: the head commit and branch, a hash of the report row (tooling, lookup and
 release-age evaluation timestamps, catalog evidence, stats and clock fields
 excluded), `next_due` — the earliest instant time alone can change the
 answer: a held-back release's eligibility, a schedule window, a lockfile
-defer, an hourly PR quota freeing — and the run's timestamp. A run that
-finds no `patchula.pkl` stores the head commit, the branch, that it found
-no config and the timestamp: its answer reads nothing else. A run that does
+defer, an hourly PR quota freeing — and what the probe compares: what the
+run's inventory saw of the Count's branches, pull requests and issues, the
+login it read as, and, when the run wrote, its receipts. A run that finds no
+`patchula.pkl` stores the head commit, the branch and that it found no
+config: its answer reads nothing else. A run that does
 not complete, or completes without one of those pieces, removes the
 row, and a run about to show a [rebasing
 banner](/guide/pull-requests/#the-rebasing-banner) removes it before the
@@ -119,14 +121,17 @@ for batches the sweep alone claimed: candidates are rebuilt from the cached
 config and extraction without a head check, the hinted digests are
 prefetched — the only requests a quiet repository makes while the poller
 keeps its catalogs and OSV listings fresh — and the report is re-evaluated
-off the same catalogs. A
-repository stays in the quiet set when its rebuilt report hashes the same,
-its `next_due` has not passed and its last full run is under six hours old;
-any missing state, failed reconstruction, passed due or hash mismatch runs
-it in full — the check fails open toward running, never skipping. A
-repository whose row says it has no config is quiet without a rebuild until
-its last full run is six hours old: the check reads no head, so a config a
-push adds is seen by that push's webhook or by the six-hour run. A full run
+off the same catalogs. Before
+the rebuild, the batch is probed in one GraphQL query for what each
+repository's last run left on GitHub (see [lost
+webhooks](/internals/scheduler/#lost-webhooks)); a repository whose answer
+differs runs in full. A
+repository stays in the quiet set when its rebuilt report hashes the same
+and its `next_due` has not passed; any missing state, failed
+reconstruction, passed due or hash mismatch runs it in full — the check
+fails open toward running, never skipping. A repository whose row says it
+has no config is quiet without a rebuild while the probe finds no
+`patchula.pkl` at its head. A full run
 of such a repository reads no inventory, and its scan reads the head
 itself, unless a config override applies to it (`--config` for every
 repository, or its file under `--config-dir`), which always reads one; a

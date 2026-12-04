@@ -676,9 +676,10 @@ async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// Opens a PR for `left-pad` 1.1.0, polls past the sweep's six-hour bound,
-/// ticks the PR's batch box and, when `deprecate`, deprecates 1.1.0; then
-/// sweeps, and runs what the sweep left stale. Whether a batch PR is open
+/// Opens a PR for `left-pad` 1.1.0, polls hours later, ticks the PR's batch
+/// box without its webhook and, when `deprecate`, deprecates 1.1.0; then
+/// sweeps, whose probe finds the edited PR, and runs what the sweep left
+/// stale. Whether a batch PR is open
 /// after, and the harness, kept until the caller checks the transcript.
 async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let mut world = World::default();
@@ -706,6 +707,7 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .expect("the PR offers the batch box")
             .to_owned();
         pr["body"] = serde_json::json!(body.replace(&line, &line.replacen("- [ ]", "- [x]", 1)));
+        pr["updated_at"] = serde_json::json!(world::iso(h.now));
     }
     if deprecate {
         h.world.lock().unwrap().packages[pad]
@@ -822,11 +824,13 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         merged["state"] = serde_json::json!("closed");
         merged["merged_at"] = serde_json::json!(START);
         prs.get_mut(&dog).unwrap()["draft"] = serde_json::json!(true);
+        prs.get_mut(&dog).unwrap()["updated_at"] = serde_json::json!(world::iso(start() + HOUR_MS));
         let pad = number(prs, "left-pad");
         prs.get_mut(&pad).unwrap()["mergeable_state"] = serde_json::json!("unstable");
         cat
     };
-    // Past the six-hour bound every repository runs in full.
+    // None of it sent a webhook: the sweep's probe finds the merged and
+    // the drafted PR, and runs the repository in full.
     h.at(start() + 7 * HOUR_MS);
     h.sweep().await;
     assert_eq!(record_reads(&h.sent()), Vec::<String>::new());

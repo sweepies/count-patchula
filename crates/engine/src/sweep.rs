@@ -1,17 +1,21 @@
 //! The quiet sweep: a batch the schedule alone enqueued may finish a
-//! repository whose stored answer still stands without a GitHub request of
-//! its own. The repository's lookup runs from the extraction the last
-//! complete run cached — no head check, no inventory — and the row it
-//! produces is hashed the way the stored one was. A match means nothing
-//! changed; anything unknown, due or stale fails toward running in full.
+//! repository whose stored answer still stands without a full run. The
+//! batch's repositories are first probed in one batched GraphQL query for
+//! what their last run left on GitHub (`probe`): a difference runs the
+//! repository in full, as the webhook that was lost would have. The rest
+//! run their lookup from the extraction the last complete run cached — no
+//! head check, no inventory — and the row it produces is hashed the way the
+//! stored one was. A match means nothing changed; anything unknown, due or
+//! stale fails toward running in full.
 use super::lookup::Scanned;
+use super::probe::{Ask, Probed, Row};
 use super::*;
 use chrono::{DateTime, Utc};
+use patchula_update::observe::{Observation, Wrote};
 
-/// Every repository still runs in full at least this often: a webhook that
-/// never arrived or a change no subscribed event reports heals within the
-/// bound rather than at an unknown later run.
-const FULL_RUN: chrono::Duration = chrono::Duration::hours(6);
+/// Probe reads in a row that may fail before the repository runs in full:
+/// a repository the probe cannot read still heals a lost webhook.
+const PROBE_FAILURES: u32 = 2;
 
 // A simulation's measure of the quiet check: whether the current task is
 // inside one. Test builds only.
@@ -75,20 +79,103 @@ struct QuietRun {
     branch: String,
     /// What the run found at `commit`.
     answer: Answer,
-    /// When the storing run ran, in milliseconds.
-    ran_at: i64,
+    /// What the probe compares a configured repository with; `None` when
+    /// the run's inventory did not read it whole, and for a repository
+    /// without a config, which the probe asks only whether one appeared.
+    observed: Option<Observed>,
+    /// Probe reads of this repository that failed in a row.
+    probe_failures: u32,
 }
 impl State for QuietRun {
     const NAMESPACE: &'static str = "quiet-run";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     type Scope = CredentialScope;
+}
+
+/// What the sweep's probe compares a configured repository with: what its
+/// last run's inventory saw, the login that inventory read as (his issues
+/// are the ones it created), and what the run wrote after.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Observed {
+    pub(super) actor: String,
+    pub(super) observation: Observation,
+    pub(super) wrote: Option<Wrote>,
+}
+impl Observed {
+    /// What a run's inventory saw under branch prefix `prefix`, before any
+    /// write; `None` when it did not read everything the probe compares.
+    pub(super) fn of(inventory: &patchula_update::Inventory, prefix: &str) -> Option<Self> {
+        Some(Self {
+            actor: inventory.actor.clone(),
+            observation: Observation::of(inventory, prefix)?,
+            wrote: None,
+        })
+    }
+
+    /// Records what the run's write `done` changed on GitHub, its writes
+    /// having ended at `at` (Unix milliseconds); a run that wrote nothing
+    /// records nothing, so the probe accepts no difference at all.
+    pub(super) fn wrote(&mut self, done: &write::Written, at: i64) {
+        let mut wrote = Wrote {
+            at,
+            ..Wrote::default()
+        };
+        for action in &done.branches {
+            match action.status {
+                BranchStatus::Created | BranchStatus::Updated | BranchStatus::Rebased => {
+                    wrote
+                        .refs
+                        .insert(action.branch.clone(), action.commit.clone());
+                }
+                BranchStatus::Deleted => {
+                    wrote.refs.insert(action.branch.clone(), None);
+                }
+                _ => {}
+            }
+        }
+        for action in &done.pull_requests {
+            let Some(number) = action.number.and_then(|number| i64::try_from(number).ok()) else {
+                continue;
+            };
+            match action.status {
+                PullRequestStatus::Created => {
+                    wrote.opened.insert(number);
+                }
+                PullRequestStatus::Closed | PullRequestStatus::Merged => {
+                    wrote.removed.insert(number);
+                }
+                _ => {}
+            }
+        }
+        let updated = done
+            .pull_requests
+            .iter()
+            .any(|action| action.status == PullRequestStatus::Updated);
+        if done.dashboard_written
+            || updated
+            || !wrote.refs.is_empty()
+            || !wrote.opened.is_empty()
+            || !wrote.removed.is_empty()
+        {
+            self.wrote = Some(wrote);
+        }
+    }
+
+    /// The most branches under the prefix the probe may find: those the
+    /// run saw, and those it pushed after.
+    pub(super) fn expected_refs(&self) -> usize {
+        self.observation.refs.len()
+            + self.wrote.as_ref().map_or(0, |wrote| {
+                wrote.refs.values().filter(|tip| tip.is_some()).count()
+            })
+    }
 }
 
 /// A stored answer: no config, or a configured repository's report row.
 #[derive(Serialize, Deserialize)]
 enum Answer {
     /// No `patchula.pkl` at the commit. Nothing else feeds the answer, so
-    /// it stands until the head changes, which only a full run sees.
+    /// it stands until one appears, which the probe asks.
     Unconfigured,
     /// A complete run's report row.
     Configured {
@@ -243,11 +330,13 @@ fn next_due(
 
 impl Engine {
     /// The repositories of a sweep batch whose stored answer still stands.
-    /// Each candidate ran its lookup from the extraction the last complete
-    /// run cached — no head check, no inventory — and a repository whose
-    /// new row hashes to the stored hash is quiet. Missing or stale state,
-    /// a due time that has passed, the six-hour bound or a changed hash all
-    /// keep the repository running in full.
+    /// The batch is probed first: a repository whose probe finds GitHub
+    /// changed since its last run runs in full. Each configured candidate
+    /// left then runs its lookup from the extraction the last complete run
+    /// cached — no head check, no inventory — and a repository whose new
+    /// row hashes to the stored hash is quiet. Missing or stale state, a due
+    /// time that has passed or a changed hash all keep the repository
+    /// running in full.
     pub async fn sweep_quiet(
         &self,
         repositories: &[String],
@@ -280,28 +369,72 @@ impl Engine {
     ) -> Result<BTreeSet<String>> {
         let now_ms = now.timestamp_millis();
         let mut quiet = BTreeSet::new();
-        let mut candidates = Vec::new();
+        let mut stored = Vec::new();
         for repo in repositories {
             let scope = self.credential_scope(repo);
             let Some(state) = self.cache.state::<QuietRun>(&scope).await? else {
                 verdict(repo, "no-stored-answer");
                 continue;
             };
-            if now_ms - state.ran_at >= FULL_RUN.num_milliseconds() {
-                verdict(repo, "full-run-bound");
-                continue;
-            }
-            match state.answer {
-                // The head is not read here, so a config a push added
-                // waits for that push's webhook or the six-hour bound.
-                Answer::Unconfigured => {
-                    verdict(repo, "quiet");
-                    quiet.insert(repo.clone());
-                }
+            match &state.answer {
                 Answer::Configured { next_due, .. }
                     if next_due.is_some_and(|due| now_ms >= due) =>
                 {
                     verdict(repo, "next-due");
+                }
+                _ => stored.push((repo, scope, state)),
+            }
+        }
+        let rows: Vec<Row<'_>> = stored
+            .iter()
+            .map(|(repo, _, state)| Row {
+                repo,
+                ask: match (&state.answer, &state.observed) {
+                    (Answer::Unconfigured, _) => Ask::Config,
+                    (Answer::Configured { .. }, Some(observed)) => Ask::Observed(observed),
+                    (Answer::Configured { .. }, None) => Ask::Head {
+                        branch: &state.branch,
+                        commit: &state.commit,
+                    },
+                },
+            })
+            .collect();
+        let probed = self.probe(&rows, now_ms).await;
+        drop(rows);
+        let mut candidates = Vec::new();
+        for ((repo, scope, mut state), probed) in stored.into_iter().zip(probed) {
+            let failures = state.probe_failures;
+            match probed {
+                Probed::Different(why) => {
+                    verdict(repo, why);
+                    continue;
+                }
+                Probed::Failed if failures + 1 >= PROBE_FAILURES => {
+                    verdict(repo, "probe-failed");
+                    continue;
+                }
+                Probed::Failed => {
+                    state.probe_failures = failures + 1;
+                    self.cache.set_state(&scope, &state).await?;
+                }
+                Probed::Adopt(observation) => {
+                    if let Some(observed) = &mut state.observed {
+                        observed.observation = observation;
+                        observed.wrote = None;
+                    }
+                    state.probe_failures = 0;
+                    self.cache.set_state(&scope, &state).await?;
+                }
+                Probed::Same if failures > 0 => {
+                    state.probe_failures = 0;
+                    self.cache.set_state(&scope, &state).await?;
+                }
+                Probed::Same | Probed::Unprobed => {}
+            }
+            match state.answer {
+                Answer::Unconfigured => {
+                    verdict(repo, "quiet");
+                    quiet.insert(repo.clone());
                 }
                 Answer::Configured { report_hash, .. } => {
                     candidates.push((repo.clone(), state.commit, state.branch, report_hash));
@@ -452,8 +585,12 @@ impl Engine {
                 &QuietRun {
                     commit: commit.clone(),
                     branch: branch.clone(),
+                    observed: match answer {
+                        Answer::Unconfigured => None,
+                        Answer::Configured { .. } => work.observed.clone(),
+                    },
                     answer,
-                    ran_at: now.timestamp_millis(),
+                    probe_failures: 0,
                 },
             )
             .await?;

@@ -5,6 +5,7 @@ mod inputs;
 mod lookup;
 mod overrides;
 mod poll;
+mod probe;
 mod report;
 pub mod repository;
 pub mod settings;
@@ -141,6 +142,9 @@ pub struct Engine {
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
+    /// When the sweep's probe may query again, in Unix milliseconds, after
+    /// it found the GraphQL budget under half: runs come first.
+    probe_resume: std::sync::atomic::AtomicI64,
 }
 /// How a server engine reads the poller's watch rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +227,9 @@ struct Work {
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
+    /// What the run's inventory saw, and what the run wrote after, for the
+    /// sweep's probe; `None` when the inventory did not read it whole.
+    observed: Option<sweep::Observed>,
 }
 /// The digest keys one repository's evaluation asked for.
 #[derive(Debug, Default)]
@@ -277,6 +284,7 @@ impl Work {
             forced_catalogs: BTreeSet::new(),
             forced_read: false,
             digest_reads: DigestReads::default(),
+            observed: None,
         }
     }
     /// A repository's work from its extraction: the report carries the
@@ -585,25 +593,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 50;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 45;
+    const VERSION: u32 = 50;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 42;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -848,6 +856,7 @@ impl Engine {
             progress: Arc::new(()),
             registry_scope,
             watch: None,
+            probe_resume: std::sync::atomic::AtomicI64::new(0),
         };
         engine.look_up_mise_tools_with_runner();
         Ok(engine)
@@ -1115,6 +1124,9 @@ impl Engine {
                     let done = write.repository(&mut work).await.map(|mut done| {
                         if done.open.is_none() {
                             done.open = idle;
+                        }
+                        if let Some(observed) = &mut work.observed {
+                            observed.wrote(&done, patchula_cache::clock::unix_ms());
                         }
                         (work, done)
                     });

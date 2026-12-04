@@ -2808,8 +2808,9 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
     }
     runner.drain_records().await;
     let recorded = cache.repository("owner/repo").await.unwrap().unwrap();
-    // The sweep finds it quiet: no report row, no record, no request.
-    let before = github.requests();
+    // The sweep finds it quiet: no report row, no record, no request but
+    // the probe's one query.
+    let mut before = github.requests();
     let outcome = runner
         .run(
             &[Work::repository(1, "owner/repo")],
@@ -2820,6 +2821,7 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
         .unwrap();
     assert!(!outcome.failed());
     assert!(outcome.record.is_none());
+    before.push(("POST".into(), "/graphql".into()));
     assert_eq!(github.requests(), before);
     let after = cache.repository("owner/repo").await.unwrap().unwrap();
     assert_eq!(
@@ -2886,8 +2888,9 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
 }
 
 /// A repository without a config settles: after one full run the sweep
-/// skips it without a request, and a push that adds a config runs it in
-/// full at once, which stores a configured answer the sweep reproduces.
+/// skips it with only the probe's query, and a push that adds a config
+/// runs it in full at once, which stores a configured answer the sweep
+/// reproduces.
 #[tokio::test]
 async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     let github = Arc::new(FakeGitHub::new("owner/repo"));
@@ -2935,7 +2938,11 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     };
     // The first sweep has no stored answer and runs it in full.
     assert!(sweep().await > 0, "an unseen repository runs");
-    assert_eq!(sweep().await, 0, "a settled repository requests nothing");
+    assert_eq!(
+        sweep().await,
+        1,
+        "a settled repository costs only the probe"
+    );
     // A push adds the config; its delivery runs the repository in full.
     github.seed_files(
         "main",
@@ -2966,15 +2973,15 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     let summary: serde_json::Value =
         serde_json::from_slice(&recorded.summary.expect("a recorded summary")).unwrap();
     assert_eq!(summary["status"], "complete", "{summary}");
-    assert_eq!(sweep().await, 0, "its configured answer stands");
+    assert_eq!(sweep().await, 1, "its configured answer stands");
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// The sweep over quiet repositories measured the way the spec wants it:
-/// the same repositories cost their head check and inventory on a real
-/// run and nothing at all once the sweep sees their answers stand.
+/// The sweep over quiet repositories: the same repositories cost their
+/// head check and inventory on a real run, and one probe query for all of
+/// them once the sweep sees their answers stand.
 #[tokio::test]
-async fn a_sweep_over_quiet_repositories_makes_no_requests() {
+async fn a_sweep_over_quiet_repositories_makes_one_probe_query() {
     const REPOS: usize = 4;
     let github = Arc::new(FakeGitHub::new("owner/repo-0"));
     let files = BTreeMap::from([(
@@ -3047,8 +3054,8 @@ async fn a_sweep_over_quiet_repositories_makes_no_requests() {
     runner.drain_records().await;
     let steady_state = github.requests().len() - before_sweep;
     assert!(steady_state > 0, "a real run costs requests");
-    // The sweep replays the stored answers: the "after" is zero requests
-    // for {REPOS} repositories.
+    // The sweep probes the batch in one query and replays the stored
+    // answers.
     let work: Vec<Work> = names
         .iter()
         .map(|name| Work::repository(1, name.clone()))
@@ -3060,7 +3067,7 @@ async fn a_sweep_over_quiet_repositories_makes_no_requests() {
         .unwrap();
     assert!(!outcome.failed());
     let sweep_requests = github.requests().len() - before;
-    assert_eq!(sweep_requests, 0, "the quiet sweep requests nothing");
+    assert_eq!(sweep_requests, 1, "the quiet sweep sends one probe query");
     eprintln!(
         "quiet sweep benchmark: {REPOS} repositories — before {steady_state} requests, after {sweep_requests}"
     );

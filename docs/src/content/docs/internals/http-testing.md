@@ -245,20 +245,21 @@ The bounds, from the code and the default settings:
 | Release reaching `waitHours` | sweep + slack (`next_due`) |
 | Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
-| Push without webhook | `FULL_RUN` (6 h) + sweep + slack |
+| Push without webhook | sweep (its probe) + slack |
 | Moved action tag, moved image tag | sweep + slack |
 | A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
-| Merge or close of the Count's PR with every delivery lost | catch-up: `FULL_RUN` (6 h) + sweep + slack |
+| Merge or close of the Count's PR with every delivery lost | sweep (its probe) + slack |
 | Push adding `patchula.pkl`, with webhook | slack |
-| Push adding `patchula.pkl`, without webhook | catch-up: `FULL_RUN` (6 h) + sweep + slack |
+| Push adding `patchula.pkl`, without webhook | sweep (its probe) + slack |
 
 A delivered GitHub-side event covers every difference in its repository,
 as does a push adding a config. A lost merge or close of the Count's PR
 covers the rest of the row, every PR difference and the dependency its
 branch updates, and stays pending until none of those differences remains:
-a close changes no commit, so the row alone cannot tell it was seen. `FULL_RUN` is the catch-up: the full run with a live head
-and inventory every repository gets at least that often, which is what a
-lost delivery waits for.
+a close changes no commit, so the row alone cannot tell it was seen. The
+next sweep's probe is the catch-up: it finds the moved head, the closed PR
+or the added config and runs the repository, which is what a lost delivery
+waits for.
 
 ### The differential
 
@@ -351,8 +352,9 @@ around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
 full runs by cause (the claim's priority, and for a sweep claim the quiet
-check's verdict: no stored answer, the six-hour bound, a due time, no
-stored config, no stored extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
+check's verdict: no stored answer, a due time, the probe's difference
+(head, refs, pulls, dashboard, config) or two failed probes, no stored
+config, no stored extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
 outcome and reason (complete, or partial with the receipts' reason, the
 `obsolete`, `bannered` and `unsettled` flags and each plan's fallback
 reason), read from the debug events the quiet check and
