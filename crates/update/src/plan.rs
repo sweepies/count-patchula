@@ -782,7 +782,11 @@ pub fn plan(
         package_names
             .entry(package_slug(dep.bare_package()))
             .or_default()
-            .insert((dep.source, dep.package.clone(), dep.registry.clone()));
+            .insert((
+                dep.source,
+                dep.branch_package().into(),
+                dep.registry.clone(),
+            ));
     }
     let mut groups = BTreeMap::<String, (String, Vec<Item<'_>>)>::new();
     for file in &repo.package_files {
@@ -1469,20 +1473,29 @@ fn branch_identity(
             // package of its name; a public package's identity names no registry.
             match &dep.registry {
                 Some(registry) => {
-                    serde_json::json!(["dependency", dep.source, dep.package, line, registry])
+                    serde_json::json!([
+                        "dependency",
+                        dep.source,
+                        dep.branch_package(),
+                        line,
+                        registry
+                    ])
                 }
-                None => serde_json::json!(["dependency", dep.source, dep.package, line]),
+                None => serde_json::json!(["dependency", dep.source, dep.branch_package(), line]),
             }
             .to_string(),
             {
-                // A mise tool is named without the options it passes to mise;
-                // they stay in its identity.
+                // A mise tool is named without the options it passes to mise.
+                // Options that only change how it is installed are out of its
+                // identity too; any other option stays in it.
                 let named = package_slug(dep.bare_package());
                 let sharing = &package_names[&named];
-                // The same tool with other options from the same source keeps
+                // The same tool on another branch from the same source keeps
                 // its options in the name, or the two would share a branch name.
                 let package = if sharing.iter().any(|(source, package, registry)| {
-                    *source == dep.source && *registry == dep.registry && *package != dep.package
+                    *source == dep.source
+                        && *registry == dep.registry
+                        && package != dep.branch_package()
                 }) {
                     package_slug(&dep.package)
                 } else {
@@ -2272,7 +2285,11 @@ mod tests {
                 names
                     .entry(package_slug(dep.bare_package()))
                     .or_default()
-                    .insert((dep.source, dep.package.clone(), dep.registry.clone()));
+                    .insert((
+                        dep.source,
+                        dep.branch_package().into(),
+                        dep.registry.clone(),
+                    ));
             }
             names
         };
@@ -2298,6 +2315,42 @@ mod tests {
             None,
         );
         assert_eq!(apart, "mise-forgejo-org-tool-os-macos-1.x");
+    }
+
+    /// The same tool in two files, once with options that only change how
+    /// mise installs it, moves on one branch named after the tool.
+    #[test]
+    fn a_mise_tool_with_install_options_shares_the_plain_tools_branch() {
+        let tool = |file: &str, package: &str| {
+            let mut dep = dep();
+            dep.manager = Manager::Mise;
+            dep.source = Source::Mise;
+            dep.file = file.into();
+            dep.name = patchula_mise::split(package).0.into();
+            dep.package = package.into();
+            dep
+        };
+        let plain = tool("defaults.toml", "rust");
+        let options = tool(
+            "mise.toml",
+            r#"rust[components="clippy,rustfmt",mr_boxington=true,profile="minimal"]"#,
+        );
+        let both = [plain.clone(), options.clone()];
+        let mut names = PackageNames::new();
+        for dep in &both {
+            names
+                .entry(package_slug(dep.bare_package()))
+                .or_default()
+                .insert((
+                    dep.source,
+                    dep.branch_package().into(),
+                    dep.registry.clone(),
+                ));
+        }
+        let identity =
+            |dep: &Dependency| branch_identity(dep, &reported(), &update(), &both, &names, None);
+        assert_eq!(identity(&plain), identity(&options));
+        assert_eq!(identity(&options).1, "rust-1.x");
     }
 }
 

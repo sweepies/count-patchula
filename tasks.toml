@@ -81,13 +81,13 @@ run = "cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::
 # defaults.toml on one branch (patchula.pkl), and a unit test keeps the two
 # equal.
 ["test:tools".tools]
-aube = "2.9.0"
+aube = "2.11.2"
 bun = "1.4.5"
 yarn = "4.18.1"
 python = "3.15.2"
 uv = "0.13.6"
 poetry = "2.5.2"
-ruby = "4.0.9"
+ruby = "4.0.10"
 apm = "0.38.1"
 "http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{version}}-cli-linux-x86_64.tar.gz]" = "8.5.8"
 "http:composer[url=https://getcomposer.org/download/{{version}}/composer.phar,bin=composer]" = "2.10.3"
@@ -130,21 +130,21 @@ run = 'communique generate "${usage_tag?}" --github-release'
 ["docs:install"]
 description = "Install the documentation site's packages from its lockfile"
 dir = "docs"
-tools = { node = "26.14.0", aube = "2.9.0" }
+tools = { node = "26.14.0", aube = "2.11.2" }
 run = "aube ci"
 
 ["docs:dev"]
 description = "Serve the documentation site with live reload"
 depends = ["docs:install"]
 dir = "docs"
-tools = { node = "26.14.0", aube = "2.9.0" }
+tools = { node = "26.14.0", aube = "2.11.2" }
 run = "aube run dev"
 
 ["docs:build"]
 description = "Build the documentation site into docs/dist"
 depends = ["docs:install"]
 dir = "docs"
-tools = { node = "26.14.0", aube = "2.9.0" }
+tools = { node = "26.14.0", aube = "2.11.2" }
 sources = ["src/**/*", "public/**/*", "astro.config.mjs", "package.json", "aube-lock.yaml", "tsconfig.json"]
 outputs = ["dist/**/*"]
 run = "aube run build"
@@ -156,7 +156,7 @@ run = "aube run build"
 description = "Deploy the built site to Cloudflare Workers; needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID"
 depends = ["docs:build"]
 dir = "docs"
-tools = { node = "26.14.0", aube = "2.9.0" }
+tools = { node = "26.14.0", aube = "2.11.2" }
 run = "aube exec wrangler deploy"
 
 ["docs:upload"]
@@ -164,7 +164,7 @@ description = "Upload the built site as a Cloudflare preview version, without de
 usage = 'flag "--preview-alias <alias>" help="Preview alias for the uploaded version"'
 depends = ["docs:build"]
 dir = "docs"
-tools = { node = "26.14.0", aube = "2.9.0" }
+tools = { node = "26.14.0", aube = "2.11.2" }
 run = 'aube exec wrangler versions upload {% if usage.preview_alias %}--preview-alias "{{ usage.preview_alias }}"{% endif %}'
 
 ["corpus:snapshot"]

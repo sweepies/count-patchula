@@ -1,7 +1,7 @@
 [tools]
 rust = { version = "1.100.0", profile = "minimal", components = "clippy,rustfmt", mr_boxington = true }
 mr-boxington = "1.31.0"
-usage = "7.4.0"
+usage = "7.5.0"
 tak = "0.0.18"
 zig = "0.17.0"
 # File tasks with real logic are nu scripts.
@@ -9,16 +9,22 @@ nu = "0.117.0"
 node = "26.14.0"
 go = "1.27.4"
 # hk runs the linters in hk.pkl from the git hooks and from CI.
-hk = "2.10.0"
+hk = "2.15.0"
 pkl = "0.33.1"
-jactionlint = "2.7.0"
+# Linters that check only some files install the first time hk runs them
+# (lazy), so a change that touches none of their files never downloads them.
+jactionlint = { version = "2.7.0", lazy = true }
 betterleaks = "1.10.1"
-zizmor = "1.33.1"
+zizmor = { version = "1.33.1", lazy = true }
 # nu-lint publishes Linux builds only, on Codeberg; macOS builds it from crates.io.
 "forgejo:wvhulle/nu-lint" = { version = "1.9.2", api_url = "https://codeberg.org/api/v1", os = [
   "linux",
+], lazy = true, lazy_bins = ["nu-lint"] }
+"cargo:nu-lint" = { version = "1.9.2", os = [
+  "macos",
+], lazy = true, lazy_bins = [
+  "nu-lint",
 ] }
-"cargo:nu-lint" = { version = "1.9.2", os = ["macos"] }
 # The DeepSource CLI, for the deepsource agent skill. Its current builds are
 # published on cli.deepsource.com, not as GitHub releases.
 "http:deepsource" = { version = "2.0.55", url = 'https://cli.deepsource.com/build/deepsource_{{ version }}_{{ os(macos="darwin") }}_{{ arch(x64="amd64") }}.tar.gz' }

@@ -385,6 +385,16 @@ impl Dependency {
             &self.package
         }
     }
+    /// The package as its update branch knows it: a mise tool drops options
+    /// that only change how it is installed (`patchula_mise::branch_tool`),
+    /// so the same tool and version in two files moves on one branch.
+    pub fn branch_package(&self) -> &str {
+        if self.source == Source::Mise {
+            patchula_mise::branch_tool(&self.package)
+        } else {
+            &self.package
+        }
+    }
     /// The kinds rules select this dependency by: its own, plus
     /// `reference-data` for a package on the reference data list.
     pub fn kinds(&self) -> Vec<DependencyKind> {
