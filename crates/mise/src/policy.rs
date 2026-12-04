@@ -20,6 +20,33 @@ pub fn split(tool: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Options that change only how mise installs or runs a tool, never which
+/// versions it lists, for any tool.
+const INSTALL_OPTIONS: &[&str] = &["os", "depends", "postinstall", "lazy", "lazy_bins"];
+/// The same for the core Rust tool: its rustup profile, components and
+/// targets, and Mr Boxington's build cache.
+const RUST_INSTALL_OPTIONS: &[&str] = &["profile", "components", "targets", "mr_boxington"];
+
+/// The tool as its update branch knows it: without its options when every
+/// one of them changes only how mise installs the tool, so `rust` and
+/// `rust[profile="minimal"]` move to a new version on one branch. Any other
+/// option (`api_url`, `version_prefix`, `prerelease`, `matching`, ...) can
+/// change which versions mise lists, so the tool keeps its options and its
+/// own branch.
+pub fn branch_tool(tool: &str) -> &str {
+    let (name, Some(_)) = split(tool) else {
+        return tool;
+    };
+    let Some(options) = options(tool) else {
+        return tool;
+    };
+    let rust = matches!(name, "rust" | "core:rust");
+    let install_only = options.iter().all(|(key, _)| {
+        INSTALL_OPTIONS.contains(&key) || (rust && RUST_INSTALL_OPTIONS.contains(&key))
+    });
+    if install_only { name } else { tool }
+}
+
 /// Tool arguments the Count lets through to `mise ls-remote`: a registry
 /// shorthand or `backend:tool` for any backend mise has, apart from the plugin
 /// backends, with options in brackets as mise reads them. An unknown backend
@@ -275,6 +302,40 @@ pub fn bracketed(name: &str, entry: &dyn TableLike) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Options that only change the install leave the branch's tool bare;
+    /// one that can change the listed versions keeps them all.
+    #[test]
+    fn a_branch_tool_drops_only_install_options() {
+        for (tool, branch) in [
+            (
+                r#"rust[components="clippy,rustfmt",mr_boxington=true,profile="minimal"]"#,
+                "rust",
+            ),
+            (
+                r#"core:rust[targets="wasm32-unknown-unknown"]"#,
+                "core:rust",
+            ),
+            ("node[os=linux]", "node"),
+            (
+                r#"node[os=["linux"],postinstall="corepack enable"]"#,
+                "node",
+            ),
+            ("rust", "rust"),
+        ] {
+            assert_eq!(branch_tool(tool), branch, "{tool}");
+        }
+        for tool in [
+            "forgejo:org/tool[api_url=https://codeberg.org/api/v1,os=linux]",
+            r#"github:jqlang/jq[version_prefix="jq-"]"#,
+            "github:org/tool[bin=tool]",
+            r#"node[prerelease=true]"#,
+            // A Rust option on another tool says nothing about its versions.
+            r#"github:org/tool[profile="minimal"]"#,
+        ] {
+            assert_eq!(branch_tool(tool), tool);
+        }
+    }
 
     fn entry(text: &str) -> toml_edit::Table {
         text.parse::<toml_edit::DocumentMut>()
