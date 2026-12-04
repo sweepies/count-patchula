@@ -37,6 +37,9 @@ pub(super) enum Probed {
     Adopt(observe::Observation),
     /// Something else differs, named for the verdict: the repository runs.
     Different(&'static str),
+    /// Pull requests the Count merges once green went green on these
+    /// heads: the repository runs.
+    Passed(Vec<(i64, String)>),
     /// The answer for it could not be read.
     Failed,
     /// Not asked: the GraphQL budget is under half until it resets.
@@ -121,6 +124,7 @@ impl Engine {
                         &observed.observation.prefix,
                         first,
                         &observed.actor,
+                        !observed.awaiting.is_empty(),
                     );
                     variables.extend(selection.variables);
                     declarations.push(selection.declarations);
@@ -197,12 +201,30 @@ fn compare(row: &Row<'_>, answer: &Answer, index: usize) -> Probed {
         Read::MoreIssues => return Probed::Different("probe-dashboard"),
         Read::Unreadable => return Probed::Failed,
     };
-    match observe::compare(
+    let compared = observe::compare(
         &observed.observation,
         observed.wrote.as_ref(),
         &probed,
         refs_read,
-    ) {
+    );
+    // A check run finishing changes nothing else the probe reads: a pull
+    // request the Count merges once green is compared on its head's
+    // rollup, once per head it passed on.
+    let passed: Vec<(i64, String)> = observe::checks(repo)
+        .into_iter()
+        .filter(|(number, (head, state))| {
+            observed.awaiting.contains(number)
+                && state.as_deref() == Some("SUCCESS")
+                && observed.passed.get(number) != Some(head)
+        })
+        .map(|(number, (head, _))| (number, head))
+        .collect();
+    match compared {
+        Compared::Different(_) => {}
+        _ if !passed.is_empty() => return Probed::Passed(passed),
+        _ => {}
+    }
+    match compared {
         Compared::Same => Probed::Same,
         Compared::Adopt(observation) => Probed::Adopt(observation),
         Compared::Different(difference) => Probed::Different(match difference {

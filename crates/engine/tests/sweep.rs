@@ -717,3 +717,153 @@ async fn a_lost_dashboard_tick_is_caught() {
     assert!(quiet.is_empty());
     check_transcript();
 }
+
+/// One update the Count merges himself once its checks pass.
+const MERGING: &str = "amends \"PatchulaConfig.pkl\"\nprs { dashboard = false }\ndefaults { waitHours = 0\n releaseNotes = false\n merge = true }\nmanagers = new Listing { \"github-actions\" }\n";
+
+/// A repository whose first run opened the update's pull request, which
+/// the Count merges on a later run once its checks pass. The checks have
+/// not run yet.
+async fn merging() -> (Arc<Sandbox>, Engine, u64) {
+    let fake = sandbox(files(MERGING));
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &"d".repeat(40),
+        "2026-01-01T00:00:00Z",
+    );
+    tag(
+        &fake.github,
+        "actions/checkout",
+        "v22.0.0",
+        &"e".repeat(40),
+        "2026-01-02T00:00:00Z",
+    );
+    let engine = engine(fake.clone()).await;
+    engine
+        .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
+        .await
+        .unwrap();
+    let number = {
+        let state = fake.github.state();
+        *state
+            .repo()
+            .prs
+            .iter()
+            .find(|(_, pr)| pr["head"]["ref"].as_str().unwrap().contains("checkout-22"))
+            .unwrap()
+            .0
+    };
+    (fake, engine, number)
+}
+
+fn checks_pass(fake: &Sandbox) {
+    fake.github.state().repo_mut().checks =
+        vec![json!({"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"})];
+}
+
+/// The checks of a pull request the Count merges once green pass, and the
+/// check delivery is lost: nothing else about the repository changed, but
+/// the next sweep's probe reads the head's rollup and runs it, and that
+/// run merges the pull request.
+#[tokio::test]
+async fn a_lost_check_delivery_is_caught_and_the_pull_request_merges() {
+    let (fake, engine, number) = merging().await;
+    // Still pending: nothing to merge yet.
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    checks_pass(&fake);
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
+    engine
+        .run_at(options(), false, false, at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    let pr = fake.github.state().repo().prs[&number].clone();
+    assert!(!pr["merged_at"].is_null(), "{pr}");
+    check_transcript();
+}
+
+/// A run the probe started for passing checks that still cannot merge the
+/// pull request (GitHub reports it blocked) is not started again for the
+/// same head on every sweep.
+#[tokio::test]
+async fn passing_checks_run_the_repository_once_per_head() {
+    let (fake, engine, number) = merging().await;
+    checks_pass(&fake);
+    fake.github.state().repo_mut().prs.get_mut(&number).unwrap()["mergeable_state"] =
+        json!("blocked");
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert!(quiet.is_empty());
+    engine
+        .run_at(options(), false, false, at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    assert!(fake.github.state().repo().prs[&number]["merged_at"].is_null());
+    for instant in ["2026-10-15T02:00:00Z", "2026-10-15T03:00:00Z"] {
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
+    }
+    check_transcript();
+}
+
+/// A repository whose config never lets the Count merge pays nothing for
+/// checks: its probe asks for no rollup.
+#[tokio::test]
+async fn a_repository_the_count_never_merges_probes_no_checks() {
+    let (fake, engine) = written().await;
+    fake.github.state().log.clear();
+    engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    let probes: Vec<String> = fake
+        .github
+        .log()
+        .iter()
+        .filter_map(|(_, _, body)| body["query"].as_str().map(str::to_owned))
+        .filter(|query| query.starts_with("query Probe("))
+        .collect();
+    assert_eq!(probes.len(), 1);
+    assert!(!probes[0].contains("statusCheckRollup"), "{}", probes[0]);
+    check_transcript();
+}
+
+/// A run that closes its own dashboard (the config turned it off) is not
+/// run again by the probe for the issue it closed.
+#[tokio::test]
+async fn a_dashboard_the_run_closed_is_not_run_again() {
+    let (fake, engine) = written().await;
+    let config = DASHBOARD.replace("defaults {", "prs { dashboard = false }\ndefaults {");
+    let mut files = files(&config);
+    files.insert("README.md".into(), "# app\n".into());
+    fake.github.seed_files("main", "pushed", &files, vec![]);
+    engine
+        .run_at(options(), false, false, at("2026-10-15T01:00:00Z"))
+        .await
+        .unwrap();
+    {
+        let state = fake.github.state();
+        let issue = state.repo().issues.values().next().unwrap();
+        assert_eq!(issue["state"], "CLOSED", "{issue}");
+    }
+    let quiet = engine
+        .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(quiet, quiet_set(&["demo/app"]));
+    check_transcript();
+}

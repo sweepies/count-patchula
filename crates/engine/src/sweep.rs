@@ -100,6 +100,14 @@ pub(crate) struct Observed {
     pub(super) actor: String,
     pub(super) observation: Observation,
     pub(super) wrote: Option<Wrote>,
+    /// The open pull requests the Count merges himself once their checks
+    /// pass: the probe reads their check rollup, which no webhook-free
+    /// change of theirs otherwise shows. Empty, the probe reads none.
+    pub(super) awaiting: BTreeSet<i64>,
+    /// Each awaiting pull request whose checks the probe found passing
+    /// and ran the repository for, with the head it found them passing on:
+    /// a run that still does not merge it is not run again for them.
+    pub(super) passed: BTreeMap<i64, String>,
 }
 impl Observed {
     /// What a run's inventory saw under branch prefix `prefix`, before any
@@ -109,17 +117,40 @@ impl Observed {
             actor: inventory.actor.clone(),
             observation: Observation::of(inventory, prefix)?,
             wrote: None,
+            awaiting: BTreeSet::new(),
+            passed: BTreeMap::new(),
         })
     }
 
-    /// Records what the run's write `done` changed on GitHub, its writes
-    /// having ended at `at` (Unix milliseconds); a run that wrote nothing
-    /// records nothing, so the probe accepts no difference at all.
+    /// Records which pull requests the run's write `done` left waiting for
+    /// their checks, and what it changed on GitHub, its writes having ended
+    /// at `at` (Unix milliseconds); a run that wrote nothing records no
+    /// change, so the probe accepts no difference at all.
     pub(super) fn wrote(&mut self, done: &write::Written, at: i64) {
+        self.awaiting = done
+            .pull_requests
+            .iter()
+            .filter(|action| {
+                done.merging.contains(&action.branch)
+                    && !matches!(
+                        action.status,
+                        PullRequestStatus::Closed
+                            | PullRequestStatus::Merged
+                            | PullRequestStatus::Error
+                    )
+            })
+            .filter_map(|action| action.number.and_then(|number| i64::try_from(number).ok()))
+            .collect();
         let mut wrote = Wrote {
             at,
             ..Wrote::default()
         };
+        if let Some(issue) = done
+            .dashboard_written
+            .and_then(|issue| i64::try_from(issue).ok())
+        {
+            wrote.issues.insert(issue);
+        }
         for action in &done.branches {
             match action.status {
                 BranchStatus::Created | BranchStatus::Updated | BranchStatus::Rebased => {
@@ -127,7 +158,9 @@ impl Observed {
                         .refs
                         .insert(action.branch.clone(), action.commit.clone());
                 }
-                BranchStatus::Deleted => {
+                // A merged branch is deleted after its merge; one GitHub or
+                // the Count kept still has the tip it had.
+                BranchStatus::Deleted | BranchStatus::Merged => {
                     wrote.refs.insert(action.branch.clone(), None);
                 }
                 _ => {}
@@ -151,7 +184,7 @@ impl Observed {
             .pull_requests
             .iter()
             .any(|action| action.status == PullRequestStatus::Updated);
-        if done.dashboard_written
+        if !wrote.issues.is_empty()
             || updated
             || !wrote.refs.is_empty()
             || !wrote.opened.is_empty()
@@ -409,6 +442,16 @@ impl Engine {
                     verdict(repo, why);
                     continue;
                 }
+                Probed::Passed(heads) => {
+                    // Remembered before the run, which keeps them while it
+                    // leaves the pull request open at the same head.
+                    if let Some(observed) = &mut state.observed {
+                        observed.passed.extend(heads);
+                    }
+                    self.cache.set_state(&scope, &state).await?;
+                    verdict(repo, "probe-checks");
+                    continue;
+                }
                 Probed::Failed if failures + 1 >= PROBE_FAILURES => {
                     verdict(repo, "probe-failed");
                     continue;
@@ -514,6 +557,45 @@ impl Engine {
         Ok(Some(Work::from_extraction(report, config, cached)))
     }
 
+    /// The run's observation, keeping the passing checks the stored one
+    /// already ran the repository for on each pull request still awaiting
+    /// them at the same head.
+    async fn carry_passed(&self, scope: &CredentialScope, work: &Work) -> Option<Observed> {
+        let mut observed = work.observed.clone()?;
+        let Ok(Some(QuietRun {
+            observed: Some(previous),
+            ..
+        })) = self.cache.state::<QuietRun>(scope).await
+        else {
+            return Some(observed);
+        };
+        // A pull request the run pushed a new head to is not on the head
+        // its checks passed on.
+        let rewritten = |branch: &str| {
+            observed
+                .wrote
+                .as_ref()
+                .is_some_and(|wrote| wrote.refs.contains_key(branch))
+        };
+        let heads: BTreeMap<i64, &str> = observed
+            .observation
+            .refs
+            .iter()
+            .filter(|r| !rewritten(&r.name))
+            .flat_map(|r| &r.pulls)
+            .map(|(number, head, _)| (*number, head.as_str()))
+            .collect();
+        let passed = previous
+            .passed
+            .into_iter()
+            .filter(|(number, head)| {
+                observed.awaiting.contains(number) && heads.get(number) == Some(&head.as_str())
+            })
+            .collect();
+        observed.passed = passed;
+        Some(observed)
+    }
+
     /// Forgets the repository's stored answer for the sweep, after a run
     /// that did not complete: nothing it left behind may be skipped over.
     pub(crate) async fn clear_quiet(&self, repo: &str) -> Result<()> {
@@ -587,7 +669,7 @@ impl Engine {
                     branch: branch.clone(),
                     observed: match answer {
                         Answer::Unconfigured => None,
-                        Answer::Configured { .. } => work.observed.clone(),
+                        Answer::Configured { .. } => self.carry_passed(&scope, work).await,
                     },
                     answer,
                     probe_failures: 0,

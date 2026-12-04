@@ -19,8 +19,8 @@ pub struct Settlement {
     /// The dashboard reconcile's failure, if any. The caller fails the
     /// repository after whatever earlier failure it checks first.
     pub dashboard: Result<(), Error>,
-    /// The dashboard reconcile created or edited the issue.
-    pub dashboard_written: bool,
+    /// The dashboard issue the reconcile created, edited or closed.
+    pub dashboard_written: Option<u64>,
     /// The lifecycle's acknowledgement pass — unticked re-check boxes and
     /// rebasing banners taken down — when it failed. The caller fails the
     /// repository, so no quiet-run answer hides a banner left up and the
@@ -75,7 +75,7 @@ pub async fn settle(
         crate::dashboard::reconcile(client, cache, repo, config, inventory, body),
     )
     .await;
-    let dashboard_written = matches!(dashboard, Ok(true));
+    let dashboard_written = dashboard.as_ref().ok().copied().flatten();
     let dashboard = dashboard.map(|_| ());
     if let Some(state) = lifecycle {
         if let Err(error) =

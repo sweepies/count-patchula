@@ -265,8 +265,11 @@ run the repository in full, as does any batch carrying more than the sweep
 — a delivered event, a person's trigger, a check callback or a discovery
 row. The check always fails open toward running.
 
-A lost webhook is therefore acted on at the next sweep: within about an
-hour at the default `sweepCron`. A probe that cannot read a repository
+For a repository whose pull requests the Count merges himself once their
+checks pass, the probe also reads those pull requests' check rollups, so a
+lost check delivery does not leave one unmerged. A lost webhook is
+therefore acted on at the next sweep: within about an hour at the default
+`sweepCron`. A probe that cannot read a repository
 twice in a row runs it in full. While the installation's GraphQL budget is
 under half, the probe stops until the budget resets and the sweep skips
 on the stored answers alone, so runs keep the budget.

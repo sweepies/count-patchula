@@ -116,7 +116,8 @@ fn bare(login: &str) -> &str {
 /// branches or pull requests, or on his issues, is the run's own when it
 /// matches these: a branch at the tip the run pushed, or gone because the
 /// run deleted it; a pull request the run closed; anything else last
-/// updated no later than `at`.
+/// updated no later than `at`. A pull request that appeared must be one
+/// the run opened, and an issue that went one the run closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wrote {
     /// When the run's writes ended, in Unix milliseconds.
@@ -128,6 +129,8 @@ pub struct Wrote {
     pub opened: BTreeSet<i64>,
     /// Pull requests the run closed or merged.
     pub removed: BTreeSet<i64>,
+    /// Issues the run created, edited or closed: the dashboard.
+    pub issues: BTreeSet<i64>,
 }
 
 /// What the probe found different from a stored observation.
@@ -200,7 +203,9 @@ pub fn compare(
         .issues
         .iter()
         .any(|(number, updated)| issues.get(number) != Some(&updated) && !before(updated))
-        || issues.keys().any(|number| !found.contains(number))
+        || issues
+            .keys()
+            .any(|number| !found.contains(number) && !wrote.issues.contains(number))
     {
         return Compared::Different(Difference::Dashboard);
     }
@@ -255,6 +260,11 @@ fn foreign_refs(observed: &Observation, wrote: &Wrote, probed: &Observation) -> 
         };
     let (was, is) = (pulls(&before), pulls(&after));
     for (number, pull) in &is {
+        // A pull request someone else opened on one of his branches is
+        // never the run's, however early.
+        if !was.contains_key(number) && !wrote.opened.contains(number) {
+            return Some(Difference::Pulls);
+        }
         if was.get(number) != Some(pull) && !updated_by(pull.2.as_deref(), wrote.at) {
             return Some(Difference::Pulls);
         }
@@ -308,14 +318,20 @@ impl RefScope {
 /// One repository's selection in a probe query, with its variables
 /// suffixed `index`: the default branch and head, the branches under
 /// `prefix` (`first` of them) with their first two open pull requests,
-/// and the open issues created by `actor`.
+/// and the open issues created by `actor`. With `checks`, each pull
+/// request also carries its head commit's check rollup ([`checks`]).
 pub struct Selection {
     pub declarations: String,
     pub fields: String,
     pub variables: Vec<(String, serde_json::Value)>,
 }
-pub fn selection(index: usize, prefix: &str, first: usize, actor: &str) -> Selection {
+pub fn selection(index: usize, prefix: &str, first: usize, actor: &str, checks: bool) -> Selection {
     let scope = RefScope::of(prefix);
+    let rollup = if checks {
+        " commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+    } else {
+        ""
+    };
     Selection {
         declarations: format!(
             "$p{index}: String!, $q{index}: String, $f{index}: Int!, $a{index}: IssueFilters"
@@ -325,7 +341,7 @@ pub fn selection(index: usize, prefix: &str, first: usize, actor: &str) -> Selec
              refs(refPrefix: $p{index}, query: $q{index}, first: $f{index}) {{ \
              pageInfo {{ hasNextPage }} nodes {{ name target {{ oid }} \
              associatedPullRequests(states: [OPEN], first: 2) {{ pageInfo {{ hasNextPage }} \
-             nodes {{ number headRefOid updatedAt }} }} }} }} \
+             nodes {{ number headRefOid updatedAt{rollup} }} }} }} }} \
              issues(states: [OPEN], filterBy: $a{index}, first: {PAGE}) {{ \
              pageInfo {{ hasNextPage }} nodes {{ number updatedAt }} }}"
         ),
@@ -342,6 +358,30 @@ pub fn selection(index: usize, prefix: &str, first: usize, actor: &str) -> Selec
             ),
         ],
     }
+}
+
+/// The check rollup of each open pull request's head commit in `repo`, an
+/// answer to [`selection`] with `checks`: `(headRefOid, state)`, the state
+/// `None` when the commit has no checks or statuses.
+pub fn checks(repo: &serde_json::Value) -> BTreeMap<i64, (String, Option<String>)> {
+    let mut found = BTreeMap::new();
+    for node in repo["refs"]["nodes"].as_array().into_iter().flatten() {
+        for pr in node["associatedPullRequests"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let (Some(number), Some(head)) = (pr["number"].as_i64(), pr["headRefOid"].as_str())
+            else {
+                continue;
+            };
+            let state = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]
+                .as_str()
+                .map(str::to_owned);
+            found.insert(number, (head.to_owned(), state));
+        }
+    }
+    found
 }
 
 /// What a probe selection's answer for one repository holds.
@@ -514,7 +554,7 @@ mod tests {
                 ("patchula/b".into(), Some("u".into())),
             ]),
             opened: BTreeSet::from([2]),
-            removed: BTreeSet::new(),
+            ..Wrote::default()
         };
         let mut after = before.clone();
         after.refs[0].oid = Some("t2".into());
@@ -565,6 +605,57 @@ mod tests {
         assert_eq!(
             compare(&before, Some(&wrote), &moved, true),
             Compared::Different(Difference::Head)
+        );
+    }
+
+    #[test]
+    fn a_pull_request_someone_opened_on_his_branch_is_never_the_runs() {
+        let before = observation();
+        let wrote = Wrote {
+            at: AT + 60_000,
+            ..Wrote::default()
+        };
+        let mut after = before.clone();
+        after.refs[0]
+            .pulls
+            .push((9, "t".into(), Some("2027-01-01T00:00:10Z".into())));
+        assert_eq!(
+            compare(&before, Some(&wrote), &after, true),
+            Compared::Different(Difference::Pulls)
+        );
+    }
+
+    #[test]
+    fn a_dashboard_the_run_closed_is_its_own() {
+        let before = observation();
+        let mut after = before.clone();
+        after.issues.clear();
+        let mut wrote = Wrote {
+            at: AT,
+            ..Wrote::default()
+        };
+        assert_eq!(
+            compare(&before, Some(&wrote), &after, true),
+            Compared::Different(Difference::Dashboard)
+        );
+        wrote.issues.insert(7);
+        assert_eq!(
+            compare(&before, Some(&wrote), &after, true),
+            Compared::Adopt(after)
+        );
+    }
+
+    #[test]
+    fn a_check_rollup_is_read_per_pull_request() {
+        let repo = serde_json::json!({"refs":{"nodes":[{"name":"a","associatedPullRequests":{"nodes":[
+            {"number":1,"headRefOid":"t","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}},
+            {"number":2,"headRefOid":"u","commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}]}}]}});
+        assert_eq!(
+            checks(&repo),
+            BTreeMap::from([
+                (1, ("t".to_owned(), Some("SUCCESS".to_owned()))),
+                (2, ("u".to_owned(), None)),
+            ])
         );
     }
 

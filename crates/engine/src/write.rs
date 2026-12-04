@@ -35,8 +35,21 @@ pub(super) struct Written {
     /// The open PRs of his the write left, when what it holds names every
     /// one (`patchula_update::open`); `None` after a step failed.
     pub(super) open: Option<Vec<patchula_github::model::PullRequest>>,
-    /// The run created, edited or closed the dashboard issue.
-    pub(super) dashboard_written: bool,
+    /// The dashboard issue the run created, edited or closed.
+    pub(super) dashboard_written: Option<u64>,
+    /// The branches whose pull request the Count merges itself once its
+    /// checks pass.
+    pub(super) merging: std::collections::BTreeSet<String>,
+}
+
+/// The branches of `plans` whose pull request the Count merges itself once
+/// its checks pass.
+fn merging(plans: &[Plan], config: &Config) -> std::collections::BTreeSet<String> {
+    plans
+        .iter()
+        .filter(|plan| patchula_update::pull_requests::merge_requested(plan, &config.defaults))
+        .map(|plan| plan.action().branch.clone())
+        .collect()
 }
 
 /// A write step's failure, with the severity the report gives it declared
@@ -264,6 +277,7 @@ impl Write<'_> {
                         &repo.repository,
                         &plans,
                     ));
+                    written.merging = merging(&plans, &config);
                     written
                         .branches
                         .extend(plans.into_iter().map(|p| p.into_action()));
@@ -503,6 +517,7 @@ impl Write<'_> {
         if let Some(reason) = stale_reason {
             stale(repo, reason);
         }
+        written.merging = merging(&plans, &config);
         written
             .branches
             .extend(plans.into_iter().map(|p| p.into_action()));

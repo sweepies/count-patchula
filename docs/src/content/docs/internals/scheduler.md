@@ -207,16 +207,36 @@ runs in full, so a push, a pull request merge, close or edit, a dashboard
 tick or an added config whose webhook was lost is acted on within one
 sweep, about an hour.
 
+A check run finishing changes none of that. So a run records which of
+its open pull requests the Count merges himself once their checks pass
+(merge rules, `prs.batchMerge`), and for those repositories alone the
+probe also reads each pull request's head commit check rollup
+(`statusCheckRollup { state }`). When an awaiting pull request's head
+went `SUCCESS`, the repository runs, and the head is remembered: a run
+that still cannot merge it (GitHub reports it blocked, say) is not run
+again for the same head. A lost check delivery is therefore acted on
+within one sweep too.
+
 A run's inventory is read before its writes, so a run that wrote leaves
 an observation the probe would find different. The run therefore also
 stores its receipts: the tip of each branch it pushed or that it deleted
 one, the pull requests it opened and those it closed or merged, and when
-its writes ended. The probe accepts a difference that matches them — a
-branch at the tip the run pushed or gone because it deleted it, a pull
-request it closed, anything else last updated no later than the run's
-writes — and stores its answer as the new observation without running
-the repository. A pull request the run opened that is no longer open, or
-anything updated after the run's writes, runs it.
+its writes ended, and the dashboard issue it created, edited or closed.
+The probe accepts a difference that matches them — a branch at the tip
+the run pushed or gone because it deleted or merged it, a pull request it
+closed, a dashboard it closed, anything else last updated no later than
+the run's writes — and stores its answer as the new observation without
+running the repository. A pull request the run opened that is no longer
+open, a pull request that appeared on one of his branches that the run
+did not open, or anything updated after the run's writes, runs it.
+
+A person's edit to one of his pull requests' title, body or labels
+between the run's inventory read and the end of its writes is last
+updated before the writes ended, so the probe takes it as the run's own
+and does not run the repository for it. The Count acts on none of those
+fields, except the re-check and batch boxes, which arrive as `edited`
+deliveries; a lost one inside that window waits for the repository's next
+run.
 
 The probe asks for one more branch than the run saw, so a new branch shows
 without paying for a page of a hundred. A repository with a full page of
