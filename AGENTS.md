@@ -49,7 +49,11 @@ are plain and direct.
 A change is done when every CI check on GitHub is green after pushing. GitHub
 runs the tasks in `mise run ci` as parallel jobs, so run only the checks for
 what changed locally, such as one crate's tests. Commits use conventional commit
-messages (`feat(manager): …`, `fix(lookup): …`).
+messages (`feat(manager): …`, `fix(lookup): …`). Judge them against the latest
+release, not main: mark a commit breaking (`!` or a `BREAKING CHANGE:` footer)
+only when it changes behaviour that release shipped. A PR that only reworks or
+reverts work added since the latest release takes a plain type and the
+`release-note:skip` label, which keeps it out of the release notes.
 
 ## Releases
 

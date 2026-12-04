@@ -18,15 +18,18 @@ Breaking changes come first. A commit whose type ends in `!` or that
 carries a `BREAKING CHANGE:` footer is breaking only when what it changes
 or removes was in the previous release: check the previous tag. A commit
 that reverts or reworks something added since that tag breaks nobody and
-is not a breaking change. #465 (`refactor(server)!: return to the hourly
-sweep …`) is one: it reverts a scheduler that was never released, so it
-never appears under breaking changes. When the release has breaking
-changes, put a `## Breaking changes` section
+is not a breaking change. When the release has breaking changes, put a
+`## Breaking changes` section
 right after the opening line, before every other section: one entry per
 breaking change, saying what changed, who it affects (CLI users, App
 server operators, repository config) and exactly what to do to upgrade.
 Never fold a breaking change into the features or fixes lists.
 """
+
+# PRs that only rework or revert work added since the latest release carry
+# this label (AGENTS.md) and stay out of the notes.
+[rules]
+exclude_labels = ["release-note:skip"]
 
 [defaults]
 model = "claude-sonnet-5-5"
