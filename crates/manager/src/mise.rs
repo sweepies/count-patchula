@@ -439,19 +439,14 @@ struct Backend {
     /// does — `gem` and `go` included, whose installs read no per-project
     /// registry settings.
     project: Option<Project>,
-    /// A package backend installs from a registry project settings can
-    /// redirect, so the variables an `[env]` `_` directive loads could
-    /// reach it.
-    package: bool,
 }
 
 /// The `[env]` variables that can redirect a backend's installs.
 enum Env {
     /// mise installs its tools itself, out of `[env]`'s reach.
     None,
-    /// mise runs another program for it (a package manager, SwiftPM, the
-    /// AWS SDK) with the configuration's variables, and any of them may
-    /// matter.
+    /// mise runs another program for it (a package manager, SwiftPM) with
+    /// the configuration's variables, and any of them may matter.
     Any,
     /// mise runs a program whose documented configuration is these
     /// variables: an entry ending in `_` is a prefix, any other a name.
@@ -478,7 +473,8 @@ impl Env {
 /// own configuration variables, Node's (`NODE_OPTIONS` can load code,
 /// `NODE_EXTRA_CA_CERTS` changes trust), the homes their user
 /// configuration lives in, the binaries `PATH` finds, proxies and
-/// certificates. `_` is mise's `_.path` or `_.python`, which set `PATH`.
+/// certificates, and what runs code in its process (`LD_PRELOAD`, `BASH_ENV`,
+/// `GIT_SSH_COMMAND`). `_` is mise's `_.path` or `_.python`, which set `PATH`.
 const NPM_ENV: &[&str] = &[
     "NPM_CONFIG_",
     "PNPM_CONFIG_",
@@ -499,6 +495,14 @@ const NPM_ENV: &[&str] = &[
     "NO_PROXY",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    // What runs code inside the client process: the dynamic loader, the
+    // shell, and how git fetches a dependency.
+    "LD_",
+    "DYLD_",
+    "BASH_",
+    "ENV",
+    "GIT_",
+    "SSH_ASKPASS",
     "_",
 ];
 
@@ -536,7 +540,6 @@ const BACKENDS: &[Backend] = &[
             },
             check: npm_project,
         }),
-        package: true,
     },
     Backend {
         names: &["pypi", "pipx"],
@@ -550,7 +553,6 @@ const BACKENDS: &[Backend] = &[
             },
             check: python_project,
         }),
-        package: true,
     },
     Backend {
         names: &["cargo"],
@@ -559,13 +561,11 @@ const BACKENDS: &[Backend] = &[
             settings: crate::cargo::config_file,
             check: cargo_project,
         }),
-        package: true,
     },
     Backend {
         names: &["gem"],
         env: Env::Any,
         project: None,
-        package: true,
     },
     Backend {
         names: &["dotnet"],
@@ -574,13 +574,11 @@ const BACKENDS: &[Backend] = &[
             settings: crate::nuget::config_file,
             check: dotnet_project,
         }),
-        package: true,
     },
     Backend {
         names: &["go"],
         env: Env::Any,
         project: None,
-        package: true,
     },
     // Backend kinds that install tools but read no registry settings the
     // Count checks: no project file redirects them, though a
@@ -590,61 +588,52 @@ const BACKENDS: &[Backend] = &[
         names: &["aqua"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["ubi"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["github"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["gitlab"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["forgejo"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["packslip"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["http"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["conda"],
         env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["spm"],
         env: Env::Any,
         project: None,
-        package: false,
     },
+    // The AWS SDK runs inside mise and reads only mise's own environment.
     Backend {
         names: &["s3"],
-        env: Env::Any,
+        env: Env::None,
         project: None,
-        package: false,
     },
 ];
 
@@ -1186,7 +1175,11 @@ pub(crate) fn redirected(
         if redirected.contains("*")
             || kinds.iter().any(|kind| redirected.contains(kind))
             // mise installs with the first backend its registry lists; the
-            // rest are fallbacks.
+            // rest are fallbacks. Where an entry routes some versions to a
+            // later backend (`min_version`), that later backend is still in
+            // `kinds` and its own marks apply; an entry that routed versions
+            // to an unknown backend this way would slip past the `env`
+            // marker, and none does today.
             || (redirected.contains(ENV) && kinds.first().is_some_and(|kind| env_unknown(kind)))
         {
             return Some(format!(

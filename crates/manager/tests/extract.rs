@@ -4747,6 +4747,8 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
             true,
         ),
         ("NODE_OPTIONS = \"--require ./hook.js\"", false, true),
+        ("LD_PRELOAD = \"{{config_root}}/hook.so\"", false, true),
+        ("GIT_SSH_COMMAND = \"./ssh\"", false, true),
         ("PATH = \"{{config_root}}/bin\"", false, true),
         ("_.path = \"bin\"", false, true),
     ] {
