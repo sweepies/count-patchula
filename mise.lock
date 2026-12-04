@@ -210,9 +210,9 @@ checksum = "sha256:b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609c
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip"
 
 [[tools."cargo:nu-lint"]]
-version = "1.7.1"
+version = "1.9.2"
 backend = "cargo:nu-lint"
-specifiers = ["1.7.1"]
+specifiers = ["1.9.2"]
 
 [[tools.communique]]
 version = "1.10.0"
