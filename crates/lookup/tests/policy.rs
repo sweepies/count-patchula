@@ -2665,3 +2665,106 @@ fn docker_variants_are_kept_alongside_prerelease_tags() {
         Vec::<String>::new()
     );
 }
+
+/// Workflow images are written at their declared precision, which counts
+/// only release numbers: a prerelease or variant target is written whole,
+/// so the tag matches the release whose digest is pinned.
+#[test]
+fn workflow_images_keep_prerelease_and_variant_tags_whole() {
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.wait_hours = 0;
+    cfg.defaults.permitted = Some("regex:-rc\\.".parse().unwrap());
+    let workflow = "jobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ghcr.io/example/app:1.0\n    services:\n      db:\n        image: ghcr.io/example/db:3.13\n      cache:\n        image: ghcr.io/example/cache:1\n      web:\n        image: ghcr.io/example/web:1.0-alpine\n";
+    let deps = patchula_manager::Scanner::new(&cfg)
+        .unwrap()
+        .extract(&patchula_manager::Files::from([(
+            ".github/workflows/ci.yml".into(),
+            workflow.into(),
+        )]))
+        .unwrap()
+        .dependencies;
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    for (current, tags, expected) in [
+        ("1.0", &["1.0", "1.1-rc.1"][..], "1.1-rc.1"),
+        ("3.13", &["3.13", "3.14-rc.1"][..], "3.14-rc.1"),
+        ("1", &["1", "2-rc.1"][..], "2-rc.1"),
+        (
+            "1.0-alpine",
+            &["1.0-alpine", "1.1-rc.1-alpine"][..],
+            "1.1-rc.1-alpine",
+        ),
+    ] {
+        let dep = deps
+            .iter()
+            .find(|d| d.current == current)
+            .unwrap_or_else(|| panic!("{current}: {deps:?}"));
+        assert_eq!(dep.manager, Manager::GithubActions);
+        assert_eq!(dep.source, Source::Docker);
+        let proposals = eval.propose(dep, &catalog(tags)).unwrap();
+        assert_eq!(proposals.len(), 1, "{current}: {proposals:?}");
+        assert_eq!(
+            proposals[0].new_value.as_deref(),
+            Some(expected),
+            "{current}"
+        );
+        assert_eq!(
+            proposals[0].new_version.as_deref(),
+            Some(expected),
+            "{current}"
+        );
+    }
+}
+
+/// A short action tag is shortened only to a release: a prerelease target
+/// keeps its own name, since no `v5-rc.1` alias points at it.
+#[test]
+fn a_short_action_tag_moving_to_a_prerelease_writes_the_prerelease_tag() {
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.wait_hours = 0;
+    cfg.defaults.permitted = Some("regex:-rc\\.".parse().unwrap());
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    let mut dep = dependency("example/action");
+    dep.manager = Manager::GithubActions;
+    dep.file = ".github/workflows/ci.yml".into();
+    dep.kind = DependencyKind::Action;
+    dep.source = Source::GithubTags;
+    dep.scheme = Scheme::Loose;
+    dep.current = "v4".into();
+    dep.resolved = Some("v4".into());
+    let proposals = eval
+        .propose(&dep, &catalog(&["v4", "v4.1.0", "v5.0.0-rc.1"]))
+        .unwrap();
+    assert!(
+        proposals
+            .iter()
+            .any(|p| p.new_value.as_deref() == Some("v5.0.0-rc.1")),
+        "{proposals:?}"
+    );
+    assert!(
+        proposals
+            .iter()
+            .all(|p| p.new_value.as_deref() != Some("v5")),
+        "{proposals:?}"
+    );
+}
+
+/// A hyphenated prerelease counter moves like a dotted one.
+#[test]
+fn a_hyphenated_docker_counter_moves_to_the_next_then_the_release() {
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.wait_hours = 0;
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    let beta = image_tag("1.0-beta-1");
+    assert_eq!(
+        image_targets(&eval, &beta, &catalog(&["1.0-beta-1", "1.0-beta-2"])),
+        ["Patch 1.0-beta-2"]
+    );
+    assert_eq!(
+        image_targets(
+            &eval,
+            &beta,
+            &catalog(&["1.0-beta-1", "1.0-beta-2", "1.0", "1.0-alpine"])
+        ),
+        ["Patch 1.0"]
+    );
+}

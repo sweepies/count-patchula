@@ -149,8 +149,8 @@ variant, a compatibility label that a tag keeps: `3.12-alpine` upgrades to
 
 A suffix that starts with a semver prerelease is a prerelease first:
 `-rc`, `-alpha`, `-beta`, `-pre` or `-preview` in any case, followed by up to
-two numbers (`-rc`, `-rc1`, `-rc.1`, `-rc.1.2`), then the end of the tag or
-another `-`. Whatever comes after it is the variant, so `1.0.0-rc.1-alpine` is
+two numbers (`-rc`, `-rc1`, `-rc.1`, `-rc.1.2`) or one hyphenated counter
+(`-beta-1`), then the end of the tag or another `-`. Whatever comes after it is the variant, so `1.0.0-rc.1-alpine` is
 the prerelease `rc.1` of `1.0.0` with the variant `-alpine`, and moves to
 `1.0.0-alpine` when that is released. Prereleases sort by semver precedence
 (`rc.2` before `rc.10`, and every `1.0.0-rc.N` below `1.0.0`), and are

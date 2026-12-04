@@ -47,7 +47,8 @@ const PRERELEASE_LABELS: [&str; 5] = ["preview", "alpha", "beta", "pre", "rc"];
 /// Split a Docker tag's suffix into its semver prerelease and its variant:
 /// `-rc.1-alpine` is `rc.1` and `-alpine`. The prerelease is a label from
 /// [`PRERELEASE_LABELS`] (any case) followed by up to two numbers, as `N`,
-/// `.N` or `.N.M`, and then the end or a `-`. It is normalised to dotted
+/// `.N` or `.N.M`, or by one hyphenated counter `-N`, and then the end or a
+/// `-`. It is normalised to dotted
 /// lowercase identifiers (`-RC1` reads `rc.1`), so semver precedence orders
 /// it. Anything else is all variant.
 fn docker_prerelease(suffix: &str) -> (Option<semver::Prerelease>, &str) {
@@ -63,6 +64,21 @@ fn docker_prerelease(suffix: &str) -> (Option<semver::Prerelease>, &str) {
     };
     let mut tail = &rest[label.len()..];
     let mut identifiers = vec![label.to_owned()];
+    // A hyphenated counter (`beta-1`) is the whole number part when the
+    // tag ends after it or a variant follows.
+    if let Some(counter) = tail.strip_prefix('-') {
+        let digits = counter
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(counter.len());
+        let after = &counter[digits..];
+        if digits > 0 && (after.is_empty() || after.starts_with('-')) {
+            let Ok(number) = counter[..digits].parse::<u64>() else {
+                return none;
+            };
+            identifiers.push(number.to_string());
+            tail = after;
+        }
+    }
     while identifiers.len() < 3 {
         // The first number may follow the label directly (`rc1`); a later
         // one needs its dot.
@@ -456,6 +472,10 @@ mod tests {
             ("2.0-pre", "pre", ""),
             ("2.0-rc.1.2", "rc.1.2", ""),
             ("2.0-rc.01", "rc.1", ""),
+            ("1.0-beta-1", "beta.1", ""),
+            ("1.0-beta-1-alpine", "beta.1", "-alpine"),
+            ("1.0-RC-12", "rc.12", ""),
+            ("1.0-beta-alpine", "beta", "-alpine"),
             ("1.27-alpine", "", "-alpine"),
             ("1.27-slim-bookworm", "", "-slim-bookworm"),
             ("2024.01.02-r1", "", "-r1"),
@@ -481,6 +501,15 @@ mod tests {
             "0.12.1-rc.1",
             "0.12.1",
         ];
+        for pair in [["1.0-beta-1", "1.0-beta-2"], ["1.0-beta-2", "1.0"]] {
+            assert!(
+                d.order(&d.parse(pair[0]).unwrap(), &d.parse(pair[1]).unwrap())
+                    .is_lt(),
+                "{} < {}",
+                pair[0],
+                pair[1]
+            );
+        }
         for pair in ascending.windows(2) {
             assert!(
                 d.order(&d.parse(pair[0]).unwrap(), &d.parse(pair[1]).unwrap())
@@ -509,6 +538,7 @@ mod tests {
             ("1.0.0-rc.1-alpine", "1.0.0-alpine"),
             ("v2.0-RC1", "v2.0"),
             ("1.27-alpine", "1.27-alpine"),
+            ("1.0-beta-1-alpine", "1.0-alpine"),
         ] {
             assert_eq!(docker_release(tag), release, "{tag}");
         }
