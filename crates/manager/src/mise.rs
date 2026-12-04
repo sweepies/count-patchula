@@ -469,43 +469,6 @@ impl Env {
     }
 }
 
-/// What npm, pnpm, aube, Yarn and Bun read where they fetch from: their
-/// own configuration variables, Node's (`NODE_OPTIONS` can load code,
-/// `NODE_EXTRA_CA_CERTS` changes trust), the homes their user
-/// configuration lives in, the binaries `PATH` finds, proxies and
-/// certificates, and what runs code in its process (`LD_PRELOAD`, `BASH_ENV`,
-/// `GIT_SSH_COMMAND`). `_` is mise's `_.path` or `_.python`, which set `PATH`.
-const NPM_ENV: &[&str] = &[
-    "NPM_CONFIG_",
-    "PNPM_CONFIG_",
-    "AUBE_",
-    "YARN_",
-    "COREPACK_",
-    "BUN_",
-    "NODE_",
-    "PATH",
-    "HOME",
-    "USERPROFILE",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "PROXY",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    // What runs code inside the client process: the dynamic loader, the
-    // shell, and how git fetches a dependency.
-    "LD_",
-    "DYLD_",
-    "BASH_",
-    "ENV",
-    "GIT_",
-    "SSH_ASKPASS",
-    "_",
-];
-
 /// npm `package_manager` values whose registry settings the Count checks:
 /// npm, pnpm and aube (embedded, `auto`'s default, or its own binary) read
 /// `.npmrc`, Bun `.npmrc` and `bunfig.toml`.
@@ -532,7 +495,7 @@ pub(crate) fn backend_settings(path: &str) -> bool {
 const BACKENDS: &[Backend] = &[
     Backend {
         names: &["npm"],
-        env: Env::Named(NPM_ENV),
+        env: Env::Any,
         project: Some(Project {
             settings: |path| {
                 crate::roles::named(crate::roles::NODE_SETTINGS, path)
@@ -888,7 +851,13 @@ fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
     BACKENDS
         .iter()
         .filter(move |backend| backend.env.redirected_by(key))
-        .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned()))
+        .flat_map(|backend| {
+            backend.names.iter().map(|name| match *name {
+                // Embedded aube never sees `[env]`; `redirected` decides.
+                "npm" => NPM_ENV.to_owned(),
+                name => name.to_owned(),
+            })
+        })
         .chain(
             CORE_ENV
                 .iter()
@@ -902,6 +871,30 @@ fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
 /// Marks a configuration that sets any `[env]` variable, for the backends
 /// the Count does not know.
 const ENV: &str = "env";
+
+/// Marks a configuration whose `[env]` reaches npm tools unless mise installs
+/// them with its embedded aube, which runs inside mise and never sees `[env]`.
+/// npm, pnpm, Bun and aube's own binary get every variable, and run node,
+/// lifecycle scripts and compilers with them: no list of names covers that.
+const NPM_ENV: &str = "env:npm";
+
+/// Whether the configurations `related` pin npm tools to mise's embedded
+/// aube: `npm.package_manager = "aube"`, which holds even when `npm.shell_out`
+/// is on, and which the project's setting decides over the user's.
+fn embedded_aube(related: &[Option<&Document<&str>>]) -> bool {
+    let chosen: Vec<Option<&str>> = related
+        .iter()
+        .filter_map(|doc| {
+            let npm = doc.as_ref()?.get("settings")?.get("npm")?;
+            Some(
+                npm.get("package_manager")
+                    .map(|v| v.as_str())
+                    .unwrap_or(None),
+            )
+        })
+        .collect();
+    !chosen.is_empty() && chosen.iter().all(|choice| *choice == Some("aube"))
+}
 
 /// The backends a mise configuration could send elsewhere, `*` standing
 /// for every tool; none when the Count cannot read it. Anything but the
@@ -1154,6 +1147,18 @@ pub(crate) fn redirected(
     let tool = patchula_mise::split(&dep.package).0;
     let mut kinds = backends(tool);
     kinds.push(format!("tool:{}", core_name(tool)));
+    let governs = |config: &str| {
+        let folder = config_root(config).unwrap_or_default();
+        dirs.iter()
+            .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
+    };
+    let embedded = embedded_aube(
+        &configs
+            .iter()
+            .filter(|config| governs(config))
+            .map(|config| around.config(config))
+            .collect::<Vec<_>>(),
+    );
     let mut related = Vec::new();
     for config in configs {
         let folder = config_root(config).unwrap_or_default();
@@ -1181,6 +1186,9 @@ pub(crate) fn redirected(
             // to an unknown backend this way would slip past the `env`
             // marker, and none does today.
             || (redirected.contains(ENV) && kinds.first().is_some_and(|kind| env_unknown(kind)))
+            || (!embedded
+                && redirected.contains(NPM_ENV)
+                && kinds.iter().any(|kind| kind == "npm"))
         {
             return Some(format!(
                 "settings in {config} may move where mise installs it from"

@@ -4730,27 +4730,15 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // A variable reaches core Python whatever its name, and core Rust and
-    // npm installs only when they read it; mise's own downloads (jq, node,
+    // A variable reaches core Python and npm installs whatever its name, core
+    // Rust only when it reads it, and mise's own downloads (jq, node,
     // erlang, go) never.
-    for (variable, rust, npm) in [
-        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false, false),
-        (
-            "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
-            true,
-            false,
-        ),
-        ("CARGO_HOME = \"{{config_root}}/cargo\"", true, false),
-        (
-            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-            false,
-            true,
-        ),
-        ("NODE_OPTIONS = \"--require ./hook.js\"", false, true),
-        ("LD_PRELOAD = \"{{config_root}}/hook.so\"", false, true),
-        ("GIT_SSH_COMMAND = \"./ssh\"", false, true),
-        ("PATH = \"{{config_root}}/bin\"", false, true),
-        ("_.path = \"bin\"", false, true),
+    for (variable, rust) in [
+        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false),
+        ("RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"", true),
+        ("CARGO_HOME = \"{{config_root}}/cargo\"", true),
+        ("OPENSSL_CONF = \"{{config_root}}/openssl.cnf\"", false),
+        ("_.path = \"bin\"", false),
     ] {
         let text = format!("{tools}\n[env]\n{variable}\n");
         for name in ["jq", "node", "erlang"] {
@@ -4758,7 +4746,12 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         }
         assert!(fails(lookup(&text, "python")), "{variable}");
         assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
-        assert_eq!(fails(lookup(&text, "npm:@acme/cli")), npm, "{variable}");
+        assert!(fails(lookup(&text, "npm:@acme/cli")), "{variable}");
+        // mise's embedded aube runs inside mise and never sees `[env]`.
+        let embedded = format!("{text}\n[settings]\nnpm.package_manager = \"aube\"\n");
+        assert_eq!(lookup(&embedded, "npm:@acme/cli"), None, "{variable}");
+        let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+        assert!(fails(lookup(&pnpm, "npm:@acme/cli")), "{variable}");
     }
     // Choosing an npm client whose registry settings the Count checks moves
     // nothing; other npm settings, and a Bun registry, move npm tools.
