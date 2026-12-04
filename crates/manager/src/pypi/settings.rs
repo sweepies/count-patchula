@@ -278,6 +278,11 @@ struct UvIndex {
     publish_url: Option<Value>,
     // Where the index's files download from; the packages are still its own.
     artifact_base_url: Option<Value>,
+    // Which of the index's versions uv takes, by date or hash; not where
+    // its packages come from.
+    exclude_newer: Option<Value>,
+    exclude_newer_package: Option<Value>,
+    hash_algorithm: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
