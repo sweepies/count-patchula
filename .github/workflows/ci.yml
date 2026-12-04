@@ -386,8 +386,8 @@ jobs:
       - uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/corpus-cache/cache.sqlite
-          key: corpus-v3-${{ github.run_id }}
-          restore-keys: corpus-v3-
+          key: corpus-v4-${{ github.run_id }}
+          restore-keys: corpus-v4-
       # A dry run looks every dependency up and plans every branch, editing
       # each manifest in memory, without writing anything.
       - name: Look up and plan every corpus dependency
@@ -404,7 +404,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/corpus-cache/cache.sqlite
-          key: corpus-v3-${{ github.run_id }}
+          key: corpus-v4-${{ github.run_id }}
       - name: Publish the corpus report
         if: always()
         uses: actions/upload-artifact@v7.0.2
