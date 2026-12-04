@@ -1,6 +1,6 @@
 [tools]
 rust = { version = "1.100.0", profile = "minimal", components = "clippy,rustfmt", mr_boxington = true }
-mr-boxington = "1.31.0"
+mr-boxington = "1.32.0"
 usage = "7.5.0"
 tak = "0.0.18"
 zig = "0.17.0"
