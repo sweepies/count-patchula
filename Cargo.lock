@@ -2452,6 +2452,7 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]

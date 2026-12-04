@@ -47,18 +47,18 @@ fn workspace_crates_inherit_the_workspace_version() {
     assert!(!manifests.is_empty());
     for manifest in manifests {
         let text = std::fs::read_to_string(&manifest).unwrap();
-        let package = text
-            .split("\n[")
-            .find(|section| section.starts_with("[package]"))
-            .unwrap_or_else(|| panic!("{}: no [package]", relative(&manifest)));
-        let versions: Vec<&str> = package
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("version"))
-            .collect();
-        assert_eq!(
-            versions,
-            ["version.workspace = true"],
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .unwrap_or_else(|e| panic!("{}: {e}", relative(&manifest)));
+        // `version.workspace = true`, however it is written.
+        let inherited = doc
+            .get("package")
+            .and_then(|package| package.get("version"))
+            .and_then(|version| version.get("workspace"))
+            .and_then(|workspace| workspace.as_bool())
+            == Some(true);
+        assert!(
+            inherited,
             "{}: take the version from the workspace",
             relative(&manifest)
         );
@@ -159,15 +159,31 @@ fn javascript_packages_go_through_aube() {
             if line.trim_start().starts_with('#') {
                 continue;
             }
-            let words: Vec<&str> = line.split_whitespace().collect();
+            // Words as a shell or nu would see them: quotes, nu's `^` and
+            // separators are not part of a command's name.
+            let words: Vec<&str> = line
+                .split(|c: char| c.is_whitespace() || "\"'`;&|()=,[]{}".contains(c))
+                .map(|word| word.trim_start_matches('^'))
+                .filter(|word| !word.is_empty())
+                .collect();
             let other = words.windows(2).find(|pair| {
-                matches!(pair[0], "npm" | "pnpm" | "yarn")
+                matches!(pair[0], "npm" | "pnpm" | "yarn" | "bun")
                     && matches!(
                         pair[1],
-                        "ci" | "install" | "add" | "run" | "exec" | "test" | "publish"
+                        "ci" | "i"
+                            | "install"
+                            | "add"
+                            | "run"
+                            | "exec"
+                            | "x"
+                            | "dlx"
+                            | "test"
+                            | "publish"
                     )
             });
-            let npx = words.iter().any(|word| *word == "npx" || *word == "pnpx");
+            let npx = words
+                .iter()
+                .any(|word| matches!(*word, "npx" | "pnpx" | "bunx"));
             assert!(
                 other.is_none() && !npx,
                 "{}:{}: use aube",

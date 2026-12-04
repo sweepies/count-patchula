@@ -457,12 +457,14 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
 }
 
 # The paths patchula-testkit's repo_invariants test reads: crate manifests and
-# sources, file tasks, workflows and the mise configuration.
+# sources, file tasks, workflows, the mise configuration, and a JavaScript
+# lockfile anywhere.
 def repo-rules-path [path: string]: nothing -> bool {
   (
     ($path =~ '^crates/[^/]+/(Cargo\.toml$|src/)')
     or (starts-with-any $path "mise-tasks/" ".github/workflows/")
     or $path in [mise.toml tasks.toml]
+    or ($path | path basename) in [package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb]
   )
 }
 
