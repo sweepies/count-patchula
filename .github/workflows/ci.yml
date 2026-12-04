@@ -315,7 +315,7 @@ jobs:
       # cannot lock, so locked mode would refuse them.
       MISE_LOCKED: "0"
       # The Rust tools and the lockfile engines; none of the lint tools.
-      MISE_DISABLE_TOOLS: tak,usage,nu,hk,pkl,jactionlint,betterleaks,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint,http:deepsource
+      MISE_DISABLE_TOOLS: tak,usage,nu,hk,pkl,jactionlint,betterleaks,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint
     steps:
       - uses: actions/checkout@v7.0.1
         with:

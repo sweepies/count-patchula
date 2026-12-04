@@ -1,6 +1,12 @@
 #!/usr/bin/env nu
 #MISE description="Refresh backend identities from the installed mise published registry"
 
+# crates/mise/registry.json is data from mise's registry
+# (https://github.com/jdx/mise/tree/main/registry, MIT licensed), as
+# `mise registry --json` prints it. It only tells which GitHub repositories the
+# mise-versions mirror lists; tool lookups never read it, and no plugin code is
+# read or run. Review the data diff after a refresh.
+
 def main [] {
   let registry = ^mise registry --json | from json | reduce -f {} {|entry, registry| $registry | insert $entry.short $entry.backends }
   ($registry | to json --indent 2) + "\n" | save --force crates/mise/registry.json

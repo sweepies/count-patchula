@@ -583,39 +583,6 @@ url = "https://getcomposer.org/download/2.10.3/composer.phar"
 checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
 url = "https://getcomposer.org/download/2.10.3/composer.phar"
 
-[[tools."http:deepsource"]]
-version = "2.0.55"
-backend = "http:deepsource"
-specifiers = ["2.0.55"]
-
-[tools."http:deepsource"."platforms.linux-arm64"]
-checksum = "sha256:62294eaf9ae86c0fb97a55d6796bada1ea7b04d680f3ff5dc2d8d1635a5b91d4"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_arm64.tar.gz"
-
-[tools."http:deepsource"."platforms.linux-arm64-musl"]
-checksum = "sha256:62294eaf9ae86c0fb97a55d6796bada1ea7b04d680f3ff5dc2d8d1635a5b91d4"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_arm64.tar.gz"
-
-[tools."http:deepsource"."platforms.linux-x64"]
-checksum = "blake3:4ed0a4aaa97e521caa5cb7983e394d3dfab604d9874a7f1a8ab53f42aa762f0a"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_amd64.tar.gz"
-
-[tools."http:deepsource"."platforms.linux-x64-baseline"]
-checksum = "sha256:3d8264fef2487b39a7b9efd801d06bce8d04fe1ed8d5b5f13a876cd31e5a680d"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_amd64.tar.gz"
-
-[tools."http:deepsource"."platforms.linux-x64-musl"]
-checksum = "sha256:3d8264fef2487b39a7b9efd801d06bce8d04fe1ed8d5b5f13a876cd31e5a680d"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_amd64.tar.gz"
-
-[tools."http:deepsource"."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:3d8264fef2487b39a7b9efd801d06bce8d04fe1ed8d5b5f13a876cd31e5a680d"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_linux_amd64.tar.gz"
-
-[tools."http:deepsource"."platforms.macos-arm64"]
-checksum = "sha256:4b467a3ce2b26a527a6a00f6037e1d0744a32d5bdbb7af89fbe72d0c060a74b6"
-url = "https://cli.deepsource.com/build/deepsource_2.0.55_darwin_arm64.tar.gz"
-
 [[tools."http:nix"]]
 version = "2.35.5"
 backend = "http:nix"

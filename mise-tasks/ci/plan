@@ -24,7 +24,7 @@ const FULL_SHARDS = 3
 # mise.toml tools that only hk's lint steps run.
 const LINT_TOOLS = [
   hk pkl jactionlint betterleaks zizmor "forgejo:wvhulle/nu-lint" "cargo:nu-lint"
-  "http:deepsource" tak usage nu
+  tak usage nu
 ]
 const DOCS_TASKS = ["docs:install" "docs:dev" "docs:build" "docs:deploy" "docs:upload"]
 
