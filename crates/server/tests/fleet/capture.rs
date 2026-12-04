@@ -1,5 +1,5 @@
-//! The debug events a full run's bookkeeping comes from: the replay's
-//! verdict per repository (`patchula_engine::replay`) and the receipts'
+//! The debug events a full run's bookkeeping comes from: the quiet check's
+//! verdict per repository (`patchula_engine::sweep`) and the receipts'
 //! restore outcome per repository and per plan (`patchula_update::receipts`).
 //! Events inside the server's differential, under its `differential` span,
 //! are left out: they belong to the shadow run, not the server's.
@@ -12,7 +12,7 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 const TARGETS: [&str; 3] = [
-    "patchula_engine::replay",
+    "patchula_engine::sweep",
     "patchula_update::receipts",
     "patchula_server::differential",
 ];

@@ -1,15 +1,10 @@
-//! The poller's reads: re-reading watched catalogs, OSV queries and
-//! digests for the whole fleet, through the same catalog path, OSV batch
-//! and digest reads a run uses, and writing the same `catalog` and
-//! `osv-listing` rows. The server decides which rows are due and which
-//! engine reads them (`crates/server`).
+//! The poller's reads: re-reading watched catalogs and OSV queries for the
+//! whole fleet, through the same catalog path and OSV batch a run uses, and
+//! writing the same `catalog` and `osv-listing` rows. The server decides
+//! which rows are due and which engine reads them (`crates/server`).
 use super::*;
-use patchula_cache::watch::{Kind, Poll};
+use patchula_cache::watch::Poll;
 use patchula_datasource::AdvisoryQuery;
-
-/// Image digest reads a poll runs at once; the per-host governors do the
-/// real limiting.
-const IMAGE_POLL_FAN_OUT: usize = 100;
 
 /// GitHub credentials that never yield a token: the public poller's
 /// identity. No public source reads GitHub, and should one try, its read
@@ -49,53 +44,21 @@ impl Engine {
     /// public rows when `public`, else this engine's scoped ones, and
     /// stores the views as a run would. Each view is read again for the
     /// versions its stored lookup described, revalidating through the HTTP
-    /// cache so no freshness floor answers it. A mise listing is made for
-    /// one of the row's `dependents` (each a repository of this engine's
-    /// installation that lists the row, with whether it is private): the
-    /// repository its key names, or one whose own lookup would have the
-    /// key's access, as a batch makes it for a repository that asked for
-    /// the tool. A row that has no stored view to describe, or a mise
-    /// listing no dependent can be made for, is deferred to the runs that
-    /// list it.
+    /// cache so no freshness floor answers it. A row whose key the poller
+    /// does not watch, or that has no stored view to describe, is
+    /// deferred to the runs that list it.
     pub async fn poll_catalogs(
         &self,
         keys: &[String],
-        dependents: &[Vec<(String, bool)>],
         public: bool,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<Poll>> {
         let mut parsed: Vec<Option<LookupKey>> = Vec::with_capacity(keys.len());
         let mut candidates = CatalogCandidates::new();
-        let mut vias = MiseVias::new();
-        for (at, json) in keys.iter().enumerate() {
+        for json in keys {
             let key = serde_json::from_str::<LookupKey>(json)
                 .ok()
-                .filter(|key| self.catalog_bound(key) > 0)
-                .filter(|key| {
-                    if key.2 == MiseAccess::Run {
-                        return true;
-                    }
-                    let via =
-                        dependents
-                            .get(at)
-                            .into_iter()
-                            .flatten()
-                            .find_map(|(name, private)| {
-                                let repository = MiseRepository {
-                                    name: name.clone(),
-                                    private: Some(*private),
-                                };
-                                (self.sources.mise_access(Some(&repository), &key.1.name) == key.2)
-                                    .then_some(repository)
-                            });
-                    match via {
-                        Some(via) => {
-                            vias.insert(key.clone(), via);
-                            true
-                        }
-                        None => false,
-                    }
-                });
+                .filter(|key| self.catalog_bound(key, 0) > 0);
             let key = match key {
                 Some(key) => self
                     .view_in(&key, public)
@@ -110,7 +73,12 @@ impl Engine {
         }
         let wanted: BTreeSet<LookupKey> = parsed.iter().flatten().cloned().collect();
         let (fetched, sends) = self
-            .catalogs(wanted, &self.sources.revalidating(), &vias, &candidates)
+            .catalogs(
+                wanted,
+                &self.sources.revalidating(),
+                &MiseVias::new(),
+                &candidates,
+            )
             .await;
         let stored = self
             .store_views(&fetched, sends, &candidates, now, public)
@@ -174,65 +142,6 @@ impl Engine {
                 (Some(query), Some(listing)) => Poll::Observed {
                     content: patchula_manager::hash_json(&listing.get(query))
                         .expect("advisory IDs serialize"),
-                },
-            })
-            .collect())
-    }
-
-    /// Re-reads the digests `keys` name (each a watch row's key JSON, a
-    /// `[package, reference]` pair) of `kind`, public rows when `public`,
-    /// else this engine's scoped ones. Git refs and mutable tags go through
-    /// the batched tag read, a few requests for a whole installation's rows;
-    /// an image tag through its registry, as a run reads it. A row's
-    /// content is the digest itself. A git row is always scoped, since the
-    /// installation token reads it, so a public one fails, as does a public
-    /// image poll that sent a credential or asked a URL an operator entry
-    /// covers.
-    pub async fn poll_digests(
-        &self,
-        kind: Kind,
-        keys: &[String],
-        public: bool,
-    ) -> Result<Vec<Poll>> {
-        let parsed: Vec<Option<DigestKey>> = keys
-            .iter()
-            .map(|json| serde_json::from_str::<DigestKey>(json).ok())
-            .collect();
-        let wanted: BTreeSet<DigestKey> = parsed.iter().flatten().cloned().collect();
-        let fresh = self.sources.revalidating();
-        let found: BTreeMap<DigestKey, Option<String>> = match kind {
-            Kind::Ref | Kind::Tag if !public => fresh
-                .fresh_tag_digests(&wanted)
-                .await
-                .into_iter()
-                .map(|(key, found)| (key, found.ok()))
-                .collect(),
-            Kind::Image => {
-                stream::iter(wanted)
-                    .map(|(package, tag)| {
-                        let fresh = &fresh;
-                        async move {
-                            let (found, sent) = patchula_http::tracked(Box::pin(
-                                fresh.registry_digest(&package, &tag),
-                            ))
-                            .await;
-                            let found = found.ok().filter(|_| !public || self.public_read(&sent));
-                            ((package, tag), found)
-                        }
-                    })
-                    .buffer_unordered(IMAGE_POLL_FAN_OUT)
-                    .collect()
-                    .await
-            }
-            _ => BTreeMap::new(),
-        };
-        Ok(parsed
-            .iter()
-            .map(|key| match key {
-                None => Poll::Deferred,
-                Some(key) => match found.get(key).cloned().flatten() {
-                    Some(content) => Poll::Observed { content },
-                    None => Poll::Failed,
                 },
             })
             .collect())

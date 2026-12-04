@@ -608,9 +608,7 @@ moved upstream in the workflows it lists, as [gh-actions-lock](#gh-actions-lock)
 describes, with no release-age wait. When the relock fails, the branch still
 carries the other lockfiles' refresh and the failure becomes a report
 warning; it fails the branch only when nothing else changed. The
-default window is Monday from 00:00 UTC plus an offset of up to four hours
-fixed by the repository's name, to 04:00 UTC, so refreshes spread over the
-morning; the CLI, the Action and the server keep the same rule. Explicit update windows
+default window is Monday 00:00 to 04:00 UTC; explicit update windows
 replace it. Windows work as for updates: the first run after a window time
 picks it up, however often the Count runs. A maintenance resolve has no
 update to take a wait from, so for Cargo the run holds everything it newly

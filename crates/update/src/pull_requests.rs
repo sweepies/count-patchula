@@ -73,7 +73,7 @@ pub(crate) fn recheck_hashed(recheck: Recheck) -> &'static str {
 /// Whether the Count should merge this plan itself once its checks pass:
 /// never while a lockfile is pending; maintenance plans follow the default
 /// policy, and every other plan merges only when all its changes opt in.
-pub(crate) fn merge_requested(plan: &Plan, policy: &patchula_config::Policy) -> bool {
+pub fn merge_requested(plan: &Plan, policy: &patchula_config::Policy) -> bool {
     !plan.action().lockfile_pending
         && if plan.is_maintenance() {
             policy.merge

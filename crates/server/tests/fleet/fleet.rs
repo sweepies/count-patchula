@@ -43,8 +43,6 @@ pub struct Repo {
     /// `prs.dashboard`: plain repositories at an index of 1 modulo 4 keep
     /// one, 17 of the 77 plain ones in every hundred.
     pub dashboard: bool,
-    /// More config lines inside `prs { }` and `defaults { }`, for scenarios.
-    pub extra: (String, String),
 }
 
 impl Repo {
@@ -157,8 +155,8 @@ impl Repo {
         };
         self.configured().then(|| {
             format!(
-                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = {}{} }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}{}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\n",
-                self.dashboard, self.extra.0, self.wait, self.extra.1
+                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = {} }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\n",
+                self.dashboard, self.wait
             )
         })
     }
@@ -316,7 +314,6 @@ pub fn generate(rng: &mut Rng, size: &Size, start: i64) -> (World, Vec<Repo>) {
             pushes: 0,
             installation: 1 + (i / size.repos) as u64,
             dashboard: shape == Shape::Plain && i % 4 == 1,
-            extra: Default::default(),
         });
     }
     (world, repos)

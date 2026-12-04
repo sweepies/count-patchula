@@ -182,16 +182,15 @@ with today's.
   the upstream events and pushes.
 - **Server.** The real runtime through `patchula_server::testing`, which
   the crate's `testing` feature builds: the same engines, queue, webhook
-  router, timer and worker turn `serve` runs. The walk is event-driven:
-  each step goes to the earliest of the next event, the next instant the
-  server schedules anything (a claimable queue row, a due time, a watch
-  row's poll, a probe; at least a minute on) and the next hourly oracle
-  check. At each step it runs the [poller](/internals/scheduler/) and the
-  probe over what is due, a timer tick and the workers until the queue is
-  dry, as the server's tasks would have between the walk's steps; their
-  requests count with the rest. It posts signed webhook deliveries through
-  the router. The oracle keeps comparing against the repository's last row
-  that was not stale.
+  router, sweep enqueue and worker turn `serve` runs. The simulation
+  decides when the sweep fires (from `sweepCron`), posts signed webhook
+  deliveries through the router, and drains the queue. Before each sweep
+  and each event it runs the [poller](/internals/scheduler/) over every
+  watch row due at that instant, as the poller's task would have between
+  the walk's steps; its requests count with the rest. A run that leaves a
+  repository stale wakes the walk once the requeue delay passes, as a
+  worker would claim it then, and the oracle keeps comparing against the
+  repository's last row that was not stale.
 - **Clock.** Every wall-clock read on the server's path, the cache's, the
   HTTP freshness rules' and the datasources' goes through
   `patchula_cache::clock`; the GitHub client keeps the system clock, so
@@ -204,22 +203,16 @@ with today's.
 
 ### The oracle
 
-After each event, after each step's workers for every repository they
-claimed, and every hour, the oracle builds a fresh
+After each event and after each hourly sweep, the oracle builds a fresh
 engine with an empty cache for each installation, from the same operator
 settings and App, and dry-runs that installation's affected repositories at
 the simulated instant. It compares two
 things for each configured repository:
 
-- the dry run's report row with the answer the server settled on: when the
-  dry run's row hashes to the settled row's `evaluated`, it matches (a
-  replay may settle a new answer without a run, such as a release still
-  under its wait); otherwise it is compared with the row of the
-  repository's last full run,
-  which is the answer the server last wrote: a replay settles without a
-  run when its hash is the same, or when a new answer asks for no write;
-  the comparison clears
-  the fields time alone fills, as the replay's hash does;
+- the dry run's report row with the row of the repository's last full run,
+  which is the answer the server settled on, since a quiet sweep finishes a
+  repository only when its replay hashes the same; the comparison clears
+  the fields time alone fills, as the quiet sweep's hash does;
 - the open PR set: every PR the Count has open must be one the dry run
   plans, and as many planned PRs must be open as `prs.concurrent` allows.
   A dry run reads no PR inventory, so it cannot apply the limit itself.
@@ -235,7 +228,7 @@ differences its package can explain. A push with its webhook covers
 everything; one without covers the rest of the row (its commit) and the
 package it moved, if it moved one. A
 difference's deadline is the latest among the events that could explain
-it, each counted from the event's own instant, or an hour after it was
+it, each counted from the event's own instant, or one sweep after it was
 first seen when no event can. It fails the run when an observation finds
 it past its deadline, or when it heals after its deadline: a difference
 gone by an observation is judged at that observation's instant, the first
@@ -248,34 +241,34 @@ The bounds, from the code and the default settings:
 
 | Event | Bound |
 | --- | --- |
-| Publish, prerelease, deprecation | `freshnessSecs` + slack, whatever the wait |
-| Release reaching `waitHours` | slack (its due time) |
-| Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + slack |
+| Publish, prerelease, deprecation | `reuse_hours(waitHours)` + sweep + slack; `pollSecs` + sweep + slack with no wait |
+| Release reaching `waitHours` | sweep + slack (`next_due`) |
+| Advisory, lockfile-only advisory | `advisoryFreshnessSecs` + sweep + slack |
 | Push with webhook | slack |
-| Push without webhook | catch-up probe (`freshnessSecs`) + slack |
-| Moved action tag, moved image tag | `freshnessSecs` + slack |
+| Push without webhook | sweep (its probe) + slack |
+| Moved action tag, moved image tag | sweep + slack |
 | A person's merge of a PR, a merge or close of the Count's PR, a dashboard tick, a completed check | slack |
-| Merge or close of the Count's PR with every delivery lost | catch-up probe (`freshnessSecs`) + slack |
+| Merge or close of the Count's PR with every delivery lost | sweep (its probe) + slack |
 | Push adding `patchula.pkl`, with webhook | slack |
-| Push adding `patchula.pkl`, without webhook | catch-up probe (`freshnessSecs`) + slack |
+| Push adding `patchula.pkl`, without webhook | sweep (its probe) + slack |
 
 A delivered GitHub-side event covers every difference in its repository,
 as does a push adding a config. A lost merge or close of the Count's PR
 covers the rest of the row, every PR difference and the dependency its
 branch updates, and stays pending until none of those differences remains:
 a close changes no commit, so the row alone cannot tell it was seen. The
-catch-up is the [probe](/internals/scheduler/#the-catch-up-probe), which the
-walk runs at every step, as it runs the poller: a repository it finds
-different runs at the next drain, which is what a lost delivery waits for.
+next sweep's probe is the catch-up: it finds the moved head, the closed PR
+or the added config and runs the repository, which is what a lost delivery
+waits for.
 
 ### The differential
 
 Every server run in a test build passes a fixpoint check
 (`crates/server/src/runtime/differential.rs`): straight after the run, a
 cold full run of the repositories it settled, at the same instant, must
-reach the same report hash (the replay's) and attempt no write. The
+reach the same report hash (the quiet sweep's) and attempt no write. The
 cold run is a fresh engine over a copy of the server's cache with the
-`config-absent` hints dropped, so nothing it
+stored answers the sweep skips with (`quiet-run`) dropped, so nothing it
 does can heal what it looks for, and it sends through a transport that
 refuses every GitHub write and marks every read with
 `x-patchula-uncounted`. The fakes answer a marked request from the same
@@ -288,14 +281,6 @@ fleet scenarios and the simulation) without cases of its own. A finding
 fails the test; the simulation collects them instead and reports them with
 its other numbers.
 
-The same place, once the run's claims have settled, checks the replay: a
-quiet check of the settled repositories at that instant must send no
-request, and one whose settled rows are all inside their bound must miss
-nothing in the store (`Engine::replay_findings`, see [quiet checks read
-only the store](/internals/scheduler/#quiet-checks-read-only-the-store)).
-A test can make a replay read an image tag no input lists
-(`patchula_engine::with_unlisted_replay_read`), which the check fails.
-
 The same place checks the public record. The open PRs the run left for its
 record (`patchula_update::open`, `Engine::run_settled_at`) must equal, field
 for field, what the old record path shows at that instant: a listing of
@@ -306,9 +291,19 @@ checked, an empty view included, which must meet an empty listing. It runs
 while the run's repository locks are still held, and the differential's
 switch turns it off too.
 
-`freshnessSecs` is an hour by default; slack is five minutes, for the
-minute rounding of event times and steps. The simulation prints the table
+`reuse_hours(w)` is `None` for `w = 0`, else `w - 1` clamped to 1–24 hours
+(`crates/engine/src/catalogs.rs`); the sweep is `sweepCron`'s interval, an
+hour by default; `pollSecs` is an hour by default; slack is five minutes,
+for the minute rounding of event times. The simulation prints the table
 with its values.
+
+The no-wait catalog bound is interim. A run serves a catalog the poller
+confirmed within `pollSecs`, so a release published just after the last
+poll is seen by the next poll and acted on at the sweep after it: up to
+two hours at the defaults, where a run reading the catalog every sweep
+took one. Once a changed row wakes the repositories that read it, the
+bound returns to about one poll interval plus the wake delay
+([poller](/internals/scheduler/#bounds)).
 
 ### Running it
 
@@ -316,9 +311,7 @@ The simulation is excluded from the normal suite and from CI; the rest of
 the suite runs there as usual, the oracle's pure unit tests included, and
 so do the poller's scenarios (`crates/server/tests/fleet/scenarios.rs`):
 small hand-made worlds on the same upstreams, each pinning the requests a
-poll or a replay sends, which take turns since each freezes the clock.
-Their harness's `sweep` queues a replay of every settled repository, which
-the server never does on its own, to measure what one costs. The
+poll or a sweep sends, which take turns since each freezes the clock. The
 simulation runs on demand, as an ignored test, and a PR
 that changes the scheduler, the cache or how catalogs are read runs it and
 reports the numbers. It discards its transcript as it goes and reports
@@ -344,13 +337,13 @@ otherwise not byte-reproducible: settle times are real microseconds, and
 a few npm and registry requests a day vary from run to run with how the
 cache's worker threads interleave with the server's concurrent lookups.
 
-It prints TSV tables: per day, oracle checks, batches, full runs by report
-status, repositories the replay settled, worker seconds and requests
+It prints TSV tables: per day, sweeps, batches, full runs by report
+status, repositories the quiet check skipped, worker seconds and requests
 by host (GitHub REST and GraphQL, npm, the npm mirror, the registry, OSV),
 the poller's polls by kind and how many found a change, the catalogs
 read live again before a write, and the runs such a re-read left stale
 because a catalog had changed;
-GitHub requests by API, phase (`poller`, `replay` for the replay,
+GitHub requests by API, phase (`poller`, `replay` for the quiet check,
 `run`), endpoint class,
 call site and answer (2xx, 304, other): 304s are apart because GitHub does
 not count them against the primary rate limit. Call sites come from
@@ -358,15 +351,13 @@ not count them against the primary rate limit. Call sites come from
 around each stage (`scan`, `inventory`, `lifecycle`, `cleanup`,
 `publish-base`, `branch-rewrite`, `pr-fresh`, `obsolete`, `dashboard`,
 `check-candidate`, `record`, …) and which only test builds keep. Per day,
-the repositories the replay re-evaluated and those it settled, with the
-replay's tokio and wall time (the tokio time stays near zero, since a
-replay reads only the store); full runs by cause (the claim's strongest cause, and for a replay the
-replay's verdict: no stored answer, a due time, no stored config,
-extraction or demand, an incomplete answer, a failed plan, a new or
-changed plan, a plan gone) and how many of each wrote on GitHub; full runs by restore
+full runs by cause (the claim's priority, and for a sweep claim the quiet
+check's verdict: no stored answer, a due time, the probe's difference
+(head, refs, pulls, dashboard, config) or two failed probes, no stored
+config, no stored extraction, a changed answer) and how many of each wrote on GitHub; full runs by restore
 outcome and reason (complete, or partial with the receipts' reason, the
 `obsolete`, `bannered` and `unsettled` flags and each plan's fallback
-reason), read from the debug events the replay and
+reason), read from the debug events the quiet check and
 `restore_inventory` log; and PR reads per run that took the full write
 path, by call site. Then the differential's cold runs and the settled
 repositories they checked;

@@ -17,8 +17,7 @@ use patchula_datasource::AdvisoryQuery;
 
 /// The reads the lookup stages sent to a source: catalogs looked up rather
 /// than reused, OSV queries, git refs and image tags. The speculative
-/// digest prefetch is not among them. A replay books what it missed in
-/// the same shape.
+/// digest prefetch is not among them.
 #[derive(Debug, Default)]
 pub(crate) struct Reads {
     pub catalogs: BTreeSet<LookupKey>,
@@ -101,13 +100,6 @@ pub(crate) fn unlisted(reads: &Reads, work: &[Work]) -> Vec<String> {
     uncovered(reads, work.iter().flat_map(|w| w.inputs.iter().flatten()))
 }
 
-/// The bound of a vulnerable dependency's catalog: the catalog's `bound`,
-/// or the advisory window when shorter. A window of 0 reuses nothing, so
-/// the catalog is read live.
-fn vulnerable_bound(bound: i64, advisory: i64) -> i64 {
-    bound.min(advisory).max(0)
-}
-
 /// A digest read's content: the digest, or nothing for a failed read.
 fn digest_content(found: Option<&std::result::Result<String, Failure>>) -> Option<String> {
     found.and_then(|result| result.as_ref().ok()).cloned()
@@ -127,26 +119,20 @@ impl Engine {
         )
     }
 
-    /// The bound of every watched input: the freshness interval,
-    /// `server.freshnessSecs` (its default outside a server).
-    pub(crate) fn poll_bound(&self) -> i64 {
-        self.watch
-            .map_or(crate::DEFAULT_FRESH_MS, |watch| watch.fresh_ms)
-    }
-
-    /// The bound of a catalog input: one poll interval, whatever its
-    /// dependents wait, mise listings and flake inputs included.
-    pub(crate) fn catalog_bound(&self, _key: &LookupKey) -> i64 {
-        self.poll_bound()
-    }
-
-    /// The bound of a catalog a dependency with an open advisory reads:
-    /// [`Engine::catalog_bound`], or `http.advisoryFreshnessSecs` when that
-    /// is shorter, so a fix release is seen as soon as a new advisory is.
-    pub(crate) fn vulnerable_bound(&self, key: &LookupKey) -> i64 {
-        vulnerable_bound(
-            self.catalog_bound(key),
-            self.http.advisory_freshness().as_millis() as i64,
+    /// The bound of a catalog input read by a repository whose shortest
+    /// wait for it is `wait` hours: its reuse window, or the poll interval
+    /// with no wait. 0 for a key the poller does not watch: a mise listing
+    /// or flake input, which run tools.
+    pub(crate) fn catalog_bound(&self, key: &LookupKey, wait: u32) -> i64 {
+        if key.2 != MiseAccess::Run || matches!(key.1.source, Source::Mise | Source::Nix) {
+            return 0;
+        }
+        crate::catalogs::reuse_hours(wait).map_or_else(
+            || {
+                self.watch
+                    .map_or(crate::DEFAULT_POLL_MS, |watch| watch.poll_ms)
+            },
+            |hours| i64::from(hours) * 3_600_000,
         )
     }
 
@@ -177,30 +163,17 @@ impl Engine {
             // The plan's catalogs, the lockfile packages a vulnerability
             // promoted and the second pass's vulnerable catalogs: every key a
             // dependency holds once the fetch stage ends, with the shortest
-            // bound among the repository's dependencies on it. A dependency
-            // with an open advisory reads its catalog under the vulnerable
-            // bound.
-            let mut catalogs: BTreeMap<&LookupKey, i64> = BTreeMap::new();
+            // wait among the repository's dependencies on it.
+            let mut catalogs: BTreeMap<&LookupKey, u32> = BTreeMap::new();
             for dep in &repo.dependencies {
                 if let Some(key) = dep.needs.catalog_key.as_ref() {
-                    let vulnerable = dep
-                        .needs
-                        .advisory
-                        .as_ref()
-                        .and_then(|query| lookups.advisories.get(query))
-                        .is_some_and(|found| !found.is_empty());
-                    let bound = if vulnerable {
-                        self.vulnerable_bound(key)
-                    } else {
-                        self.catalog_bound(key)
-                    };
                     catalogs
                         .entry(key)
-                        .and_modify(|known| *known = (*known).min(bound))
-                        .or_insert(bound);
+                        .and_modify(|wait| *wait = (*wait).min(dep.needs.wait_hours))
+                        .or_insert(dep.needs.wait_hours);
                 }
             }
-            for (key, bound) in catalogs {
+            for (key, wait) in catalogs {
                 let content = catalog_contents
                     .entry(key)
                     .or_insert_with(|| match lookups.catalogs.get(key) {
@@ -218,7 +191,7 @@ impl Engine {
                         .as_ref()
                         .and_then(|_| lookups.observed.get(key).copied()),
                     content,
-                    max_age_ms: bound,
+                    max_age_ms: self.catalog_bound(key, wait),
                 });
             }
             // An advisory input hashes the listing as OSV gave it, the same
@@ -253,11 +226,8 @@ impl Engine {
                 let content = lookups.osv_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.image_listing_public, content));
             }
-            // A run reads its digests live; the poller re-reads them every
-            // poll interval, for the replay. A forge ref is answered from its
-            // forge's tag catalog, which carries the bound, so its own row is
-            // not polled.
-            let forge = Source::ForgeTags.as_str();
+            // Digests are read live every run; the poller does not watch
+            // them yet.
             let digest =
                 |kind: Kind, scope: Option<String>, key: &DigestKey, source: &str, found| {
                     let content = digest_content(found);
@@ -269,11 +239,7 @@ impl Engine {
                         name: key.0.clone(),
                         observed_at: content.as_ref().map(|_| now),
                         content,
-                        max_age_ms: if source == forge {
-                            0
-                        } else {
-                            self.poll_bound()
-                        },
+                        max_age_ms: 0,
                     }
                 };
             // Exactly the digests the repository's own dependencies asked
@@ -294,20 +260,10 @@ impl Engine {
                         .min()
                         .and_then(crate::catalogs::reuse_hours)
                         .is_some();
-                // A forge ref only when every asker reads it from its
-                // forge's tag catalog: any other asker needs the ref polled.
-                let source = if askers
+                let source = askers
                     .iter()
-                    .all(|asker| asker.catalog == Some(Source::ForgeTags))
-                {
-                    forge
-                } else {
-                    askers
-                        .iter()
-                        .filter_map(|asker| asker.catalog)
-                        .find(|catalog| *catalog != Source::ForgeTags)
-                        .map_or("github", Source::as_str)
-                };
+                    .find_map(|asker| asker.catalog)
+                    .map_or("github", Source::as_str);
                 rows.push(digest(
                     if tag { Kind::Tag } else { Kind::Ref },
                     Some(scope.clone()),
@@ -337,14 +293,6 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_vulnerable_catalog_takes_the_shorter_bound_and_a_zero_window_reads_live() {
-        let hour = 3_600_000;
-        assert_eq!(vulnerable_bound(hour, 1_800_000), 1_800_000);
-        assert_eq!(vulnerable_bound(hour, 2 * hour), hour);
-        assert_eq!(vulnerable_bound(hour, 0), 0, "advisoryFreshnessSecs = 0");
-    }
 
     fn input(kind: Kind, key: String) -> Input {
         Input {

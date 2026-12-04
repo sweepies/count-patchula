@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 mod installations;
 mod poller;
-mod probe;
 mod public;
 mod redelivery;
 mod reload;

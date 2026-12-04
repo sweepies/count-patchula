@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 use hmac::{Hmac, KeyInit, Mac};
 use patchula_cache::{
     Cache,
-    queue::{Cause, Work},
+    queue::{Priority, Work},
 };
 use patchula_config::settings::{Settings, Triggers};
 use serde::Deserialize;
@@ -384,8 +384,8 @@ pub async fn receive(
         }
     }
     let settings = state.settings.current();
-    let (work, cause, reason) = match classify(event, &payload, &settings, &state.bot_login) {
-        Ok((work, cause)) => {
+    let (work, reason) = match classify(event, &payload, &settings, &state.bot_login) {
+        Ok(work) => {
             let reason = if resolution.is_some() {
                 "installation-resolved"
             } else if work.iter().any(|w| w.repo.is_empty()) {
@@ -393,12 +393,12 @@ pub async fn receive(
             } else {
                 "repository trigger"
             };
-            (work, Some(cause), reason)
+            (work, reason)
         }
         Err(_) if resolution == Some("installation-not-found") => {
-            (Vec::new(), None, "installation-not-found")
+            (Vec::new(), "installation-not-found")
         }
-        Err(reason) => (Vec::new(), None, reason),
+        Err(reason) => (Vec::new(), reason),
     };
     let unread = match track(&state.cache, event, &payload, &settings).await {
         Ok(unread) => unread,
@@ -420,7 +420,6 @@ pub async fn receive(
         .enqueue(
             Some(delivery.into()),
             work,
-            cause,
             patchula_cache::clock::unix_ms(),
             settings.server.coalescing_ms as i64,
         )
@@ -713,23 +712,19 @@ impl Trigger {
     }
 }
 
-/// The work a delivery enqueues, never empty, and why, or why it enqueues
-/// none. The gates run in a fixed order — the bot's own delivery, the
+/// The work a delivery enqueues, never empty, or why it enqueues none.
+/// The gates run in a fixed order — the bot's own delivery, the
 /// installation allowlist, the trigger, the repository allowlist — and the
-/// first that fails names the reason. Of the bot's own deliveries, only
-/// his merges wake anything: a push to the default branch and a merged
-/// pull request of his, which a run causes once per pull request, so they
-/// cannot loop.
+/// first that fails names the reason.
 pub(crate) fn classify(
     event: &str,
     payload: &Payload,
     settings: &Settings,
     bot: &str,
-) -> Result<(Vec<Work>, Cause), &'static str> {
+) -> Result<Vec<Work>, &'static str> {
     const UNRELATED: &str = "unrelated event or action";
     const NOT_ALLOWLISTED: &str = "not allowlisted";
-    let own = payload.from(bot);
-    if own && !matches!(event, "push" | "pull_request") {
+    if payload.from(bot) {
         return Err("own-bot ignored");
     }
     let Some(id) = payload.allowed_installation(settings) else {
@@ -748,18 +743,18 @@ pub(crate) fn classify(
         };
         if repos.is_empty() {
             // Discovery is durable too; repository enumeration runs in the worker.
-            return Ok((vec![Work::new(id, String::new())], Cause::Discovery));
+            return Ok(vec![Work::repository(id, String::new())]);
         }
         let work: Vec<_> = repos
             .iter()
             .filter_map(|r| r.full_name.as_deref())
             .filter(|repo| settings.allows(id, repo))
-            .map(|repo| Work::new(id, repo.to_ascii_lowercase()))
+            .map(|repo| Work::repository(id, repo.to_ascii_lowercase()))
             .collect();
         return if work.is_empty() {
             Err(NOT_ALLOWLISTED)
         } else {
-            Ok((work, Cause::Added))
+            Ok(work)
         };
     }
     let repository = payload.repository.as_ref();
@@ -801,10 +796,12 @@ pub(crate) fn classify(
         return if checks.is_empty() {
             Err(UNRELATED)
         } else {
-            Ok((
-                vec![Work::new(id, repo.to_ascii_lowercase())],
-                Cause::Check { prs: checks },
-            ))
+            Ok(vec![Work {
+                installation: id,
+                repo: repo.to_ascii_lowercase(),
+                check_prs: Some(checks),
+                priority: Priority::Check,
+            }])
         };
     }
     let before = payload
@@ -815,32 +812,17 @@ pub(crate) fn classify(
     let issue = payload.issue.as_ref();
     let pr = payload.pull_request.as_ref();
     let owned = pr.is_some_and(|pr| patchula_update::pull_requests::owned_pr(pr, bot, repo));
-    let pushed_default = || {
-        let branch = repository.and_then(|repo| repo.default_branch.as_deref());
-        !payload.deleted.unwrap_or(false)
-            && branch.is_some_and(|b| {
-                payload.reference.as_deref() == Some(format!("refs/heads/{b}").as_str())
-            })
-    };
-    if own {
-        let merged = trigger == Trigger::PullRequestClosed
-            && action == "closed"
-            && owned
-            && pr.is_some_and(|pr| pr.merged_at.is_some());
-        return if merged || (trigger == Trigger::Push && pushed_default()) {
-            Ok((
-                vec![Work::new(id, repo.to_ascii_lowercase())],
-                Cause::OwnWrite,
-            ))
-        } else {
-            Err("own-bot ignored")
-        };
-    }
-    let (fires, cause) = match trigger {
-        Trigger::Push => (pushed_default(), Cause::Push),
+    let fires = match trigger {
+        Trigger::Push => {
+            let branch = repository.and_then(|repo| repo.default_branch.as_deref());
+            !payload.deleted.unwrap_or(false)
+                && branch.is_some_and(|b| {
+                    payload.reference.as_deref() == Some(format!("refs/heads/{b}").as_str())
+                })
+        }
         Trigger::Dashboard => {
             let after = issue.and_then(|issue| issue.body.as_deref()).unwrap_or("");
-            let fires = action == "edited"
+            action == "edited"
                 && issue
                     .and_then(|issue| issue.user.as_ref())
                     .and_then(|user| user.login.as_deref())
@@ -848,26 +830,24 @@ pub(crate) fn classify(
                 && patchula_update::markers::dashboard(after)
                 && before.is_some_and(|before| {
                     patchula_update::dashboard::Controls::checkbox_edited(before, after)
-                });
-            (fires, Cause::Dashboard)
+                })
         }
-        Trigger::PullRequestClosed => (owned && action == "closed", Cause::PullRequest),
+        Trigger::PullRequestClosed => owned && action == "closed",
         Trigger::PullRequestEdited => {
-            let fires = owned
+            owned
                 && action == "edited"
                 && before.is_some_and(|before| {
                     patchula_update::pull_requests::controls_edited(
                         before,
                         pr.and_then(|pr| pr.body.as_deref()).unwrap_or(""),
                     )
-                });
-            (fires, Cause::PullRequest)
+                })
         }
         // Answered above.
-        Trigger::Installation | Trigger::Checks => (false, Cause::Recovered),
+        Trigger::Installation | Trigger::Checks => false,
     };
     if fires {
-        Ok((vec![Work::new(id, repo.to_ascii_lowercase())], cause))
+        Ok(vec![Work::person(id, repo.to_ascii_lowercase())])
     } else {
         Err(UNRELATED)
     }

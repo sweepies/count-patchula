@@ -1,13 +1,13 @@
 ---
 title: "GitHub App server"
-description: "Run patchula serve as a GitHub App: webhooks, runs when something changes, acting on checkboxes in seconds, the repository API and remote commands."
+description: "Run patchula serve as a GitHub App: webhooks, scheduled sweeps, acting on checkboxes in seconds, the repository API and remote commands."
 ---
 
 import { Steps } from "@astrojs/starlight/components";
 
 `patchula serve` runs the same engine as `patchula run` as a long-lived GitHub
-App: it queues webhooks, runs a repository when something it reads changes
-or a due time passes, mints its own tokens and keeps caches warm, so a ticked checkbox is acted on within seconds.
+App: it queues webhooks, sweeps on a schedule, mints its own tokens and keeps
+caches warm, so a ticked checkbox is acted on within seconds.
 
 :::note[No web UI]
 The routes are `POST /webhook`, `GET /healthz`,
@@ -48,8 +48,8 @@ concurrency = 8
 server {
   allowedInstallations { 123456 }
   allowedRepositories { "acme/my-app" }
-  freshnessSecs = 3600        // everything is re-read, and probed, hourly
-  windowSpreadSecs = 600      // windowed repositories start up to 10 min apart
+  sweepCron = "0 0 * * * *"   // hourly; six fields, seconds first
+  pollSecs = 3600             // catalogs with no wait are re-read hourly
   reportDirectory = "/var/lib/patchula/reports"
 }
 ```
@@ -107,22 +107,9 @@ detail.
   remove-from-batch box on one of his PRs;
 - one of his PRs being closed;
 - the App being installed, or a repository being added;
-- checks completing on one of his PRs, when the repository auto-merges or
-  keeps a batch PR;
-- something a repository's answer reads changing upstream: a release, a
-  yank, an advisory, a moved tag or digest, which the poller finds within
-  `freshnessSecs`;
-- a due time passing: a release reaching its `waitHours`, a schedule
-  window opening or closing, a lockfile refresh's defer ending, an hourly PR
-  quota freeing;
-- the catch-up probe finding GitHub different from what the last run left
-  (a webhook that never arrived);
-- discovery, once per `freshnessSecs` per installation, for repositories new
-  to it.
-
-Queued work survives restarts. Server settings `sweepCron`,
-`sweepTimezone` and `pollSecs` are gone: a settings file that still names
-one fails with a message saying what replaced it (`freshnessSecs`).
+- checks completing on one of his PRs;
+- the sweep schedule. Starting the server does not sweep; queued work survives
+  restarts.
 
 Whether a completed check is on one of his PRs is answered from the write
 receipts the server keeps for the repository, with no GitHub request; a
@@ -134,8 +121,7 @@ answering from the receipts under the old prefix until a run saves receipts
 under the new one, so a PR receipted only under the new prefix waits for that
 run too.
 
-Each trigger can be turned off under `triggers`. Events from the App itself
-(but for his merges, see [when a repository runs](#when-a-repository-runs)),
+Each trigger can be turned off under `triggers`. Events from the App itself,
 disallowed repositories and unrelated events are acknowledged and ignored.
 
 A ticked re-check box is also acknowledged on the PR itself as soon as the
@@ -178,7 +164,7 @@ is asked again only once that redelivery has failed too. The server keeps how
 far it read in its cache, so each pass reads only newer deliveries, with five
 minutes of overlap; the first start reads all GitHub keeps, a few days, up to
 100,000 deliveries. Past that it keeps the newest and logs that it stopped,
-leaving older ones to the catch-up probe. Redelivery requests are paced like the
+leaving older ones to the sweep. Redelivery requests are paced like the
 Count's other writes to GitHub, and a rate-limit refusal ends the pass; the
 next pass picks up where it stopped. A failed pass is logged and the next one
 tries again; it never holds up webhooks. This covers the App's own webhook, not a repository or
@@ -195,8 +181,8 @@ scanned in parallel in each. Each installation has its own GitHub rate limits,
 so they do not wait on each other; each batch runs its own lockfile tools,
 though, so lower `workers` on a small host. Within an installation and across
 them, a person's work runs first — a push, a dashboard or pull request
-checkbox, or a closed pull request — then completed checks, his own merges
-and advisories, then everything else; a repository queued by more than one of these keeps the most
+checkbox, or a closed pull request — then completed checks, then the sweep
+and discovery; a repository queued by more than one of these keeps the most
 urgent class, whatever runs first. A batch's claims finish before its public
 record writes, so recording never holds queue rows. The first event opens a coalescing window
 (`coalescingMs`), and events that arrive during a batch fold into one follow-up
@@ -227,27 +213,18 @@ week. Every hour the server logs how many things the fleet watches and how
 many repositories read them (maximum, median and 90th percentile; see the
 [cache internals](/internals/cache/#watch-and-input-rows)).
 
-A poller re-reads each watched catalog, advisory query, git ref, mutable
-tag and image tag once for all the repositories that read it: within
-`freshnessSecs` (an hour by default) for every catalog and digest, whatever the
-release-age wait, and within `http.advisoryFreshnessSecs` for an advisory
-query. The catalog of a package with an open advisory is re-read within
-`advisoryFreshnessSecs` when that is shorter. Queued runs then read
-catalogs and advisory queries from the store instead of asking the registry
-or OSV.dev themselves; a row the poller has not confirmed within its bound
-is read by the run directly. Each row is re-read at a fixed offset of its
-own within each interval, so the poller's requests spread evenly instead of
-bunching where rows were first read. A row whose content changed wakes
-every repository that read something else from it at once; that
-repository's replay reads only the store: one whose answer stands, or
-changed without asking for a write, settles without a single request, and
-one whose rows are not all fresh runs in full. Pins are always written from
-a digest the run read itself. A new release, a moved action tag or a moved
-image tag is therefore acted on within `freshnessSecs`, and a fix for a
-known advisory within the shorter of the two bounds. If the poller falls
-more than an interval behind on a row without a failure to explain it, the
-repositories that read the row run in full, once per interval, until it
-catches up. Before a PR is opened or
+A poller re-reads each watched catalog and advisory query once for all the
+repositories that read it, as often as the freshness the Count promises
+needs: within the release-age wait's reuse window for a catalog every
+reader waits on, within `pollSecs` (an hour by default) for one with no
+wait, and within `http.advisoryFreshnessSecs` for an advisory query. Queued
+runs then read those from the store instead of asking the
+registry or OSV.dev themselves; a row the poller has not confirmed within
+its bound is read by the run directly, as before. Since a change the poller
+finds still waits for the next sweep, a new release of a package with no
+release-age wait can take up to `pollSecs` plus one sweep to show up (two
+hours at the defaults, one before the poller); a fix for a known advisory
+is still read on every sweep. Before a PR is opened or
 updated, the catalog of each version it proposes is read live once more;
 when it changed since, the repository writes and settles nothing derived
 from it (only closing obsolete PRs happens before that read) and runs
@@ -261,41 +238,48 @@ Queue rows survive restarts. SIGTERM stops new work, drains the running batches
 within `--shutdown-timeout-secs` (60 by default), and requeues the rest. A lock
 beside the cache allows one server per cache; give CLI jobs a separate cache.
 
-## When a repository runs
+## Quiet sweeps
 
-Every queued repository carries why it is queued: a push, a pull request
-or dashboard control, a check, the App adding it, discovery, a changed
-input, a due time, the probe, the Count's own merge, or a retry. What a person did
-runs it at once, reading GitHub through its inventory. What only a changed
-input or a due time queued is first re-evaluated from the store with no request
-of its own, reading only what the poller keeps fresh (anything it cannot
-find there runs it), and runs only when its plans ask for something its last run did not leave done: a
-new or changed update to write, or an obsolete PR to close. A new answer
-that asks for nothing, such as a release still under its `waitHours`, is
-settled without a run; when the repository keeps a dashboard and the
-dashboard would change, it runs at once, so the dashboard shows a change
-within `freshnessSecs` of it.
+A repository that has not moved since its last complete run does not cost
+a full run during a sweep. Each complete run stores the head commit, a
+hash of the repository's report — timings, stats and evaluation timestamps
+excluded — and `next_due`, the earliest instant at which time alone can
+change the answer: a held-back release becoming eligible, an update or
+maintenance window opening, a waiting lockfile refresh, an hourly PR quota
+freeing. It also stores what its inventory saw on GitHub: the default
+branch's head, the Count's branches with their open pull requests, and his
+open issues (the dashboard), each with GitHub's `updatedAt`, and, when the
+run wrote, what it wrote.
 
-A completed check runs a repository only when its answer reads checks
-(auto-merge or a batch PR) and the check is on one of his PRs. The
-Count's own deliveries wake nothing, except his merges: a push to the
-default branch from his merge and the `closed` delivery of a PR of his
-that merged run the repository, and a run that merged a PR runs it again
-straight after, whatever its deliveries.
+On a batch the sweep alone started, the server first probes the batch's
+repositories in one GraphQL query and compares each answer with what the
+last run left. A repository whose head moved, or whose branches, pull
+requests or dashboard changed in a way the run's own writes do not account
+for, runs in full, as the webhook that was lost would have. The rest replay
+the cached extraction and catalog reads, and one whose report hashes the
+same and is not due is skipped with no GitHub request of its own beyond the
+probe and the hinted tag and digest refreshes every sweep makes — the
+installation's listing still costs what discovery always costs. Missing
+state, a missing cached extraction, a passed due or a changed answer all
+run the repository in full, as does any batch carrying more than the sweep
+— a delivered event, a person's trigger, a check callback or a discovery
+row. The check always fails open toward running.
 
-A webhook GitHub never delivered is caught by the catch-up probe: every
-`freshnessSecs`, a batched GraphQL query per installation compares each
-repository's default-branch head, the Count's branches and the open PRs on
-them, and his open issues, each PR and issue with its `updatedAt`, with
-what the last run left, and runs the repository when they differ. A repository without a
-`patchula.pkl` is only asked whether one appeared. The probe yields to runs
-while an installation has less than half its GraphQL budget left.
+For a repository whose pull requests the Count merges himself once their
+checks pass, the probe also reads those pull requests' check rollups, so a
+lost check delivery does not leave one unmerged. A lost webhook is
+therefore acted on at the next sweep: within about an hour at the default
+`sweepCron`. A probe that cannot read a repository
+twice in a row runs it in full. While the installation's GraphQL budget is
+under half, the probe stops until the budget resets and the sweep skips
+on the stored answers alone, so runs keep the budget.
 
-A change to an operator setting that affects answers (queue and scheduling
-settings such as `triggers` or `freshnessSecs` do not) or a new release of
-the server runs every repository the next time it is woken or falls due,
-since its stored answer was computed
-with something else.
+A repository without a `patchula.pkl` is visited in full once, then
+skipped by the sweep, whose probe asks only whether a config appeared. A
+default-branch push that adds a config runs it at once, as any
+default-branch push does while `triggers.push` is on (the default); if that
+push's webhook is lost, or `triggers.push` is off, the config is acted on
+at the next sweep.
 
 ## Run from your machine
 
@@ -430,7 +414,7 @@ and one it left alone shows how GitHub showed it when the run started, so
 few seconds older than the end of the run. They are brought up to date by the
 repository's next run: one that a [trigger](#what-starts-a-batch) starts (a
 closed PR or completed checks on one of his PRs, say, while that trigger is
-on), a due time, or the probe. A PR whose
+on) or the sweep. An edit no trigger covers waits for the sweep. A PR whose
 head branch the run deleted is gone, since GitHub closes it. Only when a
 repository's run can't name every open PR (a repository without a config, a
 repository whose run failed during its writes, or a branch with more open PRs
@@ -453,7 +437,7 @@ found until it runs again as a public repository.
 
 Discovery and installation events decide which repositories are listed:
 
-- discovery, once per `freshnessSecs`, replaces each installation's list;
+- a sweep replaces each installation's list;
 - repositories added to or removed from an installation, and renamed or
   transferred ones, come and go straight away (a rename or transfer drops the
   old name at once);
@@ -467,8 +451,8 @@ Discovery and installation events decide which repositories are listed:
   saying it is public (or adding it as public) makes the server read the
   repository from GitHub, after answering the delivery. Until that read
   answers public, the repository stays hidden, and if the read fails it stays
-  hidden until the next discovery. A delivery saying private for a repository
-  the server has not listed yet adds it hidden, so a run or discovery that read it as
+  hidden until the next sweep. A delivery saying private for a repository the
+  server has not listed yet adds it hidden, so a run or sweep that read it as
   public just before cannot show it afterwards;
 - a run can hide a repository but never show it, since a webhook may have
   changed it during the run. The record reads the repository's visibility
@@ -478,11 +462,11 @@ Discovery and installation events decide which repositories are listed:
 
 These sources can disagree, so the server keeps, for each repository, when it
 last had evidence that the repository is private. Evidence of private always
-applies. Anything saying public (a discovery, or the read after a webhook)
-applies only if it started after that evidence: a discovery that began before a repository
+applies. Anything saying public (a sweep, or the read after a webhook) applies
+only if it started after that evidence: a sweep that began before a repository
 was made private, or a read sent before a "private" delivery arrived, leaves it
 hidden. A repository made private and public again within the same
-millisecond stays hidden until the next discovery or webhook.
+millisecond stays hidden until the next sweep or webhook.
 
 A private repository is never shown, and neither is one whose visibility the
 server could not read.
@@ -677,7 +661,7 @@ service uses, which suits a server that idles between batches.
 :::caution[Leave Serverless off]
 Leave Railway's Serverless setting (formerly App Sleeping) off, under the
 service's Settings, Deploy. The server checks its App with GitHub every 30
-seconds, so it would never sleep, and one that did would miss its due times.
+seconds, so it would never sleep, and one that did would miss its sweeps.
 :::
 
 ## systemd

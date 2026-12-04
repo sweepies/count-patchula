@@ -1,42 +1,7 @@
 use super::*;
-
-/// Claims for `work` queued for `attribution`'s causes, as the queue would
-/// hand them out.
-fn inputs_only(inputs: Vec<patchula_cache::watch::Input>) -> Settle {
-    Settle {
-        inputs: Some(inputs),
-        update: None,
-        follow: Vec::new(),
-    }
-}
-
-/// Runs `work` for `attribution` and settles what the batch settles, as
-/// the queue's finish would.
-async fn ran(
-    runner: &Engines,
-    cache: &Cache,
-    claims: &[Claim],
-    settings: &Settings,
-) -> BatchOutcome {
-    let outcome = runner.run(claims, settings).await.unwrap();
-    for (repo, settle) in &outcome.settled {
-        if let Some(update) = &settle.update {
-            cache
-                .settle_row(1, repo, update.clone(), now().timestamp_millis())
-                .await
-                .unwrap();
-        }
-    }
-    outcome
-}
-
-fn claimed(work: &[Work], attribution: &Attribution) -> Vec<Claim> {
-    work.iter()
-        .map(|work| Claim::new(work.clone(), attribution.causes.iter().cloned()))
-        .collect()
-}
 use axum::{body::Body, http::Request};
 use hmac::{Hmac, KeyInit, Mac};
+use patchula_cache::queue::Priority;
 use patchula_testkit::github::{FakeGitHub, Matcher};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -223,10 +188,7 @@ async fn webhook_logs_one_decision_per_delivery_without_sensitive_data() {
             assert_eq!(event["repository"], "owner/repo");
             assert_eq!(event["installation"], 1);
         }
-        // His own push to one of his branches wakes nothing; only his
-        // merges' pushes to the default branch do.
         value["sender"]["login"] = json!("patchula[bot]");
-        value["ref"] = json!("refs/heads/patchula/pkg");
         router
             .clone()
             .oneshot(request(serde_json::to_vec(&value).unwrap(), "push", "own"))
@@ -234,7 +196,6 @@ async fn webhook_logs_one_decision_per_delivery_without_sensitive_data() {
             .unwrap();
         assert_eq!(logs.events().last().unwrap()["reason"], "own-bot ignored");
         value["sender"]["login"] = json!("human");
-        value["ref"] = json!("refs/heads/main");
         let mut settings = state.settings.current();
         settings.server.triggers.push = false;
         let disabled = router_for_settings(&state, settings.clone());
@@ -399,7 +360,7 @@ async fn repository_and_org_webhooks_resolve_installations_and_ping_does_no_work
     assert_eq!(transport.requests.load(Ordering::SeqCst), 1);
     let claims = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
     assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0].work, Work::new(1, "owner/repo"));
+    assert_eq!(claims[0].work, Work::person(1, "owner/repo"));
     state
         .cache
         .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
@@ -452,7 +413,7 @@ async fn repository_and_org_webhooks_resolve_installations_and_ping_does_no_work
     );
     assert_eq!(transport.requests.load(Ordering::SeqCst), 2);
     let claims = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
-    assert_eq!(claims[0].work, Work::new(1, "owner/repo"));
+    assert_eq!(claims[0].work, Work::repository(1, "owner/repo"));
     state
         .cache
         .finish_work(Finish::Done.all(claims), Default::default(), 0, 0)
@@ -632,9 +593,9 @@ async fn discovery_skip_is_explicit_and_each_repository_report_gets_a_file() {
     };
     let mut settings = settings();
     settings.server.report_directory = Some(directory.path().to_owned());
-    let attribution = Attribution::cause(Cause::Discovery);
+    let attribution = Attribution::reason("startup discovery");
     runner
-        .run(&claimed(&[Work::new(1, "")], &attribution), &settings)
+        .run(&[Work::repository(1, "")], &settings, &attribution)
         .with_subscriber(logs.subscriber())
         .await
         .unwrap();
@@ -648,15 +609,12 @@ async fn discovery_skip_is_explicit_and_each_repository_report_gets_a_file() {
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
     assert_eq!(claims.len(), 1);
-    assert!(claims[0].attribution.causes.contains(&Cause::Discovery));
+    assert!(claims[0].attribution.reasons.contains("startup discovery"));
     let listed = cache.repository("owner/repo").await.unwrap().unwrap();
     assert_eq!((listed.private, listed.ran_at), (false, None));
     for _ in 0..2 {
         let outcome = runner
-            .run(
-                &claimed(&[claims[0].work.clone()], &claims[0].attribution),
-                &settings,
-            )
+            .run(&[claims[0].work.clone()], &settings, &claims[0].attribution)
             .await
             .unwrap();
         assert!(outcome.failed());
@@ -729,8 +687,9 @@ async fn an_unreadable_installation_listing_fails_the_batch() {
     };
     let error = runner
         .run(
-            &claimed(&[Work::new(1, "")], &Attribution::cause(Cause::Discovery)),
+            &[Work::repository(1, "")],
             &settings(),
+            &Attribution::reason("startup discovery"),
         )
         .await
         .err()
@@ -824,10 +783,10 @@ async fn concurrent_deliveries_during_startup_token_mint_and_database_contention
     cache
         .enqueue_attributed(
             None,
-            vec![Work::new(1, "")],
+            vec![Work::repository(1, "")],
             0,
             0,
-            Attribution::cause(Cause::Discovery),
+            Attribution::reason("startup discovery"),
         )
         .await
         .unwrap();
@@ -929,8 +888,8 @@ async fn concurrent_deliveries_during_startup_token_mint_and_database_contention
         .unwrap();
     let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
     assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0].work, Work::new(1, "owner/repo"));
-    assert!(claims[0].attribution.causes.contains(&Cause::Discovery));
+    assert_eq!(claims[0].work, Work::person(1, "owner/repo"));
+    assert!(claims[0].attribution.reasons.contains("startup discovery"));
     assert!(claims[0].attribution.deliveries.contains("push"));
     assert!(
         cache
@@ -997,51 +956,14 @@ async fn database_busy_has_a_stable_error_kind_and_does_not_consume_the_delivery
     assert_eq!(cache.queue_len().await.unwrap(), 0);
 }
 
-/// The poller, prober and timer over `cache`, with nothing to poll: the
-/// watch tables are empty.
-fn idle_tasks(
-    cache: &Cache,
-) -> (
-    Arc<crate::poller::Poller>,
-    Arc<crate::probe::Prober>,
-    Arc<Timer>,
-) {
+/// A poller over `cache` with nothing to poll: the watch tables are empty.
+fn idle_poller(cache: &Cache) -> Arc<crate::poller::Poller> {
     let transport: Arc<dyn Transport> = Arc::new(FakeGitHub::new("owner/repo"));
-    let app = lookup_app(transport.clone(), 1);
-    (
-        Arc::new(crate::poller::Poller::new(
-            app.clone(),
-            transport.clone(),
-            cache.clone(),
-        )),
-        Arc::new(crate::probe::Prober::new(
-            app.clone(),
-            transport,
-            cache.clone(),
-            "patchula[bot]".into(),
-        )),
-        // The timer's App reaches nothing: no installation is listed, so
-        // nothing is discovered.
-        Arc::new(Timer::new(
-            lookup_app(Arc::new(Unreachable), 1),
-            cache.clone(),
-        )),
-    )
-}
-
-/// A transport every request fails on.
-struct Unreachable;
-impl Transport for Unreachable {
-    fn send(&self, _: reqwest::Request) -> patchula_http::Exchange<'_> {
-        Box::pin(async {
-            Ok(patchula_http::Response {
-                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
-                headers: Default::default(),
-                body: Vec::new(),
-                stale: None,
-            })
-        })
-    }
+    Arc::new(crate::poller::Poller::new(
+        lookup_app(transport.clone(), 1),
+        transport,
+        cache.clone(),
+    ))
 }
 fn settings() -> Settings {
     let dir = tempfile::tempdir().unwrap();
@@ -1150,7 +1072,6 @@ async fn signature_precedes_json_parse_and_duplicate_delivery_never_enqueues_twi
     );
     let mut own = payload();
     own["sender"]["login"] = json!("patchula[bot]");
-    own["ref"] = json!("refs/heads/patchula/pkg");
     assert_eq!(
         router
             .oneshot(request(serde_json::to_vec(&own).unwrap(), "push", "own"))
@@ -1298,7 +1219,7 @@ async fn acknowledgements_drain_within_their_bound() {
 fn every_trigger_and_switch_and_filters() {
     let settings = settings();
     let mut events = Vec::new();
-    events.push(("push", payload(), "push", Cause::Push));
+    events.push(("push", payload(), "push", Priority::Person));
     let mut dashboard = payload();
     dashboard["action"] = json!("edited");
     let checkbox = format!(
@@ -1308,7 +1229,7 @@ fn every_trigger_and_switch_and_filters() {
     dashboard["issue"] = json!({"user":{"login":"patchula[bot]"},"body":format!("{}\n{checkbox}", patchula_update::markers::DASHBOARD)});
     dashboard["changes"] =
         json!({"body":{"from":dashboard["issue"]["body"].as_str().unwrap().replace("[x]", "[ ]")}});
-    events.push(("issues", dashboard, "dashboard", Cause::Dashboard));
+    events.push(("issues", dashboard, "dashboard", Priority::Person));
     let mut edited = payload();
     edited["action"] = json!("edited");
     edited["pull_request"] = pr();
@@ -1318,14 +1239,14 @@ fn every_trigger_and_switch_and_filters() {
         "pull_request",
         edited.clone(),
         "pullRequestEdited",
-        Cause::PullRequest,
+        Priority::Person,
     ));
     edited["action"] = json!("closed");
     events.push((
         "pull_request",
         edited,
         "pullRequestClosed",
-        Cause::PullRequest,
+        Priority::Person,
     ));
     let mut install = payload();
     install["action"] = json!("created");
@@ -1334,7 +1255,7 @@ fn every_trigger_and_switch_and_filters() {
         "installation",
         install.clone(),
         "installation",
-        Cause::Added,
+        Priority::Sweep,
     ));
     install["action"] = json!("added");
     install["repositories_added"] = install["repositories"].clone();
@@ -1342,26 +1263,24 @@ fn every_trigger_and_switch_and_filters() {
         "installation_repositories",
         install,
         "installation",
-        Cause::Added,
+        Priority::Sweep,
     ));
     for event in ["check_suite", "check_run"] {
         let mut checks = payload();
         checks["action"] = json!("completed");
         checks[event] = json!({"pull_requests":[{"number":1,"head":{"ref":"custom-deps/pkg","repo":{"id":100}},"base":{"repo":{"id":100}}}]});
-        events.push((
-            event,
-            checks,
-            "checks",
-            Cause::Check {
-                prs: std::collections::BTreeSet::from([1]),
-            },
-        ));
+        events.push((event, checks, "checks", Priority::Check));
     }
-    for (event, payload, switch, cause) in events {
+    for (event, payload, switch, priority) in events {
         let work = crate::webhook::classify(event, &typed(&payload), &settings, "patchula[bot]");
         assert_eq!(
             work,
-            Ok((vec![Work::new(1, "owner/repo")], cause)),
+            Ok(vec![Work {
+                installation: 1,
+                repo: "owner/repo".into(),
+                check_prs: (switch == "checks").then(|| std::collections::BTreeSet::from([1])),
+                priority,
+            }]),
             "{event}"
         );
         let mut value = serde_json::to_value(&settings).unwrap();
@@ -1384,17 +1303,11 @@ fn every_trigger_and_switch_and_filters() {
             crate::webhook::classify(event, &typed(&payload), &filtered, "patchula[bot]"),
             Err("not allowlisted")
         );
-        // Of his own deliveries, only a push to the default branch (his
-        // merge's) wakes the repository; an unmerged close does not.
         let mut own = payload.clone();
         own["sender"]["login"] = json!("patchula[bot]");
         assert_eq!(
             crate::webhook::classify(event, &typed(&own), &settings, "patchula[bot]"),
-            if event == "push" {
-                Ok((vec![Work::new(1, "owner/repo")], Cause::OwnWrite))
-            } else {
-                Err("own-bot ignored")
-            }
+            Err("own-bot ignored")
         );
     }
     let mut feature = payload();
@@ -1481,8 +1394,9 @@ struct ReportBatch {
 impl Batch for ReportBatch {
     fn run<'a>(
         &'a self,
-        _: &'a [Claim],
+        _: &'a [Work],
         _: &'a Settings,
+        _: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
         Box::pin(async move {
             self.stop.send(true).unwrap();
@@ -1526,10 +1440,10 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
             .cache
             .enqueue_attributed(
                 None,
-                vec![Work::new(1, "owner/repo")],
+                vec![Work::repository(1, "owner/repo")],
                 0,
                 0,
-                Attribution::cause(Cause::Discovery),
+                Attribution::reason("startup discovery"),
             )
             .await
             .unwrap();
@@ -1587,8 +1501,8 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
         );
         let retry = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
         assert_eq!(retry.len(), 1);
-        assert!(retry[0].attribution.causes.contains(&Cause::Retry));
-        assert!(retry[0].attribution.causes.contains(&Cause::Discovery));
+        assert!(retry[0].attribution.reasons.contains("retry"));
+        assert!(retry[0].attribution.reasons.contains("startup discovery"));
     }
 }
 
@@ -1610,15 +1524,7 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
     let state = state().await;
     state
         .cache
-        .enqueue(
-            None,
-            vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Upstream(
-                patchula_cache::watch::Kind::Catalog,
-            )],
-            0,
-            0,
-        )
+        .enqueue(None, vec![Work::repository(1, "owner/repo")], 0, 0)
         .await
         .unwrap();
     let mut now = 0;
@@ -1656,7 +1562,7 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
     let retry = state.cache.claim_batch(at, 10).await.unwrap();
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].requeues, 0);
-    assert!(retry[0].attribution.causes.contains(&Cause::Retry));
+    assert!(retry[0].attribution.reasons.contains("retry"));
 }
 
 #[tokio::test]
@@ -1673,8 +1579,10 @@ async fn only_the_failing_repository_of_a_batch_is_retried() {
         .cache
         .enqueue(
             None,
-            vec![Work::new(1, "owner/broken"), Work::new(1, "owner/fine")],
-            [Cause::Push],
+            vec![
+                Work::repository(1, "owner/broken"),
+                Work::repository(1, "owner/fine"),
+            ],
             0,
             0,
         )
@@ -1701,8 +1609,9 @@ struct SettlingBatch {
 impl Batch for SettlingBatch {
     fn run<'a>(
         &'a self,
-        _: &'a [Claim],
+        _: &'a [Work],
         _: &'a Settings,
+        _: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
         Box::pin(async move {
             let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
@@ -1716,7 +1625,7 @@ impl Batch for SettlingBatch {
             for repo in ["owner/broken", "owner/fine"] {
                 outcome.settled.insert(
                     repo.into(),
-                    inputs_only(vec![patchula_cache::watch::Input {
+                    vec![patchula_cache::watch::Input {
                         kind: patchula_cache::watch::Kind::Catalog,
                         scope: None,
                         key: format!("[false,\"{repo}\"]"),
@@ -1725,7 +1634,7 @@ impl Batch for SettlingBatch {
                         content: Some("hash".into()),
                         observed_at: Some(0),
                         max_age_ms: 3_600_000,
-                    }]),
+                    }],
                 );
             }
             Ok(outcome)
@@ -1752,8 +1661,10 @@ async fn only_a_claim_that_finishes_done_settles_its_inputs() {
         .cache
         .enqueue(
             None,
-            vec![Work::new(1, "owner/broken"), Work::new(1, "owner/fine")],
-            [Cause::Push],
+            vec![
+                Work::repository(1, "owner/broken"),
+                Work::repository(1, "owner/fine"),
+            ],
             0,
             0,
         )
@@ -1776,8 +1687,9 @@ async fn only_a_claim_that_finishes_done_settles_its_inputs() {
 impl Batch for BlockingBatch {
     fn run<'a>(
         &'a self,
-        _: &'a [Claim],
+        _: &'a [Work],
         _: &'a Settings,
+        _: &'a Attribution,
     ) -> BoxFuture<'a, Result<BatchOutcome, Error>> {
         Box::pin(async move {
             self.started.notify_one();
@@ -1793,15 +1705,7 @@ async fn shutdown_finishes_batch_or_requeues_at_deadline() {
         let state = state().await;
         state
             .cache
-            .enqueue(
-                None,
-                vec![Work::new(1, "owner/repo")],
-                [patchula_cache::queue::Cause::Upstream(
-                    patchula_cache::watch::Kind::Catalog,
-                )],
-                0,
-                0,
-            )
+            .enqueue(None, vec![Work::repository(1, "owner/repo")], 0, 0)
             .await
             .unwrap();
         let runner = Arc::new(BlockingBatch {
@@ -1816,7 +1720,7 @@ async fn shutdown_finishes_batch_or_requeues_at_deadline() {
             state.clone(),
             Arc::new(AtomicBool::new(true)),
             runner.clone(),
-            idle_tasks(&state.cache),
+            idle_poller(&state.cache),
             async {
                 let _ = shutdown_rx.await;
             },
@@ -1846,15 +1750,7 @@ async fn sigterm_during_batch_retains_unfinished_work() {
     let state = state().await;
     state
         .cache
-        .enqueue(
-            None,
-            vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Upstream(
-                patchula_cache::watch::Kind::Catalog,
-            )],
-            0,
-            0,
-        )
+        .enqueue(None, vec![Work::repository(1, "owner/repo")], 0, 0)
         .await
         .unwrap();
     let runner = Arc::new(BlockingBatch {
@@ -1868,7 +1764,7 @@ async fn sigterm_during_batch_retains_unfinished_work() {
         state.clone(),
         Arc::new(AtomicBool::new(true)),
         runner.clone(),
-        idle_tasks(&state.cache),
+        idle_poller(&state.cache),
         async move {
             term.recv().await;
         },
@@ -1886,65 +1782,20 @@ async fn sigterm_during_batch_retains_unfinished_work() {
     assert!(!state.accepting.load(Ordering::Acquire));
     assert_eq!(state.cache.claim_batch(i64::MAX, 1).await.unwrap().len(), 1);
 }
-/// The timer queues a settled repository once its due time passes, with
-/// the due time's reason, and starts an installation's discovery at once
-/// when nothing of it is settled, then once per freshness interval.
-#[tokio::test]
-async fn the_timer_runs_due_repositories_and_discovers_once_per_interval() {
-    let github = Arc::new(FakeGitHub::new("owner/repo"));
-    github.state().installations = vec![1, 2];
-    let transport: Arc<dyn Transport> = github.clone();
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    cache
-        .settle_row(
-            1,
-            "owner/repo",
-            Update::Ran(patchula_cache::settled::Answer {
-                configured: true,
-                due: Some((100_000, patchula_cache::settled::DueReason::ReleaseAge)),
-                ..Default::default()
-            }),
-            0,
-        )
-        .await
-        .unwrap();
-    let timer = Timer::new(lookup_app(transport, 1), cache.clone());
-    let settings = settings();
-    let at = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap();
-    let fresh = settings.server.freshness_secs as i64 * 1000;
-    // Installation 2 has nothing settled: it is discovered at once.
-    let tick = timer.tick(&settings, at(50_000)).await.unwrap();
-    assert_eq!((tick.due, tick.discovered), (0, 1));
-    let mut discovered = tick.discovered;
-    let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
-    assert_eq!(claims[0].work, Work::new(2, ""));
-    cache
-        .finish_work(Finish::Done.all(claims), Default::default(), 50_000, 0)
-        .await
-        .unwrap();
-    // The settled repository runs at its due time, for its reason.
-    let tick = timer.tick(&settings, at(100_000)).await.unwrap();
-    assert_eq!(tick.due, 1);
-    discovered += tick.discovered;
-    let claims = cache.claim_batch(i64::MAX, 10).await.unwrap();
+#[test]
+fn cron_obeys_timezone_and_can_be_disabled() {
+    let mut settings = settings();
+    settings.server.sweep_cron = Some("0 0 9 * * *".into());
+    settings.server.sweep_timezone = "America/New_York".into();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-15T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
     assert_eq!(
-        claims[0].attribution.causes,
-        [Cause::Due(patchula_cache::settled::DueReason::ReleaseAge)].into()
+        sweep_after(&settings, now).unwrap().to_rfc3339(),
+        "2026-10-15T13:00:00+00:00"
     );
-    cache
-        .finish_work(Finish::Done.all(claims), Default::default(), 100_000, 0)
-        .await
-        .unwrap();
-    // Over two intervals each installation is discovered exactly twice
-    // (and the claim that settled nothing comes due again an interval on).
-    let mut now = 100_001;
-    while now < 50_000 + 2 * fresh {
-        let tick = timer.tick(&settings, at(now)).await.unwrap();
-        discovered += tick.discovered;
-        now += fresh / 120;
-    }
-    assert_eq!(discovered, 4);
-    patchula_testkit::transcripts::check(&transcripts());
+    settings.server.sweep_cron = None;
+    assert!(sweep_after(&settings, now).is_none());
 }
 #[tokio::test]
 async fn report_directory_preserves_versioned_contract() {
@@ -2088,12 +1939,12 @@ async fn check_events_verify_real_ownership_with_custom_branch_prefixes() {
         )
         .unwrap();
         fakes.push(github);
-        let candidate = Claim::new(
-            Work::new(1, "owner/repo"),
-            [Cause::Check {
-                prs: std::collections::BTreeSet::from([1]),
-            }],
-        );
+        let candidate = Work {
+            installation: 1,
+            repo: "owner/repo".into(),
+            check_prs: Some(std::collections::BTreeSet::from([1])),
+            priority: Priority::Check,
+        };
         assert_eq!(
             check_candidate(&cache, &client, &candidate, "patchula[bot]")
                 .await
@@ -2101,85 +1952,6 @@ async fn check_events_verify_real_ownership_with_custom_branch_prefixes() {
             expected
         );
     }
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A check event runs a repository only when its settled answer reads
-/// checks: one without auto-merge or a batch is never woken by its PRs'
-/// checks, however much its PRs are his; one that merges is, as before.
-#[tokio::test]
-async fn a_check_event_runs_only_an_answer_that_reads_checks() {
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let github = Arc::new(FakeGitHub::new("owner/repo"));
-    github
-        .state()
-        .repositories
-        .get_mut("owner/repo")
-        .unwrap()
-        .prs
-        .insert(1, pr());
-    let client = Client::with_transport(
-        "offline-token",
-        cache.clone(),
-        Default::default(),
-        github.clone(),
-    )
-    .unwrap();
-    let candidate = Claim::new(
-        Work::new(1, "owner/repo"),
-        [Cause::Check {
-            prs: std::collections::BTreeSet::from([1]),
-        }],
-    );
-    for (reads_checks, runs) in [(false, false), (true, true)] {
-        cache
-            .settle_row(
-                1,
-                "owner/repo",
-                Update::Ran(patchula_cache::settled::Answer {
-                    configured: true,
-                    reads_checks,
-                    ..Default::default()
-                }),
-                0,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            check_candidate(&cache, &client, &candidate, "patchula[bot]")
-                .await
-                .unwrap(),
-            runs,
-            "reads_checks={reads_checks}"
-        );
-    }
-    // Any other cause beside the check runs it regardless.
-    cache
-        .settle_row(
-            1,
-            "owner/repo",
-            Update::Ran(patchula_cache::settled::Answer {
-                configured: true,
-                ..Default::default()
-            }),
-            0,
-        )
-        .await
-        .unwrap();
-    let pushed = Claim::new(
-        Work::new(1, "owner/repo"),
-        [
-            Cause::Push,
-            Cause::Check {
-                prs: std::collections::BTreeSet::from([1]),
-            },
-        ],
-    );
-    assert!(
-        check_candidate(&cache, &client, &pushed, "patchula[bot]")
-            .await
-            .unwrap()
-    );
     patchula_testkit::transcripts::check(&transcripts());
 }
 
@@ -2205,12 +1977,12 @@ async fn an_unreadable_check_event_pull_fails_the_lookup() {
         github.clone(),
     )
     .unwrap();
-    let candidate = Claim::new(
-        Work::new(1, "owner/repo"),
-        [Cause::Check {
-            prs: std::collections::BTreeSet::from([1]),
-        }],
-    );
+    let candidate = Work {
+        installation: 1,
+        repo: "owner/repo".into(),
+        check_prs: Some(std::collections::BTreeSet::from([1])),
+        priority: Priority::Check,
+    };
     let error = check_candidate(&cache, &client, &candidate, "patchula[bot]")
         .await
         .err()
@@ -2841,15 +2613,7 @@ async fn a_batch_releases_its_claim_before_recording() {
         .await
         .unwrap();
     cache
-        .enqueue(
-            None,
-            vec![Work::new(1, "owner/repo")],
-            [patchula_cache::queue::Cause::Upstream(
-                patchula_cache::watch::Kind::Catalog,
-            )],
-            0,
-            0,
-        )
+        .enqueue(None, vec![Work::person(1, "owner/repo")], 0, 0)
         .await
         .unwrap();
     let engines = Arc::new(Engines {
@@ -2948,13 +2712,10 @@ async fn a_repository_made_private_is_recorded_private() {
         signs_in: false,
     };
     let settings = settings();
-    let attribution = Attribution::cause(Cause::Push);
+    let attribution = Attribution::reason("push");
     // A finished run records the repository publicly, as GitHub calls it.
     let outcome = runner
-        .run(
-            &claimed(&[Work::new(1, "owner/repo")], &attribution),
-            &settings,
-        )
+        .run(&[Work::person(1, "owner/repo")], &settings, &attribution)
         .await
         .unwrap();
     if let Some(job) = outcome.record {
@@ -2974,10 +2735,7 @@ async fn a_repository_made_private_is_recorded_private() {
     github.state().repo_mut().private = true;
     github.inventory_fails();
     let outcome = runner
-        .run(
-            &claimed(&[Work::new(1, "owner/repo")], &attribution),
-            &settings,
-        )
+        .run(&[Work::person(1, "owner/repo")], &settings, &attribution)
         .await
         .unwrap();
     assert!(outcome.failed());
@@ -2996,9 +2754,10 @@ async fn a_repository_made_private_is_recorded_private() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// A claim only the sweep queued finishes a repository whose stored
-/// answer stands without a GitHub request of its own; a person trigger or
-/// any cause that is not a replay's runs it.
+/// A batch the sweep alone enqueued finishes a repository whose stored
+/// answer stands without a GitHub request of its own — and a person
+/// trigger, a delivered event, a non-sweep cause or a discovery row in the
+/// same batch runs the repositories in full.
 #[tokio::test]
 async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
     let github = Arc::new(FakeGitHub::new("owner/repo"));
@@ -3036,35 +2795,33 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
     };
     let settings = settings();
     // A person's run stores the answer and the public record.
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(
-            &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Push),
-        ),
-        &settings,
-    )
-    .await;
+    let outcome = runner
+        .run(
+            &[Work::person(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("push"),
+        )
+        .await
+        .unwrap();
     if let Some(job) = outcome.record {
         runner.record(job).await;
     }
     runner.drain_records().await;
     let recorded = cache.repository("owner/repo").await.unwrap().unwrap();
-    // The sweep finds it quiet: no report row, no record, no request.
-    let before = github.requests();
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(
-            &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
-        ),
-        &settings,
-    )
-    .await;
+    // The sweep finds it quiet: no report row, no record, no request but
+    // the probe's one query.
+    let mut before = github.requests();
+    let outcome = runner
+        .run(
+            &[Work::repository(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("sweep"),
+        )
+        .await
+        .unwrap();
     assert!(!outcome.failed());
     assert!(outcome.record.is_none());
+    before.push(("POST".into(), "/graphql".into()));
     assert_eq!(github.requests(), before);
     let after = cache.repository("owner/repo").await.unwrap().unwrap();
     assert_eq!(
@@ -3074,43 +2831,66 @@ async fn a_quiet_repository_skips_the_sweep_and_its_record_stands() {
     );
     // A person trigger always runs in full.
     let before = github.requests();
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(
-            &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Push),
-        ),
-        &settings,
-    )
-    .await;
+    let outcome = runner
+        .run(
+            &[Work::person(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("push"),
+        )
+        .await
+        .unwrap();
     assert!(!outcome.failed());
     assert!(
         github.requests().len() > before.len(),
         "a person trigger runs the repository"
     );
+    // A delivered event on the claim runs it in full too.
+    let mut event = Attribution::reason("sweep");
+    event.deliveries.insert("delivery-1".into());
+    let before = github.requests();
+    runner
+        .run(&[Work::repository(1, "owner/repo")], &settings, &event)
+        .await
+        .unwrap();
+    assert!(
+        github.requests().len() > before.len(),
+        "a delivered event runs the repository"
+    );
     // As does a cause that is not the sweep's.
     let before = github.requests();
-    ran(
-        &runner,
-        &cache,
-        &claimed(
-            &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Discovery),
-        ),
-        &settings,
-    )
-    .await;
+    runner
+        .run(
+            &[Work::repository(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("startup discovery"),
+        )
+        .await
+        .unwrap();
     assert!(
         github.requests().len() > before.len(),
         "a non-sweep cause runs the repository"
+    );
+    // And a batch carrying a discovery row runs everything it lists.
+    let before = github.requests();
+    runner
+        .run(
+            &[Work::repository(1, "owner/repo"), Work::repository(1, "")],
+            &settings,
+            &Attribution::reason("sweep"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        github.requests().len() > before.len(),
+        "discovery never skips a repository"
     );
     patchula_testkit::transcripts::check(&transcripts());
 }
 
 /// A repository without a config settles: after one full run the sweep
-/// skips it without a request, and a push that adds a config runs it in
-/// full at once, which stores a configured answer the sweep reproduces.
+/// skips it with only the probe's query, and a push that adds a config
+/// runs it in full at once, which stores a configured answer the sweep
+/// reproduces.
 #[tokio::test]
 async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     let github = Arc::new(FakeGitHub::new("owner/repo"));
@@ -3145,22 +2925,24 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     let settings = settings();
     let sweep = || async {
         let before = github.requests().len();
-        let outcome = ran(
-            &runner,
-            &cache,
-            &claimed(
-                &[Work::new(1, "owner/repo")],
-                &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
-            ),
-            &settings,
-        )
-        .await;
+        let outcome = runner
+            .run(
+                &[Work::repository(1, "owner/repo")],
+                &settings,
+                &Attribution::reason("sweep"),
+            )
+            .await
+            .unwrap();
         assert!(!outcome.failed());
         github.requests().len() - before
     };
     // The first sweep has no stored answer and runs it in full.
     assert!(sweep().await > 0, "an unseen repository runs");
-    assert_eq!(sweep().await, 0, "a settled repository requests nothing");
+    assert_eq!(
+        sweep().await,
+        1,
+        "a settled repository costs only the probe"
+    );
     // A push adds the config; its delivery runs the repository in full.
     github.seed_files(
         "main",
@@ -3173,16 +2955,14 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
         vec![],
     );
     let before = github.requests().len();
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(
-            &[Work::new(1, "owner/repo")],
-            &Attribution::cause(Cause::Push),
-        ),
-        &settings,
-    )
-    .await;
+    let outcome = runner
+        .run(
+            &[Work::person(1, "owner/repo")],
+            &settings,
+            &Attribution::reason("push"),
+        )
+        .await
+        .unwrap();
     assert!(!outcome.failed());
     assert!(github.requests().len() > before, "the push runs it");
     if let Some(job) = outcome.record {
@@ -3193,15 +2973,15 @@ async fn a_repository_without_a_config_settles_until_a_push_adds_one() {
     let summary: serde_json::Value =
         serde_json::from_slice(&recorded.summary.expect("a recorded summary")).unwrap();
     assert_eq!(summary["status"], "complete", "{summary}");
-    assert_eq!(sweep().await, 0, "its configured answer stands");
+    assert_eq!(sweep().await, 1, "its configured answer stands");
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// The sweep over quiet repositories measured the way the spec wants it:
-/// the same repositories cost their head check and inventory on a real
-/// run and nothing at all once the sweep sees their answers stand.
+/// The sweep over quiet repositories: the same repositories cost their
+/// head check and inventory on a real run, and one probe query for all of
+/// them once the sweep sees their answers stand.
 #[tokio::test]
-async fn a_sweep_over_quiet_repositories_makes_no_requests() {
+async fn a_sweep_over_quiet_repositories_makes_one_probe_query() {
     const REPOS: usize = 4;
     let github = Arc::new(FakeGitHub::new("owner/repo-0"));
     let files = BTreeMap::from([(
@@ -3251,15 +3031,12 @@ async fn a_sweep_over_quiet_repositories_makes_no_requests() {
     // "before" — every repository pays its head check and inventory.
     let work: Vec<Work> = names
         .iter()
-        .map(|name| Work::new(1, name.clone()))
+        .map(|name| Work::person(1, name.clone()))
         .collect();
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(&work, &Attribution::cause(Cause::Push)),
-        &cold,
-    )
-    .await;
+    let outcome = runner
+        .run(&work, &cold, &Attribution::reason("push"))
+        .await
+        .unwrap();
     assert!(!outcome.failed());
     if let Some(job) = outcome.record {
         runner.record(job).await;
@@ -3268,38 +3045,29 @@ async fn a_sweep_over_quiet_repositories_makes_no_requests() {
     let before_sweep = github.requests().len();
     let work: Vec<Work> = names
         .iter()
-        .map(|name| Work::new(1, name.clone()))
+        .map(|name| Work::person(1, name.clone()))
         .collect();
-    ran(
-        &runner,
-        &cache,
-        &claimed(&work, &Attribution::cause(Cause::Push)),
-        &settings,
-    )
-    .await;
+    runner
+        .run(&work, &settings, &Attribution::reason("push"))
+        .await
+        .unwrap();
     runner.drain_records().await;
     let steady_state = github.requests().len() - before_sweep;
     assert!(steady_state > 0, "a real run costs requests");
-    // The sweep replays the stored answers: the "after" is zero requests
-    // for {REPOS} repositories.
+    // The sweep probes the batch in one query and replays the stored
+    // answers.
     let work: Vec<Work> = names
         .iter()
-        .map(|name| Work::new(1, name.clone()))
+        .map(|name| Work::repository(1, name.clone()))
         .collect();
     let before = github.requests().len();
-    let outcome = ran(
-        &runner,
-        &cache,
-        &claimed(
-            &work,
-            &Attribution::cause(Cause::Upstream(patchula_cache::watch::Kind::Catalog)),
-        ),
-        &settings,
-    )
-    .await;
+    let outcome = runner
+        .run(&work, &settings, &Attribution::reason("sweep"))
+        .await
+        .unwrap();
     assert!(!outcome.failed());
     let sweep_requests = github.requests().len() - before;
-    assert_eq!(sweep_requests, 0, "the quiet sweep requests nothing");
+    assert_eq!(sweep_requests, 1, "the quiet sweep sends one probe query");
     eprintln!(
         "quiet sweep benchmark: {REPOS} repositories — before {steady_state} requests, after {sweep_requests}"
     );

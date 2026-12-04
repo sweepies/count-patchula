@@ -48,11 +48,7 @@ pub fn maintenance(
             Err(error) => wait_error = Some(error),
         }
     }
-    let due = patchula_config::due(
-        &config.maintenance_windows(&repository.repository),
-        since,
-        now,
-    );
+    let due = patchula_config::due(&config.maintenance_windows(), since, now);
     let period = format!("{}-{:02}", now.iso_week().year(), now.iso_week().week());
     let fingerprint = hash(
         serde_json::to_string(&(period, &jobs, &config.lockfiles))

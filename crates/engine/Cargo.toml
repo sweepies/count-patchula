@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 [features]
 # The token and transport constructors the engine's own tests build with.
-testing = ["patchula-http/sites", "patchula-cache/testing"]
+testing = ["patchula-http/sites"]
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 patchula-cache = { path = "../cache" }
@@ -43,7 +43,7 @@ patchula-lookup = { path = "../lookup", features = ["testing"] }
 patchula-update = { path = "../update", features = ["testing"] }
 patchula-manager = { path = "../manager", features = ["testing"] }
 patchula-engine = { path = ".", features = ["testing"] }
-patchula-cache = { path = "../cache", features = ["paused-clock", "testing"] }
+patchula-cache = { path = "../cache", features = ["paused-clock"] }
 sha2 = "0.11.1"
 tokio = { workspace = true, features = ["test-util"] }
 patchula-process = { path = "../process" }

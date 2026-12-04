@@ -184,6 +184,37 @@ fn pull_repo(repo: &Value) -> Value {
 /// carry, built from the stored REST object and stamped with
 /// `__typename` so the pruner's inline-fragment matching sees the node's
 /// type.
+/// A commit's `statusCheckRollup { state }` over `checks`, the contexts
+/// every commit of the repository reports: null with none, `SUCCESS` when
+/// each passed, `PENDING` while one runs, `FAILURE` otherwise.
+fn rollup(checks: &[Value]) -> Value {
+    if checks.is_empty() {
+        return Value::Null;
+    }
+    let passed = |c: &Value| match c["__typename"].as_str() {
+        Some("CheckRun") => {
+            c["status"] == "COMPLETED"
+                && matches!(
+                    c["conclusion"].as_str(),
+                    Some("SUCCESS" | "NEUTRAL" | "SKIPPED")
+                )
+        }
+        _ => c["state"] == "SUCCESS",
+    };
+    let running = |c: &Value| match c["__typename"].as_str() {
+        Some("CheckRun") => c["status"] != "COMPLETED",
+        _ => matches!(c["state"].as_str(), Some("PENDING" | "EXPECTED")),
+    };
+    let state = if checks.iter().all(passed) {
+        "SUCCESS"
+    } else if checks.iter().any(running) {
+        "PENDING"
+    } else {
+        "FAILURE"
+    };
+    json!({"__typename":"StatusCheckRollup","state":state})
+}
+
 fn pull_node(pr: &Value, state: &State) -> Value {
     // `PullRequest.title` and `.body` are `String!`: GitHub answers the
     // empty string for a missing body, never null.
@@ -1934,7 +1965,13 @@ impl FakeGitHub {
                     .prs
                     .values()
                     .filter(|p| p["state"] == "open" && p["head"]["ref"] == branch)
-                    .map(|p| pull_node(p, state))
+                    .map(|p| {
+                        let mut node = pull_node(p, state);
+                        node["commits"] = json!({"__typename":"PullRequestCommitConnection",
+                            "nodes":[{"__typename":"PullRequestCommit",
+                                "commit":{"__typename":"Commit","statusCheckRollup":rollup(&repo.checks)}}]});
+                        node
+                    })
                     .collect();
                 json!({"__typename":"Ref","name":name,
                        "target":{"__typename":"Commit","oid":oid,

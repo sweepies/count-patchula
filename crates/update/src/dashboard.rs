@@ -1586,6 +1586,8 @@ fn without_footer(body: &str) -> &str {
         body
     }
 }
+/// Creates, edits or closes the repository's dashboard issue to match
+/// `config` and `body`, and returns the issue it wrote, if it wrote one.
 pub async fn reconcile(
     client: &Client,
     cache: &Cache,
@@ -1593,11 +1595,11 @@ pub async fn reconcile(
     config: &Config,
     inventory: &Inventory,
     body: String,
-) -> Result<bool, Error> {
+) -> Result<Option<u64>, Error> {
     let existing = issue(inventory)?;
     let path = format!("repos/{}/issues", repo.repository);
     if !config.prs.dashboard {
-        let closed = existing.is_some();
+        let closed = existing.as_ref().map(|existing| existing.number as u64);
         if let Some(existing) = existing {
             client
                 .patch::<Value>(
@@ -1653,7 +1655,7 @@ pub async fn reconcile(
             },
         )
         .await?;
-    Ok(wrote)
+    Ok(wrote.then_some(number))
 }
 
 #[cfg(test)]

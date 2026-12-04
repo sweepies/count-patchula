@@ -163,40 +163,49 @@ impl Event {
 /// repository's settled answer may differ from the oracle after each kind
 /// of input changed.
 pub struct Bounds {
-    /// How often the oracle checks every repository: hourly. A difference
-    /// no event explains must heal within one check after it was seen.
+    /// The sweep interval `sweepCron` gives.
     pub sweep: i64,
     /// `advisoryFreshnessSecs`.
     pub advisory: i64,
-    /// `server.freshnessSecs`, F.
+    /// `server.pollSecs`.
     pub poll: i64,
 }
 
 impl Bounds {
-    fn new(settings: &Settings) -> Self {
+    fn new(settings: &Settings, start: chrono::DateTime<chrono::Utc>) -> Self {
+        let first = testing::sweep_after(settings, start).expect("a sweep schedule");
+        let second = testing::sweep_after(settings, first).expect("a sweep schedule");
         Self {
-            sweep: HOUR_MS,
+            sweep: (second - first).num_milliseconds(),
             advisory: settings.http.advisory_freshness_secs as i64 * 1000,
-            poll: settings.server.freshness_secs as i64 * 1000,
+            poll: settings.server.poll_secs as i64 * 1000,
         }
     }
-    /// The bound for `event` on a repository waiting `wait` hours. No
-    /// bound depends on the wait: every watched row is re-read within F,
-    /// and a changed row wakes its readers at once.
-    pub fn of(&self, event: Event, _wait: u32) -> i64 {
+    /// How long a catalog every dependent waits `wait` hours on may be
+    /// served from the store: `reuse_hours` in
+    /// `crates/engine/src/catalogs.rs`, or one poll interval with no wait.
+    /// The poll interval is interim: until a changed row wakes its
+    /// repositories, what the poller finds waits for the next sweep.
+    pub fn catalog_reuse(&self, wait: u32) -> i64 {
+        if wait == 0 {
+            self.poll
+        } else {
+            i64::from(wait.saturating_sub(1).clamp(1, 24)) * HOUR_MS
+        }
+    }
+    /// The bound for `event` on a repository waiting `wait` hours.
+    pub fn of(&self, event: Event, wait: u32) -> i64 {
         SLACK_MS
             + match event {
-                // The poller re-reads every watched row within F and the
-                // change wakes the repository.
-                Event::Publish
-                | Event::Prerelease
-                | Event::Deprecation
-                | Event::ActionTagMove
-                | Event::ImageTagMove => self.poll,
-                // The due time runs the repository at the instant.
-                Event::Eligible => 0,
-                // The OSV listing is re-read within its own bound.
-                Event::Advisory | Event::LockAdvisory => self.advisory,
+                // A catalog is re-read once its reuse window ends, at the
+                // next sweep.
+                Event::Publish | Event::Prerelease | Event::Deprecation => {
+                    self.catalog_reuse(wait) + self.sweep
+                }
+                // `next_due` makes the repository due; the next sweep runs it.
+                Event::Eligible => self.sweep,
+                // The OSV listing expires, then the next sweep reads it.
+                Event::Advisory | Event::LockAdvisory => self.advisory + self.sweep,
                 // A delivered webhook runs the repository at once.
                 Event::Push
                 | Event::PersonMerge
@@ -205,22 +214,24 @@ impl Bounds {
                 | Event::DashboardTick
                 | Event::CheckCompleted
                 | Event::ConfigAdded => 0,
-                // The catch-up probe reads each repository within F.
+                // The next sweep's probe sees the push, merge or close, or
+                // a config a push added to a repository that settled
+                // without one, and runs the repository.
                 Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                    self.poll
+                    self.sweep
                 }
+                // Hinted digests are read again on every sweep.
+                Event::ActionTagMove | Event::ImageTagMove => self.sweep,
             }
     }
     /// The bound table as TSV rows: kind, formula, minutes at each wait.
     pub fn table(&self) -> Vec<[String; 5]> {
         let formula = |event: Event| match event {
-            Event::Publish
-            | Event::Prerelease
-            | Event::Deprecation
-            | Event::ActionTagMove
-            | Event::ImageTagMove => "freshnessSecs + slack",
-            Event::Eligible => "slack",
-            Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + slack",
+            Event::Publish | Event::Prerelease | Event::Deprecation => {
+                "reuse_hours(waitHours), or pollSecs with no wait, + sweep + slack"
+            }
+            Event::Eligible => "sweep + slack",
+            Event::Advisory | Event::LockAdvisory => "advisoryFreshnessSecs + sweep + slack",
             Event::Push
             | Event::PersonMerge
             | Event::CountMerge
@@ -229,8 +240,9 @@ impl Bounds {
             | Event::CheckCompleted
             | Event::ConfigAdded => "slack",
             Event::DroppedPush | Event::DroppedPrWebhook | Event::DroppedConfigAdded => {
-                "catch-up probe (freshnessSecs) + slack"
+                "sweep (its probe) + slack"
             }
+            Event::ActionTagMove | Event::ImageTagMove => "sweep + slack",
         };
         Event::ALL
             .iter()
@@ -482,11 +494,6 @@ pub struct Day {
     /// repositories that came out quiet.
     pub replay_ms: u64,
     pub quiet_replay_ms: u64,
-    /// Wall milliseconds quiet checks took, the repositories they
-    /// re-evaluated, and those that settled without a run.
-    pub replay_wall_ms: u64,
-    pub replayed: u64,
-    pub replay_settled: u64,
     /// Full runs by cause: the claim's priority, and for a sweep claim the
     /// quiet check's verdict.
     pub causes: BTreeMap<String, usize>,
@@ -661,7 +668,7 @@ impl Track {
         &mut self,
         repo: &str,
         now: i64,
-        bounds: &Bounds,
+        sweep: i64,
         groups: BTreeMap<Group, String>,
     ) -> Booked {
         let last = std::mem::replace(&mut self.last, now);
@@ -683,7 +690,7 @@ impl Track {
                 .collect();
             let diff = format!("healed by {}, last {diff}", world::iso(now));
             findings.extend(judge(
-                repo, &group, since, &diff, &covering, now, bounds, reported,
+                repo, &group, since, &diff, &covering, now, sweep, reported,
             ));
         }
         let (active, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.at <= now);
@@ -724,7 +731,7 @@ impl Track {
                 &self.seen[&group].1,
                 &covering,
                 now,
-                bounds,
+                sweep,
                 reported,
             ) {
                 self.reported.insert(group);
@@ -745,14 +752,14 @@ fn judge(
     diff: &str,
     covering: &[&Pending],
     now: i64,
-    bounds: &Bounds,
+    sweep: i64,
     reported: bool,
 ) -> Option<Violation> {
     let deadline = covering
         .iter()
         .map(|p| p.deadline())
         .max()
-        .unwrap_or(since + bounds.sweep + SLACK_MS);
+        .unwrap_or(since + sweep + SLACK_MS);
     if reported || now <= deadline {
         return None;
     }
@@ -799,10 +806,6 @@ struct Sim {
     /// Repositories a run left stale, which the server runs again once the
     /// requeue delay passes, and when that is.
     requeued: (BTreeSet<String>, Option<i64>),
-    /// Repositories a drain claimed since the last check: the oracle
-    /// checks each the instant its claim settled, so a difference a run or
-    /// replay healed is seen healed then, not at the next hourly check.
-    ran: BTreeSet<String>,
     moves: u32,
     advisories: u32,
     /// `patchula_engine::rechecked` at the last drain.
@@ -937,7 +940,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         .collect();
     let side = Rng::new(config.seed ^ 0xc0f1_9add);
     let mut sim = Sim {
-        bounds: Bounds::new(&settings),
+        bounds: Bounds::new(&settings, start),
         config,
         settings,
         start: start_ms,
@@ -960,7 +963,6 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         checks: (0, 0),
         rows: BTreeMap::new(),
         requeued: (BTreeSet::new(), None),
-        ran: BTreeSet::new(),
         moves: 0,
         advisories: 0,
         rechecked: patchula_engine::rechecked(),
@@ -1200,93 +1202,58 @@ impl Sim {
         events
     }
 
-    /// Walks the simulated days event by event: each step goes to the
-    /// earliest of the next event, the next instant the server schedules
-    /// anything (a queue row, a due time, a poll, a probe, at least a
-    /// minute on) and the next hourly oracle check, and runs what the
-    /// server's tasks would have run by then: the poller, the probe, the
-    /// timer and the workers.
     async fn walk(&mut self) {
         let end = self.start + i64::from(self.config.days) * DAY_MS;
         let mut events = self.schedule().into_iter().peekable();
-        // The server starts with an empty cache: the timer discovers every
-        // installation and the whole fleet runs.
-        self.wake().await;
-        self.hourly().await;
-        let mut next_check = self.start + HOUR_MS;
+        // The server starts with an empty cache; the first sweep runs the
+        // whole fleet in full.
+        self.sweep().await;
+        let mut next_sweep = testing::sweep_after(&self.settings, self.clock())
+            .unwrap()
+            .timestamp_millis();
         loop {
             let next_event = events.peek().map(|(at, _)| *at);
-            let wake = self
-                .server
-                .next_wake()
-                .await
-                .unwrap()
-                .map(|at| at.max(self.now + 60_000));
-            let step = [next_event, wake, Some(next_check)]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap();
-            if step >= end {
-                break;
-            }
-            self.set_clock(step);
-            if next_event == Some(step) {
-                let (_, event) = events.next().unwrap();
+            // The server's workers claim a requeued repository as soon as
+            // its delay passes; the walk wakes for it as for an event.
+            if let Some(at) = self.requeued.1
+                && next_event.is_none_or(|next| at <= next)
+                && at < next_sweep
+            {
+                self.set_clock(at);
                 self.poll().await;
-                self.probe().await;
+                let names: Vec<String> = std::mem::take(&mut self.requeued.0)
+                    .into_iter()
+                    .filter(|name| self.tracks.contains_key(name))
+                    .collect();
+                self.requeued.1 = None;
+                self.drain().await;
+                if !names.is_empty() {
+                    self.check(&names).await;
+                }
+                continue;
+            }
+            if next_event.is_none_or(|at| at >= next_sweep) {
+                if next_sweep >= end {
+                    break;
+                }
+                self.set_clock(next_sweep);
+                self.poll().await;
+                self.sweep().await;
+                next_sweep = testing::sweep_after(&self.settings, self.clock())
+                    .unwrap()
+                    .timestamp_millis();
+            } else {
+                let (at, event) = events.next().unwrap();
+                self.set_clock(at);
+                self.poll().await;
                 self.fire(event).await;
             }
-            self.requeued.1 = None;
-            self.wake().await;
-            let names: Vec<String> = std::mem::take(&mut self.requeued.0)
-                .into_iter()
-                .chain(std::mem::take(&mut self.ran))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .filter(|name| self.tracks.contains_key(name))
-                .collect();
-            if step >= next_check {
-                self.hourly().await;
-                next_check += HOUR_MS;
-            } else if !names.is_empty() {
-                self.check(&names).await;
-            }
         }
-    }
-
-    /// What the server's tasks run at the current instant: the poller and
-    /// the probe over what is due, the timer, and the workers until the
-    /// queue is dry.
-    async fn wake(&mut self) {
-        self.poll().await;
-        self.probe().await;
-        self.server.tick(&self.settings).await.unwrap();
-        self.drain().await;
-    }
-
-    /// The hourly oracle check of every repository.
-    async fn hourly(&mut self) {
-        self.day().sweeps += 1;
-        let all: Vec<String> = self.tracks.keys().cloned().collect();
-        self.check(&all).await;
-        // Nothing checks the transcript, so it is dropped hour by hour.
-        patchula_testkit::transcripts::discard();
-        self.github.state().log.clear();
-        self.github.state().traffic.clear();
-        self.hosts.clear();
     }
 
     /// Runs the poller over every row due now, as its task would have
     /// between the walk's steps. Its requests are booked with the next
     /// drain's.
-    /// Runs the catch-up probe over every repository due now, as its task
-    /// would have between the walk's steps; what it queues runs at the
-    /// next drain.
-    async fn probe(&mut self) {
-        self.server.probe(&self.settings).await.unwrap();
-    }
-
     async fn poll(&mut self) {
         self.transport.polling.store(true, Ordering::SeqCst);
         let tick = self.server.poll(&self.settings).await.unwrap();
@@ -1303,6 +1270,19 @@ impl Sim {
         day.poll_changes += tick.changed;
     }
 
+    async fn sweep(&mut self) {
+        self.server.sweep(&self.settings).await.unwrap();
+        self.day().sweeps += 1;
+        self.drain().await;
+        let all: Vec<String> = self.tracks.keys().cloned().collect();
+        self.check(&all).await;
+        // Nothing checks the transcript, so it is dropped hour by hour.
+        patchula_testkit::transcripts::discard();
+        self.github.state().log.clear();
+        self.github.state().traffic.clear();
+        self.hosts.clear();
+    }
+
     /// Runs the queue dry and books what the batches did.
     async fn drain(&mut self) {
         let batches = self.server.drain(&self.settings).await.unwrap();
@@ -1312,17 +1292,13 @@ impl Sim {
             claimed += batch.work.iter().filter(|w| !w.repo.is_empty()).count();
             worker += batch.elapsed.as_millis();
         }
-        // Each claimed repository's causes, merged when it was claimed
-        // more than once.
-        let mut claimed_causes: BTreeMap<String, BTreeSet<patchula_cache::queue::Cause>> =
-            BTreeMap::new();
-        for claim in batches.iter().flat_map(|batch| &batch.claims) {
-            if !claim.work.repo.is_empty() {
-                self.ran.insert(claim.work.repo.to_ascii_lowercase());
-                claimed_causes
-                    .entry(claim.work.repo.clone())
-                    .or_default()
-                    .extend(claim.attribution.causes.iter().cloned());
+        // Each claimed repository's priority, the strongest when it was
+        // claimed more than once.
+        let mut priorities: BTreeMap<String, patchula_cache::queue::Priority> = BTreeMap::new();
+        for work in batches.iter().flat_map(|batch| &batch.work) {
+            if !work.repo.is_empty() {
+                let entry = priorities.entry(work.repo.clone()).or_insert(work.priority);
+                *entry = (*entry).min(work.priority);
             }
         }
         let mut verdicts: BTreeMap<String, String> = BTreeMap::new();
@@ -1333,7 +1309,7 @@ impl Sim {
                 continue;
             };
             match event.message.as_str() {
-                "replay" => {
+                "quiet check" => {
                     verdicts.insert(repo, event.field("verdict").unwrap_or("?").to_owned());
                 }
                 "write receipt verification fallback" => {
@@ -1398,8 +1374,13 @@ impl Sim {
                     .entry(status.as_str().unwrap_or("?").to_owned())
                     .or_default() += 1;
                 let repo = row.repository.to_ascii_lowercase();
-                let cause = match claimed_causes.get(&repo) {
-                    Some(causes) => cause_label(causes, verdicts.get(&repo)),
+                let cause = match priorities.get(&repo) {
+                    Some(patchula_cache::queue::Priority::Person) => "person".to_owned(),
+                    Some(patchula_cache::queue::Priority::Check) => "check".to_owned(),
+                    Some(patchula_cache::queue::Priority::Sweep) => format!(
+                        "sweep:{}",
+                        verdicts.get(&repo).map_or("no-quiet-check", String::as_str)
+                    ),
                     None => "unclaimed".to_owned(),
                 };
                 if wrote.contains(&repo) {
@@ -1424,11 +1405,6 @@ impl Sim {
                 }
             }
         }
-        // A replay that settled a new answer holds it without a run: the
-        // oracle compares against that row from now on.
-        for (repo, row) in patchula_engine::take_replayed_rows() {
-            self.rows.insert(repo, row);
-        }
         let counts = std::mem::take(&mut *self.transport.counts.lock().unwrap());
         let github = std::mem::take(&mut *self.transport.github.lock().unwrap());
         let replayed = std::mem::take(&mut *self.transport.replay.lock().unwrap());
@@ -1443,9 +1419,6 @@ impl Sim {
         day.recheck_changes += changes - since_changes;
         day.replay_ms += (replay.all - since_replay.all) / 1000;
         day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
-        day.replay_wall_ms += (replay.wall - since_replay.wall) / 1000;
-        day.replayed += replay.repositories - since_replay.repositories;
-        day.replay_settled += replay.settled - since_replay.settled;
         for (key, count) in github {
             *day.github.entry(key).or_default() += count;
         }
@@ -2077,29 +2050,11 @@ impl Sim {
         }
         let mut verdicts = Vec::new();
         for repo in repos {
+            // The settled answer is the row of the repository's last full
+            // run: a quiet sweep finishes a repository only when its replay
+            // hashes the same.
             let oracle = rows.iter().find(|r| &r.repository == repo);
-            // The settled answer is what the server last evaluated: a
-            // replay that settled a new answer without a run (a release
-            // still under its wait) is current, though no run wrote its row.
-            let installation = self
-                .repos
-                .iter()
-                .find(|r| &r.name == repo)
-                .map_or(1, |r| r.installation);
-            let evaluated = self
-                .server
-                .cache()
-                .settled(installation, repo)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|row| row.evaluated);
             let mut groups = match (self.rows.get(repo), oracle) {
-                (_, Some(new))
-                    if evaluated.as_deref() == Some(patchula_engine::report_hash(new).as_str()) =>
-                {
-                    BTreeMap::new()
-                }
                 (Some(old), Some(new)) => differences(old, new),
                 _ => BTreeMap::from([(Group::Row, "no settled or oracle row".to_owned())]),
             };
@@ -2148,7 +2103,7 @@ impl Sim {
             self.checks.1 += 1;
         }
         let track = self.tracks.get_mut(repo).expect("a tracked repository");
-        let booked = track.observe(repo, self.now, &self.bounds, groups);
+        let booked = track.observe(repo, self.now, self.bounds.sweep, groups);
         for (event, age) in booked.absorbed {
             self.staleness.entry(event.name()).or_default().push(age);
         }
@@ -2169,32 +2124,6 @@ impl Sim {
                 violation.detail = format!("{}; recent events: {recent}", violation.detail);
                 violation
             }));
-    }
-}
-
-/// How a run's causes book in the report: the strongest cause's name, and
-/// for a run a replay decided, the replay's verdict.
-fn cause_label(
-    causes: &BTreeSet<patchula_cache::queue::Cause>,
-    verdict: Option<&String>,
-) -> String {
-    use patchula_cache::queue::{Cause, Entry};
-    let strongest = causes
-        .iter()
-        .max_by_key(|cause| (cause.entry(), std::cmp::Reverse(cause.priority())))
-        .expect("a claim has a cause");
-    let name = match strongest {
-        Cause::Push | Cause::PullRequest | Cause::Dashboard => "person".to_owned(),
-        Cause::Check { .. } => "check".to_owned(),
-        Cause::Upstream(kind) => format!("upstream-{}", kind.name()),
-        Cause::Due(reason) => format!("due-{reason:?}").to_lowercase(),
-        Cause::Probe(difference) => format!("probe-{difference:?}").to_lowercase(),
-        other => format!("{other:?}").to_lowercase(),
-    };
-    if strongest.entry() == Entry::Replay {
-        format!("{name}:{}", verdict.map_or("no-replay", String::as_str))
-    } else {
-        name
     }
 }
 
@@ -2395,9 +2324,7 @@ pub fn summary(outcome: &Outcome) -> String {
         }
         out.push('\n');
     }
-    out.push_str(
-        "\nday\treplayed\treplay_settled\treplay_s\tquiet_replay_s\treplay_wall_ms\tfull_run_s",
-    );
+    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s");
     let replay_hosts: BTreeSet<&String> = outcome
         .days
         .iter()
@@ -2409,12 +2336,9 @@ pub fn summary(outcome: &Outcome) -> String {
     out.push('\n');
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!(
-            "{index}\t{}\t{}\t{}\t{}\t{}\t{}",
-            day.replayed,
-            day.replay_settled,
+            "{index}\t{}\t{}\t{}",
             day.replay_ms / 1000,
             day.quiet_replay_ms / 1000,
-            day.replay_wall_ms,
             (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000
         ));
         for host in &replay_hosts {
@@ -2596,7 +2520,7 @@ mod tests {
 
     fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
         let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
-        track.observe("o/r", now, &BOUNDS, groups.collect())
+        track.observe("o/r", now, HOUR_MS, groups.collect())
     }
 
     fn set(branches: &[&str]) -> BTreeSet<String> {
@@ -2640,11 +2564,11 @@ mod tests {
     fn a_difference_that_heals_after_its_deadline_between_checks_is_a_violation() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::Eligible, 0, 0));
-        let findings = observe(&mut track, 4 * MIN, std::slice::from_ref(&dep)).findings;
-        assert!(findings.is_empty(), "within the 5 min bound");
+        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        let findings = observe(&mut track, 60 * MIN, std::slice::from_ref(&dep)).findings;
+        assert!(findings.is_empty(), "within the 65 min bound");
         let Booked { absorbed, findings } = observe(&mut track, 120 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::Eligible, 120 * MIN)]);
+        assert_eq!(absorbed, vec![(Event::ImageTagMove, 120 * MIN)]);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].age_minutes, 120);
     }
@@ -2653,21 +2577,19 @@ mod tests {
     fn a_difference_that_heals_within_its_deadline_passes() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
-        track.pending.push(pending(Event::Eligible, 0, 0));
-        observe(&mut track, 3 * MIN, std::slice::from_ref(&dep));
-        let Booked { absorbed, findings } = observe(&mut track, 4 * MIN, &[]);
-        assert_eq!(absorbed, vec![(Event::Eligible, 4 * MIN)]);
+        track.pending.push(pending(Event::ImageTagMove, 0, 0));
+        observe(&mut track, 30 * MIN, std::slice::from_ref(&dep));
+        let Booked { absorbed, findings } = observe(&mut track, 60 * MIN, &[]);
+        assert_eq!(absorbed, vec![(Event::ImageTagMove, 60 * MIN)]);
         assert!(findings.is_empty());
     }
 
     #[test]
-    fn a_dependency_difference_after_a_tag_move_has_the_freshness_bound() {
+    fn a_dependency_difference_after_a_tag_move_keeps_the_sweep_bound() {
         let dep = Group::Dependency("acme/setup".to_owned());
         let mut track = Track::default();
         track.pending.push(pending(Event::ActionTagMove, 24, 0));
-        let findings = observe(&mut track, HOUR_MS, std::slice::from_ref(&dep)).findings;
-        assert!(findings.is_empty(), "within the 65 min bound");
-        let findings = observe(&mut track, 3 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        let findings = observe(&mut track, 2 * HOUR_MS, std::slice::from_ref(&dep)).findings;
         assert_eq!(findings.len(), 1);
     }
 
@@ -2680,22 +2602,22 @@ mod tests {
             .push(Pending::new(&BOUNDS, Event::DroppedPush, 0, 0, reach));
         let moved = Group::Dependency("acme/setup".to_owned());
         let other = Group::Dependency("acme/other".to_owned());
+        // The other package's difference is older than the push, so its
+        // own bound ends first.
+        observe(&mut track, -HOUR_MS, std::slice::from_ref(&other));
         let groups = [Group::Row, moved, other];
         observe(&mut track, 0, &groups);
-        // The push's row and package heal within its bound...
-        let healed = observe(&mut track, HOUR_MS + 4 * MIN, &groups[2..]);
-        assert!(healed.findings.is_empty(), "{:?}", healed.findings);
-        // ...and the other package's difference was never its to explain.
-        let findings = observe(&mut track, HOUR_MS + 10 * MIN, &groups[2..]).findings;
+        let findings = observe(&mut track, HOUR_MS / 2, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other: diff"]);
     }
 
     #[test]
-    fn a_lost_pr_close_covers_its_branch_difference_until_the_catch_up() {
+    fn a_lost_pr_close_covers_its_branch_difference_until_the_probe() {
         // A close changes no commit, so the row matches at once while the
-        // PR the server still thinks open differs. A difference in another
-        // package is not the close's to explain.
+        // PR the server still thinks open differs until the probe runs the
+        // repository. A difference in another package is not the close's
+        // to explain.
         let mut track = Track::default();
         track.pending.push(Pending::new(
             &BOUNDS,
@@ -2706,17 +2628,16 @@ mod tests {
         ));
         let branch = Group::Branch("patchula/acme-other-2.x".to_owned());
         let other = Group::Dependency("acme/other-lib".to_owned());
+        // The other package's difference is older than the close, so its
+        // own bound ends first.
+        observe(&mut track, -HOUR_MS, std::slice::from_ref(&other));
         let groups = [branch.clone(), other];
         assert!(observe(&mut track, 0, &groups).findings.is_empty());
-        // The probe's catch-up heals the branch within its bound.
-        let healed = HOUR_MS + 4 * MIN;
-        let Booked { absorbed, findings } =
-            observe(&mut track, healed, std::slice::from_ref(&groups[1]));
-        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, healed)]);
-        assert!(findings.is_empty(), "{findings:?}");
-        // The other package's difference was never the close's to explain.
-        let findings = observe(&mut track, HOUR_MS + 10 * MIN, &groups[1..]).findings;
+        let findings = observe(&mut track, HOUR_MS / 2, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other-lib: diff"]);
+        let Booked { absorbed, findings } = observe(&mut track, HOUR_MS, &[]);
+        assert_eq!(absorbed, vec![(Event::DroppedPrWebhook, HOUR_MS)]);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 }

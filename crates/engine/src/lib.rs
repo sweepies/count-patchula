@@ -5,21 +5,16 @@ mod inputs;
 mod lookup;
 mod overrides;
 mod poll;
-mod reevaluate;
-mod replay;
+mod probe;
 mod report;
 pub mod repository;
 pub mod settings;
 #[cfg(test)]
 mod state_parity;
+mod sweep;
 mod write;
 #[cfg(feature = "testing")]
-pub use reevaluate::take_replayed_rows;
-#[cfg(feature = "testing")]
-pub use reevaluate::{CONFIG_ABSENT, ReplayTime, replay_time, replaying, report_hash};
-pub use reevaluate::{UNCONFIGURED, Verdict};
-#[cfg(feature = "testing")]
-pub use replay::with_unlisted_replay_read;
+pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 #[cfg(feature = "testing")]
 pub use write::{recheck_changes, rechecked};
 
@@ -147,40 +142,25 @@ pub struct Engine {
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
+    /// When the sweep's probe may query again, in Unix milliseconds, after
+    /// it found the GraphQL budget under half: runs come first.
+    probe_resume: std::sync::atomic::AtomicI64,
 }
 /// How a server engine reads the poller's watch rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watch {
     /// The installation the engine runs for, which owns its scoped rows.
     pub installation: u64,
-    /// `server.freshnessSecs` in milliseconds, F: the bound of every
-    /// watched digest and catalog, and the longest a settled answer waits.
-    /// A vulnerable catalog takes the shorter `http.advisoryFreshnessSecs`
-    /// when that is set below it.
-    pub fresh_ms: i64,
-    /// `server.windowSpreadSecs` in milliseconds: how far past a schedule
-    /// window's opening a repository's own start may lie.
-    pub spread_ms: i64,
-    /// `server.coalescingMs`: how long a repository a changed watch row
-    /// wakes waits for more changes before it runs.
-    pub coalesce_ms: i64,
+    /// `server.pollSecs` in milliseconds: the bound of a catalog with no
+    /// release-age wait.
+    pub poll_ms: i64,
 }
-/// The freshness interval outside a server: the default
-/// `server.freshnessSecs`.
-pub const DEFAULT_FRESH_MS: i64 = 3_600_000;
-/// What a run settles for one repository: a complete answer's inputs, for
-/// the server's watch and input rows, the answer for its settled row, and
-/// whether the run merged a pull request of his.
-#[derive(Clone, Debug)]
-pub struct Settle {
-    pub inputs: Option<Vec<patchula_cache::watch::Input>>,
-    pub answer: patchula_cache::settled::Answer,
-    pub merged: bool,
-}
-/// Each repository's settle from a run, by repository.
-pub type Settled = BTreeMap<String, Settle>;
-/// Each complete repository's inputs from a lookup, by repository.
-pub type Inputs = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
+/// The bound of a catalog with no release-age wait outside a server: the
+/// default `server.pollSecs`.
+pub const DEFAULT_POLL_MS: i64 = 3_600_000;
+/// Each complete repository's inputs from a run, by repository: what its
+/// answer was computed from, for the server's watch and input rows.
+pub type Settled = BTreeMap<String, Vec<patchula_cache::watch::Input>>;
 /// The Count's open PRs in each repository as its run left them
 /// (`patchula_update::open`), by repository; a repository whose run cannot
 /// name them all is absent.
@@ -197,7 +177,7 @@ pub struct Ran {
     pub visibility: BTreeMap<String, bool>,
 }
 /// The inputs of each repository in `work` that ended complete.
-fn inputs(work: &mut [Work]) -> Inputs {
+fn settled(work: &mut [Work]) -> Settled {
     work.iter_mut()
         .filter(|w| w.report.status == Status::Complete)
         .filter_map(|w| Some((w.report.repository.clone(), w.inputs.take()?)))
@@ -215,23 +195,13 @@ struct Work {
     snapshot: patchula_update::Snapshot,
     inventory: Option<patchula_update::Inventory>,
     controls: patchula_update::dashboard::Controls,
-    /// [`reevaluate::hash`] of the lookup-stage report row, before the write
-    /// path adds its tooling and warnings; the replay compares its own.
+    /// [`sweep::hash`] of the lookup-stage report row, before the write
+    /// path adds its tooling and warnings; the sweep compares its own.
     lookup_hash: String,
     /// When a `prs.perHour` hold could first lift — the oldest counted
-    /// PR's `created_at` plus the hour — set by the write path for the
-    /// settled due time.
+    /// PR's `created_at` plus the hour — set by the write path for
+    /// [`Engine::record_quiet`]'s `next_due`.
     per_hour_due: Option<chrono::DateTime<chrono::Utc>>,
-    /// The demand the planner's plans made, set by the write path and
-    /// marked done from its branch actions.
-    demand: Option<reevaluate::Demand>,
-    /// The hash of the dashboard content the plans render.
-    dashboard: Option<String>,
-    /// What the run's inventory saw, for the probe.
-    observation: Option<patchula_update::observe::Observation>,
-    /// The login the run's inventory read as, which a run that wrote
-    /// filters his issues by when it observes what it left.
-    actor: Option<String>,
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
@@ -257,6 +227,9 @@ struct Work {
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
+    /// What the run's inventory saw, and what the run wrote after, for the
+    /// sweep's probe; `None` when the inventory did not read it whole.
+    observed: Option<sweep::Observed>,
 }
 /// The digest keys one repository's evaluation asked for.
 #[derive(Debug, Default)]
@@ -304,10 +277,6 @@ impl Work {
             controls: patchula_update::dashboard::Controls::default(),
             lookup_hash: String::new(),
             per_hour_due: None,
-            demand: None,
-            dashboard: None,
-            observation: None,
-            actor: None,
             private: None,
             inputs: None,
             local: false,
@@ -315,6 +284,7 @@ impl Work {
             forced_catalogs: BTreeSet::new(),
             forced_read: false,
             digest_reads: DigestReads::default(),
+            observed: None,
         }
     }
     /// A repository's work from its extraction: the report carries the
@@ -623,25 +593,25 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 46;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = RepoConfigScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 49;
+    const VERSION: u32 = 50;
     const CODE_VERSIONED: bool = true;
     type Scope = ExtractionScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 49;
+    const VERSION: u32 = 50;
     const CODE_VERSIONED: bool = true;
     type Scope = FilesScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 46;
+    const VERSION: u32 = 47;
     const CODE_VERSIONED: bool = true;
     type Scope = ConfigFilesScope;
 }
@@ -886,6 +856,7 @@ impl Engine {
             progress: Arc::new(()),
             registry_scope,
             watch: None,
+            probe_resume: std::sync::atomic::AtomicI64::new(0),
         };
         engine.look_up_mise_tools_with_runner();
         Ok(engine)
@@ -1092,9 +1063,9 @@ impl Engine {
         &self,
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(Report, Inputs)> {
+    ) -> Result<(Report, Settled)> {
         let (report, mut work) = self.lookup_work_at(options, now, false, true).await?;
-        Ok((report, inputs(&mut work)))
+        Ok((report, settled(&mut work)))
     }
     /// A run; `record` builds what each complete repository read, which is
     /// otherwise empty.
@@ -1154,6 +1125,9 @@ impl Engine {
                         if done.open.is_none() {
                             done.open = idle;
                         }
+                        if let Some(observed) = &mut work.observed {
+                            observed.wrote(&done, patchula_cache::clock::unix_ms());
+                        }
                         (work, done)
                     });
                     (name, done)
@@ -1163,75 +1137,15 @@ impl Engine {
             .collect()
             .await;
         finished.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut written: Vec<(Work, write::Written)> = finished
+        let written: Vec<(Work, write::Written)> = finished
             .into_iter()
             .map(|(_, done)| done)
             .collect::<Result<_>>()?;
-        // A catalog one repository's write found changed was read stale by
-        // every repository of the batch that read it: none settles an
-        // answer from it, each runs again and reads it live, as the one
-        // that found it does.
-        let changed: BTreeSet<LookupKey> = written
-            .iter()
-            .flat_map(|(_, done)| done.changed.iter().cloned())
-            .collect();
-        if !changed.is_empty() {
-            for (w, _) in &mut written {
-                let read: Vec<&str> = w
-                    .dependencies
-                    .iter()
-                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
-                    .filter(|key| changed.contains(*key))
-                    .map(|key| key.1.name.as_str())
-                    .collect();
-                if !read.is_empty() {
-                    let reason = format!(
-                        "the catalog of {} changed after the run read it",
-                        read.join(", ")
-                    );
-                    stale(&mut w.report, reason);
-                }
-            }
-        }
         let mut work = Vec::with_capacity(written.len());
         let mut branches = Vec::new();
         let mut pull_requests = Vec::new();
         let mut open = OpenPulls::new();
-        let mut wrote = BTreeMap::new();
-        for (mut w, mut done) in written {
-            let name = w.report.repository.clone();
-            let merged = done
-                .pull_requests
-                .iter()
-                .any(|action| action.status == PullRequestStatus::Merged);
-            let changed = done.dashboard_written
-                || done.branches.iter().any(|action| {
-                    matches!(
-                        action.status,
-                        BranchStatus::Created
-                            | BranchStatus::Updated
-                            | BranchStatus::Rebased
-                            | BranchStatus::Merged
-                            | BranchStatus::Deleted
-                    )
-                })
-                || done.pull_requests.iter().any(|action| {
-                    matches!(
-                        action.status,
-                        PullRequestStatus::Created
-                            | PullRequestStatus::Updated
-                            | PullRequestStatus::Closed
-                            | PullRequestStatus::Merged
-                    )
-                });
-            wrote.insert(name, (changed, merged));
-            if let Some(demand) = &mut done.demand {
-                demand.settle(&done.branches);
-            }
-            w.demand = done.demand.take();
-            w.dashboard = done.dashboard.take();
-            w.observation = done.observation.take();
-            w.actor = done.actor.take();
+        for (w, mut done) in written {
             if let Some(mut pulls) = done.open {
                 // A PR the run closed or merged is no longer open, whatever
                 // view the write left of it, nor is one whose head branch
@@ -1254,25 +1168,11 @@ impl Engine {
             pull_requests.append(&mut done.pull_requests);
         }
         write.record_runs(&mut work).await;
-        let mut settled = Settled::new();
-        if record && !dry_run {
-            for w in &mut work {
-                let name = w.report.repository.clone();
-                let (changed, merged) = wrote.get(&name).copied().unwrap_or_default();
-                let answer = self.answer(w, changed, now).await?;
-                let inputs = (w.report.status == Status::Complete)
-                    .then(|| w.inputs.take())
-                    .flatten();
-                settled.insert(
-                    name,
-                    Settle {
-                        inputs,
-                        answer,
-                        merged,
-                    },
-                );
-            }
-        }
+        let settled = if record {
+            settled(&mut work)
+        } else {
+            Settled::new()
+        };
         let visibility = work
             .iter()
             .filter_map(|w| Some((w.report.repository.clone(), w.private?)))
@@ -1301,54 +1201,6 @@ impl Engine {
             open,
             visibility,
         })
-    }
-    /// Writes what `ran` settles into the settled table, as a server's
-    /// settle would, for the installation the engine's watch names. Test
-    /// builds only.
-    #[cfg(feature = "testing")]
-    pub async fn settle_ran(&self, ran: &Ran, now: chrono::DateTime<chrono::Utc>) -> Result<()> {
-        let installation = self.watch.map_or(1, |watch| watch.installation);
-        for (repo, settle) in &ran.settled {
-            if let Some(inputs) = &settle.inputs {
-                self.cache
-                    .settle_inputs(installation, repo, inputs.clone(), now.timestamp_millis())
-                    .await?;
-            }
-            self.cache
-                .settle_row(
-                    installation,
-                    repo,
-                    patchula_cache::settled::Update::Ran(settle.answer.clone()),
-                    now.timestamp_millis(),
-                )
-                .await?;
-        }
-        Ok(())
-    }
-    /// Writes what a replay's verdict settles into the settled table, as a
-    /// server's settle would. Test builds only.
-    #[cfg(feature = "testing")]
-    pub async fn settle_verdict(
-        &self,
-        repo: &str,
-        verdict: &Verdict,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<()> {
-        if let Verdict::Settled(Some((evaluated, due))) = verdict {
-            let installation = self.watch.map_or(1, |watch| watch.installation);
-            self.cache
-                .settle_row(
-                    installation,
-                    repo,
-                    patchula_cache::settled::Update::Replayed {
-                        evaluated: evaluated.clone(),
-                        due: *due,
-                    },
-                    now.timestamp_millis(),
-                )
-                .await?;
-        }
-        Ok(())
     }
     /// When this repository last completed a real run. Schedule windows are
     /// due when one of their times falls between that run and this one.

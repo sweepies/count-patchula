@@ -2233,9 +2233,8 @@ async fn actions_lock_maintenance_commits_only_the_lock() {
         .unwrap()
         .with_versions_host(false)
         .with_lockfile_runner(runner);
-    // Monday's last minute before 04:00 UTC is inside every repository's
-    // default maintenance window, whatever its offset.
-    let now = "2026-10-12T03:59:00Z".parse().unwrap();
+    // Monday inside the default maintenance window keeps the plan unheld.
+    let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
             Options {
@@ -3134,9 +3133,8 @@ async fn lockfile_maintenance_plans_and_a_missing_runner_fails_the_branch() {
         .with_versions_host(false);
     let mut config = checkbox_config();
     config.lockfiles.refresh = true;
-    // Monday's last minute before 04:00 UTC is inside every repository's
-    // default maintenance window, whatever its offset.
-    let now = "2026-10-12T03:59:00Z".parse().unwrap();
+    // Monday inside the default maintenance window keeps the plan unheld.
+    let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
             Options {
@@ -3282,8 +3280,9 @@ async fn server_acknowledged(
 }
 
 /// The server's banner is up when someone closes the PR mid-run. The run
-/// leaves the PR closed and takes the banner down, and the sweep may skip
-/// the repository on that complete run's answer. When the write fails, the
+/// leaves the PR closed and takes the banner down. Its inventory saw the PR
+/// open, so the next sweep's probe finds it closed and runs the repository
+/// once more; the sweep after that may skip it. When the write fails, the
 /// repository fails and the earlier run's answer is forgotten, so the
 /// sweep runs it again instead of skipping it with the banner up. The
 /// runs read the repository's own config, so the sweep can match.
@@ -3294,11 +3293,9 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         let fake = sandbox(base_files(), None, vec![]);
         keep.push(fake.clone());
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let engine = watched(
-            Engine::with_transport("offline-installation", cache, 4, fake.clone())
-                .unwrap()
-                .with_versions_host(false),
-        );
+        let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false);
         let now = chrono::Utc::now();
         server_acknowledged(&fake, &engine, now, None).await;
         fake.github.close_pulls_on_read();
@@ -3311,15 +3308,18 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
                 .respond(500, json!({"message":"patch boom"}));
         }
         let at = now + chrono::Duration::minutes(1);
-        let report = settled_run(
-            &engine,
-            Options {
-                repositories: vec!["demo/sandbox".into()],
-                ..Default::default()
-            },
-            at,
-        )
-        .await;
+        let report = engine
+            .run_at(
+                Options {
+                    repositories: vec!["demo/sandbox".into()],
+                    ..Default::default()
+                },
+                false,
+                false,
+                at,
+            )
+            .await
+            .unwrap();
         let repo = &report.repositories[0];
         let pr = fake.state().repo().prs[&1].clone();
         assert_eq!(pr["state"], "closed");
@@ -3339,48 +3339,141 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         } else {
             assert_eq!(repo.status, Status::Complete, "{repo:?}");
         }
+        let quiet = engine
+            .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
+            .await
+            .unwrap();
+        assert!(quiet.is_empty(), "fails={fails}: {quiet:?}");
+        if !fails {
+            let at = at + chrono::Duration::minutes(2);
+            let options = Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            };
+            let report = engine.run_at(options, false, false, at).await.unwrap();
+            assert_eq!(report.repositories[0].status, Status::Complete);
+            let quiet = engine
+                .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
+                .await
+                .unwrap();
+            assert_eq!(quiet.len(), 1, "{quiet:?}");
+        }
     }
     check_transcript();
 }
 
-/// `engine` as a server's: it serves watched rows from the store within
-/// six hours, and its quiet checks replay from it.
-fn watched(mut engine: Engine) -> Engine {
-    engine.set_watch(Some(patchula_engine::Watch {
-        installation: 1,
-        fresh_ms: 6 * 3_600_000,
-        spread_ms: 0,
-        coalesce_ms: 0,
-    }));
-    engine
+/// A transport that forwards to the sandbox until it answers the request
+/// `stop_after` names, then leaves every later request unanswered for good:
+/// a run stopped there, as a kill or a time limit would stop it. Tasks the
+/// stopped run spawned stay stopped with it.
+struct Halt {
+    sandbox: Arc<Sandbox>,
+    stop_after: (reqwest::Method, &'static str),
+    stopped: std::sync::atomic::AtomicBool,
+}
+impl Transport for Halt {
+    fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        Box::pin(async move {
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
+            let last =
+                request.method() == self.stop_after.0 && request.url().path() == self.stop_after.1;
+            let response = self.sandbox.send(request).await;
+            if last {
+                self.stopped
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            response
+        })
+    }
 }
 
-/// `engine`'s run of `options` at `now`, its complete repositories' inputs
-/// settled as the server's finished claim would, so a quiet check can
-/// replay them from the store.
-async fn settled_run(
-    engine: &Engine,
-    options: Options,
-    now: chrono::DateTime<chrono::Utc>,
-) -> patchula_report::Report {
-    let patchula_engine::Ran {
-        report, settled, ..
-    } = engine
-        .run_settled_at(options, false, false, now)
-        .await
-        .unwrap();
-    for (repo, settle) in settled {
-        let Some(inputs) = settle.inputs else {
-            continue;
-        };
-        engine
-            .cache()
-            .settle_inputs(1, &repo, inputs, now.timestamp_millis())
-            .await
-            .unwrap();
+/// A run that may leave a banner up forgets the sweep's stored answer
+/// before it shows one, so a run stopped right after its banner write never
+/// reaches `record_runs` with the earlier answer still standing. A plain
+/// rebuild, stopped at the same point, leaves the answer alone.
+#[tokio::test(start_paused = true)]
+async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with() {
+    // No release notes: their prefetch runs beside the banner write, so a
+    // stop right after that write would race it and vary the transcript.
+    let mut files = base_files();
+    files.insert(
+        "patchula.pkl".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0\n  releaseNotes = false }\nmanagers = new Listing { \"npm\" }\n".into(),
+    );
+    let fake = sandbox(files, None, vec![]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    // Each stopped run gets an engine of its own over the same cache, so
+    // nothing it left running ever answers again.
+    let stopped_after = |method, path| {
+        let halt = Arc::new(Halt {
+            sandbox: fake.clone(),
+            stop_after: (method, path),
+            stopped: Default::default(),
+        });
+        Engine::with_transport("offline-installation", cache.clone(), 4, halt)
+            .unwrap()
+            .with_versions_host(false)
+    };
+    let now = chrono::Utc::now();
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let report = engine.run_at(options(), false, false, now).await.unwrap();
+    assert_eq!(
+        report.repositories[0].status,
+        Status::Complete,
+        "{report:?}"
+    );
+    let repositories = vec!["demo/sandbox".to_owned()];
+    let quiet = |at| engine.sweep_quiet(&repositories, at);
+    let later = now + chrono::Duration::minutes(5);
+    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    // A repository-wide re-check rebuilds without a banner; stopped at its
+    // PR's fresh read, it leaves the stored answer as it was.
+    tick_dashboard(&fake, "recheck");
+    let plain = stopped_after(reqwest::Method::GET, "/repos/demo/sandbox/pulls/1");
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        plain.run_at(options(), false, false, now + chrono::Duration::minutes(1)),
+    )
+    .await;
+    assert!(stopped.is_err(), "the plain run was not stopped");
+    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    // A ticked PR: stopped right after its banner went up, the banner
+    // stays, and so does nothing the sweep could skip it with.
+    {
+        let mut state = fake.state();
+        let pr = state.repo_mut().prs.get_mut(&1).unwrap();
+        pr["body"] = json!(
+            pr["body"]
+                .as_str()
+                .unwrap()
+                .replace("- [ ] Re-check", "- [x] Re-check")
+        );
     }
-    report
+    let ticked = stopped_after(reqwest::Method::PATCH, "/repos/demo/sandbox/pulls/1");
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ticked.run_at(options(), false, false, now + chrono::Duration::minutes(2)),
+    )
+    .await;
+    assert!(stopped.is_err(), "the ticked run was not stopped");
+    assert!(
+        fake.state().repo().prs[&1]["body"]
+            .as_str()
+            .unwrap()
+            .contains(REBASING)
+    );
+    assert!(quiet(later).await.unwrap().is_empty());
+    check_transcript();
 }
+
 /// A run that fails before rebuilding, here on cleanup's branch listing,
 /// takes the server's banner down and leaves the tick for the next run,
 /// also when someone closed the PR meanwhile.
