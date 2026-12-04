@@ -162,12 +162,13 @@ entry lists first), and core Python and Ruby (mise runs python-build and
 ruby-build with it). Core Rust fails only for the variables mise reads for
 it: `RUSTUP_*` (its mirrors) and `CARGO_HOME`. `core:` names, `nodejs` and
 `golang` count as the core tools they are. npm tools fail for any variable
-too, unless the project pins `npm.package_manager = "aube"`: mise's embedded
-aube runs inside mise and never sees `[env]`, while npm, pnpm, Bun and
-aube's own binary run node, lifecycle scripts and compilers with all of it.
-Choosing the client (`npm.package_manager`) fails nothing by itself, since
-the Count checks every client's registry files. mise downloads every other
-tool itself, out of `[env]`'s reach.
+only when the project picks an installer that runs as its own process
+(`npm.package_manager` set to npm, pnpm, Bun or `aube_cli`), which runs
+node, lifecycle scripts and compilers with all of it; mise's default, its
+embedded aube, runs inside mise and never sees `[env]`. Choosing the
+installer fails nothing by itself, since the Count checks every installer's
+registry files. mise downloads every other tool itself, out of `[env]`'s
+reach.
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,

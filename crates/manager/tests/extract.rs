@@ -4512,19 +4512,22 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     for name in ["node", "npm:@acme/cli", "aws-cdk", "cargo:ripgrep"] {
         assert_eq!(lookup(&[("app/mise.toml", tools)], name), None, "{name}");
     }
-    // Registry settings mise would install npm tools with.
+    // A project `.npmrc` moves npm tools; a registry variable in `[env]`
+    // does not reach mise's embedded aube, but does reach Cargo installs.
     let env = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
     let npmrc = [
         ("app/mise.toml", tools),
         (".npmrc", "@acme:registry=https://npm.acme.dev/\n"),
     ];
-    for files in [vec![("app/mise.toml", env.as_str())], npmrc.to_vec()] {
-        for name in ["npm:@acme/cli", "aws-cdk"] {
-            assert!(fails(lookup(&files, name)), "{files:?} {name}");
-        }
-        assert_eq!(lookup(&files, "node"), None);
+    for name in ["npm:@acme/cli", "aws-cdk"] {
+        assert!(fails(lookup(&npmrc, name)), "{name}");
+        assert_eq!(
+            lookup(&[("app/mise.toml", env.as_str())], name),
+            None,
+            "{name}"
+        );
     }
-    // Cargo installs see `[env]` too, but not npm's settings files.
+    assert_eq!(lookup(&npmrc, "node"), None);
     assert!(fails(lookup(
         &[("app/mise.toml", env.as_str())],
         "cargo:ripgrep"
@@ -4730,9 +4733,9 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // A variable reaches core Python and npm installs whatever its name, core
-    // Rust only when it reads it, and mise's own downloads (jq, node,
-    // erlang, go) never.
+    // A variable reaches core Python whatever its name, core Rust only when it
+    // reads it, npm installs only through an installer that runs as its own
+    // process, and mise's own downloads (jq, node, erlang, go) never.
     for (variable, rust) in [
         ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false),
         ("RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"", true),
@@ -4746,10 +4749,9 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         }
         assert!(fails(lookup(&text, "python")), "{variable}");
         assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
-        assert!(fails(lookup(&text, "npm:@acme/cli")), "{variable}");
-        // mise's embedded aube runs inside mise and never sees `[env]`.
-        let embedded = format!("{text}\n[settings]\nnpm.package_manager = \"aube\"\n");
-        assert_eq!(lookup(&embedded, "npm:@acme/cli"), None, "{variable}");
+        // mise's default, its embedded aube, runs inside mise and never
+        // sees `[env]`; pnpm runs as its own process with all of it.
+        assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
         let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
         assert!(fails(lookup(&pnpm, "npm:@acme/cli")), "{variable}");
     }

@@ -872,28 +872,25 @@ fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
 /// the Count does not know.
 const ENV: &str = "env";
 
-/// Marks a configuration whose `[env]` reaches npm tools unless mise installs
-/// them with its embedded aube, which runs inside mise and never sees `[env]`.
-/// npm, pnpm, Bun and aube's own binary get every variable, and run node,
-/// lifecycle scripts and compilers with them: no list of names covers that.
+/// Marks a configuration whose `[env]` reaches npm tools when the project
+/// picks an installer that runs as its own process: npm, pnpm, Bun and
+/// aube's own binary get every variable, and run node, lifecycle scripts and
+/// compilers with them, so no list of names covers that.
 const NPM_ENV: &str = "env:npm";
 
-/// Whether the configurations `related` pin npm tools to mise's embedded
-/// aube: `npm.package_manager = "aube"`, which holds even when `npm.shell_out`
-/// is on, and which the project's setting decides over the user's.
+/// Whether the configurations `related` leave npm tools to mise's embedded
+/// aube, which runs inside mise and never sees `[env]`: mise's default
+/// (`auto`) and `aube` both use it. Another `npm.package_manager` picks an
+/// installer that does; `npm.shell_out` and any other npm setting already
+/// count as moving npm tools.
 fn embedded_aube(related: &[Option<&Document<&str>>]) -> bool {
-    let chosen: Vec<Option<&str>> = related
-        .iter()
-        .filter_map(|doc| {
-            let npm = doc.as_ref()?.get("settings")?.get("npm")?;
-            Some(
-                npm.get("package_manager")
-                    .map(|v| v.as_str())
-                    .unwrap_or(None),
-            )
-        })
-        .collect();
-    !chosen.is_empty() && chosen.iter().all(|choice| *choice == Some("aube"))
+    related.iter().all(|doc| {
+        (*doc)
+            .and_then(|doc| doc.get("settings"))
+            .and_then(|settings| settings.get("npm"))
+            .and_then(|npm| npm.get("package_manager"))
+            .is_none_or(|choice| matches!(choice.as_str(), Some("auto" | "aube")))
+    })
 }
 
 /// The backends a mise configuration could send elsewhere, `*` standing
