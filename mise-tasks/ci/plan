@@ -24,7 +24,7 @@ const FULL_SHARDS = 3
 # mise.toml tools that only hk's lint steps run.
 const LINT_TOOLS = [
   hk pkl jactionlint betterleaks zizmor "forgejo:wvhulle/nu-lint" "cargo:nu-lint"
-  "http:deepsource" tak usage nu
+  tak usage nu
 ]
 const DOCS_TASKS = ["docs:install" "docs:dev" "docs:build" "docs:deploy" "docs:upload"]
 
@@ -59,6 +59,18 @@ const FIXTURE_READERS = {
 const SOURCE_READERS = [
   {reader: patchula-github, dirs: null}
   {reader: patchula-lookup, dirs: [lookup engine update]}
+]
+
+# Tests that read pages of the docs: patchula-words checks that the guide pages
+# and the compatibility matrix name every manager, source and scheme, and
+# patchula-cli checks the CLI reference against the binary.
+const DOC_READERS = [
+  [path readers];
+  [docs/src/content/docs/guide/managers.md [patchula-words]]
+  [docs/src/content/docs/guide/sources.md [patchula-words]]
+  [docs/src/content/docs/guide/versioning.md [patchula-words]]
+  [docs/src/content/docs/renovate/compatibility.md [patchula-words]]
+  [docs/src/content/docs/reference/cli.md [patchula-cli]]
 ]
 
 const CORPUS_READERS = [patchula-manager patchula-lookup patchula-lockfiles]
@@ -410,7 +422,7 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
   let found = if $path == ".github/workflows/ci.yml" or ($path | str starts-with "mise-tasks/ci/") {
     {full: true, rust_lint: true, docs: true, corpus: true, reasons: [$"($path) is CI itself"]} | effect
   } else if $path == "skills/patchula/SKILL.md" or (starts-with-any $path "docs/" "mise-tasks/docs/") {
-    {docs: true} | effect
+    {docs: true, only: ($DOC_READERS | where path == $path | get --optional 0.readers | default [])} | effect
   } else if $path in $IGNORED_FILES or (starts-with-any $path ...$IGNORED_PREFIXES) {
     {} | effect
   } else if ($path | str starts-with "crates/") {
@@ -440,7 +452,20 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
   } else {
     unknown $"($path) is not a path the planner knows"
   }
-  $found | update rust_lint {|it| $it.rust_lint or $rust_lint }
+  let rules = if (repo-rules-path $path) { {only: [patchula-testkit]} | effect } else { {} | effect }
+  [$found $rules] | combine | update rust_lint {|it| $it.rust_lint or $rust_lint }
+}
+
+# The paths patchula-testkit's repo_invariants test reads: crate manifests and
+# sources, file tasks, workflows, the mise configuration, and a JavaScript
+# lockfile anywhere.
+def repo-rules-path [path: string]: nothing -> bool {
+  (
+    ($path =~ '^crates/[^/]+/(Cargo\.toml$|src/)')
+    or (starts-with-any $path "mise-tasks/" ".github/workflows/")
+    or $path in [mise.toml tasks.toml]
+    or ($path | path basename) in [package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb]
+  )
 }
 
 def crate-effect [path: string, crates: table]: nothing -> record {
