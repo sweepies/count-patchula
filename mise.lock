@@ -1019,9 +1019,9 @@ url = "https://github.com/jdx/ruby/releases/download/4.0.10-2/ruby-4.0.10.macos.
 provenance = "github-attestations"
 
 [[tools.rust]]
-version = "1.100.0"
+version = "1.100.1"
 backend = "core:rust"
-specifiers = ["1.100.0"]
+specifiers = ["1.100.1"]
 
 [tools.rust.options]
 components = "clippy,rustfmt"

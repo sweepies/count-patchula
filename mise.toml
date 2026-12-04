@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.100.0", profile = "minimal", components = "clippy,rustfmt", mr_boxington = true }
+rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", mr_boxington = true }
 mr-boxington = "2.0.0"
 usage = "7.5.0"
 tak = "0.0.18"
