@@ -432,8 +432,10 @@ struct Backend {
     /// settings, so either name's settings or pip variables redirect
     /// both.
     names: &'static [&'static str],
-    /// `[env]` key prefixes that can redirect it.
-    env: &'static [&'static str],
+    /// Whether its installs see the configuration's `[env]`: mise runs
+    /// another program for it (a package manager, SwiftPM, the AWS SDK)
+    /// with the configuration's variables, so any of them can redirect it.
+    reads_env: bool,
     /// The project files that can redirect it. `None` states that none
     /// does — `gem` and `go` included, whose installs read no per-project
     /// registry settings.
@@ -465,7 +467,7 @@ pub(crate) fn backend_settings(path: &str) -> bool {
 const BACKENDS: &[Backend] = &[
     Backend {
         names: &["npm"],
-        env: &["NPM_CONFIG_", "YARN_", "COREPACK_"],
+        reads_env: true,
         project: Some(Project {
             settings: |path| crate::roles::named(crate::roles::NODE_SETTINGS, path),
             check: npm_project,
@@ -474,7 +476,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["pypi", "pipx"],
-        env: &["PIP_", "UV_", "PIPX_"],
+        reads_env: true,
         project: Some(Project {
             settings: |path| {
                 matches!(
@@ -488,7 +490,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["cargo"],
-        env: &["CARGO_"],
+        reads_env: true,
         project: Some(Project {
             settings: crate::cargo::config_file,
             check: cargo_project,
@@ -497,13 +499,13 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["gem"],
-        env: &["GEM_", "BUNDLE_"],
+        reads_env: true,
         project: None,
         package: true,
     },
     Backend {
         names: &["dotnet"],
-        env: &["NUGET_", "DOTNET_"],
+        reads_env: true,
         project: Some(Project {
             settings: crate::nuget::config_file,
             check: dotnet_project,
@@ -512,52 +514,59 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["go"],
-        env: &["GO"],
+        reads_env: true,
         project: None,
         package: true,
     },
     // Backend kinds that install tools but read no registry settings the
-    // Count checks: no env prefix or project file redirects them, though
-    // a `[settings.<name>]` table still moves their tools.
+    // Count checks: no project file redirects them, though a
+    // `[settings.<name>]` table still moves their tools, and `[env]` those
+    // that read it.
     Backend {
         names: &["aqua"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["ubi"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["github"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["gitlab"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["http"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["conda"],
-        env: &[],
+        reads_env: false,
         project: None,
         package: false,
     },
     Backend {
         names: &["spm"],
-        env: &[],
+        reads_env: true,
+        project: None,
+        package: false,
+    },
+    Backend {
+        names: &["s3"],
+        reads_env: true,
         project: None,
         package: false,
     },
@@ -584,6 +593,13 @@ const CORE_TOOLS: [&str; 12] = [
     "node", "python", "ruby", "java", "go", "rust", "erlang", "elixir", "bun", "deno", "zig",
     "swift",
 ];
+
+/// Core tools whose installs see the configuration's `[env]`: mise runs
+/// python-build and ruby-build with it, reads `RUSTUP_*` and the Cargo and
+/// rustup homes from it for Rust (and downloads and runs `rustup-init` from
+/// `RUSTUP_UPDATE_ROOT`), and Go is not known not to. mise downloads every
+/// other core tool itself, out of the configuration's variables' reach.
+const CORE_ENV_READERS: [&str; 4] = ["python", "ruby", "rust", "go"];
 
 /// `[settings]` keys that cannot change where a tool installs from.
 const PLAIN_SETTINGS: [&str; 21] = [
@@ -762,6 +778,16 @@ fn backends(tool: &str) -> Vec<String> {
     }
 }
 
+/// The tools any `[env]` variable can redirect: the backends and core tools
+/// whose installs read the configuration's variables.
+fn env_readers() -> impl Iterator<Item = String> {
+    BACKENDS
+        .iter()
+        .filter(|backend| backend.reads_env)
+        .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned()))
+        .chain(CORE_ENV_READERS.iter().map(|tool| format!("tool:{tool}")))
+}
+
 /// The backends a mise configuration could send elsewhere, `*` standing
 /// for every tool; none when the Count cannot read it. Anything but the
 /// plain tables and settings above counts against every tool.
@@ -781,67 +807,18 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
         let env = env.as_table_like()?;
         for (key, _) in env.iter() {
             let key = key.to_ascii_uppercase();
-            // Directives: `path` and `python` only set `PATH` and a virtual
-            // environment; others, such as `file` and `source`, load
-            // variables from files.
+            // `_.file` and `_.source` load variables the Count cannot see,
+            // `MISE_*` among them; `_.path` and `_.python` set `PATH` and a
+            // virtual environment, which only the tools that read `[env]` see.
             let loads = key == "_"
                 && env
                     .get("_")
                     .and_then(|d| d.as_table_like())
                     .is_none_or(|d| d.iter().any(|(name, _)| !matches!(name, "path" | "python")));
-            if key == "_" {
-                if loads {
-                    out.extend(
-                        BACKENDS
-                            .iter()
-                            .filter(|backend| backend.package)
-                            .flat_map(|backend| backend.names.iter().copied())
-                            .map(str::to_owned),
-                    );
-                }
-            } else if key.starts_with("MISE_") {
+            if loads || key.starts_with("MISE_") {
                 out.insert("*".to_owned());
             } else {
-                let mut redirected = false;
-                for backend in BACKENDS {
-                    if backend.env.iter().any(|prefix| key.starts_with(*prefix)) {
-                        out.extend(backend.names.iter().map(|name| (*name).to_owned()));
-                        redirected = true;
-                    }
-                }
-                // A core tool, or the build tool mise runs for it, reads
-                // variables named after it: `NODE_BUILD_MIRROR_URL`,
-                // python-build's `PYTHON_CONFIGURE_OPTS`, ruby-build's
-                // `RUBY_BUILD_*`. kerl builds Erlang and Elixir from `KERL_*`.
-                for tool in CORE_TOOLS {
-                    let named = key.starts_with(&format!("{}_", tool.to_ascii_uppercase()))
-                        || (matches!(tool, "erlang" | "elixir") && key.starts_with("KERL_"));
-                    if named {
-                        out.insert(format!("tool:{tool}"));
-                        redirected = true;
-                    }
-                }
-                if !redirected
-                    && (["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
-                        .contains(&key.as_str())
-                        || ["MIRROR", "DIST_SERVER", "PROXY", "_CONFIG", "RC"]
-                            .iter()
-                            .any(|part| key.contains(part)))
-                {
-                    // Where tools read their configuration, find commands,
-                    // or download from: homes, paths, mirrors and proxies.
-                    // Only a package backend runs another program to
-                    // install, one that may read them; mise downloads every
-                    // other tool itself, reading only `MISE_*` and the
-                    // variables named above.
-                    out.extend(
-                        BACKENDS
-                            .iter()
-                            .filter(|backend| backend.package)
-                            .flat_map(|backend| backend.names.iter().copied())
-                            .map(str::to_owned),
-                    );
-                }
+                out.extend(env_readers());
             }
         }
     }
@@ -850,13 +827,17 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
         for (key, _) in settings.iter() {
             // A backend's own settings move its tools only; a core tool's,
             // such as `[settings.python]`, that tool only.
+            // `go` names both: `[settings.go]` moves the go backend's tools
+            // and the core Go toolchain.
+            let backend = BACKENDS.iter().find(|backend| backend.names.contains(&key));
             if PLAIN_SETTINGS.contains(&key) {
-            } else if let Some(backend) =
-                BACKENDS.iter().find(|backend| backend.names.contains(&key))
-            {
-                out.extend(backend.names.iter().map(|name| (*name).to_owned()));
-            } else if CORE_TOOLS.contains(&key) {
-                out.insert(format!("tool:{key}"));
+            } else if backend.is_some() || CORE_TOOLS.contains(&key) {
+                if let Some(backend) = backend {
+                    out.extend(backend.names.iter().map(|name| (*name).to_owned()));
+                }
+                if CORE_TOOLS.contains(&key) {
+                    out.insert(format!("tool:{key}"));
+                }
             } else {
                 out.insert("*".to_owned());
             }

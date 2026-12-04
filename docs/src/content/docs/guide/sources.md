@@ -151,22 +151,22 @@ The sandbox lists versions without the project's configuration, but mise
 installs a tool with it. A tool whose backend installs from a package
 registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `dotnet`, explicitly or
 through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails its lookup
-where committed settings could send it elsewhere: registry variables in a
-mise configuration's `[env]` (`NPM_CONFIG_*`, `PIP_*`, `UV_*`, `CARGO_*` and
-the like, or variables loaded from files through `_.file` or `_.source`),
-or the project's own `.npmrc` or `.yarnrc.yml` mentioning a registry, any `pip.conf` or `pip.ini`, Python
-index settings, Cargo registry settings, or NuGet feeds other than
-nuget.org's, in the tool's folder, above it or below it. Variables for
-homes, paths, mirrors, proxies or configuration (`HTTPS_PROXY`,
-`*_CONFIG*`) fail those package backends' tools too: only they run
-another program to install. A variable named after a core tool, or the
-build tool mise runs for it (`NODE_BUILD_MIRROR_URL`,
-`PYTHON_CONFIGURE_OPTS`, `KERL_*` for Erlang and Elixir), fails that tool.
+where committed settings could send it elsewhere: the project's own
+`.npmrc` or `.yarnrc.yml` mentioning a registry, any `pip.conf` or
+`pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
+other than nuget.org's, in the tool's folder, above it or below it. Any variable in a
+mise configuration's `[env]` fails the tools whose installs read it,
+whatever its name: those package backends, `spm`, `s3`, and the core
+Python, Ruby, Rust and Go toolchains (mise runs python-build and ruby-build
+with it, and reads rustup's mirrors from it). mise downloads every other
+tool itself, out of its reach.
+
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
 `min_version`, `redactions`, `wrappers` and `dotfiles`, sets a `MISE_*`
-variable, or sets anything but a few plain settings such as `experimental`,
-`lockfile`, `dotfiles` and `minimum_release_age`; where a
+variable or loads variables from files (`_.file`, `_.source`), or sets
+anything but a few plain settings such as `experimental`, `lockfile`,
+`dotfiles` and `minimum_release_age`; where a
 `.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists; or
 where the Count cannot read the configuration. Options on the tool's own
 entry do not fail it: they go to mise with the lookup.

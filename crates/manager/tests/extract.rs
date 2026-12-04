@@ -4523,8 +4523,13 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
             assert!(fails(lookup(&files, name)), "{files:?} {name}");
         }
         assert_eq!(lookup(&files, "node"), None);
-        assert_eq!(lookup(&files, "cargo:ripgrep"), None);
     }
+    // Cargo installs see `[env]` too, but not npm's settings files.
+    assert!(fails(lookup(
+        &[("app/mise.toml", env.as_str())],
+        "cargo:ripgrep"
+    )));
+    assert_eq!(lookup(&npmrc, "cargo:ripgrep"), None);
     // Settings that could move any tool, a mise configuration below the
     // tool's that redirects it, and one the Count cannot read.
     let replacements = format!(
@@ -4708,42 +4713,51 @@ os = "linux"
     );
 }
 
-/// Settings and variables move only the tools that read them: mise's own
-/// downloads read no generic variable, a core tool reads those named after
-/// it (or its build tool), and only package backends, which run another
-/// program to install, can read homes, paths, mirrors and proxies.
+/// Settings and variables move only the tools that read them: mise
+/// downloads aqua, GitHub and most core tools itself, out of `[env]`'s
+/// reach, while package managers, python-build, ruby-build and rustup see
+/// every variable.
 #[test]
 fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
-    let tools = "[tools]\njq = \"1.7.1\"\nnode = \"22.0.0\"\nerlang = \"27.0\"\n\"npm:@acme/cli\" = \"1.0.0\"\n";
+    let tools = "[tools]\njq = \"1.7.1\"\nnode = \"22.0.0\"\nerlang = \"27.0\"\npython = \"3.13.0\"\nrust = \"1.90.0\"\n\"npm:@acme/cli\" = \"1.0.0\"\n";
     let lookup = |text: &str, name: &str| {
         registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
     };
-    // Dotfiles, release-age filters and a variable for another program.
+    // Dotfiles and release-age filters move nothing.
     let plain = format!(
-        "{tools}\n[env]\nBAO_CONFIG_PATH = \"/opt/bao.hcl\"\nVAULT_ADDR = \"http://bao:8200\"\n\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
+        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
     );
-    for name in ["jq", "node", "erlang"] {
+    for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // `BAO_CONFIG_PATH` reads as configuration to a package manager.
-    assert!(fails(lookup(&plain, "npm:@acme/cli")));
-    for (variable, moved) in [
-        (
-            "NODE_BUILD_MIRROR_URL = \"https://mirror.acme.dev\"",
-            "node",
-        ),
-        ("KERL_BUILD_DOCS = \"yes\"", "erlang"),
-        ("HTTPS_PROXY = \"http://proxy.acme.dev\"", "npm:@acme/cli"),
+    // Any variable, whatever its name, reaches the tools that read `[env]`
+    // and no others.
+    for variable in [
+        "BAO_CONFIG_PATH = \"/opt/bao.hcl\"",
+        "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
+        "PATH = \"{{config_root}}/bin\"",
+        "_.path = \"bin\"",
     ] {
         let text = format!("{tools}\n[env]\n{variable}\n");
-        for name in ["jq", "node", "erlang", "npm:@acme/cli"] {
-            assert_eq!(
-                fails(lookup(&text, name)),
-                name == moved,
-                "{variable} {name}"
-            );
+        for name in ["jq", "node", "erlang"] {
+            assert_eq!(lookup(&text, name), None, "{variable} {name}");
+        }
+        for name in ["python", "rust", "npm:@acme/cli"] {
+            assert!(fails(lookup(&text, name)), "{variable} {name}");
         }
     }
+    // `MISE_*` and loaded files move every tool.
+    for variable in [
+        "MISE_NODE_MIRROR_URL = \"https://acme.dev\"",
+        "_.file = \".env\"",
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
+        assert!(fails(lookup(&text, "jq")), "{variable}");
+    }
+    // `[settings.go]` moves the core Go toolchain, not only the go backend.
+    let go =
+        "[tools]\ngo = \"1.24.0\"\n\n[settings]\ngo.download_mirror = \"https://go.acme.dev\"\n";
+    assert!(fails(lookup(go, "go")));
 }
 
 /// The full extraction of `files`, as (file, name, package, registry).
