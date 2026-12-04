@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Output};
 
 /// A GitHub CLI config directory with no sign-in, so token resolution never
@@ -95,6 +96,178 @@ fn help_pages_match_the_snapshot() {
     assert!(
         expected == pages,
         "plain help changed; review it and run `mise run help:snapshot`"
+    );
+}
+
+type Routes = BTreeMap<Vec<String>, BTreeSet<String>>;
+
+/// The long flags of every visible command in the usage spec, by route.
+fn spec_routes(spec: &str) -> Routes {
+    #[derive(Default)]
+    struct Owner {
+        route: Option<Vec<String>>,
+        flags: BTreeSet<String>,
+        uses: Vec<String>,
+    }
+    enum Block {
+        Owner(usize),
+        Other,
+    }
+    fn longs(name: &str) -> impl Iterator<Item = String> + '_ {
+        name.split_whitespace()
+            .filter(|word| word.starts_with("--"))
+            .map(str::to_owned)
+    }
+    // Owner 0 is the root command.
+    let mut owners = vec![Owner {
+        route: Some(Vec::new()),
+        ..Owner::default()
+    }];
+    let mut sets = BTreeMap::new();
+    let mut stack: Vec<Block> = Vec::new();
+    let mut in_raw = false;
+    for line in spec.lines() {
+        if in_raw {
+            in_raw = !line.contains("\"\"\"#");
+            continue;
+        }
+        let line = line.trim();
+        if line.contains("#\"\"\"") {
+            in_raw = !line.contains("\"\"\"#");
+            continue;
+        }
+        if line == "}" {
+            stack.pop();
+            continue;
+        }
+        let (keyword, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let name = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+            None => rest.split_whitespace().next().unwrap_or_default(),
+        };
+        let hidden = rest.contains("hide=#true");
+        let owner = stack
+            .iter()
+            .rev()
+            .find_map(|block| match block {
+                Block::Owner(index) => Some(*index),
+                Block::Other => None,
+            })
+            .unwrap_or(0);
+        let opened = match keyword {
+            "cmd" => {
+                let route = owners[owner]
+                    .route
+                    .as_ref()
+                    .filter(|_| !hidden)
+                    .map(|parent| [parent.as_slice(), &[name.to_owned()]].concat());
+                owners.push(Owner {
+                    route,
+                    ..Owner::default()
+                });
+                Block::Owner(owners.len() - 1)
+            }
+            "flagset" => {
+                owners.push(Owner::default());
+                sets.insert(name.to_owned(), owners.len() - 1);
+                Block::Owner(owners.len() - 1)
+            }
+            "flag" if !hidden => {
+                owners[owner].flags.extend(longs(name));
+                Block::Other
+            }
+            "use" => {
+                owners[owner].uses.push(name.to_owned());
+                Block::Other
+            }
+            _ => Block::Other,
+        };
+        if line.ends_with('{') {
+            stack.push(opened);
+        }
+    }
+    fn flags(owners: &[Owner], sets: &BTreeMap<String, usize>, index: usize) -> BTreeSet<String> {
+        let mut all = owners[index].flags.clone();
+        for set in &owners[index].uses {
+            all.extend(flags(owners, sets, sets[set]));
+        }
+        all
+    }
+    owners
+        .iter()
+        .enumerate()
+        .filter_map(|(index, owner)| Some((owner.route.clone()?, flags(&owners, &sets, index))))
+        .collect()
+}
+
+/// The long flags listed under every command heading of the CLI reference,
+/// by route; the root's are the flag tables above the first command.
+fn reference_routes(page: &str) -> Routes {
+    let mut routes = Routes::from([(Vec::new(), BTreeSet::new())]);
+    let mut route = Vec::new();
+    let mut in_flags = false;
+    for line in page.lines() {
+        if let Some(command) = line
+            .strip_prefix("## `patchula ")
+            .and_then(|rest| rest.strip_suffix('`'))
+        {
+            route = command.split(' ').map(str::to_owned).collect();
+            routes.insert(route.clone(), BTreeSet::new());
+            in_flags = false;
+        } else if line.starts_with('#') {
+            in_flags = line.ends_with(" Flags");
+        } else if in_flags && let Some(cell) = line.strip_prefix("| `") {
+            let cell = cell.split('`').next().unwrap_or_default();
+            routes.get_mut(&route).unwrap().extend(
+                cell.split_whitespace()
+                    .filter(|word| word.starts_with("--"))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    routes
+}
+
+/// The CLI reference page lists exactly the binary's visible commands, each
+/// with exactly its visible long flags.
+#[test]
+fn cli_reference_doc_matches_usage_spec() {
+    let output = cli(&["__usage_spec__"]);
+    assert!(output.status.success(), "{output:?}");
+    let spec = spec_routes(&String::from_utf8(output.stdout).unwrap());
+    let page = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/src/content/docs/reference/cli.md"
+    ))
+    .unwrap();
+    assert!(spec.len() > 10, "the usage spec parsed to {spec:?}");
+    let page = reference_routes(&page);
+    let mut drift = Vec::new();
+    for route in spec.keys().chain(page.keys()).collect::<BTreeSet<_>>() {
+        let command = std::iter::once("patchula")
+            .chain(route.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match (spec.get(route), page.get(route)) {
+            (Some(_), None) => drift.push(format!("`{command}` is not on the page")),
+            (None, Some(_)) => {
+                drift.push(format!("`{command}` is on the page but not in the binary"))
+            }
+            (Some(binary), Some(listed)) => {
+                for flag in binary.difference(listed) {
+                    drift.push(format!("`{command}` does not list {flag}"));
+                }
+                for flag in listed.difference(binary) {
+                    drift.push(format!("`{command}` lists {flag}, which the binary lacks"));
+                }
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    assert!(
+        drift.is_empty(),
+        "docs/src/content/docs/reference/cli.md is out of date; run `mise run docs:cli`:\n{}",
+        drift.join("\n")
     );
 }
 

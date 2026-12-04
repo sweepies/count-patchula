@@ -10,11 +10,12 @@ with Astro Starlight; the pages are under `docs/src/content/docs/`.
   (`mise tasks` lists them). Add a task for a new workflow rather than a script.
   A task that runs a command or two in order is an entry in `tasks.toml`,
   which `mise.toml` includes.
-  Anything longer is a nu file task under `mise-tasks/` (`#!/usr/bin/env nu`,
-  with `#MISE` and `#USAGE` headers) that works on nu's structured data instead
-  of jq and string handling; never bash, and never shell inside a workflow.
-  Only the `cc` and `ar` wrappers stay sh, because they run on every C compile.
-  JavaScript packages go through aube.
+  Anything longer is a nu file task under `mise-tasks/` (with `#MISE` and
+  `#USAGE` headers) that works on nu's structured data instead of jq and string
+  handling; never shell inside a workflow. JavaScript packages go through aube.
+  `crates/testkit/tests/repo_invariants.rs` checks the nu shebang (only the
+  `cc` and `ar` wrappers stay sh), the description header, multi-line workflow
+  shell, aube, inherited crate versions and `#[deprecated]`.
 - Changes are hard cutovers: rename, remove and migrate in one change, with no
   compatibility shims, aliases or deprecated paths left behind.
 - Tests are offline and replay HTTP cassettes from `fixtures/`. Record new ones
@@ -25,10 +26,13 @@ with Astro Starlight; the pages are under `docs/src/content/docs/`.
   `tests/corpus-extraction.tsv` and `tests/corpus-proposals.tsv` as part of
   the change.
 - A change to CLI flags regenerates `docs/src/content/docs/reference/cli.md`
-  and `generated/` with `mise run docs:cli`.
+  and `generated/` with `mise run docs:cli`; `crates/cli/tests/cli.rs` fails
+  until the page matches.
 - User-facing behaviour changes update the matching page under
   `docs/src/content/docs/guide/` in the same commit. The compatibility matrix
-  is `docs/src/content/docs/renovate/compatibility.md`.
+  is `docs/src/content/docs/renovate/compatibility.md`; every manager, source
+  and scheme must appear there and on its guide page
+  (`crates/words/tests/docs_parity.rs`).
 - Document a major deviation from Renovate, one a Renovate user would trip
   over, in `docs/src/content/docs/renovate/departures.md`.
 
