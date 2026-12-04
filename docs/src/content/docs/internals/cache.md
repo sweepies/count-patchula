@@ -481,9 +481,8 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 The server records what each repository's answer was computed from, in two
 tables (migration 021, which rebuilt 020's with the poller's columns). Only
 the server writes them; the CLI and the Action write none. The
-[poller](/internals/scheduler/) re-reads every watched row, runs read the
-freshness of catalog rows, and a quiet check's replay takes its digests
-from the rows its candidates' last settles listed.
+[poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
+read their freshness.
 
 - `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
   an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
@@ -501,20 +500,14 @@ from the rows its candidates' last settles listed.
   refs and tags, read with the installation token, always are.
   The poller's columns: `observed_at`, when upstream last confirmed the
   content (a run's own read, or a poll); `max_age_ms`, the shortest bound
-  among the row's dependents, 0 for an input the poller does not watch (a
-  forge ref);
+  among the row's dependents, 0 for a kind the poller does not watch;
   `poll_at`, the next poll (`i64::MAX` for a row nothing polls), indexed;
   and `failures`, failed polls in a row.
 - `fleet_inputs` lists, per installation and repository, the watch rows its
   last complete run read, the content hash it read from each and the bound
   (`max_age_ms`) its run promises for it. It is keyed by repository and
   indexed by watch row, the reverse lookup from a changed row to the
-  repositories that read it. A quiet check reads a candidate's rows joined
-  with their watch rows (`Cache::listed_inputs`).
-
-A digest row's content is the digest itself (a commit or an image
-digest), so the replay serves it as read. Every other row's content is a
-hash of the answer.
+  repositories that read it.
 
 A run's inputs come from the same per-repository record its lookup hint is
 saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its
@@ -563,43 +556,6 @@ for a week, then logs the
 watch rows by kind, the input rows and the dependents per watch row that
 has any (maximum, and median and 90th percentile by nearest rank). Each settle logs its repository's input
 count by kind at debug level.
-
-## The settled table
-
-`fleet_settled` (migration 022) holds one row per repository in
-`server_repositories`: triggers insert a row when a repository is listed,
-move it when it changes installation and delete it when the listing goes,
-so a listed repository always has one. A new row has nothing settled
-(`configured` NULL) and is due at once. Only the server writes it; the CLI
-and the Action keep `last-run` and never see it.
-
-The queue's `finish_work` writes a row in the transaction that finishes
-its claim, for a claim that finishes done with a settle from its batch:
-
-- **A run** writes its answer: the credential scope, the fingerprint of
-  the build and the operator settings it ran with (less the queue's own
-  settings), whether the head has a config, the head and branch, the
-  report hash as both `evaluated` and `written`, the demand its plans made,
-  the hash of the dashboard content they render, what its inventory saw for
-  the probe (`observation`, NULL when it wrote), whether the answer reads
-  checks, the due time and its reason, and when an hourly PR quota frees. A
-  configured run that did not complete settles no hash and is due an
-  interval later; a run that found no config settles that, with no due
-  time. A claim that fails or is requeued leaves the row unchanged.
-- **A replay that settled** writes the hash it reached as `evaluated`, so
-  `written` differs while a new answer waits for a run, and its due time.
-
-Every run or replay write bumps `version`; probe results do not. The probe's columns are `probe_at`, when it
-next reads the repository, `verified_at`, when GitHub last matched the
-observation, and `probe_failures`; a probe result applies only to the
-version it read. A claim that fails, is requeued or does not run leaves the
-row as it was, and a repository removed while it ran has no row left to
-write.
-
-The queue's causes (`server_work_causes`) are typed (`Cause`, serialised
-as JSON per generation); migration 022 rewrote every stored cause to
-`Recovered`, which runs in full, and dropped `server_work.check_prs`: a
-check event's pull requests are its cause.
 
 ## mise listings
 

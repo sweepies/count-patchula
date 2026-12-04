@@ -35,18 +35,6 @@ pub(super) struct Written {
     /// The open PRs of his the write left, when what it holds names every
     /// one (`patchula_update::open`); `None` after a step failed.
     pub(super) open: Option<Vec<patchula_github::model::PullRequest>>,
-    /// The demand the planner's plans made.
-    pub(super) demand: Option<super::reevaluate::Demand>,
-    /// The hash of the dashboard content the plans render.
-    pub(super) dashboard: Option<String>,
-    /// What the run's inventory saw, before any write.
-    pub(super) observation: Option<patchula_update::observe::Observation>,
-    /// The login the inventory read as.
-    pub(super) actor: Option<String>,
-    /// The run created or edited the dashboard issue.
-    pub(super) dashboard_written: bool,
-    /// The catalogs its write read again and found changed.
-    pub(super) changed: std::collections::BTreeSet<super::LookupKey>,
 }
 
 /// A write step's failure, with the severity the report gives it declared
@@ -134,10 +122,6 @@ impl Write<'_> {
         let mut controls = std::mem::take(&mut work.controls);
         let mut snapshot = std::mem::take(&mut work.snapshot);
         let inventory = work.inventory.take();
-        written.actor = inventory.as_ref().map(|inventory| inventory.actor.clone());
-        written.observation = inventory.as_ref().and_then(|inventory| {
-            patchula_update::observe::Observation::of(inventory, &config.prs.branch)
-        });
         let dependencies: Vec<Dependency> = work
             .dependencies
             .iter()
@@ -187,14 +171,6 @@ impl Write<'_> {
             failed(repo, failure);
             return Ok(written);
         }
-        written.demand = Some(super::reevaluate::Demand::of(&plans));
-        written.dashboard = super::reevaluate::dashboard_hash(
-            repo,
-            &config,
-            &plans,
-            self.engine.recheck,
-            self.engine.advertised_server.as_deref(),
-        );
         // Every write needs the inventory read during lookup; a missing one
         // is a broken invariant, failed closed rather than assumed away.
         // `inventory` is `None` exactly on a dry run from here on.
@@ -247,7 +223,6 @@ impl Write<'_> {
                         fail(repo, "auto-merge failed or was protected; inspect actions");
                     }
                     dashboard_failed(repo, &settlement);
-                    written.dashboard_written = settlement.dashboard_written;
                     // A raced auto-merge still makes the repository stale
                     // once failures have had their say: a rerun retries it.
                     if let Some(reason) = settlement
@@ -340,36 +315,6 @@ impl Write<'_> {
                 if !patchula_http::site::shadowed() {
                     RECHECK_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                // The rows the run reads take what it found, and wake the
-                // other repositories that read the old content: the store
-                // already holds the new.
-                if let Some(watch) = self.engine.watch
-                    && let Err(error) = self
-                        .engine
-                        .cache
-                        .observed_reads(
-                            watch.installation,
-                            &repo.repository,
-                            patchula_cache::watch::Kind::Catalog,
-                            changed
-                                .iter()
-                                .map(|(key, content)| {
-                                    (crate::inputs::catalog_key(key), content.clone())
-                                })
-                                .collect(),
-                            self.now.timestamp_millis(),
-                            watch.coalesce_ms,
-                        )
-                        .await
-                {
-                    repo.warnings.push(Warning::new(
-                        Scope::Run,
-                        format!("changed catalogs not recorded on their watch rows: {error}"),
-                    ));
-                }
-                let changed: std::collections::BTreeSet<super::LookupKey> =
-                    changed.into_keys().collect();
-                written.changed = changed.clone();
                 if let Err(error) = self
                     .engine
                     .remember_changed(&repo.repository, &changed)
@@ -403,15 +348,28 @@ impl Write<'_> {
             tokio::spawn(async move { sources.prepare_release_notes(&ranges).await })
         });
         if inventory.is_some() {
-            // The rebuilds with a real wait say so on their PRs first. A
-            // server run that stops with a banner up — killed, out of
-            // memory, timed out — leaves its claim queued, so it runs again
-            // in full and never settles over that banner.
+            // The rebuilds with a real wait say so on their PRs first. A run
+            // that may stop with a banner up — killed, out of memory, timed
+            // out, before `record_runs` — first forgets the sweep's stored
+            // answer, so the sweep never skips over that banner; a run that
+            // completes records a fresh one. A run that cannot forget it
+            // shows no banner.
             if let Some(state) = lifecycle.as_mut()
                 && state.may_leave_banners(&plans)
             {
-                patchula_http::site::scope("banner", state.announce(&self.engine.github, &plans))
-                    .await;
+                match self.engine.clear_quiet(&repo.repository).await {
+                    Ok(()) => {
+                        patchula_http::site::scope(
+                            "banner",
+                            state.announce(&self.engine.github, &plans),
+                        )
+                        .await
+                    }
+                    Err(error) => repo.warnings.push(Warning::new(
+                        Scope::Run,
+                        format!("quiet run cache: {error}; no rebasing banner shown"),
+                    )),
+                }
             }
             self.lockfiles(repo, &mut plans, &mut snapshot, &config)
                 .await;
@@ -476,10 +434,9 @@ impl Write<'_> {
                 )
                 .await;
             dashboard_failed(repo, &settlement);
-            written.dashboard_written = settlement.dashboard_written;
             // A box left ticked or a banner left up must not be hidden by a
-            // settled answer: failing the repository records none, and the
-            // server retries it.
+            // quiet-run answer: failing the repository records none, and
+            // the server retries it.
             if let Err(error) = &settlement.acknowledged {
                 fail(
                     repo,
@@ -559,7 +516,7 @@ impl Write<'_> {
         plans: &[Plan],
         reused: &[Reused],
         via: Option<&patchula_datasource::MiseRepository>,
-    ) -> std::collections::BTreeMap<super::LookupKey, String> {
+    ) -> std::collections::BTreeSet<super::LookupKey> {
         let mut evaluated = std::collections::BTreeMap::new();
         for plan in plans {
             if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
@@ -581,7 +538,7 @@ impl Write<'_> {
                 }
             }
         }
-        let mut changed = std::collections::BTreeMap::new();
+        let mut changed = std::collections::BTreeSet::new();
         if evaluated.is_empty() {
             return changed;
         }
@@ -629,52 +586,12 @@ impl Write<'_> {
             if !self.engine.read_fresh(key).await {
                 continue;
             }
-            let Ok(content) = patchula_manager::hash_json(fresh) else {
-                continue;
-            };
-            if Some(content.as_str()) != evaluated.get(key).map(|hash| &**hash) {
-                changed.insert(key.clone(), content);
+            let content = patchula_manager::hash_json(fresh).ok();
+            if content.as_deref() != evaluated.get(key).map(|hash| &**hash) {
+                changed.insert(key.clone());
             }
         }
         changed
-    }
-
-    /// The plans a run would make for `work` now, before anything reads
-    /// GitHub: the planner and lockfile maintenance over the report row,
-    /// the config, the cached snapshot and the schedule turn. `None` when
-    /// the repository has no complete answer or planning fails.
-    pub(super) async fn planned(&self, work: &Work) -> Result<Option<Vec<Plan>>> {
-        let Some(config) = &work.config else {
-            return Ok(None);
-        };
-        if work.report.status != Status::Complete {
-            return Ok(None);
-        }
-        let dependencies: Vec<Dependency> = work
-            .dependencies
-            .iter()
-            .map(|dep| dep.dependency.clone())
-            .collect();
-        let repo = &work.report;
-        let since = self.engine.last_run(&repo.repository).await?;
-        let Ok(mut plans) = self.plans(repo, config, &dependencies, &work.snapshot, since) else {
-            return Ok(None);
-        };
-        if self
-            .maintenance(
-                repo,
-                config,
-                &work.snapshot,
-                &dependencies,
-                &mut plans,
-                since,
-            )
-            .await?
-            .is_err()
-        {
-            return Ok(None);
-        }
-        Ok(Some(plans))
     }
 
     /// The run's schedule turn for every repository that stayed complete,
@@ -705,12 +622,15 @@ impl Write<'_> {
                     StepFailure::Warning(format!("last run cache: {error}")),
                 );
             }
-            // Whether the next run reads an inventory before its scan; a
-            // failure to store it is only a warning.
-            if let Err(error) = self.engine.record_config(work).await {
+            // The stored answer a later sweep may skip the repository
+            // with: a complete run's, or that it has no config. A run that
+            // did not complete — one that left a banner up among them —
+            // removes it, so the next sweep runs it in full; a failure to
+            // store or remove it is only a warning.
+            if let Err(error) = self.engine.record_quiet(work, self.now).await {
                 failed(
                     &mut work.report,
-                    StepFailure::Warning(format!("config hint cache: {error}")),
+                    StepFailure::Warning(format!("quiet run cache: {error}")),
                 );
             }
         }

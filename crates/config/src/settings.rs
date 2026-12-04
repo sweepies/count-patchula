@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    str::FromStr,
 };
 
 pub const SCHEMA: &str = include_str!("../../../PatchulaSettings.pkl");
@@ -25,36 +26,6 @@ pub const ENV_VAR: &str = "PATCHULA_SETTINGS";
 
 /// Operator settings shared by the CLI and the server; `server` is read only by
 /// `patchula serve`.
-/// Settings that are gone, each with what replaced it.
-const REMOVED: [(&str, &str); 3] = [
-    (
-        "server.pollSecs",
-        "server.pollSecs was removed: set server.freshnessSecs, which replaces it",
-    ),
-    (
-        "server.sweepCron",
-        "server.sweepCron was removed: the server runs a repository when something it reads changes or a due time passes, within server.freshnessSecs",
-    ),
-    (
-        "server.sweepTimezone",
-        "server.sweepTimezone was removed with server.sweepCron: the server runs a repository when something it reads changes or a due time passes",
-    ),
-];
-
-/// Whether `source` assigns the property `field` names (its last segment).
-/// A line comment or a doc comment never counts.
-fn assigns(source: &str, field: &str) -> bool {
-    let leaf = field.rsplit('.').next().unwrap_or(field);
-    source.match_indices(leaf).any(|(offset, _)| {
-        let line = &source[source[..offset].rfind('\n').map_or(0, |at| at + 1)..offset];
-        let before = source[..offset].chars().next_back();
-        let after = source[offset + leaf.len()..].trim_start();
-        !line.contains("//")
-            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            && (after.starts_with('=') || after.starts_with('{'))
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
@@ -279,14 +250,14 @@ pub struct Github {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Server {
     pub triggers: Triggers,
+    pub sweep_cron: Option<String>,
+    pub sweep_timezone: String,
     pub batch_size: usize,
     pub coalescing_ms: u64,
     /// Installations whose batches run at once, each one batch at a time.
     pub workers: usize,
-    /// The freshness interval F, in seconds.
-    pub freshness_secs: u64,
-    /// The spread of a schedule window's openings, in seconds.
-    pub window_spread_secs: u64,
+    /// How stale a catalog with no release-age wait may be, in seconds.
+    pub poll_secs: u64,
     pub report_directory: Option<PathBuf>,
     /// Batch reports `report_directory` keeps; older ones are deleted.
     pub reports_kept: usize,
@@ -331,13 +302,6 @@ impl Settings {
         let source = std::fs::read_to_string(path)
             .into_diagnostic()
             .wrap_err_with(|| format!("cannot read settings {}", path.display()))?;
-        // Pkl's own error for a removed property says nothing of what
-        // replaced it.
-        for (name, message) in REMOVED {
-            if assigns(&source, name) {
-                return Err(crate::problem(path, &source, name, message));
-            }
-        }
         let value = crate::evaluate_local(path, SCHEMA_NAME, SCHEMA)?;
         let settings: Self = serde_path_to_error::deserialize(value).map_err(|error| {
             let (field, message) = deserialize_problem(&error);
@@ -405,12 +369,15 @@ impl Settings {
         if !(1..=64).contains(&server.workers) {
             return Err(issue("server.workers", "must be 1..64"));
         }
-        if !(60..=86_400).contains(&server.freshness_secs) {
-            return Err(issue("server.freshnessSecs", "must be 60..86400"));
+        if !(60..=86_400).contains(&server.poll_secs) {
+            return Err(issue("server.pollSecs", "must be 60..86400"));
         }
-        if server.window_spread_secs > 3600 {
-            return Err(issue("server.windowSpreadSecs", "must be 0..3600"));
+        if let Some(cron) = &server.sweep_cron {
+            crate::schedule(cron, true)
+                .map_err(|_| issue("server.sweepCron", "must be valid (six or seven fields)"))?;
         }
+        chrono_tz::Tz::from_str(&server.sweep_timezone)
+            .map_err(|_| issue("server.sweepTimezone", "must be valid"))?;
         if server
             .report_directory
             .as_ref()
@@ -790,35 +757,23 @@ mod tests {
         assert_eq!(error, format!("cannot read {}: {io}", missing.display()));
     }
     #[test]
-    fn freshness_secs_is_read_and_bounded() {
+    fn poll_secs_is_read_and_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.pkl");
         let load = |body: &str| load_body(&path, body);
-        assert_eq!(load("").unwrap().server.freshness_secs, 3600);
-        assert_eq!(load("").unwrap().server.window_spread_secs, 600);
+        assert_eq!(load("").unwrap().server.poll_secs, 3600);
         for secs in [60, 86_400] {
             assert_eq!(
-                load(&format!("server {{ freshnessSecs = {secs} }}"))
+                load(&format!("server {{ pollSecs = {secs} }}"))
                     .unwrap()
                     .server
-                    .freshness_secs,
+                    .poll_secs,
                 secs
             );
         }
         for secs in [0, 59, 86_401] {
-            assert!(load(&format!("server {{ freshnessSecs = {secs} }}")).is_err());
+            assert!(load(&format!("server {{ pollSecs = {secs} }}")).is_err());
         }
-        // A removed setting says what replaced it.
-        for (body, replacement) in [
-            ("server { pollSecs = 3600 }", "server.freshnessSecs"),
-            ("server { sweepCron = \"0 0 * * * *\" }", "due time passes"),
-            ("server {\n  sweepTimezone = \"UTC\"\n}", "sweepCron"),
-        ] {
-            let message = format!("{:?}", load(body).unwrap_err());
-            assert!(message.contains(replacement), "{body}: {message}");
-        }
-        // A comment naming one is no assignment.
-        assert!(load("// pollSecs = 3600 was replaced\nconcurrency = 4").is_ok());
     }
     #[test]
     fn reports_kept_is_read_and_bounded() {
@@ -874,8 +829,7 @@ mod tests {
             "concurrency = 0",
             "concurrency =",
             "unknownSetting = true",
-            "server { windowSpreadSecs = 3601 }",
-            "server { sweepCron = \"0 0 * * * *\" }",
+            "server { sweepCron = \"invalid\" }",
         ] {
             std::fs::write(&path, format!("amends \"PatchulaSettings.pkl\"\n{body}\n")).unwrap();
             let diagnostic = format!("{:?}", Settings::load(&path).unwrap_err());

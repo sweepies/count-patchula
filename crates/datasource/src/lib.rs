@@ -89,10 +89,9 @@ impl Error {
         match self {
             Error::Http(CacheError::Status(status))
             | Error::Github(GithubError::Status(status)) => status_kind(*status),
-            Error::Http(
-                CacheError::Transport(HttpError::Network | HttpError::Timeout | HttpError::Connect)
-                | CacheError::NotStored,
-            )
+            Error::Http(CacheError::Transport(
+                HttpError::Network | HttpError::Timeout | HttpError::Connect,
+            ))
             | Error::Github(GithubError::Transport(_)) => LookupErrorKind::Network,
             Error::Http(CacheError::Document)
             | Error::Github(GithubError::Json | GithubError::Decode { .. })
@@ -250,23 +249,6 @@ fn oci_tag(tag: &str) -> String {
     tag.replace('+', "_")
 }
 
-/// The URL an image tag's digest is read from, before any operator entry
-/// applies: what decides whether one covers the read.
-pub fn manifest_url(package: &str, tag: &str) -> Option<String> {
-    if tag.is_empty()
-        || !tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-+:".contains(&b))
-    {
-        return None;
-    }
-    let (host, path) = docker::identity(package).ok()?;
-    Some(format!(
-        "https://{host}/v2/{path}/manifests/{}",
-        oci_tag(tag)
-    ))
-}
-
 /// A package name that cannot escape its place in a registry URL path: no
 /// query, fragment or backslash, and no `.` or `..` path segment.
 pub fn package_name_safe(package: &str) -> bool {
@@ -306,15 +288,6 @@ impl Client {
     pub fn revalidating(&self) -> Self {
         let mut client = self.clone();
         client.http = client.http.revalidating();
-        client
-    }
-    /// A client whose HTTP reads answer only from the cache: what it holds
-    /// fresh, or fetched less than `within` ago
-    /// ([`patchula_http::Cached::stored_only`]). A read that would reach
-    /// upstream fails and sends nothing.
-    pub fn stored_only(&self, within: std::time::Duration) -> Self {
-        let mut client = self.clone();
-        client.http = client.http.stored_only(within);
         client
     }
     /// The stored `S` while it is inside the FRESH_MS window and this run

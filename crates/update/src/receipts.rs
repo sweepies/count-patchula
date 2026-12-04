@@ -319,9 +319,6 @@ pub struct Issue {
     pub state: IssueState,
     /// `Issue.author` — `Actor`, nullable.
     pub author: Option<Actor>,
-    /// `Issue.updatedAt` — `DateTime!`, verbatim; the probe compares it.
-    #[serde(default)]
-    pub updated_at: Option<String>,
 }
 /// `nodes(ids:)` element — `PullRequest` on the `Node` interface; any
 /// other node type is `Other`.

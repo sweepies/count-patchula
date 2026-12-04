@@ -55,7 +55,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 62;
+    const VERSION: u32 = 58;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -168,13 +168,10 @@ impl Engine {
     }
     /// The catalogs for `keys`: a stored view inside its key's reuse
     /// window, else a fresh lookup. On the server (`store`, with a
-    /// [`Watch`]), a key's stored view is served only when the poller
-    /// confirmed its watch row within the bound, one poll interval whatever
-    /// the key's wait (the `vulnerable` keys' shorter one), and read through
-    /// otherwise. The
-    /// CLI's second pass passes `store` false, so a vulnerable dependency's
-    /// catalog is read live. Inside a quiet check's replay nothing is read
-    /// through: a key the store does not serve is a miss.
+    /// [`Watch`]), a stored view whose watch row the poller confirmed within
+    /// its bound is served too, whatever the key's wait. The second pass
+    /// passes `store` false, so a vulnerable dependency's catalog is read
+    /// live.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn age_catalogs(
         &self,
@@ -185,33 +182,14 @@ impl Engine {
         candidates: &CatalogCandidates,
         now: DateTime<Utc>,
         store: bool,
-        vulnerable: &BTreeSet<LookupKey>,
     ) -> Result<Aged> {
         let watched = store && self.watch.is_some();
-        let replay = crate::replay::current();
-        let replaying = replay.is_some();
-        // The bound this batch's own dependents promise for the key, by the
-        // rule their settle records: the row's may not cover them yet.
-        let bound = |key: &LookupKey| {
-            if vulnerable.contains(key) {
-                self.vulnerable_bound(key)
-            } else {
-                self.catalog_bound(key)
-            }
-        };
         let mut aged = Aged::default();
         let mut ordinary = BTreeSet::new();
         let mut forced = BTreeSet::new();
         let cached = stream::iter(keys)
             .map(|key| async move {
-                // On the server a key is served by its watch row alone; the
-                // reuse window is the CLI's.
-                let hours = if watched {
-                    None
-                } else {
-                    reuse_hours(*waits.get(&key).unwrap_or(&0))
-                };
-                // A forced key needs a live read, which a replay never makes.
+                let hours = reuse_hours(*waits.get(&key).unwrap_or(&0));
                 let saved = if !force.contains(&key) && (hours.is_some() || watched) {
                     self.saved(&key).await?
                 } else {
@@ -226,9 +204,13 @@ impl Engine {
             .collect::<Result<Vec<_>>>()?;
         let fresh = if watched {
             self.fresh_views(
-                cached
-                    .iter()
-                    .filter_map(|(key, _, saved)| Some((key, saved.as_ref()?.1, bound(key)))),
+                cached.iter().filter_map(|(key, _, saved)| {
+                    // The bound this batch's own dependents promise for the
+                    // key, by the rule their settle records: the row's may
+                    // not cover them yet.
+                    let bound = self.catalog_bound(key, *waits.get(key).unwrap_or(&0));
+                    Some((key, saved.as_ref()?.1, bound))
+                }),
                 now.timestamp_millis(),
             )
             .await?
@@ -244,10 +226,9 @@ impl Engine {
             let serve = saved.as_ref().is_some_and(|(saved, _)| {
                 saved.candidates.covers(&wanted)
                     && (fresh.contains(&key)
-                        || (!replaying
-                            && hours.is_some_and(|hours| {
-                                eligible(saved.fetched_at, now.timestamp_millis(), hours)
-                            })))
+                        || hours.is_some_and(|hours| {
+                            eligible(saved.fetched_at, now.timestamp_millis(), hours)
+                        }))
             });
             if serve && let Some((saved, shared)) = saved {
                 if shared {
@@ -283,17 +264,6 @@ impl Engine {
             } else {
                 ordinary.insert(key);
             }
-        }
-        // A replay looks nothing up: what the store did not serve is a
-        // miss, and its readers run in full.
-        if let Some(replay) = &replay {
-            for key in ordinary.into_iter().chain(forced) {
-                replay.miss(|misses| {
-                    misses.reads.catalogs.insert(key.clone());
-                });
-                aged.catalogs.insert(key, Err(crate::replay::not_stored()));
-            }
-            return Ok(aged);
         }
         let candidates = widened.as_ref().unwrap_or(candidates);
         crate::inputs::read(|reads| {
@@ -501,7 +471,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 62;
+    const VERSION: u32 = 58;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.

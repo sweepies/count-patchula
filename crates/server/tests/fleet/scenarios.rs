@@ -29,8 +29,6 @@ struct Sent {
     credential: bool,
     /// The call site it was sent from.
     site: Option<&'static str>,
-    /// A quiet check's replay sent it.
-    replay: bool,
 }
 
 /// Notes every request but the differential's, then routes it to the
@@ -49,7 +47,6 @@ impl Transport for Recorder {
             path: request.url().path().to_owned(),
             credential: request.headers().contains_key("authorization"),
             site: patchula_http::site::current(),
-            replay: patchula_engine::replaying(),
         });
         self.hosts.send(request)
     }
@@ -86,24 +83,6 @@ fn npm(name: &str, versions: &[&str]) -> Package {
     }
 }
 
-/// An image or action package with these `(version, digest)` pairs, all
-/// published a day before [`START`].
-fn pinned(kind: Kind, name: &str, versions: &[(&str, &str)]) -> Package {
-    let mut package = npm(name, &[]);
-    package.kind = kind;
-    package.versions = versions
-        .iter()
-        .map(|(version, digest)| Version {
-            version: (*version).into(),
-            published: start() - 24 * HOUR_MS,
-            prerelease: false,
-            deprecated: false,
-            digest: (*digest).into(),
-        })
-        .collect();
-    package
-}
-
 /// A configured repository in `installation` declaring each package of
 /// `deps` (by world index) at its version, waiting `wait` hours.
 fn repo(name: &str, installation: u64, wait: u32, deps: &[(usize, &str)]) -> Repo {
@@ -117,7 +96,6 @@ fn repo(name: &str, installation: u64, wait: u32, deps: &[(usize, &str)]) -> Rep
         pushes: 0,
         installation,
         dashboard: false,
-        extra: Default::default(),
     }
 }
 
@@ -138,10 +116,6 @@ impl Harness {
         github.state().installations = installations.into_iter().collect();
         for repo in &repos[1..] {
             github.add_repository(&repo.name, true);
-        }
-        for package in world.packages.iter().filter(|p| p.kind == Kind::Action) {
-            github.add_repository(&package.name, false);
-            world::publish_action(&github, package);
         }
         for repo in repos {
             github
@@ -181,7 +155,7 @@ impl Harness {
         std::fs::write(
             &path,
             format!(
-                "amends \"PatchulaSettings.pkl\"\n{registries}\nserver {{\n  coalescingMs = 0\n  windowSpreadSecs = 0\n}}\n"
+                "amends \"PatchulaSettings.pkl\"\n{registries}\nserver {{\n  coalescingMs = 0\n}}\n"
             ),
         )
         .unwrap();
@@ -214,21 +188,9 @@ impl Harness {
         patchula_cache::clock::freeze(ms);
     }
 
-    /// Runs a timer tick, queues a replay of every settled repository (what
-    /// the hourly sweep used to do, which these scenarios measure), and
-    /// runs the queue dry.
+    /// Queues the sweep and runs the queue dry.
     async fn sweep(&self) {
-        self.server.tick(&self.settings).await.unwrap();
-        self.server.replay_all(&self.settings).await.unwrap();
-        for batch in self.server.drain(&self.settings).await.unwrap() {
-            assert!(!batch.failed, "{batch:?}");
-        }
-    }
-
-    /// Runs a timer tick and the queue dry: what the server's timer and
-    /// workers do at the current clock.
-    async fn tick(&self) {
-        self.server.tick(&self.settings).await.unwrap();
+        self.server.sweep(&self.settings).await.unwrap();
         for batch in self.server.drain(&self.settings).await.unwrap() {
             assert!(!batch.failed, "{batch:?}");
         }
@@ -250,18 +212,12 @@ impl Harness {
         self.server.poll(&self.settings).await.unwrap()
     }
 
-    /// Runs one probe tick; what it finds is queued for the next drain.
-    async fn probe(&self) -> patchula_server::testing::ProbeTick {
-        self.server.probe(&self.settings).await.unwrap()
-    }
-
     /// The requests sent since the last call, taken.
     fn sent(&self) -> Vec<Sent> {
         std::mem::take(&mut *self.recorder.sent.lock().unwrap())
     }
 
-    /// The watch rows of `kind` (0 catalog, 1 advisory, 2 ref, 3 tag, 4
-    /// image) as
+    /// The watch rows of `kind` (0 catalog, 1 advisory) as
     /// `(scope, content, failures, poll_at, observed_at)`.
     fn rows(&self, kind: i64) -> Vec<Row> {
         let conn = rusqlite::Connection::open(&self.cache_path).unwrap();
@@ -316,52 +272,6 @@ impl Harness {
         }
     }
 
-    /// The files on branch `branch` of `repo`.
-    fn branch_files(&self, repo: &str, branch: &str) -> BTreeMap<String, String> {
-        let state = self.github.state();
-        let repo = &state.repositories[&format!("{OWNER}/{repo}")];
-        let Some(tree) = repo
-            .refs
-            .get(&format!("refs/heads/{branch}"))
-            .and_then(|sha| repo.commits.get(sha))
-            .and_then(|commit| commit["tree"]["sha"].as_str())
-            .and_then(|tree| repo.trees.get(tree))
-            .and_then(serde_json::Value::as_array)
-        else {
-            return BTreeMap::new();
-        };
-        tree.iter()
-            .filter_map(|entry| {
-                let path = entry["path"].as_str()?;
-                let blob = repo.blobs.get(entry["sha"].as_str()?)?;
-                Some((path.to_owned(), blob.clone()))
-            })
-            .collect()
-    }
-
-    /// Sets every watch row of `kind` (0 catalog, 1 advisory, 2 ref, 3 tag,
-    /// 4 image) to `max_age_ms`, as if no dependent watched it.
-    fn unwatch(&self, kind: i64) {
-        let conn = rusqlite::Connection::open(&self.cache_path).unwrap();
-        conn.execute("UPDATE fleet_watch SET max_age_ms=0 WHERE kind=?1", [kind])
-            .unwrap();
-    }
-
-    /// Pushes `repo`'s files with its config active: a lockfile-shaped
-    /// repository is report-only otherwise, which pins no digest.
-    fn activate(&self, repo: &Repo) {
-        let mut files = repo.files(&self.world.lock().unwrap());
-        let config = files["patchula.pkl"].replace("\n  active = false", "");
-        files.insert("patchula.pkl".into(), config);
-        self.github.seed_files_on(
-            &repo.name,
-            "main",
-            &format!("{}-active", repo.head()),
-            &files,
-            vec![],
-        );
-    }
-
     /// The head branches of the Count's open PRs on `repo`.
     fn open_pulls(&self, repo: &str) -> BTreeSet<String> {
         let state = self.github.state();
@@ -379,19 +289,6 @@ type Row = (String, Option<String>, i64, i64, Option<i64>);
 
 fn transcripts() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv")
-}
-
-/// The requests a sweep sent for its repositories: all but its own
-/// discovery of the installations and their repositories.
-fn of_repositories(sent: Vec<Sent>) -> Vec<Sent> {
-    sent.into_iter()
-        .filter(|s| {
-            !matches!(
-                s.path.as_str(),
-                "/app/installations" | "/installation/repositories"
-            )
-        })
-        .collect()
 }
 
 fn count(sent: &[Sent], host: &str) -> usize {
@@ -582,10 +479,7 @@ async fn a_failing_poll_keeps_the_content_and_backs_off_to_the_bound() {
     h.poll().await;
     let (_, _, failures, poll_at, observed) = h.rows(1).remove(0);
     assert_eq!((failures, observed), (0, Some(at)));
-    assert!(
-        poll_at > at && poll_at <= at + HOUR_MS,
-        "the next slot of its phase"
-    );
+    assert!(poll_at > at + HOUR_MS * 9 / 10 - 1 && poll_at <= at + HOUR_MS);
     patchula_testkit::transcripts::check(&transcripts());
 }
 
@@ -782,9 +676,9 @@ async fn a_batch_target_deprecated_after_the_last_poll_is_not_written() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
-/// Opens a PR for `left-pad` 1.1.0, polls, ticks the PR's batch box (its
-/// delivery lost) and, when `deprecate`, deprecates 1.1.0; then probes,
-/// which sees the PR moved, sweeps, and runs what the sweep left stale. Whether a batch PR is open
+/// Opens a PR for `left-pad` 1.1.0, polls past the sweep's six-hour bound,
+/// ticks the PR's batch box and, when `deprecate`, deprecates 1.1.0; then
+/// sweeps, and runs what the sweep left stale. Whether a batch PR is open
 /// after, and the harness, kept until the caller checks the transcript.
 async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
     let mut world = World::default();
@@ -812,7 +706,6 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .expect("the PR offers the batch box")
             .to_owned();
         pr["body"] = serde_json::json!(body.replace(&line, &line.replacen("- [ ]", "- [x]", 1)));
-        pr["updated_at"] = serde_json::json!("2027-01-04T07:00:00Z");
     }
     if deprecate {
         h.world.lock().unwrap().packages[pad]
@@ -821,12 +714,7 @@ async fn batch_after_the_last_poll(deprecate: bool) -> (bool, Harness) {
             .deprecated = true;
     }
     let rechecked = patchula_engine::rechecked();
-    // The run that opened the PR wrote, so the probe runs it to read what
-    // it left, ticked box included.
-    assert_eq!(h.probe().await.different, 1);
-    for batch in h.server.drain(&h.settings).await.unwrap() {
-        assert!(!batch.failed, "{batch:?}");
-    }
+    h.sweep().await;
     assert_eq!(patchula_engine::rechecked() - rechecked, 1);
     assert_eq!(h.requeued().await, usize::from(deprecate));
     assert_eq!(h.requeued().await, 0, "settled");
@@ -938,9 +826,8 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         prs.get_mut(&pad).unwrap()["mergeable_state"] = serde_json::json!("unstable");
         cat
     };
-    // The probe finds the merged PR gone and runs the repository.
+    // Past the six-hour bound every repository runs in full.
     h.at(start() + 7 * HOUR_MS);
-    h.probe().await;
     h.sweep().await;
     assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
     let pulls = published(&h, "a").await;
@@ -973,9 +860,7 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
     let files = repos[0].files(&h.world.lock().unwrap());
     h.github
         .seed_files_on(&repos[0].name, "main", &repos[0].head(), &files, vec![]);
-    // Its delivery was lost: the probe sees the head move.
     h.at(start() + 21 * HOUR_MS);
-    h.probe().await;
     h.sweep().await;
     assert_eq!(record_reads(&h.sent()), Vec::<String>::new());
     let pulls = published(&h, "a").await;
@@ -986,134 +871,6 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
         "{pulls:#?}"
     );
     assert_eq!(pulls.len(), h.open_pulls("a").len());
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// Through the real timer: a release a closed window holds is planned and
-/// held; the window's opening is the repository's due time, the timer
-/// queues it, its replay finds the plan unheld, and the run writes the PR.
-#[tokio::test(start_paused = true)]
-async fn the_timer_runs_a_held_plan_at_its_window_opening() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
-    let mut a = repo("a", 1, 0, &[(pad, "1.0.0")]);
-    a.extra.1 = "\n  windows { new { cron { \"0 3 * * *\" }\n zone = \"UTC\" } }".into();
-    let h = Harness::new(world, &[a], "").await;
-    h.tick().await;
-    assert!(h.open_pulls("a").is_empty(), "held by the window");
-    let mut h = h;
-    h.at(start() + HOUR_MS);
-    h.poll().await;
-    h.tick().await;
-    assert!(h.open_pulls("a").is_empty(), "still closed");
-    h.at(start() + 3 * HOUR_MS);
-    h.poll().await;
-    let tick = h.server.tick(&h.settings).await.unwrap();
-    assert_eq!(tick.due, 1, "the opening is due");
-    for batch in h.server.drain(&h.settings).await.unwrap() {
-        assert!(!batch.failed, "{batch:?}");
-    }
-    assert_eq!(h.open_pulls("a").len(), 1, "the window's PR is written");
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// Through the real timer: `prs.perHour` admits one of two updates; the
-/// rollover an hour after its PR is the repository's due time, the timer
-/// queues it, and the run writes the second PR.
-#[tokio::test(start_paused = true)]
-async fn the_timer_runs_a_per_hour_hold_at_its_rollover() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
-    let dog = world.add(npm("dog", &["3.0.0", "3.1.0"]));
-    let mut a = repo("a", 1, 0, &[(pad, "1.0.0"), (dog, "3.0.0")]);
-    a.extra.0 = "\n  perHour = 1".into();
-    let mut h = Harness::new(world, &[a], "").await;
-    h.tick().await;
-    assert_eq!(h.open_pulls("a").len(), 1, "one PR an hour");
-    h.at(start() + HOUR_MS + 1);
-    h.poll().await;
-    let tick = h.server.tick(&h.settings).await.unwrap();
-    assert_eq!(tick.due, 1, "the rollover is due");
-    for batch in h.server.drain(&h.settings).await.unwrap() {
-        assert!(!batch.failed, "{batch:?}");
-    }
-    assert_eq!(h.open_pulls("a").len(), 2, "the held update is written");
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A push whose delivery was lost is found by the catch-up probe: a run
-/// that wrote nothing leaves an observation the probe matches, and once a
-/// person pushes, the probe's next look differs and runs the repository,
-/// which settles the new head.
-#[tokio::test(start_paused = true)]
-async fn the_probe_runs_a_repository_whose_push_was_lost() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let pad = world.add(npm("left-pad", &["1.0.0"]));
-    let mut repos = [repo("a", 1, 0, &[(pad, "1.0.0")])];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.sweep().await;
-    let name = repos[0].name.clone();
-    let head = |h: &Harness| {
-        let cache = h.server.cache().clone();
-        let name = name.clone();
-        async move { cache.settled(1, &name).await.unwrap().unwrap().head }
-    };
-    assert_eq!(head(&h).await, Some(repos[0].head()));
-    // Branches that only contain the prefix are not his: the probe asks
-    // for the prefix's directory, so they never read as new branches.
-    {
-        let mut state = h.github.state();
-        let repo = state.repositories.get_mut(&name).unwrap();
-        let tip = repos[0].head();
-        for branch in ["fix/patchula/a", "fix/patchula/b"] {
-            repo.refs
-                .insert(format!("refs/heads/{branch}"), tip.clone());
-        }
-    }
-    h.at(start() + HOUR_MS);
-    let tick = h.probe().await;
-    assert_eq!((tick.same, tick.different), (1, 0), "{tick:?}");
-    // A person pushes; GitHub never delivers it.
-    repos[0].pushes += 1;
-    let files = repos[0].files(&h.world.lock().unwrap());
-    h.github
-        .seed_files_on(&repos[0].name, "main", &repos[0].head(), &files, vec![]);
-    // Not due yet: the probe looks again an interval after it matched.
-    h.at(start() + HOUR_MS + HOUR_MS / 2);
-    assert_eq!(h.probe().await.queries, 0);
-    h.at(start() + 2 * HOUR_MS + 1);
-    let tick = h.probe().await;
-    assert_eq!((tick.same, tick.different), (0, 1), "{tick:?}");
-    for batch in h.server.drain(&h.settings).await.unwrap() {
-        assert!(!batch.failed, "{batch:?}");
-    }
-    assert_eq!(head(&h).await, Some(repos[0].head()));
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A run that opens a pull request reads what it left with the probe's own
-/// selection, so the probe matches it, open pull request and all, and never
-/// queues another run to find out.
-#[tokio::test(start_paused = true)]
-async fn a_run_that_wrote_leaves_what_it_wrote_for_the_probe() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let x = world.add(npm("pkg-x", &["1.0.0", "1.1.0"]));
-    let repos = [repo("a", 1, 0, &[(x, "1.0.0")])];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.sweep().await;
-    let open = h.github.state().repositories[&format!("{OWNER}/a")]
-        .prs
-        .values()
-        .filter(|pr| pr["state"] == "open")
-        .count();
-    assert_eq!(open, 1);
-    h.at(start() + HOUR_MS);
-    let tick = h.probe().await;
-    assert_eq!((tick.same, tick.different), (1, 0), "{tick:?}");
     patchula_testkit::transcripts::check(&transcripts());
 }
 
@@ -1157,286 +914,4 @@ async fn an_unchanged_full_run_sends_only_the_inventory_and_the_visibility_read(
     let sent = h.sent();
     assert!(!sent.iter().any(|s| s.host == "api.github.com"), "{sent:?}");
     patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A real-shaped repository: an npm dependency, an action pinned by
-/// commit, an image tag pinned by digest and a lockfile whose package has
-/// an open advisory. Index order: npm, lockfile package, action, image.
-fn real_shaped(world: &mut World, name: &str, installation: u64) -> Repo {
-    let pad = world
-        .index
-        .get("left-pad")
-        .copied()
-        .unwrap_or_else(|| world.add(npm("left-pad", &["1.0.0"])));
-    let lock = world.index.get("lock-pkg").copied().unwrap_or_else(|| {
-        // No fixed release yet: the advisory stands, and no lockfile
-        // change, which needs a lockfile tool, is proposed.
-        let mut package = npm("lock-pkg", &["1.0.0"]);
-        package.kind = Kind::Lock;
-        world.add(package)
-    });
-    if !world.advisories.iter().any(|a| a.package == "lock-pkg") {
-        world.advisories.push(Advisory {
-            id: "GHSA-0000-0000-0002".into(),
-            package: "lock-pkg".into(),
-            fixed: "2.0.0".into(),
-            modified: start() - HOUR_MS,
-        });
-    }
-    let commit = world::digest("act-org/checkout@v1.0.0", 40);
-    let action = world
-        .index
-        .get("act-org/checkout")
-        .copied()
-        .unwrap_or_else(|| {
-            world.add(pinned(
-                Kind::Action,
-                "act-org/checkout",
-                &[("1.0.0", &commit)],
-            ))
-        });
-    let image_digest = format!("sha256:{}", world::digest("base/node:20", 64));
-    let image =
-        world.index.get("base/node").copied().unwrap_or_else(|| {
-            world.add(pinned(Kind::Image, "base/node", &[("20", &image_digest)]))
-        });
-    let mut repo = repo(
-        name,
-        installation,
-        0,
-        &[(pad, "1.0.0"), (action, "1.0.0"), (image, "20")],
-    );
-    repo.shape = Shape::Lockfile;
-    repo.locked.insert(lock, "1.0.0".into());
-    repo.pins.insert(action, commit);
-    repo.pins.insert(image, image_digest);
-    repo
-}
-
-/// A quiet repository makes no request at all: after a complete run, a
-/// replay of a real-shaped repository whose rows are all fresh takes its
-/// catalogs, OSV listings, advisory records and digests from the store,
-/// and the sweep finishes it without a request of its own.
-#[tokio::test(start_paused = true)]
-async fn a_quiet_repository_replays_without_a_request() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let repos = [real_shaped(&mut world, "a", 1)];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.activate(&repos[0]);
-    h.sweep().await;
-    // The run settled its digests: the action's commit and the image tag.
-    assert_eq!(h.rows(2).len() + h.rows(3).len(), 1, "one git row");
-    assert_eq!(h.rows(4).len(), 1, "one image row");
-    h.sent();
-    h.at(start() + 30 * 60_000);
-    h.sweep().await;
-    let sent = of_repositories(h.sent());
-    assert!(
-        sent.is_empty(),
-        "a quiet repository sends nothing: {sent:?}"
-    );
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A moved image tag the poller finds makes the next replay not quiet; the
-/// full run reads the digest live and writes the live pin. The store's
-/// digest only decides that the repository runs: the tag moves again after
-/// the poll, and the PR pins the digest the run read, not the stored one.
-#[tokio::test(start_paused = true)]
-async fn a_moved_digest_runs_the_repository_and_pins_what_the_run_read() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let mut repo = real_shaped(&mut world, "a", 1);
-    repo.shape = Shape::Plain;
-    repo.locked.clear();
-    let image = world.index["base/node"];
-    let repos = [repo];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.sweep().await;
-    assert!(h.open_pulls("a").is_empty(), "{:?}", h.open_pulls("a"));
-    let mv = |h: &Harness, moves: u32| {
-        let digest = crate::fleet::moved_digest(Kind::Image, "base/node", "20", moves);
-        h.world.lock().unwrap().packages[image]
-            .version_mut("20")
-            .unwrap()
-            .digest = digest.clone();
-        digest
-    };
-    let polled = mv(&h, 1);
-    h.at(start() + HOUR_MS);
-    let tick = h.poll().await;
-    assert!(tick.changed >= 1, "{tick:?}");
-    let live = mv(&h, 2);
-    h.sent();
-    h.at(start() + HOUR_MS + 5 * 60_000);
-    h.sweep().await;
-    let sent = h.sent();
-    assert!(
-        sent.iter().all(|s| !s.replay),
-        "the replay reads nothing: {sent:?}"
-    );
-    assert!(
-        sent.iter().any(|s| s.host == world::REGISTRY && !s.replay),
-        "the full run reads the digest live: {sent:?}"
-    );
-    let branch = h
-        .open_pulls("a")
-        .into_iter()
-        .find(|branch| branch.contains("node"))
-        .expect("a pin PR");
-    let dockerfile = h.branch_files("a", &branch)["Dockerfile"].clone();
-    assert!(dockerfile.contains(&live), "{dockerfile}");
-    assert!(!dockerfile.contains(&polled), "{dockerfile}");
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A row past its bound, or one no dependent watches, makes the replay
-/// miss: the repository is not quiet and runs in full, and nothing reads
-/// through during the replay.
-#[tokio::test(start_paused = true)]
-async fn a_stale_or_unwatched_row_runs_the_repository_in_full() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let repos = [real_shaped(&mut world, "a", 1)];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.activate(&repos[0]);
-    h.sweep().await;
-    h.sent();
-    // No poll: at two hours every row is past its bound.
-    h.at(start() + 2 * HOUR_MS);
-    h.sweep().await;
-    let sent = h.sent();
-    assert!(sent.iter().all(|s| !s.replay), "{sent:?}");
-    assert!(
-        sent.iter().any(|s| s.site == Some("inventory")),
-        "the repository ran in full: {sent:?}"
-    );
-    // Fresh again after that run, then the image row loses its watch.
-    h.at(start() + 2 * HOUR_MS + 10 * 60_000);
-    h.sweep().await;
-    let sent = of_repositories(h.sent());
-    assert!(sent.is_empty(), "fresh rows replay quietly: {sent:?}");
-    h.unwatch(4);
-    h.at(start() + 2 * HOUR_MS + 20 * 60_000);
-    h.sweep().await;
-    let sent = h.sent();
-    assert!(sent.iter().all(|s| !s.replay), "{sent:?}");
-    assert!(sent.iter().any(|s| s.site == Some("inventory")), "{sent:?}");
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// A vulnerable dependency's catalog is settled with the vulnerable bound,
-/// `advisoryFreshnessSecs` here since it is shorter than `pollSecs`, and
-/// served from the store within it: an advisory and its fix appear, the
-/// poller reads both, and the next run serves the catalog from the store,
-/// proposes the fix, and reads that catalog live before writing the PR.
-#[tokio::test(start_paused = true)]
-async fn a_vulnerable_catalog_is_bounded_and_its_fix_pr_reads_live() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let pad = world.add(npm("left-pad", &["1.0.0"]));
-    let repos = [repo("a", 1, 24, &[(pad, "1.0.0")])];
-    let mut h = Harness::new(world, &repos, "http { advisoryFreshnessSecs = 1800 }").await;
-    h.sweep().await;
-    h.at(start() + 50 * 60_000);
-    {
-        let mut world = h.world.lock().unwrap();
-        let mut fix = npm("x", &["1.0.1"]).versions.remove(0);
-        fix.published = h.now - 48 * HOUR_MS;
-        world.packages[pad].versions.push(fix);
-        world.advisories.push(Advisory {
-            id: "GHSA-0000-0000-0003".into(),
-            package: "left-pad".into(),
-            fixed: "1.0.1".into(),
-            modified: h.now,
-        });
-    }
-    h.at(start() + HOUR_MS);
-    h.poll().await;
-    h.sent();
-    h.at(start() + HOUR_MS + 5 * 60_000);
-    h.sweep().await;
-    let sent = h.sent();
-    let npm: Vec<&Sent> = sent
-        .iter()
-        .filter(|s| s.host == "registry.npmjs.org")
-        .collect();
-    assert_eq!(npm.len(), 1, "{sent:?}");
-    assert_eq!(
-        npm[0].site,
-        Some("recheck"),
-        "the live read before the write"
-    );
-    let pulls = h.open_pulls("a");
-    assert!(pulls.iter().any(|b| b.contains("left-pad")), "{pulls:?}");
-    let bound = {
-        let conn = rusqlite::Connection::open(&h.cache_path).unwrap();
-        conn.query_row("SELECT max_age_ms FROM fleet_watch WHERE kind=0", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap()
-    };
-    assert_eq!(bound, 1_800_000, "the vulnerable bound");
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// Digest rows read with the installation token stay scoped, one per
-/// installation; a public image digest is one row for both, polled once.
-#[tokio::test(start_paused = true)]
-async fn git_digests_stay_scoped_and_a_public_image_digest_is_shared() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let a = real_shaped(&mut world, "a", 1);
-    let b = real_shaped(&mut world, "b", 2);
-    let repos = [a, b];
-    let mut h = Harness::new(world, &repos, "").await;
-    h.activate(&repos[0]);
-    h.activate(&repos[1]);
-    h.sweep().await;
-    let git: Vec<String> = h
-        .rows(2)
-        .into_iter()
-        .chain(h.rows(3))
-        .map(|row| row.0)
-        .collect();
-    assert_eq!(git.len(), 2, "{git:?}");
-    assert!(git.iter().any(|scope| scope.starts_with("1:")), "{git:?}");
-    assert!(git.iter().any(|scope| scope.starts_with("2:")), "{git:?}");
-    let images: Vec<String> = h.rows(4).into_iter().map(|row| row.0).collect();
-    assert_eq!(images, [String::new()], "one public image row");
-    h.sent();
-    h.at(start() + HOUR_MS);
-    let tick = h.poll().await;
-    assert_eq!(
-        tick.polls[&patchula_cache::watch::Kind::Image],
-        1,
-        "{tick:?}"
-    );
-    let sent = h.sent();
-    assert!(
-        sent.iter()
-            .filter(|s| s.host == world::REGISTRY)
-            .all(|s| !s.credential),
-        "{sent:?}"
-    );
-    patchula_testkit::transcripts::check(&transcripts());
-}
-
-/// The replay check fails a replay that reads what no input lists: straight
-/// after a complete run, a replay that also reads an unlisted image tag
-/// misses the store with every settled row inside its bound.
-#[tokio::test(start_paused = true)]
-#[should_panic(expected = "the replay check")]
-async fn the_replay_check_fails_an_unlisted_read() {
-    let _turn = TURN.lock().await;
-    let mut world = World::default();
-    let repos = [real_shaped(&mut world, "a", 1)];
-    let h = Harness::new(world, &repos, "").await;
-    h.activate(&repos[0]);
-    patchula_engine::with_unlisted_replay_read(
-        (format!("{}/base/unlisted", world::REGISTRY), "1".into()),
-        h.sweep(),
-    )
-    .await;
 }

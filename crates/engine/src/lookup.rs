@@ -64,19 +64,6 @@ pub(super) type Prefetch<'a> = std::pin::Pin<
     >,
 >;
 
-/// A prefetch that read nothing: a quiet check's replay takes its digests
-/// from the store instead.
-pub(super) fn prefetched<'a>() -> Prefetch<'a> {
-    Box::pin(futures_util::future::maybe_done(Box::pin(async {
-        Prefetched {
-            digests: Digests::new(),
-            image_digests: Digests::new(),
-            micros: 0,
-            ended: Instant::now(),
-        }
-    })))
-}
-
 /// `work`'s output, with `prefetch` polled beside it so its requests keep
 /// moving; the prefetch is not waited for. `work` is the critical path, so
 /// it is polled first on every wakeup: its cache reads and governor waits
@@ -316,8 +303,8 @@ impl Engine {
 
     /// The hinted digest reads a scan overlaps: the refs the last runs
     /// recorded, the mutable tags they tracked, and the image tags they
-    /// resolved, as ref and image digests. A quiet check's replay reads
-    /// none of them: its digests come from the store.
+    /// resolved, as ref and image digests. A quiet sweep's lookup prefetches
+    /// exactly these beside its stages.
     pub(super) fn prefetch<'a>(
         &'a self,
         discovery: &'a Discovery,
@@ -600,10 +587,7 @@ impl Engine {
         };
         let ((lookup, proposal_cpu_time, wanted, digest), current_sboms) =
             tokio::try_join!(stages, async { Ok::<_, Error>(current_sboms.await) })?;
-        // A replay writes nothing: what it read is what the last run left.
-        if crate::replay::current().is_none() {
-            self.save_lookup_hints(&plan, &wanted).await?;
-        }
+        self.save_lookup_hints(&plan, &wanted).await?;
         let started = Instant::now();
         let phase = PhaseTrace::new("image");
         self.read_images(&work, &mut lookups, (current_reads, current_sboms), sent)
@@ -659,14 +643,12 @@ impl Engine {
         let started = Instant::now();
         let _phase = PhaseTrace::new("policy.report");
         self.assemble_reports(&mut work, &lookups, sent, now).await;
-        if crate::replay::current().is_none() {
-            self.save_catalog_controls(&work, now).await?;
-        }
+        self.save_catalog_controls(&work, now).await?;
         let policy = proposal_cpu_time + micros(started);
         // The sweep replays this stage against its stored answer: hash each
         // row now, before the write path adds its tooling and warnings.
         for work in &mut work {
-            work.lookup_hash = crate::reevaluate::hash(&work.report)?;
+            work.lookup_hash = crate::sweep::hash(&work.report)?;
         }
         Ok(LookupTail {
             lookups,
@@ -941,13 +923,7 @@ impl Engine {
         // otherwise sit inline in every caller's future. The listing is
         // kept beside the records: a run's advisory inputs hash it, as the
         // poller's reads do.
-        let replay = crate::replay::current();
         let advisories = Box::pin(patchula_http::tracked(async {
-            if let Some(replay) = &replay {
-                return self
-                    .stored_advisories(replay, &plain_queries, &fresh_queries, osv)
-                    .await;
-            }
             let fresh = self.sources.revalidating();
             let (plain, revalidated) = tokio::join!(
                 self.sources.advisory_listing(&plain_queries, osv),
@@ -986,27 +962,6 @@ impl Engine {
                 .collect();
             self.progress
                 .stage(Stage::Lookup, plan.keys.len() + current_refs.len());
-            let no_keys = BTreeSet::new();
-            let refs = async {
-                match &replay {
-                    // A replay takes current refs from the store; one a
-                    // retry wants fresh is a miss.
-                    Some(replay) => {
-                        let (fresh, stored): (Vec<_>, Vec<_>) = current_refs
-                            .into_iter()
-                            .partition(|(_, revalidate)| *revalidate);
-                        let mut found = replay.git(stored.into_iter().map(|(key, _)| key));
-                        for (key, _) in fresh {
-                            replay.miss(|misses| {
-                                misses.reads.git.insert(key.clone());
-                            });
-                            found.insert(key, Err(crate::replay::not_stored()));
-                        }
-                        found
-                    }
-                    None => self.digests(current_refs, fresh_sources, true, sent).await,
-                }
-            };
             let (remaining, refs) = tokio::join!(
                 self.age_catalogs(
                     plan.keys.clone(),
@@ -1016,9 +971,8 @@ impl Engine {
                     &plan.candidates,
                     now,
                     true,
-                    &no_keys,
                 ),
-                refs,
+                self.digests(current_refs, fresh_sources, true, sent),
             );
             (prefetched, remaining, refs)
         };
@@ -1098,13 +1052,8 @@ impl Engine {
         // A vulnerable dependency that read no catalog earns a first read
         // when its fix may be proposed: a lockfile-only package's transitive
         // fix's publish date, which marks it inside or past the cooldown, only
-        // lives in its catalog, and so does a direct fix. On the server the
-        // second pass is bounded instead of live: it serves the stored view
-        // when its watch row was confirmed within the vulnerable bound (one
-        // poll interval for a forge action) and reads through otherwise.
+        // lives in its catalog, and so does a direct fix.
         let mut vulnerable = BTreeSet::new();
-        // The keys read under the vulnerable bound.
-        let mut advised = BTreeSet::new();
         for repo in work.iter_mut() {
             for i in 0..repo.dependencies.len() {
                 let dep = &repo.dependencies[i];
@@ -1127,7 +1076,6 @@ impl Engine {
                 {
                     let key = self.catalog_key(repo, &dep.dependency);
                     repo.dependencies[i].needs.catalog_key = Some(key.clone());
-                    advised.insert(key.clone());
                     vulnerable.insert(key);
                     continue;
                 }
@@ -1136,9 +1084,6 @@ impl Engine {
                 };
                 if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
                     continue;
-                }
-                if dep.needs.versions && advisory_found {
-                    advised.insert(key.clone());
                 }
                 if dep.needs.forge || (dep.needs.versions && advisory_found) {
                     vulnerable.insert(key.clone());
@@ -1159,8 +1104,7 @@ impl Engine {
                     &vias,
                     &candidates,
                     now,
-                    self.watch.is_some(),
-                    &advised,
+                    false,
                 )
                 .await?;
             // The fresh reads win over the aged ones they replace.
@@ -1473,55 +1417,6 @@ impl Engine {
             .partition(|((package, _), _)| reused_tags(package));
         let mutable_tags: BTreeSet<DigestKey> = mutable.into_iter().map(|(key, _)| key).collect();
         let digest_keys: BTreeMap<DigestKey, bool> = rest.into_iter().collect();
-        // A replay takes every digest from its candidates' listed rows; one
-        // a retry wants fresh is a miss.
-        if let Some(replay) = crate::replay::current() {
-            let fresh: Vec<DigestKey> = digest_keys
-                .iter()
-                .filter(|(_, revalidate)| **revalidate)
-                .map(|(key, _)| key.clone())
-                .collect();
-            let fresh_images: Vec<DigestKey> = keys
-                .images
-                .iter()
-                .filter(|(_, revalidate)| **revalidate)
-                .map(|(key, _)| key.clone())
-                .collect();
-            let stored = mutable_tags.into_iter().chain(
-                digest_keys
-                    .into_iter()
-                    .filter(|(_, revalidate)| !*revalidate)
-                    .map(|(key, _)| key),
-            );
-            lookups.digests.extend(replay.git(stored));
-            lookups.image_digests.extend(
-                replay.images(
-                    keys.images
-                        .into_iter()
-                        .filter(|(_, revalidate)| !*revalidate)
-                        .map(|(key, _)| key),
-                    sent,
-                ),
-            );
-            replay.miss(|misses| {
-                misses.reads.git.extend(fresh.iter().cloned());
-                misses.reads.images.extend(fresh_images.iter().cloned());
-            });
-            for key in fresh {
-                lookups
-                    .digests
-                    .insert(key, Err(crate::replay::not_stored()));
-            }
-            for key in fresh_images {
-                lookups
-                    .image_digests
-                    .insert(key, Err(crate::replay::not_stored()));
-            }
-            return Ok(Wanted {
-                tags: hinted_tags,
-                images: hinted_images,
-            });
-        }
         crate::inputs::read(|reads| reads.git.extend(mutable_tags.iter().cloned()));
         let tags = async {
             let found = self.sources.fresh_tag_digests(&mutable_tags).await;
@@ -1548,39 +1443,6 @@ impl Engine {
         reads: BTreeMap<(String, String, String), bool>,
         sent: &Mutex<BTreeSet<Sent>>,
     ) -> ImageSboms {
-        // A replay reads only SBOMs the cache holds: fresh, or fetched
-        // within one poll interval, the watch rows' bound (a referrers list
-        // or a registry's short cache-control would otherwise expire under a
-        // fresh row). One it does not, or one a retry wants read again, is a
-        // miss for its image.
-        if let Some(replay) = crate::replay::current() {
-            let within = std::time::Duration::from_millis(self.poll_bound().max(0) as u64);
-            let stored = &self.sources.stored_only(within);
-            return stream::iter(reads)
-                .map(|((package, digest, platform), revalidate)| async move {
-                    let result = if revalidate {
-                        Err(crate::replay::not_stored().message)
-                    } else {
-                        stored
-                            .image_sbom(&package, &digest, &platform)
-                            .await
-                            .map_err(|e| e.to_string())
-                    };
-                    ((package, digest, platform), result)
-                })
-                .buffer_unordered(SBOM_FAN_OUT)
-                .collect::<Vec<_>>()
-                .await
-                .into_iter()
-                .inspect(|((package, ..), result)| {
-                    if result.is_err() {
-                        replay.miss(|misses| {
-                            misses.sboms.insert(package.clone());
-                        });
-                    }
-                })
-                .collect();
-        }
         let fresh_sources = &self.sources.revalidating();
         self.read_each(
             reads,
@@ -1766,34 +1628,14 @@ impl Engine {
                     public: &osv_public,
                     scope: &osv_scope,
                 };
-                let replay = crate::replay::current();
                 let read = Box::pin(patchula_http::tracked(async {
-                    let (mut listing, observed) = match &replay {
-                        // A replay takes the listings from the store; a
-                        // missing or retried one is a miss.
-                        Some(replay) => {
-                            let (listing, observed, missing) =
-                                self.sources.stored_listings(&image_queries, osv).await?;
-                            replay.miss(|misses| {
-                                misses
-                                    .reads
-                                    .advisories
-                                    .extend(missing.into_iter().chain(&retried_queries).cloned());
-                            });
-                            (listing, observed)
-                        }
-                        None => {
-                            let (plain, retried) = tokio::join!(
-                                self.sources.advisory_listing(&image_queries, osv),
-                                fresh_sources.advisory_listing(&retried_queries, osv),
-                            );
-                            let ((mut listing, mut observed), (retried, retried_at)) =
-                                (plain?, retried?);
-                            listing.extend(retried);
-                            observed.extend(retried_at);
-                            (listing, observed)
-                        }
-                    };
+                    let (plain, retried) = tokio::join!(
+                        self.sources.advisory_listing(&image_queries, osv),
+                        fresh_sources.advisory_listing(&retried_queries, osv),
+                    );
+                    let ((mut listing, mut observed), (retried, retried_at)) = (plain?, retried?);
+                    listing.extend(retried);
+                    observed.extend(retried_at);
                     // As OSV listed it, before withdrawn records are dropped:
                     // what the advisory inputs hash, as the poller's reads do.
                     let raw = listing.clone();
@@ -1841,27 +1683,10 @@ impl Engine {
                         if batch.is_empty() {
                             break;
                         }
-                        let records = match &replay {
-                            Some(replay) => {
-                                let (records, unread) = self
-                                    .sources
-                                    .stored_records(&listing, osv, |id| batch.contains(id))
-                                    .await?;
-                                for (query, ids) in &listing {
-                                    if ids.iter().any(|(id, _)| unread.contains(id)) {
-                                        replay.miss(|misses| {
-                                            misses.reads.advisories.insert(query.clone());
-                                        });
-                                    }
-                                }
-                                records
-                            }
-                            None => {
-                                self.sources
-                                    .advisory_records(&listing, osv, |id| batch.contains(id))
-                                    .await?
-                            }
-                        };
+                        let records = self
+                            .sources
+                            .advisory_records(&listing, osv, |id| batch.contains(id))
+                            .await?;
                         for (query, advisories) in records {
                             verified.extend(advisories.iter().map(|a| a.id.clone()));
                             found.entry(query).or_default().extend(advisories);

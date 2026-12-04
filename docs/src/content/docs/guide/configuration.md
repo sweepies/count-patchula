@@ -179,10 +179,8 @@ Windows are five-field cron expressions in an IANA timezone; weekdays count
 
 - The first run after that time proposes and updates PRs.
 - Later runs hold them until the next time comes round, so `"0 3 * * *"` means
-  once a day, after 03:00, however often the Count runs (server due times,
-  webhooks or a CI schedule). The server runs a windowed repository at the
-  window's opening, plus a fixed offset of up to `server.windowSpreadSecs`
-  per repository, so repositories sharing a window start apart.
+  once a day, after 03:00, however often the Count runs (server sweeps,
+  webhooks or a CI schedule).
 - An expression that covers a range, such as every minute of a morning, lets
   every run in that range propose.
 

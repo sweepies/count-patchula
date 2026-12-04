@@ -167,16 +167,6 @@ dependency whose scripts, backend or gemspec write a marker file, reached
 directly and through a registry package, and checks that the marker never
 appears.
 
-The catch-up probe reads GitHub with an installation's own token, one
-installation per query, and only repositories the operator settings allow.
-A repository's config reaches it only as the branch prefix its last run
-recorded (`prs.branch`), which goes into the query as a variable, as do
-owner and name: a config can choose which of its own branches are read,
-but not the query's structure or the repository it reads. What it keeps
-(the observation) is the default branch's head, the Count's branch names
-and tips, his open PRs' numbers, heads and `updatedAt`, and his open
-issues' numbers and `updatedAt`, all in the server's own cache.
-
 ## Branch ownership
 
 The Count rewrites and deletes only branches that are provably his.
@@ -265,16 +255,8 @@ nothing is stored. A scoped row is read only by its own installation's
 polling engine, built from the same operator entries and installation
 credentials as that installation's batch engine, and only while its scope
 digest matches the row's; no installation's engine ever reads another's
-rows. Git refs and tags are read with the installation token, so their rows
-are always scoped; an image tag's digest is shared only when its read sent
-no credential (an anonymous registry pull token is none). A repository can
-add rows the shared poller reads, but only rows it could already make its
-own runs read. A mise listing or flake input is polled only by its own installation's
-engine, which runs the tool exactly as that installation's batch does, for
-a repository that lists the row, so it is minted no token a batch would
-not mint. A quiet check takes digests from these rows to decide
-whether a repository runs; a pin is only ever written from a digest its
-run read itself.
+rows. A repository can add rows the shared poller reads, but only rows it
+could already make its own runs read.
 
 Permissions are not part of the scope. The endpoints the cache answers
 without asking GitHub are listed in one place,

@@ -754,13 +754,7 @@ mod tests {
             .await
             .unwrap();
         cache
-            .enqueue(
-                None,
-                vec![Work::new(1, "acme/app")],
-                [crate::queue::Cause::Upstream(crate::watch::Kind::Catalog)],
-                5_000,
-                0,
-            )
+            .enqueue(None, vec![Work::repository(1, "acme/app")], 5_000, 0)
             .await
             .unwrap();
         let app = cache.repository("acme/app").await.unwrap().unwrap();

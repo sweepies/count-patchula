@@ -1593,11 +1593,10 @@ pub async fn reconcile(
     config: &Config,
     inventory: &Inventory,
     body: String,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     let existing = issue(inventory)?;
     let path = format!("repos/{}/issues", repo.repository);
     if !config.prs.dashboard {
-        let closed = existing.is_some();
         if let Some(existing) = existing {
             client
                 .patch::<Value>(
@@ -1607,13 +1606,11 @@ pub async fn reconcile(
                 .await?;
         }
         // A closed dashboard is no longer the repository's dashboard.
-        cache
+        return Ok(cache
             .clear_state::<Receipt>(&crate::repository_scope(&repo.repository))
-            .await?;
-        return Ok(closed);
+            .await?);
     }
     let digest = content_hash(&body);
-    let mut wrote = true;
     let number = if let Some(existing) = existing {
         let number = existing.number as u64;
         let current = existing.body.as_str();
@@ -1633,8 +1630,6 @@ pub async fn reconcile(
             client
                 .patch::<Value>(&format!("{path}/{number}"), json!({"body":body}))
                 .await?;
-        } else {
-            wrote = false;
         }
         number
     } else {
@@ -1643,7 +1638,7 @@ pub async fn reconcile(
             .await?
             .number
     };
-    cache
+    Ok(cache
         .set_state(
             &crate::repository_scope(&repo.repository),
             &Receipt {
@@ -1652,8 +1647,7 @@ pub async fn reconcile(
                 hash: digest,
             },
         )
-        .await?;
-    Ok(wrote)
+        .await?)
 }
 
 #[cfg(test)]

@@ -81,19 +81,17 @@ class Secret {
 
 class Server {
   triggers: Triggers = new {}
+  sweepCron: String? = "0 0 * * * *"
+  sweepTimezone: String = "UTC"
   batchSize: Int = 32
   coalescingMs: Int = 1000
   /// Installations whose batches run at once, each one batch at a time. Read
   /// at start.
   workers: Int = 4
-  /// The freshness interval, 60 to 86400 seconds: the poller re-reads every
-  /// watched catalog, git ref, mutable tag, image tag, mise listing and flake
-  /// input within it, a lost webhook is found within it, and a repository
-  /// nothing else wakes is looked at again within it.
-  freshnessSecs: Int = 3600
-  /// Repositories whose schedule window opens together start at the opening
-  /// plus a fixed per-repository offset within this many seconds, 0 to 3600.
-  windowSpreadSecs: Int = 600
+  /// How stale a catalog with no release-age wait may be, 60 to 86400: the
+  /// poller re-reads each such catalog once for every repository within this
+  /// many seconds.
+  pollSecs: Int = 3600
   /// null emits the versioned report as a structured log event.
   reportDirectory: String? = null
   /// Batch reports `reportDirectory` keeps, 1 to 100000; the oldest are

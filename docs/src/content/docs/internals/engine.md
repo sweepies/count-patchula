@@ -69,16 +69,15 @@ as soon as the scan ends and the plan names its queries, beside a prefetch
 that may still be in flight; the catalog and current-ref reads wait for the
 prefetch, whose answers they reuse. The second pass, which promotes a
 vulnerable lockfile package and re-reads a vulnerable dependency's
-catalog, still runs after the advisories, and reads that catalog live in
-the CLI and the Action. On the server, a run also builds each complete
-repository's inputs from the record its hint is saved from, for the [watch
-and input rows](/internals/cache/#watch-and-input-rows), and a queued
-batch's run serves a watched catalog from its stored view only when the
+catalog, still runs after the advisories, and reads that catalog live. On
+the server, a run also builds each complete repository's inputs from the
+record its hint is saved from, for the [watch and input
+rows](/internals/cache/#watch-and-input-rows), and a queued batch's run
+serves a catalog from its stored view, whatever the key's wait, when the
 [poller](/internals/scheduler/#runs-read-the-store) confirmed the view's
-watch row, under the scope it was read from, within one poll interval
-(whatever the key's wait), and the view covers the versions the run needs;
-otherwise it reads through. The second pass serves a vulnerable
-dependency's catalog the same way, within the shorter vulnerable bound. A writing run reads the
+watch row, under the scope it was read from, within its bound, and the view
+covers the versions the run needs; otherwise it reads through as the CLI
+does. A writing run reads the
 catalog of each version it is about to write live first, where the lookup
 served it from a stored view; when one has changed since, it writes and
 settles nothing derived from it (closing obsolete PRs comes before the
@@ -102,69 +101,36 @@ observed a whole extraction before the writes; it self-corrects next run, and th
 dashboard write re-reads its issue immediately before patching so an
 edit landed during the run is never written over.
 
-On the server, every run returns what it settles for each repository
-(`Ran.settled`): a complete answer's inputs, and the answer for the
-repository's row in the [settled table](/internals/cache/#the-settled-table)
-— the head and branch, a hash of the report row (tooling, lookup and
+A complete run stores a `quiet-run` state row per repository and credential
+scope: the head commit and branch, a hash of the report row (tooling, lookup and
 release-age evaluation timestamps, catalog evidence, stats and clock fields
-excluded), the demand its plans made, the hash of the dashboard content
-those plans render, what its inventory saw for the
-[probe](/internals/scheduler/#the-catch-up-probe) (nothing when the run
-wrote), whether the answer reads checks (`may_merge`), and its due time:
-the earliest instant time alone can change the answer — a held-back
-release's eligibility, a schedule window, a lockfile defer, an hourly PR
-quota freeing — never earlier than now plus the freshness interval
-(`server.freshnessSecs`) when the instant has passed or cannot be computed. A
-run that finds no `patchula.pkl` settles just that; a run that does not
-complete settles no answer and is due again an interval later. The queue
-writes the row in the transaction that finishes the claim, so a run that
-stops partway (killed, out of memory, with a rebasing banner up) leaves
-its claim queued and runs again in full.
-
-Every run, on the server and the CLI alike, also remembers whether it
-found no config (`config-absent`): the next run of such a repository reads
-no inventory and its scan reads the head itself, unless a config override
-applies to it (`--config` for every repository, or its file under
-`--config-dir`), which always reads one; a scan that finds a config after
-all reads the inventory once the scan ends.
-
-### The replay
-
-A claim whose causes are only a due time or a changed watch row
-is re-evaluated
-from the store first (`Engine::reevaluate`, `crates/engine/src/reevaluate.rs`):
-candidates are rebuilt from the cached config and extraction at the
-settled head without a head check, and the report is re-evaluated by a
-replay that [reads only the store](/internals/scheduler/#quiet-checks-read-only-the-store):
-catalogs, OSV listings, advisory records and digests inside their bounds,
-with no prefetch and no request. The verdict:
-
-- **Same hash, not due:** settled. The schedule turn is recorded, as a run
-  records it.
-- **New hash, or the due time passed:** the planner runs as a run's first
-  step would (`Write::planned`: the plans and lockfile maintenance, before
-  anything reads GitHub). The repository runs when a plan the planner did
-  not hold names a branch the last run did not leave done with the same
-  input fingerprint (a branch the planner held is never done, so one whose
-  window opened or whose maintenance defer lifted runs), or when a branch the last run wanted is gone (an
-  obsolete pull request to close). Otherwise it settles: the new hash and
-  turn are recorded, with a due time rebuilt from the new answer. When the
-  repository keeps a dashboard and the dashboard content the new plans
-  render differs from what the last run left, it runs instead: the poll
-  that woke it noticed the change within the interval, so the dashboard
-  shows it within F.
-- **A due time for an hourly PR quota:** runs.
-- **An answer settled under other operator settings or another build** (the
-  row's fingerprint): runs.
-- **A store miss**, or an input that is not one the last settle listed
-  with the same content inside its bound: runs.
-- **No stored answer, scope, config, extraction or demand, or an answer
-  the replay cannot complete:** runs. The replay fails toward running.
-
-A repository whose row says it has no config settles without a request:
-the replay reads no head, so a config a push adds is seen by that push's
-webhook or by the probe. There is no periodic full run: the probe stands in
-for it.
+excluded), `next_due` — the earliest instant time alone can change the
+answer: a held-back release's eligibility, a schedule window, a lockfile
+defer, an hourly PR quota freeing — and the run's timestamp. A run that
+finds no `patchula.pkl` stores the head commit, the branch, that it found
+no config and the timestamp: its answer reads nothing else. A run that does
+not complete, or completes without one of those pieces, removes the
+row, and a run about to show a [rebasing
+banner](/guide/pull-requests/#the-rebasing-banner) removes it before the
+first one goes up, so a run that stops partway through leaves nothing for
+the sweep to skip over. The server's
+quiet sweep check runs only
+for batches the sweep alone claimed: candidates are rebuilt from the cached
+config and extraction without a head check, the hinted digests are
+prefetched — the only requests a quiet repository makes while the poller
+keeps its catalogs and OSV listings fresh — and the report is re-evaluated
+off the same catalogs. A
+repository stays in the quiet set when its rebuilt report hashes the same,
+its `next_due` has not passed and its last full run is under six hours old;
+any missing state, failed reconstruction, passed due or hash mismatch runs
+it in full — the check fails open toward running, never skipping. A
+repository whose row says it has no config is quiet without a rebuild until
+its last full run is six hours old: the check reads no head, so a config a
+push adds is seen by that push's webhook or by the six-hour run. A full run
+of such a repository reads no inventory, and its scan reads the head
+itself, unless a config override applies to it (`--config` for every
+repository, or its file under `--config-dir`), which always reads one; a
+scan that finds a config after all reads the inventory once the scan ends.
 
 ## Report and exit codes
 

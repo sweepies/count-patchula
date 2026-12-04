@@ -11,7 +11,6 @@ pub mod evidence;
 pub mod identity;
 pub mod maintenance;
 pub mod markers;
-pub mod observe;
 pub mod open;
 mod receipts;
 mod settle;

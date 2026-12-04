@@ -32,7 +32,6 @@ query InventoryNextQuery(
                 title
                 body
                 state
-                updatedAt
                 author {
                     __typename
                     login
