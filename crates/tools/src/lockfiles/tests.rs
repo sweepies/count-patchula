@@ -4171,7 +4171,10 @@ async fn real_yarn_berry_uses_a_sanitised_yarnrc_and_restores_it() {
                 default_version("yarn")
             ),
         ),
-        ("local/package.json".into(), "{\"name\":\"local-fixture\",\"version\":\"1.0.0\"}\n".into()),
+        (
+            "local/package.json".into(),
+            "{\"name\":\"local-fixture\",\"version\":\"1.0.0\"}\n".into(),
+        ),
         (".yarnrc.yml".into(), yarnrc.into()),
         ("yarn.lock".into(), BERRY_LOCK.into()),
     ]);
