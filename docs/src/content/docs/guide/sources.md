@@ -152,14 +152,19 @@ installs a tool with it. A tool whose backend installs from a package
 registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `dotnet`, explicitly or
 through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails its lookup
 where committed settings could send it elsewhere: the project's own
-`.npmrc` or `.yarnrc.yml` mentioning a registry, any `pip.conf` or
+`.npmrc`, `.yarnrc.yml` or `bunfig.toml` naming a registry, any `pip.conf` or
 `pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
 other than nuget.org's, in the tool's folder, above it or below it. Any variable in a
 mise configuration's `[env]` fails the tools whose installs read it,
-whatever its name: those package backends, `spm`, `s3`, and the core
-Python, Ruby, Rust and Go toolchains (mise runs python-build and ruby-build
-with it, and reads rustup's mirrors from it). mise downloads every other
-tool itself, out of its reach.
+whatever its name: those package backends other than npm, `spm`, `s3`, and
+the core Python, Ruby, Rust and Go toolchains (mise runs python-build and
+ruby-build with it, and reads rustup's mirrors from it). npm tools fail only
+for the variables npm clients read: `NPM_CONFIG_*`, `PNPM_CONFIG_*`,
+`AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*` and `NODE_*`, homes, `PATH`
+(and `_.path`), proxies and certificates. Choosing the client that installs
+them (`npm.package_manager`) fails nothing, since the Count checks every
+client's registry files. mise downloads every other tool itself, out of
+`[env]`'s reach.
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
