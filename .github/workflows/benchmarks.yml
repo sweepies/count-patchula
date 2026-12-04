@@ -15,7 +15,7 @@ concurrency:
 env:
   # The mise release jdx/mise-action installs, pinned so a new one arrives as
   # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.0"
+  PIN_MISE: "2026.12.2"
   # Install exactly what mise.lock records, never update it: a build fetches
   # only the tools it uses, so a download host for another tool cannot stall it.
   MISE_LOCKED: "1"
