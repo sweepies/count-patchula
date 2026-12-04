@@ -1615,6 +1615,10 @@ fn without_prerelease(scheme: Ecosystem, text: &str, parsed: &Parsed) -> String 
     if parsed.0.pre.is_empty() {
         return text.to_owned();
     }
+    // A Docker tag keeps its variant: `1.0.0-rc.1-alpine` is `1.0.0-alpine`.
+    if scheme == Ecosystem::Docker {
+        return patchula_versioning::docker_release(text);
+    }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for i in (1..chars.len()).rev() {
         let (at, c) = chars[i];

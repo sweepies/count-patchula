@@ -2529,3 +2529,139 @@ fn flux_oci_repository_digest_proposals_follow_existing_digest_and_policy() {
     assert_eq!(bumps[0].new_value.as_deref(), Some("6.7.1"));
     assert!(!eval.needs_digest(unpinned, &bumps[0]));
 }
+
+fn image_tag(current: &str) -> Dependency {
+    let mut dep = dependency("ghcr.io/example/app");
+    dep.manager = Manager::Compose;
+    dep.file = "compose.yaml".into();
+    dep.kind = DependencyKind::ContainerImage;
+    dep.source = Source::Docker;
+    dep.scheme = Scheme::Docker;
+    dep.current = current.into();
+    dep.resolved = Some(current.into());
+    dep
+}
+/// Each proposal as `class version`, sorted.
+fn image_targets(eval: &Evaluator, dep: &Dependency, tags: &Catalog) -> Vec<String> {
+    let mut targets: Vec<_> = eval
+        .propose(dep, tags)
+        .unwrap()
+        .into_iter()
+        .map(|p| format!("{:?} {}", p.update_type, p.new_version.unwrap()))
+        .collect();
+    targets.sort();
+    targets
+}
+
+/// A Docker tag's `-rc.N` is a prerelease: from one, the Count moves along
+/// its own release line to the next prerelease and then the release; from a
+/// stable tag, prerelease tags are never proposed.
+#[test]
+fn docker_prerelease_tags_move_to_the_next_prerelease_then_the_release() {
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.wait_hours = 0;
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    let rc = image_tag("0.12.0-rc.1");
+    let early = catalog(&["0.11.1", "0.12.0-rc.1", "0.12.0-rc.2"]);
+    assert_eq!(image_targets(&eval, &rc, &early), ["Patch 0.12.0-rc.2"]);
+    // The release on the same line wins its class over every prerelease;
+    // the next minor's prerelease is its own class.
+    let released = catalog(&[
+        "0.11.1",
+        "0.12.0-rc.1",
+        "0.12.0-rc.2",
+        "0.12.0-rc.10",
+        "0.12.0",
+        "0.13.0-rc.1",
+    ]);
+    assert_eq!(
+        image_targets(&eval, &rc, &released),
+        ["Minor 0.13.0-rc.1", "Patch 0.12.0"]
+    );
+    // A stable tag is never offered a prerelease, only the release.
+    let stable = image_tag("0.11.1");
+    assert!(image_targets(&eval, &stable, &early).is_empty());
+    assert_eq!(image_targets(&eval, &stable, &released), ["Minor 0.12.0"]);
+    // A permitted filter that names the prerelease part asks for them.
+    assert_eq!(
+        permitted_targets(&stable, "regex:-rc\\.", &["0.11.1", "0.12.0-rc.1"]),
+        ["0.12.0-rc.1"]
+    );
+}
+
+/// The release-age wait holds a new release back like any other; meanwhile
+/// the newest prerelease old enough is proposed.
+#[test]
+fn a_docker_release_inside_the_wait_leaves_the_newest_old_prerelease() {
+    let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
+    let now = instant("2026-12-04T12:00:00Z");
+    let mut tags = catalog(&["0.12.0-rc.1", "0.12.0-rc.2", "0.12.0"]);
+    dated(
+        &mut tags,
+        &[
+            "2026-11-20T12:00:00Z",
+            "2026-11-30T12:00:00Z",
+            "2026-12-04T06:00:00Z",
+        ],
+    );
+    let result = eval
+        .evaluate_at(&image_tag("0.12.0-rc.1"), &tags, now)
+        .unwrap();
+    let targets: Vec<_> = result
+        .updates
+        .iter()
+        .filter_map(|u| u.new_version.as_deref())
+        .collect();
+    assert_eq!(targets, ["0.12.0-rc.2"]);
+    assert!(result.held_back.iter().any(|h| h.version == "0.12.0"));
+}
+
+/// A variant stays the line a tag follows, with or without a prerelease
+/// before it.
+#[test]
+fn docker_variants_are_kept_alongside_prerelease_tags() {
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.wait_hours = 0;
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+    let tags = catalog(&[
+        "1.27-alpine",
+        "1.28-rc.1-alpine",
+        "1.28-rc.1",
+        "1.28",
+        "1.28-alpine",
+        "1.29-bookworm",
+        "1.30-rc.1-alpine",
+    ]);
+    assert_eq!(
+        image_targets(&eval, &image_tag("1.27-alpine"), &tags),
+        ["Minor 1.28-alpine"]
+    );
+    // From a prerelease with a variant, the release keeps the variant.
+    let proposals = eval.propose(&image_tag("1.28-rc.1-alpine"), &tags).unwrap();
+    let patch = proposals
+        .iter()
+        .find(|p| p.update_type == Update::Patch)
+        .unwrap();
+    assert_eq!(patch.new_version.as_deref(), Some("1.28-alpine"));
+    assert_eq!(patch.new_value.as_deref(), Some("1.28-alpine"));
+    assert!(
+        proposals
+            .iter()
+            .all(|p| p.new_version.as_deref().unwrap().ends_with("-alpine")),
+        "{proposals:?}"
+    );
+    // Without the variant, the bare release.
+    assert_eq!(
+        image_targets(&eval, &image_tag("1.28-rc.1"), &tags),
+        ["Patch 1.28"]
+    );
+    // A filter that matches only the variant does not ask for prereleases.
+    assert_eq!(
+        permitted_targets(
+            &image_tag("1.27-alpine"),
+            "regex:-alpine$",
+            &["1.27-alpine", "1.28-rc.1-alpine"]
+        ),
+        Vec::<String>::new()
+    );
+}

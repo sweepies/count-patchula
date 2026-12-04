@@ -191,6 +191,12 @@ See [version policies](/guide/versioning/#version-policies).
 - **The Count:** Offers a patch update alongside the minor one
 - **Why:** The smaller upgrade can be taken on its own
 
+### Prerelease image tags {#docker-prereleases}
+
+- **Renovate:** Docker versioning reads everything after the number as a compatibility suffix, so `0.12.0-rc.1` only moves to other `-rc.1` tags, such as `0.13.0-rc.1`, and never to `0.12.0`
+- **The Count:** A suffix that starts with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview` is a prerelease, and only the rest of the suffix is kept: `0.12.0-rc.1` moves to `0.12.0-rc.2` and then `0.12.0`, `1.0.0-rc.1-alpine` to `1.0.0-alpine`. A stable tag is never offered a prerelease tag
+- **Why:** Someone running a release candidate wants the next candidate and then the release, the same as for any other prerelease
+
 ### Stable releases, not LTS {#release-channels}
 
 - **Renovate:** Node targets follow the LTS line

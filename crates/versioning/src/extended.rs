@@ -30,14 +30,86 @@ pub(super) fn parse(scheme: Ecosystem, value: &str) -> Result<Parsed> {
     }
     let numeric = pep440_rs::Version::from_str(number).map_err(|_| invalid())?;
     let r = numeric.release();
-    let mut parsed = Parsed(
-        Version::new(r[0], *r.get(1).unwrap_or(&0), *r.get(2).unwrap_or(&0)),
-        Some(numeric),
-        None,
-    );
-    // Docker variants are compatibility labels, not semver prereleases.
-    parsed.2 = Some(suffix.into());
-    Ok(parsed)
+    let mut version = Version::new(r[0], *r.get(1).unwrap_or(&0), *r.get(2).unwrap_or(&0));
+    // A leading `-rc.1` is a prerelease; the rest of the suffix is the
+    // variant, a compatibility label such as `-alpine` that candidates keep.
+    let (prerelease, variant) = docker_prerelease(suffix);
+    if let Some(prerelease) = prerelease {
+        version.pre = prerelease;
+    }
+    Ok(Parsed(version, Some(numeric), Some(variant.into())))
+}
+
+/// Prerelease labels a Docker tag can carry right after its number. `preview`
+/// comes before `pre` so the longer label wins.
+const PRERELEASE_LABELS: [&str; 5] = ["preview", "alpha", "beta", "pre", "rc"];
+
+/// Split a Docker tag's suffix into its semver prerelease and its variant:
+/// `-rc.1-alpine` is `rc.1` and `-alpine`. The prerelease is a label from
+/// [`PRERELEASE_LABELS`] (any case) followed by up to two numbers, as `N`,
+/// `.N` or `.N.M`, and then the end or a `-`. It is normalised to dotted
+/// lowercase identifiers (`-RC1` reads `rc.1`), so semver precedence orders
+/// it. Anything else is all variant.
+fn docker_prerelease(suffix: &str) -> (Option<semver::Prerelease>, &str) {
+    let none = (None, suffix);
+    let Some(rest) = suffix.strip_prefix('-') else {
+        return none;
+    };
+    let Some(label) = PRERELEASE_LABELS.into_iter().find(|label| {
+        rest.get(..label.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(label))
+    }) else {
+        return none;
+    };
+    let mut tail = &rest[label.len()..];
+    let mut identifiers = vec![label.to_owned()];
+    while identifiers.len() < 3 {
+        // The first number may follow the label directly (`rc1`); a later
+        // one needs its dot.
+        let body = match tail.strip_prefix('.') {
+            Some(body) => body,
+            None if identifiers.len() == 1 => tail,
+            None => break,
+        };
+        let digits = body
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(body.len());
+        if digits == 0 {
+            if body.len() != tail.len() {
+                // A dot with no number after it: `rc.x`.
+                return none;
+            }
+            break;
+        }
+        let Ok(number) = body[..digits].parse::<u64>() else {
+            return none;
+        };
+        identifiers.push(number.to_string());
+        tail = &body[digits..];
+    }
+    if !tail.is_empty() && !tail.starts_with('-') {
+        return none;
+    }
+    match semver::Prerelease::new(&identifiers.join(".")) {
+        Ok(prerelease) => (Some(prerelease), tail),
+        Err(_) => none,
+    }
+}
+
+/// `text`, a Docker tag, without its prerelease: `1.0.0-rc.1-alpine` is
+/// `1.0.0-alpine`. A tag with no prerelease is returned as it is.
+pub fn docker_release(text: &str) -> String {
+    let trimmed = text.trim();
+    let digits = trimmed.trim_start_matches('v');
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(digits.len());
+    let start = trimmed.len() - digits.len() + end;
+    let suffix = &trimmed[start..];
+    match docker_prerelease(suffix) {
+        (Some(_), variant) => format!("{}{variant}", &trimmed[..start]),
+        (None, _) => text.to_owned(),
+    }
 }
 
 pub(super) fn matches(scheme: Ecosystem, range: &str, version: &Parsed) -> Result<bool> {
@@ -363,6 +435,83 @@ mod tests {
         );
         assert!(!h.matches("~> 1.2.0", &h.parse("1.3.0").unwrap()).unwrap());
         assert!(h.matches("~> 1.2", &h.parse("1.9.0").unwrap()).unwrap());
+    }
+    /// A leading semver prerelease on a Docker tag is a prerelease ordered by
+    /// semver precedence; the rest of the suffix is the variant.
+    #[test]
+    fn docker_prerelease_suffixes_are_prereleases_and_the_rest_is_the_variant() {
+        let d = Ecosystem::Docker;
+        let parts = |tag: &str| {
+            let parsed = d.parse(tag).unwrap();
+            (parsed.0.pre.to_string(), parsed.2.unwrap())
+        };
+        for (tag, pre, variant) in [
+            ("0.12.0-rc.1", "rc.1", ""),
+            ("0.12.0", "", ""),
+            ("1.0.0-rc.1-alpine", "rc.1", "-alpine"),
+            ("1.0.0-beta-alpine", "beta", "-alpine"),
+            ("2.0-RC1", "rc.1", ""),
+            ("2.0-Alpha2", "alpha.2", ""),
+            ("2.0-preview.3", "preview.3", ""),
+            ("2.0-pre", "pre", ""),
+            ("2.0-rc.1.2", "rc.1.2", ""),
+            ("2.0-rc.01", "rc.1", ""),
+            ("1.27-alpine", "", "-alpine"),
+            ("1.27-slim-bookworm", "", "-slim-bookworm"),
+            ("2024.01.02-r1", "", "-r1"),
+            ("2024.01.02-20240102", "", "-20240102"),
+            ("17-jre", "", "-jre"),
+            ("2.0-presto", "", "-presto"),
+            ("2.0-rcx", "", "-rcx"),
+            ("2.0-rc.x", "", "-rc.x"),
+            ("2.0-rc.1.2.3", "", "-rc.1.2.3"),
+            ("2.0-rc1a", "", "-rc1a"),
+        ] {
+            assert_eq!(parts(tag), (pre.to_owned(), variant.to_owned()), "{tag}");
+        }
+        let ascending = [
+            "0.12.0-alpha.1",
+            "0.12.0-beta",
+            "0.12.0-rc",
+            "0.12.0-rc.1",
+            "0.12.0-rc.2",
+            "0.12.0-rc.9",
+            "0.12.0-rc.10",
+            "0.12.0",
+            "0.12.1-rc.1",
+            "0.12.1",
+        ];
+        for pair in ascending.windows(2) {
+            assert!(
+                d.order(&d.parse(pair[0]).unwrap(), &d.parse(pair[1]).unwrap())
+                    .is_lt(),
+                "{} < {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // Spelling does not change the prerelease.
+        assert!(
+            d.order(&d.parse("1.0-RC1").unwrap(), &d.parse("1.0-rc.1").unwrap())
+                .is_eq()
+        );
+        // The variant decides what a tag can move to, not its prerelease.
+        assert_eq!(
+            d.new_range("1.0.0-rc.1-alpine", "1.0.0-alpine", VersionPolicy::Exact)
+                .unwrap(),
+            "1.0.0-alpine"
+        );
+        assert!(
+            d.new_range("1.0.0-rc.1-alpine", "1.0.0", VersionPolicy::Exact)
+                .is_err()
+        );
+        for (tag, release) in [
+            ("1.0.0-rc.1-alpine", "1.0.0-alpine"),
+            ("v2.0-RC1", "v2.0"),
+            ("1.27-alpine", "1.27-alpine"),
+        ] {
+            assert_eq!(docker_release(tag), release, "{tag}");
+        }
     }
     #[test]
     fn poetry_caret_tilde_and_alternatives() {
