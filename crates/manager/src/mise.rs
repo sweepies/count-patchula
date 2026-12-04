@@ -432,10 +432,9 @@ struct Backend {
     /// settings, so either name's settings or pip variables redirect
     /// both.
     names: &'static [&'static str],
-    /// Whether its installs see the configuration's `[env]`: mise runs
-    /// another program for it (a package manager, SwiftPM, the AWS SDK)
-    /// with the configuration's variables, so any of them can redirect it.
-    reads_env: bool,
+    /// Which of the configuration's `[env]` variables its installs can be
+    /// redirected by.
+    env: Env,
     /// The project files that can redirect it. `None` states that none
     /// does — `gem` and `go` included, whose installs read no per-project
     /// registry settings.
@@ -445,6 +444,68 @@ struct Backend {
     /// reach it.
     package: bool,
 }
+
+/// The `[env]` variables that can redirect a backend's installs.
+enum Env {
+    /// mise installs its tools itself, out of `[env]`'s reach.
+    None,
+    /// mise runs another program for it (a package manager, SwiftPM, the
+    /// AWS SDK) with the configuration's variables, and any of them may
+    /// matter.
+    Any,
+    /// mise runs a program whose documented configuration is these
+    /// variables: an entry ending in `_` is a prefix, any other a name.
+    Named(&'static [&'static str]),
+}
+
+impl Env {
+    fn redirected_by(&self, key: &str) -> bool {
+        match self {
+            Env::None => false,
+            Env::Any => true,
+            Env::Named(names) => names.iter().any(|name| {
+                if name.ends_with('_') && name.len() > 1 {
+                    key.starts_with(name)
+                } else {
+                    key == *name
+                }
+            }),
+        }
+    }
+}
+
+/// What npm, pnpm, aube, Yarn and Bun read where they fetch from: their
+/// own configuration variables, Node's (`NODE_OPTIONS` can load code,
+/// `NODE_EXTRA_CA_CERTS` changes trust), the homes their user
+/// configuration lives in, the binaries `PATH` finds, proxies and
+/// certificates. `_` is mise's `_.path` or `_.python`, which set `PATH`.
+const NPM_ENV: &[&str] = &[
+    "NPM_CONFIG_",
+    "PNPM_CONFIG_",
+    "AUBE_",
+    "YARN_",
+    "COREPACK_",
+    "BUN_",
+    "NODE_",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "PROXY",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "_",
+];
+
+/// npm `package_manager` values whose registry settings the Count checks:
+/// npm, pnpm and aube (embedded, `auto`'s default, or its own binary) read
+/// `.npmrc`, Bun `.npmrc` and `bunfig.toml`.
+const NPM_CLIENTS: [&str; 6] = ["auto", "npm", "pnpm", "aube", "aube_cli", "bun"];
 
 /// The project files a backend's registry settings live in.
 struct Project {
@@ -467,16 +528,19 @@ pub(crate) fn backend_settings(path: &str) -> bool {
 const BACKENDS: &[Backend] = &[
     Backend {
         names: &["npm"],
-        reads_env: true,
+        env: Env::Named(NPM_ENV),
         project: Some(Project {
-            settings: |path| crate::roles::named(crate::roles::NODE_SETTINGS, path),
+            settings: |path| {
+                crate::roles::named(crate::roles::NODE_SETTINGS, path)
+                    || leaf(path) == "bunfig.toml"
+            },
             check: npm_project,
         }),
         package: true,
     },
     Backend {
         names: &["pypi", "pipx"],
-        reads_env: true,
+        env: Env::Any,
         project: Some(Project {
             settings: |path| {
                 matches!(
@@ -490,7 +554,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["cargo"],
-        reads_env: true,
+        env: Env::Any,
         project: Some(Project {
             settings: crate::cargo::config_file,
             check: cargo_project,
@@ -499,13 +563,13 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["gem"],
-        reads_env: true,
+        env: Env::Any,
         project: None,
         package: true,
     },
     Backend {
         names: &["dotnet"],
-        reads_env: true,
+        env: Env::Any,
         project: Some(Project {
             settings: crate::nuget::config_file,
             check: dotnet_project,
@@ -514,7 +578,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["go"],
-        reads_env: true,
+        env: Env::Any,
         project: None,
         package: true,
     },
@@ -524,49 +588,49 @@ const BACKENDS: &[Backend] = &[
     // that read it.
     Backend {
         names: &["aqua"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["ubi"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["github"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["gitlab"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["http"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["conda"],
-        reads_env: false,
+        env: Env::None,
         project: None,
         package: false,
     },
     Backend {
         names: &["spm"],
-        reads_env: true,
+        env: Env::Any,
         project: None,
         package: false,
     },
     Backend {
         names: &["s3"],
-        reads_env: true,
+        env: Env::Any,
         project: None,
         package: false,
     },
@@ -778,12 +842,12 @@ fn backends(tool: &str) -> Vec<String> {
     }
 }
 
-/// The tools any `[env]` variable can redirect: the backends and core tools
-/// whose installs read the configuration's variables.
-fn env_readers() -> impl Iterator<Item = String> {
+/// The tools the `[env]` variable `key` can redirect: the backends whose
+/// installs read it and the core tools whose installs read every variable.
+fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
     BACKENDS
         .iter()
-        .filter(|backend| backend.reads_env)
+        .filter(move |backend| backend.env.redirected_by(key))
         .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned()))
         .chain(CORE_ENV_READERS.iter().map(|tool| format!("tool:{tool}")))
 }
@@ -818,7 +882,7 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
             if loads || key.starts_with("MISE_") {
                 out.insert("*".to_owned());
             } else {
-                out.extend(env_readers());
+                out.extend(env_readers(&key));
             }
         }
     }
@@ -830,7 +894,21 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
             // `go` names both: `[settings.go]` moves the go backend's tools
             // and the core Go toolchain.
             let backend = BACKENDS.iter().find(|backend| backend.names.contains(&key));
-            if PLAIN_SETTINGS.contains(&key) {
+            // Choosing the client that installs npm tools moves none of
+            // them when the Count checks that client's registry settings.
+            let npm_client = key == "npm"
+                && settings
+                    .get(key)
+                    .and_then(|v| v.as_table_like())
+                    .is_some_and(|npm| {
+                        npm.iter().all(|(name, value)| {
+                            name == "package_manager"
+                                && value
+                                    .as_str()
+                                    .is_some_and(|client| NPM_CLIENTS.contains(&client))
+                        })
+                    });
+            if PLAIN_SETTINGS.contains(&key) || npm_client {
             } else if backend.is_some() || CORE_TOOLS.contains(&key) {
                 if let Some(backend) = backend {
                     out.extend(backend.names.iter().map(|name| (*name).to_owned()));
@@ -915,9 +993,16 @@ fn npm_project(dir: &str, _tool: &str, around: &Around<'_>) -> Option<String> {
         // npm's own config parser accepts forms the Count's reader does
         // not (quoted keys, lone `\r` line breaks), so any mention of a
         // registry counts.
-        &|path, text| {
-            matches!(leaf(path), ".npmrc" | ".yarnrc.yml")
-                && text.map_or(true, |text| text.to_ascii_lowercase().contains("registry"))
+        &|path, text| match leaf(path) {
+            ".npmrc" | ".yarnrc.yml" => {
+                text.map_or(true, |text| text.to_ascii_lowercase().contains("registry"))
+            }
+            // Bun's `[install] registry` and `[install.scopes]`.
+            "bunfig.toml" => text.map_or(true, |text| {
+                let text = text.to_ascii_lowercase();
+                text.contains("registry") || text.contains("scopes")
+            }),
+            _ => false,
         },
         "npm registry",
     )

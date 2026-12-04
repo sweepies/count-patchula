@@ -4730,22 +4730,44 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // Any variable, whatever its name, reaches the tools that read `[env]`
-    // and no others.
-    for variable in [
-        "BAO_CONFIG_PATH = \"/opt/bao.hcl\"",
-        "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
-        "PATH = \"{{config_root}}/bin\"",
-        "_.path = \"bin\"",
+    // Any variable, whatever its name, reaches core Python and Rust, and
+    // npm installs those its clients read; mise's own downloads none.
+    for (variable, npm) in [
+        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false),
+        ("RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"", false),
+        ("NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"", true),
+        ("NODE_OPTIONS = \"--require ./hook.js\"", true),
+        ("PATH = \"{{config_root}}/bin\"", true),
+        ("_.path = \"bin\"", true),
     ] {
         let text = format!("{tools}\n[env]\n{variable}\n");
         for name in ["jq", "node", "erlang"] {
             assert_eq!(lookup(&text, name), None, "{variable} {name}");
         }
-        for name in ["python", "rust", "npm:@acme/cli"] {
+        for name in ["python", "rust"] {
             assert!(fails(lookup(&text, name)), "{variable} {name}");
         }
+        assert_eq!(fails(lookup(&text, "npm:@acme/cli")), npm, "{variable}");
     }
+    // Choosing an npm client whose registry settings the Count checks moves
+    // nothing; other npm settings, and a Bun registry, move npm tools.
+    let client = format!("{tools}\n[settings]\nnpm.package_manager = \"aube\"\n");
+    assert_eq!(lookup(&client, "npm:@acme/cli"), None);
+    let shell_out = format!("{tools}\n[settings]\nnpm.shell_out = true\n");
+    assert!(fails(lookup(&shell_out, "npm:@acme/cli")));
+    let bunfig = registry_of(
+        Manager::Mise,
+        &[
+            ("mise.toml", tools),
+            (
+                "bunfig.toml",
+                "[install.scopes]\nacme = { url = \"https://npm.acme.dev\" }\n",
+            ),
+        ],
+        "mise.toml",
+        "npm:@acme/cli",
+    );
+    assert!(fails(bunfig));
     // `MISE_*` and loaded files move every tool.
     for variable in [
         "MISE_NODE_MIRROR_URL = \"https://acme.dev\"",
