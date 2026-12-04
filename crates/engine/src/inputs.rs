@@ -63,7 +63,6 @@ pub(crate) fn digest_key(key: &DigestKey) -> String {
 /// The reads `reads` logged that no input in `inputs` lists, each named
 /// by its kind and key. Refs and mutable tags are one family: the same
 /// digest key read either way is covered by either.
-#[cfg(any(test, feature = "testing"))]
 pub(crate) fn uncovered<'a>(reads: &Reads, inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
     let family = |kind: Kind| match kind {
         Kind::Tag => Kind::Ref,
