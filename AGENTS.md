@@ -57,6 +57,25 @@ The release bot (`.github/workflows/release-bot.yml`, tasks in
 `mise-tasks/release/`) releases from those commit messages: after CI passes on
 main it keeps a `release-next` PR at the next version (git-cliff, `cliff.toml`),
 and tags the merge, which starts `release.yml`. It doesn't merge the PR on its
-own: run the workflow by hand to release. Never bump the version yourself: it lives only
+own. Never bump the version yourself: it lives only
 in `Cargo.toml`'s `workspace.package`, the docs write the current release as
 `@@version@@`, and the help snapshot holds `{version}`.
+
+Every release is preceded by a prerelease that the owner watches on their App
+server:
+
+1. Run the Release bot workflow by hand with `step: prerelease`
+   (`release:prerelease`). It tags the `release-next` head as
+   `vX.Y.Z-rc.N`, the next candidate of that version, once the head is the
+   bot's exact bump of main and its checks passed. The tag runs `release.yml`,
+   which publishes a GitHub prerelease and the image
+   `ghcr.io/sweepies/count-patchula:X.Y.Z-rc.N`, and moves the image's `rc`
+   tag, which always points at the newest prerelease. It moves neither
+   `latest` nor `X.Y.Z`, and writes no release notes.
+2. Point the App server at `X.Y.Z-rc.N` (or `rc`) and watch it work.
+3. Run the workflow with `step: release` (`release:merge`). It merges
+   `release-next` only when a `vX.Y.Z-rc.N` tag points at its exact head and
+   its GitHub prerelease is published, so a candidate whose release workflow
+   failed doesn't count, and only while main is still that head's parent. When
+   main moves, the bot moves `release-next` and the old candidate no longer
+   counts: cut a new one.

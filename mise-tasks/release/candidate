@@ -1,0 +1,33 @@
+#!/usr/bin/env nu
+#MISE description="In the release bot's job: check that a commit is the bot's exact bump of origin/main to the version release:next picks for it, and print that version; fail otherwise. With --pr, also require every check on that PR to have passed (needs GH_TOKEN). Checks out origin/main"
+#MISE tools={gh="2.103.3"}
+#USAGE arg "<commit>" help="The release PR's head"
+#USAGE flag "--pr <number>" help="The release PR, whose checks must all have passed"
+
+# release:prerelease tags only such a commit and release:merge merges only
+# such a commit, so a commit pushed to release-next by hand is never tagged or
+# released, and a release PR left behind by a newer main is never either.
+def main [commit: string, --pr: int] {
+  ^git fetch --quiet --tags origin main release-next
+  let main = ^git rev-parse origin/main | str trim
+  let parent = ^git rev-parse $"($commit)^" | str trim
+  if $parent != $main {
+    error make --unspanned {msg: $"($commit) is not on the current main ($main); the bot moves the release PR once CI passes on main"}
+  }
+  ^git checkout --quiet --detach $main
+  let next = ^mise run --quiet release:next | str trim
+  let bump = ^mise run --quiet release:bump --check $commit --expect $next | lines | last
+  if $next == "" or $bump != "bump=true" {
+    error make --unspanned {msg: $"($commit) is not the bot's bump of main to ($next)"}
+  }
+  if $pr != null {
+    # gh exits 0 only when every check passed or skipped, and non-zero while
+    # any is pending or failing, or when there are none; the JSON says which.
+    let checks = ^gh pr checks $pr --repo $env.GITHUB_REPOSITORY --json name,bucket | complete
+    if $checks.exit_code != 0 {
+      let waiting = $checks.stdout | str trim | if $in == "" { [] } else { from json | where bucket not-in [pass skipping] | get name }
+      error make --unspanned {msg: $"the checks on #($pr) have not all passed: ($waiting | str join ', ')"}
+    }
+  }
+  print $next
+}

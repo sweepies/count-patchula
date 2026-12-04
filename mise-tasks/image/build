@@ -19,8 +19,12 @@ def main [] {
     error make --unspanned {msg: $"expected one linux-x64-musl archive in target/dist, found ($archives | length)"}
   }
   let version = $archives | first | path basename | parse "patchula-v{version}-linux-x64-musl.tar.gz" | first | get version
-  if $env.GITHUB_REF_TYPE? == "tag" and $env.GITHUB_REF_NAME? != $"v($version)" {
-    error make --unspanned {msg: $"tag ($env.GITHUB_REF_NAME) does not match the archives' version ($version)"}
+  # A prerelease tag, v<version>-rc.<n>, names the image; the archives and the
+  # package keep the crate version.
+  let image_version = if $env.GITHUB_REF_TYPE? == "tag" {
+    ^mise run --quiet release:check-tag $env.GITHUB_REF_NAME --version $version | str trim
+  } else {
+    $version
   }
   let out = "target/image" | path expand
   rm --recursive --force $out
@@ -32,7 +36,7 @@ def main [] {
     "org.opencontainers.image.description": "The Count's GitHub App server: patchula serve with git and mise for lockfile updates"
     "org.opencontainers.image.source": "https://github.com/sweepies/count-patchula"
     "org.opencontainers.image.licenses": "MIT"
-    "org.opencontainers.image.version": $version
+    "org.opencontainers.image.version": $image_version
     "org.opencontainers.image.revision": (^git rev-parse HEAD | str trim)
   } | items {|key, value| [--annotations $"($key):($value)"] } | flatten
   let config = open image/apko.yaml

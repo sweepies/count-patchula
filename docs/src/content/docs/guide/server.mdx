@@ -502,9 +502,11 @@ Container Registry:
 ghcr.io/sweepies/count-patchula:X.Y.Z
 ```
 
-The tags are each release's version without the `v`, and `latest`, which a
-prerelease does not move. There are no minor, major or edge tags, so pin the
-version and upgrade on purpose.
+The tags are each release's version without the `v`, and `latest`. A
+prerelease, which comes before each release, is tagged with its own version,
+such as `X.Y.Z-rc.1`, and `rc`, which always points at the newest prerelease;
+it moves neither `latest` nor `X.Y.Z`. There are no minor, major or edge tags,
+so pin the version and upgrade on purpose.
 
 The image is built with [apko](https://github.com/chainguard-dev/apko) from
 [Wolfi](https://wolfi.dev) packages. It holds `patchula`, `git`, `curl` and
