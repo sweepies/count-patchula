@@ -611,6 +611,18 @@ const BACKENDS: &[Backend] = &[
         package: false,
     },
     Backend {
+        names: &["forgejo"],
+        env: Env::None,
+        project: None,
+        package: false,
+    },
+    Backend {
+        names: &["packslip"],
+        env: Env::None,
+        project: None,
+        package: false,
+    },
+    Backend {
         names: &["http"],
         env: Env::None,
         project: None,
@@ -658,12 +670,27 @@ const CORE_TOOLS: [&str; 12] = [
     "swift",
 ];
 
-/// Core tools whose installs see the configuration's `[env]`: mise runs
-/// python-build and ruby-build with it, reads `RUSTUP_*` and the Cargo and
-/// rustup homes from it for Rust (and downloads and runs `rustup-init` from
-/// `RUSTUP_UPDATE_ROOT`), and Go is not known not to. mise downloads every
-/// other core tool itself, out of the configuration's variables' reach.
-const CORE_ENV_READERS: [&str; 4] = ["python", "ruby", "rust", "go"];
+/// The core tools whose installs read the configuration's `[env]`, and
+/// which of its variables: mise runs python-build and ruby-build with all
+/// of them, and takes rustup's mirrors (`RUSTUP_DIST_SERVER`, and
+/// `RUSTUP_UPDATE_ROOT`, from which it downloads and runs `rustup-init`)
+/// and the rustup and Cargo homes from it for Rust. mise installs every
+/// other core tool itself, out of `[env]`'s reach.
+const CORE_ENV: [(&str, Env); 3] = [
+    ("python", Env::Any),
+    ("ruby", Env::Any),
+    ("rust", Env::Named(&["RUSTUP_", "CARGO_HOME"])),
+];
+
+/// The name mise knows a core tool by: `core:` is optional, and `nodejs`
+/// and `golang` name node and go.
+fn core_name(tool: &str) -> &str {
+    match tool.strip_prefix("core:").unwrap_or(tool) {
+        "nodejs" => "node",
+        "golang" => "go",
+        name => name,
+    }
+}
 
 /// `[settings]` keys that cannot change where a tool installs from.
 const PLAIN_SETTINGS: [&str; 21] = [
@@ -825,8 +852,9 @@ fn miserc(path: &str) -> bool {
         || path.ends_with("/.config/miserc.toml")
 }
 
-/// The backends `tool` can install with: its `backend:` prefix, or those
-/// mise's registry lists for a short name; `core` for one it does not list.
+/// The backends `tool` can install with: its `backend:` prefix (`core` for
+/// `core:`), those mise's registry lists for a short name, `core` for a core
+/// tool it does not list, and every backend for any other name.
 fn backends(tool: &str) -> Vec<String> {
     if let Some((backend, _)) = tool.split_once(':') {
         return vec![backend.to_owned()];
@@ -835,22 +863,56 @@ fn backends(tool: &str) -> Vec<String> {
         .iter()
         .filter_map(|backend| backend.split_once(':').map(|(kind, _)| kind.to_owned()))
         .collect();
-    if listed.is_empty() {
+    if !listed.is_empty() {
+        listed
+    } else if CORE_TOOLS.contains(&core_name(tool)) {
         vec!["core".to_owned()]
     } else {
-        listed
+        // A name this registry snapshot lacks: mise may install it with any
+        // backend, so every backend's settings and any variable move it.
+        [UNKNOWN.to_owned()]
+            .into_iter()
+            .chain(
+                BACKENDS
+                    .iter()
+                    .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned())),
+            )
+            .collect()
     }
 }
 
-/// The tools the `[env]` variable `key` can redirect: the backends whose
-/// installs read it and the core tools whose installs read every variable.
+/// The kind of a tool whose backend the Count cannot name.
+const UNKNOWN: &str = "unknown";
+
+/// Whether `kind` is a backend whose reading of `[env]` the Count does not
+/// know, so that any variable may move its tools.
+fn env_unknown(kind: &str) -> bool {
+    kind == UNKNOWN
+        || (kind != "core"
+            && !kind.starts_with("tool:")
+            && !BACKENDS.iter().any(|backend| backend.names.contains(&kind)))
+}
+
+/// The tools the `[env]` variable `key` can redirect: the backends and core
+/// tools whose installs read it.
 fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
     BACKENDS
         .iter()
         .filter(move |backend| backend.env.redirected_by(key))
         .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned()))
-        .chain(CORE_ENV_READERS.iter().map(|tool| format!("tool:{tool}")))
+        .chain(
+            CORE_ENV
+                .iter()
+                .filter(move |(_, env)| env.redirected_by(key))
+                .map(|(tool, _)| format!("tool:{tool}")),
+        )
+        // A backend the Count does not know may read any of them.
+        .chain([ENV.to_owned()])
 }
+
+/// Marks a configuration that sets any `[env]` variable, for the backends
+/// the Count does not know.
+const ENV: &str = "env";
 
 /// The backends a mise configuration could send elsewhere, `*` standing
 /// for every tool; none when the Count cannot read it. Anything but the
@@ -1102,7 +1164,7 @@ pub(crate) fn redirected(
     }
     let tool = patchula_mise::split(&dep.package).0;
     let mut kinds = backends(tool);
-    kinds.push(format!("tool:{tool}"));
+    kinds.push(format!("tool:{}", core_name(tool)));
     let mut related = Vec::new();
     for config in configs {
         let folder = config_root(config).unwrap_or_default();
@@ -1121,7 +1183,12 @@ pub(crate) fn redirected(
         else {
             return Some(Unread::Failed.reason(config));
         };
-        if redirected.contains("*") || kinds.iter().any(|kind| redirected.contains(kind)) {
+        if redirected.contains("*")
+            || kinds.iter().any(|kind| redirected.contains(kind))
+            // mise installs with the first backend its registry lists; the
+            // rest are fallbacks.
+            || (redirected.contains(ENV) && kinds.first().is_some_and(|kind| env_unknown(kind)))
+        {
             return Some(format!(
                 "settings in {config} may move where mise installs it from"
             ));

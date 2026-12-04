@@ -4730,23 +4730,32 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // Any variable, whatever its name, reaches core Python and Rust, and
-    // npm installs those its clients read; mise's own downloads none.
-    for (variable, npm) in [
-        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false),
-        ("RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"", false),
-        ("NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"", true),
-        ("NODE_OPTIONS = \"--require ./hook.js\"", true),
-        ("PATH = \"{{config_root}}/bin\"", true),
-        ("_.path = \"bin\"", true),
+    // A variable reaches core Python whatever its name, and core Rust and
+    // npm installs only when they read it; mise's own downloads (jq, node,
+    // erlang, go) never.
+    for (variable, rust, npm) in [
+        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false, false),
+        (
+            "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
+            true,
+            false,
+        ),
+        ("CARGO_HOME = \"{{config_root}}/cargo\"", true, false),
+        (
+            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
+            false,
+            true,
+        ),
+        ("NODE_OPTIONS = \"--require ./hook.js\"", false, true),
+        ("PATH = \"{{config_root}}/bin\"", false, true),
+        ("_.path = \"bin\"", false, true),
     ] {
         let text = format!("{tools}\n[env]\n{variable}\n");
         for name in ["jq", "node", "erlang"] {
             assert_eq!(lookup(&text, name), None, "{variable} {name}");
         }
-        for name in ["python", "rust"] {
-            assert!(fails(lookup(&text, name)), "{variable} {name}");
-        }
+        assert!(fails(lookup(&text, "python")), "{variable}");
+        assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
         assert_eq!(fails(lookup(&text, "npm:@acme/cli")), npm, "{variable}");
     }
     // Choosing an npm client whose registry settings the Count checks moves
@@ -4780,6 +4789,27 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     let go =
         "[tools]\ngo = \"1.24.0\"\n\n[settings]\ngo.download_mirror = \"https://go.acme.dev\"\n";
     assert!(fails(lookup(go, "go")));
+    // mise's other spellings of core tools are the same tools.
+    for (name, moved_by) in [
+        (
+            "core:rust",
+            "[env]\nRUSTUP_DIST_SERVER = \"https://rust.acme.dev\"",
+        ),
+        (
+            "nodejs",
+            "[settings]\nnode.mirror_url = \"https://node.acme.dev\"",
+        ),
+        (
+            "golang",
+            "[settings]\ngo.download_mirror = \"https://go.acme.dev\"",
+        ),
+    ] {
+        let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
+        assert!(fails(lookup(&text, name)), "{name}");
+    }
+    // A backend the Count does not know may read any variable.
+    let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
+    assert!(fails(lookup(spinel, "spinel:acme/tool")));
 }
 
 /// The full extraction of `files`, as (file, name, package, registry).

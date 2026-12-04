@@ -156,9 +156,12 @@ where committed settings could send it elsewhere: the project's own
 `pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
 other than nuget.org's, in the tool's folder, above it or below it. Any variable in a
 mise configuration's `[env]` fails the tools whose installs read it,
-whatever its name: those package backends other than npm, `spm`, `s3`, and
-the core Python, Ruby, Rust and Go toolchains (mise runs python-build and
-ruby-build with it, and reads rustup's mirrors from it). npm tools fail only
+whatever its name: those package backends other than npm, `spm`, `s3`, a
+backend the Count does not know (including a vfox or asdf plugin a short
+name's registry entry lists first), and core Python and Ruby (mise runs
+python-build and ruby-build with it). Core Rust fails only for the
+variables mise reads for it: `RUSTUP_*` (its mirrors) and `CARGO_HOME`.
+`core:` names, `nodejs` and `golang` count as the core tools they are. npm tools fail only
 for the variables npm clients read: `NPM_CONFIG_*`, `PNPM_CONFIG_*`,
 `AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*` and `NODE_*`, homes, `PATH`
 (and `_.path`), proxies and certificates. Choosing the client that installs
