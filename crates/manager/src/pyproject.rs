@@ -392,13 +392,8 @@ impl crate::Ecosystem for Descriptor {
     ) -> Result<Prepared<'a>, String> {
         // Each lockfile parsed once, for every project it resolves.
         let mut locks = BTreeMap::new();
-        Ok(Prepared {
-            extract: Some(Box::new(move |path, text, out| {
-                let result = extract(path, text, files, &mut locks, &mut out.skipped);
-                file_result(out, path, result);
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::each(move |path, text, skipped| {
+            extract(path, text, files, &mut locks, skipped)
+        }))
     }
 }

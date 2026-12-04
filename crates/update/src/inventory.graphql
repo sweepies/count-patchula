@@ -5,11 +5,17 @@ query InventoryQuery(
     $closed: [ID!]!
     $issueFilter: IssueFilters
     $refQuery: String
+    $cursor: String
+    $issueCursor: String
+    $first: Boolean!
+    $summary: Boolean!
+    $refs: Boolean!
+    $issues: Boolean!
 ) {
     viewer {
         login
     }
-    nodes(ids: $closed) {
+    nodes(ids: $closed) @include(if: $summary) {
         __typename
         ... on PullRequest {
             id
@@ -31,23 +37,23 @@ query InventoryQuery(
         }
     }
     repository(owner: $owner, name: $name) {
-        id
-        isPrivate
-        autoMergeAllowed
-        squashMergeAllowed
-        mergeCommitAllowed
-        rebaseMergeAllowed
-        deleteBranchOnMerge
+        id @include(if: $summary)
+        isPrivate @include(if: $first)
+        autoMergeAllowed @include(if: $summary)
+        squashMergeAllowed @include(if: $summary)
+        mergeCommitAllowed @include(if: $summary)
+        rebaseMergeAllowed @include(if: $summary)
+        deleteBranchOnMerge @include(if: $summary)
         defaultBranchRef {
             name
             target {
                 __typename
                 oid
                 ... on Commit {
-                    tree {
+                    tree @include(if: $first) {
                         oid
                     }
-                    history(first: 10) {
+                    history(first: 10) @include(if: $summary) {
                         nodes {
                             statusCheckRollup {
                                 state
@@ -56,7 +62,7 @@ query InventoryQuery(
                     }
                 }
             }
-            rules(first: 100) {
+            rules(first: 100) @include(if: $summary) {
                 pageInfo {
                     hasNextPage
                 }
@@ -75,12 +81,13 @@ query InventoryQuery(
                     }
                 }
             }
-            refUpdateRule {
+            refUpdateRule @include(if: $summary) {
                 requiredStatusCheckContexts
                 requiredApprovingReviewCount
             }
         }
-        issues(states: [OPEN], filterBy: $issueFilter, first: 100) {
+        issues(states: [OPEN], filterBy: $issueFilter, first: 100, after: $issueCursor)
+            @include(if: $issues) {
             pageInfo {
                 hasNextPage
                 endCursor
@@ -98,7 +105,8 @@ query InventoryQuery(
                 }
             }
         }
-        refs(refPrefix: $prefix, query: $refQuery, first: 100) {
+        refs(refPrefix: $prefix, query: $refQuery, first: 100, after: $cursor)
+            @include(if: $refs) {
             pageInfo {
                 hasNextPage
                 endCursor

@@ -21,9 +21,8 @@ pub use cleanup::{cleanup, delete_owned, owned};
 pub use error::{Error, PlanError};
 pub use evidence::{Certain, Depends, Evidence};
 pub use receipts::{
-    DefaultBranch, DefaultCommit, INVENTORY_LAST_QUERY, INVENTORY_NEXT_QUERY, INVENTORY_QUERY,
-    Inventory, Issue, Listing, Page, RestoreOutcome, receipted_pulls, restore_inventory,
-    save_receipts,
+    DefaultBranch, DefaultCommit, INVENTORY_QUERY, Inventory, Issue, Listing, Page, RestoreOutcome,
+    receipted_pulls, restore_inventory, save_receipts,
 };
 #[cfg(feature = "testing")]
 pub use receipts::{seed_receipts, seed_verified, stored_receipts};

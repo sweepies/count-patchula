@@ -289,12 +289,6 @@ impl crate::Ecosystem for Descriptor {
         _files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared {
-            extract: Some(Box::new(|path, text, out| {
-                file_result(out, path, dockerfile(path, text));
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::per_file(dockerfile))
     }
 }

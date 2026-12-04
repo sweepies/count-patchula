@@ -771,17 +771,12 @@ impl crate::Ecosystem for Descriptor {
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
-        Ok(Prepared {
-            extract: Some(Box::new(move |path, text, out| {
-                let result = extract(path, text).map(|mut deps| {
-                    feeds.assign(&mut deps);
-                    deps
-                });
-                file_result(out, path, result);
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::each(move |path, text, _| {
+            extract(path, text).map(|mut deps| {
+                feeds.assign(&mut deps);
+                deps
+            })
+        }))
     }
 }
 

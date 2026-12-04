@@ -23,8 +23,8 @@ mod inventory {
     type URI = String;
 
     /// `inventory.graphql`, checked against the vendored GitHub schema at
-    /// build time. The generated `inventory_query` module carries the
-    /// response types and schema enums the consumers share.
+    /// build time. One parameterized document serves the first page,
+    /// continuation pages, and the closing re-read via `@include` flags.
     #[derive(GraphQLQuery)]
     #[graphql(
         schema_path = "../github/graphql/schema.docs.graphql",
@@ -32,30 +32,6 @@ mod inventory {
         response_derives = "Debug, PartialEq"
     )]
     pub struct InventoryQuery;
-
-    /// `inventory-next.graphql` — a continuation page carrying the
-    /// connections that still have a page (`$refs` and `$issues` include
-    /// each), with the `viewer` and default-branch head the per-page
-    /// checks read.
-    #[derive(GraphQLQuery)]
-    #[graphql(
-        schema_path = "../github/graphql/schema.docs.graphql",
-        query_path = "src/inventory-next.graphql",
-        response_derives = "Debug, PartialEq"
-    )]
-    pub struct InventoryNextQuery;
-
-    /// `inventory-last.graphql` — the closing re-read of the fields the
-    /// first page answers once: the split walk gathers them from its first
-    /// page, so a walk that paged asks them again and the last answer
-    /// wins.
-    #[derive(GraphQLQuery)]
-    #[graphql(
-        schema_path = "../github/graphql/schema.docs.graphql",
-        query_path = "src/inventory-last.graphql",
-        response_derives = "Debug, PartialEq"
-    )]
-    pub struct InventoryLastQuery;
 }
 
 pub use inventory::inventory_query::{
@@ -63,14 +39,8 @@ pub use inventory::inventory_query::{
     PullRequestState, RepositoryRuleType,
 };
 
-/// The first-page inventory document, exported for tests that compare
-/// request bodies.
+/// The inventory document, exported for tests that compare request bodies.
 pub const INVENTORY_QUERY: &str = inventory::inventory_query::QUERY;
-/// The continuation document, carrying the connections that still owe a
-/// page.
-pub const INVENTORY_NEXT_QUERY: &str = inventory::inventory_next_query::QUERY;
-/// The closing document a paged walk ends on.
-pub const INVENTORY_LAST_QUERY: &str = inventory::inventory_last_query::QUERY;
 
 /// `Connection.pageInfo` — `hasNextPage` is `Boolean!`, `endCursor` a
 /// nullable `String` (schema: `PageInfo`).
@@ -198,41 +168,15 @@ struct Viewer {
     /// `User.login` — `String!`.
     login: String,
 }
-/// A continuation document's `data`: `viewer` for the per-page actor
-/// check, the default branch's name and head OID for the race check, and
-/// the one connection the page continues.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContinuationData {
-    /// `Query.viewer` — `User!`.
-    viewer: Viewer,
-    /// `Query.repository` — `Repository`, nullable.
-    repository: Option<ContinuationRepository>,
-}
-/// `repository` as the continuations read it: the default branch for the
-/// race check plus the paged connections the request carried. A document
-/// asks only for the connections it continues, so fields default when the
-/// page omits them — a continuation that reads them then finds no nodes
-/// and fails closed.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct ContinuationRepository {
-    /// `Repository.defaultBranchRef` — `Ref`, nullable.
-    default_branch_ref: Option<DefaultBranchRef>,
-    /// `Repository.refs` — `RefConnection`, nullable.
-    refs: Option<Connection>,
-    /// `Repository.issues` — `IssueConnection!`.
-    issues: Connection,
-}
-/// `repository`'s scalar fields (`ID!`/`Boolean!`); its connections stay
+/// `repository`'s fields across every page of the inventory walk; fields
+/// omitted by `@include(if: false)` default cleanly. Its connections stay
 /// [`Connection`]s until each list is read.
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct InventoryRepository {
     /// `Repository.id` — `ID!`.
     pub id: String,
     /// `Repository.isPrivate` — `Boolean!`; only the first page asks.
-    #[serde(default)]
     pub is_private: Option<bool>,
     /// `Repository.autoMergeAllowed` — `Boolean!`.
     pub auto_merge_allowed: bool,
@@ -246,9 +190,8 @@ pub(crate) struct InventoryRepository {
     pub delete_branch_on_merge: bool,
     /// `Repository.defaultBranchRef` — `Ref`, nullable.
     pub default_branch_ref: Option<DefaultBranchRef>,
-    /// `Repository.issues` — `IssueConnection!`; documents that do not ask
-    /// for it (the closing read) decode to an empty, unreadable connection.
-    #[serde(default)]
+    /// `Repository.issues` — `IssueConnection!`; pages that do not ask
+    /// for it decode to an empty, unreadable connection.
     pub issues: Connection,
     /// `Repository.refs` — `RefConnection`, nullable.
     pub refs: Option<Connection>,
@@ -1112,11 +1055,26 @@ impl Inventory {
         // `createdBy` takes the REST login, which is what `viewer.login`
         // reports; a null filter is no filter at all.
         let mut filter = actor.map_or(Value::Null, |login| json!({"createdBy":login}));
-        let variables = |cursor: &Value, issue_cursor: &Value, filter: &Value| {
-            let mut variables = json!({"owner":request.owner,"name":request.name,
-                "prefix":"refs/heads/","closed":request.closed_ids,
-                "cursor":cursor,"issueCursor":issue_cursor,
-                "issueFilter":filter.clone()});
+        let variables = |cursor: &Value,
+                         issue_cursor: &Value,
+                         filter: &Value,
+                         first: bool,
+                         summary: bool,
+                         refs: bool,
+                         issues: bool| {
+            let mut variables = json!({
+                "owner": request.owner,
+                "name": request.name,
+                "prefix": "refs/heads/",
+                "closed": request.closed_ids,
+                "cursor": cursor,
+                "issueCursor": issue_cursor,
+                "issueFilter": filter.clone(),
+                "first": first,
+                "summary": summary,
+                "refs": refs,
+                "issues": issues,
+            });
             // A null variable is no filter; the key stays out entirely
             // when the walk covers every branch.
             if let Some(query) = request.ref_query {
@@ -1127,7 +1085,7 @@ impl Inventory {
         let data: InventoryData = client
             .graphql(
                 INVENTORY_QUERY,
-                variables(&Value::Null, &Value::Null, &filter),
+                variables(&Value::Null, &Value::Null, &filter, true, true, true, true),
             )
             .await?;
         // `viewer.login` is the credential's proven actor, so store the
@@ -1179,10 +1137,16 @@ impl Inventory {
             if pages > client.max_pages() {
                 return Err(Error::Refused("inventory page budget exceeded".into()).into());
             }
-            let mut variables = variables(&refs.next, &issues.next, &filter);
-            variables["refs"] = json!(!refs.done);
-            variables["issues"] = json!(!issues.done);
-            let data: ContinuationData = client.graphql(INVENTORY_NEXT_QUERY, variables).await?;
+            let vars = variables(
+                &refs.next,
+                &issues.next,
+                &filter,
+                false,
+                false,
+                !refs.done,
+                !issues.done,
+            );
+            let data: InventoryData = client.graphql(INVENTORY_QUERY, vars).await?;
             let repository_data = Self::check(&result, data)?;
             if !refs.done {
                 refs.page(repository_data.refs.as_ref())?;
@@ -1202,9 +1166,16 @@ impl Inventory {
         if pages > 1 {
             let data: InventoryData = client
                 .graphql(
-                    INVENTORY_LAST_QUERY,
-                    json!({"owner":request.owner,"name":request.name,
-                        "closed":request.closed_ids}),
+                    INVENTORY_QUERY,
+                    variables(
+                        &Value::Null,
+                        &Value::Null,
+                        &Value::Null,
+                        false,
+                        true,
+                        false,
+                        false,
+                    ),
                 )
                 .await?;
             if result.actor != data.viewer.login {
@@ -1264,7 +1235,7 @@ impl Inventory {
     /// The per-page checks a continuation repeats — the actor must stay the
     /// first page's actor and the default branch must not have moved —
     /// returning the page's repository data.
-    fn check(result: &Inventory, data: ContinuationData) -> Result<ContinuationRepository, Error> {
+    fn check(result: &Inventory, data: InventoryData) -> Result<InventoryRepository, Error> {
         if result.actor != data.viewer.login {
             return Err(Error::Refused("inventory actor changed".into()));
         }

@@ -897,14 +897,9 @@ impl crate::Ecosystem for Descriptor {
         files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared {
-            extract: Some(Box::new(move |path, text, out| {
-                let result = extract(path, text, files, &mut out.skipped);
-                file_result(out, path, result);
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::each(move |path, text, skipped| {
+            extract(path, text, files, skipped)
+        }))
     }
 }
 

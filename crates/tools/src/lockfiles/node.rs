@@ -210,10 +210,10 @@ impl Runner {
             {
                 return Err("aube wrote aube-lock.yaml instead of the existing lockfile".into());
             }
-            if !maintenance && self.lock_unchanged(baseline, root, directory, leaf) {
+            if self.lock_unchanged(&context, leaf) {
                 return Err(context::unchanged(
                     leaf,
-                    directory,
+                    context.directory,
                     context::Trigger::ManifestEdit,
                 ));
             }
@@ -221,37 +221,19 @@ impl Runner {
         Ok(())
     }
     /// A manifest edit that changes recorded dependencies must change the lock.
-    fn lock_unchanged(
-        &self,
-        baseline: &BTreeMap<String, BaseFile>,
-        root: &Path,
-        directory: &str,
-        leaf: &str,
-    ) -> bool {
-        let manifest = context::join(directory, "package.json");
-        let lock = context::join(directory, leaf);
-        let before = baseline.get(&manifest).map(|b| b.content.as_str());
-        let after = std::fs::read_to_string(root.join(&manifest)).ok();
-        let changed = match (before, after) {
-            (Some(before), Some(after)) => dependencies(before) != dependencies(&after),
-            (Some(_), None) => true,
-            (None, Some(_)) => true,
-            (None, None) => false,
-        } || CATALOGS.iter().any(|leaf| {
-            // A catalog edit changes recorded dependencies as much as a manifest edit.
-            let path = context::join(directory, leaf);
-            baseline.get(&path).map(|b| b.content.clone())
-                != std::fs::read_to_string(root.join(&path)).ok()
-        });
-        if !changed {
+    fn lock_unchanged(&self, context: &context::Context<'_>, leaf: &str) -> bool {
+        if context.maintenance {
             return false;
         }
-        let before = baseline
-            .get(&lock)
-            .map(|b| b.content.as_str())
-            .unwrap_or("");
-        let after = std::fs::read_to_string(root.join(&lock)).unwrap_or_default();
-        before == after
+        let manifest = context::join(context.directory, "package.json");
+        let before = context.baseline.get(&manifest).map(|b| b.content.as_str());
+        let after = std::fs::read_to_string(context.root.join(&manifest)).ok();
+        let changed = match (before, after) {
+            (Some(before), Some(after)) => dependencies(before) != dependencies(&after),
+            (Some(_), None) | (None, Some(_)) => true,
+            (None, None) => false,
+        } || CATALOGS.iter().any(|leaf| context.file_changed(leaf));
+        changed && !context.file_changed(leaf)
     }
     /// Run an npm-family tool, which holds every tools entry's credentials.
     async fn node_tool(&self, driver: &Path, mut call: Invocation) -> Result<Vec<u8>, Failure> {

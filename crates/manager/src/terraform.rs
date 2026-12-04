@@ -219,17 +219,12 @@ impl crate::Ecosystem for Descriptor {
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         let documents = documents(files)?;
-        Ok(Prepared {
-            extract: Some(Box::new(move |path, text, out| {
-                let result = if path.ends_with(".terraform-version") {
-                    Ok(toolchains::terraform(path, text))
-                } else {
-                    extract(path, text, &documents)
-                };
-                file_result(out, path, result);
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::each(move |path, text, _| {
+            if path.ends_with(".terraform-version") {
+                Ok(toolchains::terraform(path, text))
+            } else {
+                extract(path, text, &documents)
+            }
+        }))
     }
 }

@@ -675,13 +675,30 @@ impl<'a> Prepared<'a> {
     pub(crate) fn per_file(
         extract: fn(&str, &Lines<'_>) -> Result<Vec<Dependency>, String>,
     ) -> Self {
+        Self::each(move |path, text, _| extract(path, text))
+    }
+    /// A per-file extractor closure that records its dependencies or warning,
+    /// and no finishing step.
+    pub(crate) fn each(
+        mut extract: impl FnMut(&str, &Lines<'_>, &mut Vec<Skipped>) -> Result<Vec<Dependency>, String>
+        + 'a,
+    ) -> Self {
         Self {
             extract: Some(Box::new(move |path, text, out| {
-                file_result(out, path, extract(path, text));
+                let result = extract(path, text, &mut out.skipped);
+                file_result(out, path, result);
                 Ok(())
             })),
             finish: None,
         }
+    }
+    /// Attach a finishing step over the whole extraction.
+    pub(crate) fn with_finish(
+        mut self,
+        finish: impl FnMut(&mut Extraction) -> Result<(), String> + 'a,
+    ) -> Self {
+        self.finish = Some(Box::new(finish));
+        self
     }
 }
 

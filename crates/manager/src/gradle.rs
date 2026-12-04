@@ -1261,40 +1261,15 @@ impl crate::Ecosystem for Descriptor {
         files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared {
-            extract: Some(Box::new(|path, text, out| {
-                file_result(out, path, extract(path, text));
-                Ok(())
-            })),
-            finish: Some(Box::new(move |out| {
-                match gradle_vars::extract(files, |path| scanner.selected(Manager::Gradle, path)) {
-                    Ok(dependencies) => out.dependencies.extend(dependencies),
-                    Err(warning) => out.warnings.push(warning),
-                }
-                let Some(repositories) = private_repositories(files) else {
-                    return Ok(());
-                };
-                out.warnings
-                    .extend(repositories.warnings.iter().map(|message| {
-                        Warning::new(
-                            Scope::Source {
-                                source: Source::Maven,
-                            },
-                            message.clone(),
-                        )
-                    }));
-                let Some(reason) = repositories.closed else {
-                    return Ok(());
-                };
-                for dep in out
-                    .dependencies
-                    .iter_mut()
-                    .filter(|dep| dep.manager == Manager::Gradle && dep.source == Source::Maven)
-                {
-                    dep.registry = origins::Named::Unusable(reason.clone()).registry();
-                }
-                Ok(())
-            })),
-        })
+        Ok(Prepared::per_file(extract).with_finish(move |out| {
+            match gradle_vars::extract(files, |path| scanner.selected(Manager::Gradle, path)) {
+                Ok(dependencies) => out.dependencies.extend(dependencies),
+                Err(warning) => out.warnings.push(warning),
+            }
+            if let Some(repositories) = private_repositories(files) {
+                repositories.apply(Manager::Gradle, out);
+            }
+            Ok(())
+        }))
     }
 }

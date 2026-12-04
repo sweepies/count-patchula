@@ -189,28 +189,13 @@ impl Runner {
         context: context::Context<'_>,
         jobs: &[&Job],
     ) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            baseline,
-            directory,
-            config,
-            versions,
-            maintenance,
-            public,
-        } = context;
-        let cwd = root.join(directory);
-        let python = python(baseline, directory, versions)?;
+        let cwd = context.cwd();
+        let python = python(context.baseline, context.directory, context.versions)?;
         // uv reads basic credentials by host from `~/.netrc`, gone when the
         // locks are done, and Poetry by source name; Poetry's HTTP client may
         // read `~/.netrc` too.
         let (netrc, hosts, netrc_entries) = self.netrc();
-        let mut _netrc = context::Private::default();
-        if !hosts.is_empty() {
-            let home = driver.join("home");
-            std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-            _netrc.write(&home.join(".netrc"), &netrc)?;
-        }
+        let _netrc = context.write_netrc(&netrc, &hosts)?;
         let sources = [std::fs::read_to_string(cwd.join("pyproject.toml"))
             .map(|text| super::credentials::poetry_sources(&text))
             .unwrap_or_default()];
@@ -221,7 +206,7 @@ impl Runner {
                 continue;
             }
             let invocation = if leaf == "uv.lock" {
-                uv_builds(root, baseline, directory)?;
+                uv_builds(context.root, context.baseline, context.directory)?;
                 let mut args = vec![
                     "lock".to_string(),
                     "--directory".into(),
@@ -229,7 +214,7 @@ impl Runner {
                     // Every other package comes as a wheel or not at all.
                     "--no-build".into(),
                 ];
-                if maintenance {
+                if context.maintenance {
                     args.push("--upgrade".into());
                 }
                 // A declaration left as it is gets the exact version, so the
@@ -246,7 +231,7 @@ impl Runner {
                 Invocation {
                     descriptor: &DESCRIPTOR,
                     tools: vec![
-                        ("uv".into(), context::version(versions, "uv")?),
+                        ("uv".into(), context.version("uv")?),
                         ("python".into(), python.clone()),
                     ],
                     bin: caches::Bin::Uv,
@@ -262,22 +247,22 @@ impl Runner {
                     ],
                     held: credentials::Held::of(netrc_entries.iter().copied()),
                     refused: Some(uv_refused),
-                    public,
+                    public: context.public,
                     args,
                 }
             } else {
-                let version = context::version(versions, "poetry")?;
+                let version = context.version("poetry")?;
                 if version != default_version("poetry")? {
                     return Err(refusal(
                         leaf,
-                        directory,
+                        context.directory,
                         &format!(
                             "the repository pins Poetry {version}, and the guard that keeps Poetry from building packages covers only {}",
                             default_version("poetry")?
                         ),
                     ));
                 }
-                let guard = driver.join("poetry_guard.py");
+                let guard = context.driver.join("poetry_guard.py");
                 std::fs::write(&guard, POETRY_GUARD).map_err(|e| e.to_string())?;
                 // `poetry lock` keeps existing pins and re-resolves changed
                 // constraints; `--regenerate` refreshes everything within them.
@@ -291,7 +276,7 @@ impl Runner {
                     "--directory".into(),
                     cwd.to_string_lossy().into_owned(),
                 ];
-                if maintenance {
+                if context.maintenance {
                     args.push("--regenerate".into());
                 }
                 Invocation {
@@ -313,49 +298,43 @@ impl Runner {
                         poetry_entries.iter().chain(netrc_entries.iter()).copied(),
                     ),
                     refused: Some(poetry_refused),
-                    public,
+                    public: context.public,
                     args,
                 }
             };
             // The run's refusal, in the Count's own words, names the lock.
             let refuse = |failure: Failure| match failure {
-                Failure::Refused(why) => refusal(leaf, directory, &why),
+                Failure::Refused(why) => refusal(leaf, context.directory, &why),
                 failure => failure,
             };
             // Poetry moves a package as far as its constraint allows and cannot be
             // told a version, so a package whose declaration stays as it is has
             // the constraint pinned for one resolution and restored for the next.
             let mut pinned = if leaf == "poetry.lock" {
-                pin::apply(root, directory, config, Manager::Pyproject, jobs)?
+                pin::apply(
+                    context.root,
+                    context.directory,
+                    context.config,
+                    Manager::Pyproject,
+                    jobs,
+                )?
             } else {
                 context::Replaced::default()
             };
-            self.tool(driver, invocation.clone())
+            self.tool(context.driver, invocation.clone())
                 .await
                 .map_err(refuse)?;
             if !pinned.is_empty() {
                 pinned.restore()?;
-                self.tool(driver, invocation).await.map_err(refuse)?;
+                self.tool(context.driver, invocation)
+                    .await
+                    .map_err(refuse)?;
             }
             if !cwd.join(leaf).is_file() {
                 return Err(format!("tool did not produce {leaf}").into());
             }
-            let before = baseline
-                .get(&context::join(directory, leaf))
-                .map(|b| b.content.as_str());
-            let after = std::fs::read_to_string(cwd.join(leaf)).ok();
-            let manifest = context::join(directory, "pyproject.toml");
-            let edited = baseline.get(&manifest).map(|b| b.content.clone())
-                != std::fs::read_to_string(root.join(&manifest)).ok();
             // A targeted upgrade must move the lock just like a manifest edit.
-            if !maintenance && (edited || targeted) && before == after.as_deref() {
-                let trigger = if edited {
-                    context::Trigger::ManifestEdit
-                } else {
-                    context::Trigger::TargetedUpgrade
-                };
-                return Err(context::unchanged(leaf, directory, trigger));
-            }
+            context.ensure_lock_moved(leaf, "pyproject.toml", targeted)?;
         }
         Ok(())
     }

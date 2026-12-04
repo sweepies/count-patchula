@@ -257,6 +257,28 @@ impl Repositories {
     pub(crate) fn any(&self) -> bool {
         self.closed.is_some()
     }
+    /// Record these repository warnings on `out` and mark `manager`'s Maven
+    /// dependencies unusable when the build's repositories are closed.
+    pub(crate) fn apply(&self, manager: Manager, out: &mut crate::Extraction) {
+        out.warnings.extend(self.warnings.iter().map(|message| {
+            crate::Warning::new(
+                crate::Scope::Source {
+                    source: Source::Maven,
+                },
+                message.clone(),
+            )
+        }));
+        let Some(reason) = &self.closed else {
+            return;
+        };
+        for dep in out
+            .dependencies
+            .iter_mut()
+            .filter(|dep| dep.manager == manager && dep.source == Source::Maven)
+        {
+            dep.registry = Named::Unusable(reason.clone()).registry();
+        }
+    }
 }
 
 /// `text`, which a repository wrote, when it is plainly a name; none

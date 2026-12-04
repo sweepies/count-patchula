@@ -4,6 +4,7 @@
 use super::*;
 
 /// Everything one directory's lock regeneration needs.
+#[derive(Clone, Copy)]
 pub(super) struct Context<'a> {
     pub driver: &'a Path,
     pub root: &'a Path,
@@ -15,6 +16,67 @@ pub(super) struct Context<'a> {
     /// Whether every file the run can read decided public-only, so its
     /// tools may share the `public` cache partition.
     pub public: bool,
+}
+
+impl Context<'_> {
+    pub(super) fn cwd(&self) -> PathBuf {
+        self.root.join(self.directory)
+    }
+    pub(super) fn version(&self, tool: &str) -> Result<String, String> {
+        version(self.versions, tool)
+    }
+    pub(super) fn packages(&self, jobs: &[&Job]) -> BTreeSet<String> {
+        jobs.iter()
+            .filter_map(|j| j.package().map(str::to_owned))
+            .collect()
+    }
+    pub(super) fn file_changed(&self, leaf: &str) -> bool {
+        let path = join(self.directory, leaf);
+        self.baseline.get(&path).map(|b| b.content.as_str())
+            != std::fs::read_to_string(self.root.join(&path))
+                .ok()
+                .as_deref()
+    }
+    /// Fail when a non-maintenance run left `leaf` byte-identical to baseline.
+    pub(super) fn ensure_lock_changed(&self, leaf: &str, trigger: Trigger) -> Result<(), Failure> {
+        if !self.maintenance && !self.file_changed(leaf) {
+            return Err(unchanged(leaf, self.directory, trigger));
+        }
+        Ok(())
+    }
+    /// Fail when a non-maintenance run with either a manifest edit or
+    /// targeted jobs left `leaf` byte-identical to baseline.
+    pub(super) fn ensure_lock_moved(
+        &self,
+        leaf: &str,
+        manifest: &str,
+        targeted: bool,
+    ) -> Result<(), Failure> {
+        if self.maintenance {
+            return Ok(());
+        }
+        let edited = self.file_changed(manifest);
+        if !edited && !targeted {
+            return Ok(());
+        }
+        let trigger = if edited {
+            Trigger::ManifestEdit
+        } else {
+            Trigger::TargetedUpgrade
+        };
+        self.ensure_lock_changed(leaf, trigger)
+    }
+    /// Write `~/.netrc` under the driver's HOME when `hosts` is non-empty,
+    /// returning the guard that removes it on drop.
+    pub(super) fn write_netrc(&self, netrc: &str, hosts: &[String]) -> Result<Private, String> {
+        let mut private = Private::default();
+        if !hosts.is_empty() {
+            let home = self.driver.join("home");
+            std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+            private.write(&home.join(".netrc"), netrc)?;
+        }
+        Ok(private)
+    }
 }
 
 pub(super) use super::contract::join;
