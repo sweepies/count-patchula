@@ -5,7 +5,7 @@
 //!
 //! uv and Poetry settings are read into types that describe every key the
 //! Count knows and reject the rest, so `[[x]]` and `x = [{...}]` read alike.
-//! Every key uv 0.13.6 accepts is either one that configures where packages
+//! Every key uv 0.13.12 accepts is either one that configures where packages
 //! come from or listed as irrelevant; a test with the real uv checks the
 //! lists against uv's own. A section that does not fit its type, a file that
 //! does not parse, and PDM, Rye, Pixi or Hatch index settings, which the
@@ -73,7 +73,7 @@ struct UvSettings {
     rest: BTreeMap<String, Value>,
 }
 
-/// Every other setting uv 0.13.6 accepts in `uv.toml` and `[tool.uv]`,
+/// Every other setting uv 0.13.12 accepts in `uv.toml` and `[tool.uv]`,
 /// none of which moves a package to another index.
 pub const UV_IRRELEVANT: &[&str] = &[
     // Only matters where sources exist, which configure the project anyway.
@@ -98,6 +98,9 @@ pub const UV_IRRELEVANT: &[&str] = &[
     "http-proxy",
     "https-proxy",
     "no-proxy",
+    // Fetches a configured index's packages through another host; the
+    // packages still belong to that index, and the lockfile records its URLs.
+    "proxy-index",
     "allow-insecure-host",
     "resolution",
     "prerelease",
@@ -191,7 +194,7 @@ pub const UV_PIP_READ: &[&str] = &[
     "torch-backend",
 ];
 
-/// Every other `[pip]` setting uv 0.13.6 accepts, none of which moves a
+/// Every other `[pip]` setting uv 0.13.12 accepts, none of which moves a
 /// package to another index.
 pub const UV_PIP_IRRELEVANT: &[&str] = &[
     // Only matters where sources exist, which configure the project anyway.
@@ -273,6 +276,13 @@ struct UvIndex {
     ignore_error_codes: Option<Value>,
     cache_control: Option<Value>,
     publish_url: Option<Value>,
+    // Where the index's files download from; the packages are still its own.
+    artifact_base_url: Option<Value>,
+    // Which of the index's versions uv takes, by date or hash; not where
+    // its packages come from.
+    exclude_newer: Option<Value>,
+    exclude_newer_package: Option<Value>,
+    hash_algorithm: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -283,7 +293,7 @@ enum UvFormat {
     Flat,
 }
 
-/// A uv source. Its keys are uv 0.13.6's, checked against uv's own list.
+/// A uv source. Its keys are uv 0.13.12's, checked against uv's own list.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[allow(
