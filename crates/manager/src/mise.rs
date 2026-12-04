@@ -495,7 +495,7 @@ pub(crate) fn backend_settings(path: &str) -> bool {
 const BACKENDS: &[Backend] = &[
     Backend {
         names: &["npm"],
-        env: Env::Any,
+        env: Env::Named(NPM_SOURCES),
         project: Some(Project {
             settings: |path| {
                 crate::roles::named(crate::roles::NODE_SETTINGS, path)
@@ -872,11 +872,29 @@ fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
 /// the Count does not know.
 const ENV: &str = "env";
 
-/// Marks a configuration whose `[env]` reaches npm tools when the project
-/// picks an installer that runs as its own process: npm, pnpm, Bun and
-/// aube's own binary get every variable, and run node, lifecycle scripts and
-/// compilers with them, so no list of names covers that.
+/// Marks a configuration whose `[env]` can move where npm tools come from
+/// when the project picks an installer that runs as its own process (npm,
+/// pnpm, Bun, aube's own binary), which gets every variable.
 const NPM_ENV: &str = "env:npm";
+
+/// The variables that choose where npm installers fetch from: their own
+/// registry settings (`npm_config_registry`, scoped registries,
+/// `BUN_CONFIG_REGISTRY`, Yarn's `npmRegistryServer`), and the homes their
+/// user `.npmrc` is read from. The check is about where a tool comes from:
+/// a variable that runs code in the project's own install (`LD_PRELOAD`,
+/// `NODE_OPTIONS`) changes nothing the Count looks up, and the project
+/// controls its own installs anyway.
+const NPM_SOURCES: &[&str] = &[
+    "NPM_CONFIG_",
+    "PNPM_CONFIG_",
+    "AUBE_",
+    "YARN_",
+    "COREPACK_",
+    "BUN_",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+];
 
 /// Whether the configurations `related` leave npm tools to mise's embedded
 /// aube, which runs inside mise and never sees `[env]`: mise's default

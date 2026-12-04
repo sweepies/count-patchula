@@ -4749,8 +4749,19 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         }
         assert!(fails(lookup(&text, "python")), "{variable}");
         assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
-        // mise's default, its embedded aube, runs inside mise and never
-        // sees `[env]`; pnpm runs as its own process with all of it.
+        // Neither mise's default (its embedded aube, which never sees
+        // `[env]`) nor pnpm fetches from elsewhere for these variables.
+        assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
+        let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+        assert_eq!(lookup(&pnpm, "npm:@acme/cli"), None, "{variable}");
+    }
+    // A registry variable moves npm tools only for an installer that sees it.
+    for variable in [
+        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
+        "npm_config_registry = \"https://npm.acme.dev\"",
+        "HOME = \"{{config_root}}\"",
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
         assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
         let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
         assert!(fails(lookup(&pnpm, "npm:@acme/cli")), "{variable}");
