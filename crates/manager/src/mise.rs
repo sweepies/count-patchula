@@ -432,17 +432,40 @@ struct Backend {
     /// settings, so either name's settings or pip variables redirect
     /// both.
     names: &'static [&'static str],
-    /// `[env]` key prefixes that can redirect it.
-    env: &'static [&'static str],
+    /// Which of the configuration's `[env]` variables its installs can be
+    /// redirected by.
+    env: Env,
     /// The project files that can redirect it. `None` states that none
     /// does — `gem` and `go` included, whose installs read no per-project
     /// registry settings.
     project: Option<Project>,
-    /// A package backend installs from a registry project settings can
-    /// redirect, so the variables an `[env]` `_` directive loads could
-    /// reach it.
-    package: bool,
 }
+
+/// The `[env]` variables that can redirect a backend's installs.
+enum Env {
+    /// mise installs its tools itself, out of `[env]`'s reach.
+    None,
+    /// mise runs a program whose documented configuration is these
+    /// variables: an entry ending in `*` is a prefix, any other a name.
+    Named(&'static [&'static str]),
+}
+
+impl Env {
+    fn redirected_by(&self, key: &str) -> bool {
+        match self {
+            Env::None => false,
+            Env::Named(names) => names.iter().any(|name| match name.strip_suffix('*') {
+                Some(prefix) => key.starts_with(prefix),
+                None => key == *name,
+            }),
+        }
+    }
+}
+
+/// npm `package_manager` values whose registry settings the Count checks:
+/// npm, pnpm and aube (embedded, `auto`'s default, or its own binary) read
+/// `.npmrc`, Bun `.npmrc` and `bunfig.toml`.
+const NPM_CLIENTS: [&str; 6] = ["auto", "npm", "pnpm", "aube", "aube_cli", "bun"];
 
 /// The project files a backend's registry settings live in.
 struct Project {
@@ -465,16 +488,18 @@ pub(crate) fn backend_settings(path: &str) -> bool {
 const BACKENDS: &[Backend] = &[
     Backend {
         names: &["npm"],
-        env: &["NPM_CONFIG_", "YARN_", "COREPACK_"],
+        env: Env::Named(NPM_SOURCES),
         project: Some(Project {
-            settings: |path| crate::roles::named(crate::roles::NODE_SETTINGS, path),
+            settings: |path| {
+                crate::roles::named(crate::roles::NODE_SETTINGS, path)
+                    || leaf(path) == "bunfig.toml"
+            },
             check: npm_project,
         }),
-        package: true,
     },
     Backend {
         names: &["pypi", "pipx"],
-        env: &["PIP_", "UV_", "PIPX_"],
+        env: Env::Named(PYPI_SOURCES),
         project: Some(Project {
             settings: |path| {
                 matches!(
@@ -484,88 +509,93 @@ const BACKENDS: &[Backend] = &[
             },
             check: python_project,
         }),
-        package: true,
     },
     Backend {
         names: &["cargo"],
-        env: &["CARGO_"],
+        env: Env::Named(CARGO_SOURCES),
         project: Some(Project {
             settings: crate::cargo::config_file,
             check: cargo_project,
         }),
-        package: true,
     },
     Backend {
         names: &["gem"],
-        env: &["GEM_", "BUNDLE_"],
+        env: Env::Named(GEM_SOURCES),
         project: None,
-        package: true,
     },
     Backend {
         names: &["dotnet"],
-        env: &["NUGET_", "DOTNET_"],
+        env: Env::Named(DOTNET_SOURCES),
         project: Some(Project {
             settings: crate::nuget::config_file,
             check: dotnet_project,
         }),
-        package: true,
     },
     Backend {
         names: &["go"],
-        env: &["GO"],
+        env: Env::Named(GO_SOURCES),
         project: None,
-        package: true,
     },
     // Backend kinds that install tools but read no registry settings the
-    // Count checks: no env prefix or project file redirects them, though
-    // a `[settings.<name>]` table still moves their tools.
+    // Count checks: no project file redirects them, though a
+    // `[settings.<name>]` table still moves their tools, and `[env]` those
+    // that read it.
     Backend {
         names: &["aqua"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["ubi"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["github"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["gitlab"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
+    },
+    Backend {
+        names: &["forgejo"],
+        env: Env::None,
+        project: None,
+    },
+    Backend {
+        names: &["packslip"],
+        env: Env::None,
+        project: None,
     },
     Backend {
         names: &["http"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["conda"],
-        env: &[],
+        env: Env::None,
         project: None,
-        package: false,
     },
     Backend {
         names: &["spm"],
-        env: &[],
+        env: Env::Named(SPM_SOURCES),
         project: None,
-        package: false,
+    },
+    // The AWS SDK runs inside mise and reads only mise's own environment.
+    Backend {
+        names: &["s3"],
+        env: Env::None,
+        project: None,
     },
 ];
 
 /// Top-level tables of a mise configuration that cannot change where a tool
 /// installs from, apart from `env` and `settings`, which are read below.
-const PLAIN_TABLES: [&str; 9] = [
+const PLAIN_TABLES: [&str; 10] = [
     "tools",
     "tasks",
     "task_config",
@@ -575,6 +605,8 @@ const PLAIN_TABLES: [&str; 9] = [
     "min_version",
     "redactions",
     "wrappers",
+    // Files mise links or edits in the home folder: no tool install.
+    "dotfiles",
 ];
 
 /// Core tools, whose `[settings]` tables move only themselves.
@@ -583,8 +615,31 @@ const CORE_TOOLS: [&str; 12] = [
     "swift",
 ];
 
+/// The core tools whose installs read the configuration's `[env]`, and the
+/// variables among it that move where they come from: python-build's and
+/// ruby-build's mirrors and definitions, and rustup's mirrors
+/// (`RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`) and homes for Rust. mise
+/// installs every other core tool itself, out of `[env]`'s reach. The check
+/// is about where a tool comes from, not what runs in the project's own
+/// install, which the project controls anyway.
+const CORE_ENV: [(&str, Env); 3] = [
+    ("python", Env::Named(&["PYTHON_BUILD_*"])),
+    ("ruby", Env::Named(&["RUBY_BUILD_*"])),
+    ("rust", Env::Named(&["RUSTUP_*", "CARGO_HOME"])),
+];
+
+/// The name mise knows a core tool by: `core:` is optional, and `nodejs`
+/// and `golang` name node and go.
+fn core_name(tool: &str) -> &str {
+    match tool.strip_prefix("core:").unwrap_or(tool) {
+        "nodejs" => "node",
+        "golang" => "go",
+        name => name,
+    }
+}
+
 /// `[settings]` keys that cannot change where a tool installs from.
-const PLAIN_SETTINGS: [&str; 18] = [
+const PLAIN_SETTINGS: [&str; 21] = [
     "experimental",
     "lockfile",
     "idiomatic_version_file",
@@ -603,6 +658,12 @@ const PLAIN_SETTINGS: [&str; 18] = [
     "status",
     "task_output",
     "task_timings",
+    // The `[dotfiles]` feature's own settings.
+    "dotfiles",
+    // Which versions mise picks, by age; the Count applies its own release
+    // age, and the versions still come from the same place.
+    "minimum_release_age",
+    "minimum_release_age_excludes",
 ];
 
 /// The folders mise reads configuration from inside a directory, beside
@@ -737,8 +798,9 @@ fn miserc(path: &str) -> bool {
         || path.ends_with("/.config/miserc.toml")
 }
 
-/// The backends `tool` can install with: its `backend:` prefix, or those
-/// mise's registry lists for a short name; `core` for one it does not list.
+/// The backends `tool` can install with: its `backend:` prefix (`core` for
+/// `core:`), those mise's registry lists for a short name, `core` for a core
+/// tool it does not list, and every backend for any other name.
 fn backends(tool: &str) -> Vec<String> {
     if let Some((backend, _)) = tool.split_once(':') {
         return vec![backend.to_owned()];
@@ -747,11 +809,126 @@ fn backends(tool: &str) -> Vec<String> {
         .iter()
         .filter_map(|backend| backend.split_once(':').map(|(kind, _)| kind.to_owned()))
         .collect();
-    if listed.is_empty() {
+    if !listed.is_empty() {
+        listed
+    } else if CORE_TOOLS.contains(&core_name(tool)) {
         vec!["core".to_owned()]
     } else {
-        listed
+        // A name this registry snapshot lacks: mise may install it with any
+        // backend, so every backend's settings and any variable move it.
+        [UNKNOWN.to_owned()]
+            .into_iter()
+            .chain(
+                BACKENDS
+                    .iter()
+                    .flat_map(|backend| backend.names.iter().map(|name| (*name).to_owned())),
+            )
+            .collect()
     }
+}
+
+/// The kind of a tool whose backend the Count cannot name.
+const UNKNOWN: &str = "unknown";
+
+/// Whether `kind` is a backend whose reading of `[env]` the Count does not
+/// know, so that any variable may move its tools.
+fn env_unknown(kind: &str) -> bool {
+    kind == UNKNOWN
+        || (kind != "core"
+            && !kind.starts_with("tool:")
+            && !BACKENDS.iter().any(|backend| backend.names.contains(&kind)))
+}
+
+/// The tools the `[env]` variable `key` can redirect: the backends and core
+/// tools whose installs read it.
+fn env_readers(key: &str) -> impl Iterator<Item = String> + '_ {
+    BACKENDS
+        .iter()
+        .filter(move |backend| backend.env.redirected_by(key))
+        .flat_map(|backend| {
+            backend.names.iter().map(|name| match *name {
+                // Embedded aube never sees `[env]`; `redirected` decides.
+                "npm" => NPM_ENV.to_owned(),
+                name => name.to_owned(),
+            })
+        })
+        .chain(
+            CORE_ENV
+                .iter()
+                .filter(move |(_, env)| env.redirected_by(key))
+                .map(|(tool, _)| format!("tool:{tool}")),
+        )
+        // A backend the Count does not know may read any of them.
+        .chain([ENV.to_owned()])
+}
+
+/// Marks a configuration that sets any `[env]` variable, for the backends
+/// the Count does not know.
+const ENV: &str = "env";
+
+/// Marks a configuration whose `[env]` can move where npm tools come from
+/// when the project picks an installer that runs as its own process (npm,
+/// pnpm, Bun, aube's own binary), which gets every variable.
+const NPM_ENV: &str = "env:npm";
+
+/// The variables that choose where npm installers fetch from: their own
+/// registry settings (`npm_config_registry`, scoped registries,
+/// `BUN_CONFIG_REGISTRY`, Yarn's `npmRegistryServer`), and the homes their
+/// user `.npmrc` is read from. The check is about where a tool comes from:
+/// a variable that runs code in the project's own install (`LD_PRELOAD`,
+/// `NODE_OPTIONS`) changes nothing the Count looks up, and the project
+/// controls its own installs anyway.
+/// pip, uv and pipx: their index settings and config files, and the homes
+/// `pip.conf` and `uv.toml` are read from.
+const PYPI_SOURCES: &[&str] = &[
+    "PIP_*",
+    "UV_*",
+    "PIPX_*",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "XDG_CONFIG_HOME",
+];
+/// Cargo: its registries and source replacement (`CARGO_REGISTRIES_*`,
+/// `CARGO_SOURCE_*`), and `CARGO_HOME` or `HOME`, where its configuration is.
+const CARGO_SOURCES: &[&str] = &["CARGO_*", "HOME", "USERPROFILE"];
+/// RubyGems and Bundler: their sources and mirrors, and `~/.gemrc`.
+const GEM_SOURCES: &[&str] = &["GEM_*", "BUNDLE_*", "GEMRC", "HOME", "USERPROFILE"];
+/// NuGet and the .NET CLI: their feeds and config locations.
+const DOTNET_SOURCES: &[&str] = &["NUGET_*", "DOTNET_*", "HOME", "USERPROFILE", "APPDATA"];
+/// The go command: `GOPROXY`, `GOFLAGS`, `GOENV` and the rest, and the homes
+/// its env file is read from.
+const GO_SOURCES: &[&str] = &["GO*", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"];
+/// SwiftPM fetches with git: `GIT_CONFIG_*` and the homes `.gitconfig` is read
+/// from can rewrite a dependency's URL.
+const SPM_SOURCES: &[&str] = &["GIT_*", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
+
+const NPM_SOURCES: &[&str] = &[
+    "NPM_CONFIG_*",
+    "PNPM_CONFIG_*",
+    "AUBE_*",
+    "YARN_*",
+    "COREPACK_*",
+    "BUN_*",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "XDG_CONFIG_HOME",
+];
+
+/// Whether the configurations `related` leave npm tools to mise's embedded
+/// aube, which runs inside mise and never sees `[env]`: mise's default
+/// (`auto`) and `aube` both use it. Another `npm.package_manager` picks an
+/// installer that does; `npm.shell_out` and any other npm setting already
+/// count as moving npm tools.
+fn embedded_aube(related: &[Option<&Document<&str>>]) -> bool {
+    related.iter().all(|doc| {
+        (*doc)
+            .and_then(|doc| doc.get("settings"))
+            .and_then(|settings| settings.get("npm"))
+            .and_then(|npm| npm.get("package_manager"))
+            .is_none_or(|choice| matches!(choice.as_str(), Some("auto" | "aube")))
+    })
 }
 
 /// The backends a mise configuration could send elsewhere, `*` standing
@@ -773,45 +950,18 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
         let env = env.as_table_like()?;
         for (key, _) in env.iter() {
             let key = key.to_ascii_uppercase();
-            // Directives: `path` and `python` only set `PATH` and a virtual
-            // environment; others, such as `file` and `source`, load
-            // variables from files.
+            // `_.file` and `_.source` load variables the Count cannot see,
+            // `MISE_*` among them; `_.path` and `_.python` set `PATH` and a
+            // virtual environment, which only the tools that read `[env]` see.
             let loads = key == "_"
                 && env
                     .get("_")
                     .and_then(|d| d.as_table_like())
                     .is_none_or(|d| d.iter().any(|(name, _)| !matches!(name, "path" | "python")));
-            if key == "_" {
-                if loads {
-                    out.extend(
-                        BACKENDS
-                            .iter()
-                            .filter(|backend| backend.package)
-                            .flat_map(|backend| backend.names.iter().copied())
-                            .map(str::to_owned),
-                    );
-                }
-            } else if key.starts_with("MISE_") {
+            if loads || key.starts_with("MISE_") {
                 out.insert("*".to_owned());
             } else {
-                let mut redirected = false;
-                for backend in BACKENDS {
-                    if backend.env.iter().any(|prefix| key.starts_with(*prefix)) {
-                        out.extend(backend.names.iter().map(|name| (*name).to_owned()));
-                        redirected = true;
-                    }
-                }
-                if !redirected
-                    && (["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
-                        .contains(&key.as_str())
-                        || ["MIRROR", "DIST_SERVER", "PROXY", "_CONFIG", "RC"]
-                            .iter()
-                            .any(|part| key.contains(part)))
-                {
-                    // Where tools read their configuration, find commands,
-                    // or download from: homes, paths, mirrors and proxies.
-                    out.insert("*".to_owned());
-                }
+                out.extend(env_readers(&key));
             }
         }
     }
@@ -820,13 +970,31 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
         for (key, _) in settings.iter() {
             // A backend's own settings move its tools only; a core tool's,
             // such as `[settings.python]`, that tool only.
-            if PLAIN_SETTINGS.contains(&key) {
-            } else if let Some(backend) =
-                BACKENDS.iter().find(|backend| backend.names.contains(&key))
-            {
-                out.extend(backend.names.iter().map(|name| (*name).to_owned()));
-            } else if CORE_TOOLS.contains(&key) {
-                out.insert(format!("tool:{key}"));
+            // `go` names both: `[settings.go]` moves the go backend's tools
+            // and the core Go toolchain.
+            let backend = BACKENDS.iter().find(|backend| backend.names.contains(&key));
+            // Choosing the client that installs npm tools moves none of
+            // them when the Count checks that client's registry settings.
+            let npm_client = key == "npm"
+                && settings
+                    .get(key)
+                    .and_then(|v| v.as_table_like())
+                    .is_some_and(|npm| {
+                        npm.iter().all(|(name, value)| {
+                            name == "package_manager"
+                                && value
+                                    .as_str()
+                                    .is_some_and(|client| NPM_CLIENTS.contains(&client))
+                        })
+                    });
+            if PLAIN_SETTINGS.contains(&key) || npm_client {
+            } else if backend.is_some() || CORE_TOOLS.contains(&key) {
+                if let Some(backend) = backend {
+                    out.extend(backend.names.iter().map(|name| (*name).to_owned()));
+                }
+                if CORE_TOOLS.contains(&key) {
+                    out.insert(format!("tool:{key}"));
+                }
             } else {
                 out.insert("*".to_owned());
             }
@@ -904,9 +1072,16 @@ fn npm_project(dir: &str, _tool: &str, around: &Around<'_>) -> Option<String> {
         // npm's own config parser accepts forms the Count's reader does
         // not (quoted keys, lone `\r` line breaks), so any mention of a
         // registry counts.
-        &|path, text| {
-            matches!(leaf(path), ".npmrc" | ".yarnrc.yml")
-                && text.map_or(true, |text| text.to_ascii_lowercase().contains("registry"))
+        &|path, text| match leaf(path) {
+            ".npmrc" | ".yarnrc.yml" => {
+                text.map_or(true, |text| text.to_ascii_lowercase().contains("registry"))
+            }
+            // Bun's `[install] registry` and `[install.scopes]`.
+            "bunfig.toml" => text.map_or(true, |text| {
+                let text = text.to_ascii_lowercase();
+                text.contains("registry") || text.contains("scopes")
+            }),
+            _ => false,
         },
         "npm registry",
     )
@@ -1006,7 +1181,19 @@ pub(crate) fn redirected(
     }
     let tool = patchula_mise::split(&dep.package).0;
     let mut kinds = backends(tool);
-    kinds.push(format!("tool:{tool}"));
+    kinds.push(format!("tool:{}", core_name(tool)));
+    let governs = |config: &str| {
+        let folder = config_root(config).unwrap_or_default();
+        dirs.iter()
+            .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
+    };
+    let embedded = embedded_aube(
+        &configs
+            .iter()
+            .filter(|config| governs(config))
+            .map(|config| around.config(config))
+            .collect::<Vec<_>>(),
+    );
     let mut related = Vec::new();
     for config in configs {
         let folder = config_root(config).unwrap_or_default();
@@ -1025,7 +1212,19 @@ pub(crate) fn redirected(
         else {
             return Some(Unread::Failed.reason(config));
         };
-        if redirected.contains("*") || kinds.iter().any(|kind| redirected.contains(kind)) {
+        if redirected.contains("*")
+            || kinds.iter().any(|kind| redirected.contains(kind))
+            // mise installs with the first backend its registry lists; the
+            // rest are fallbacks. Where an entry routes some versions to a
+            // later backend (`min_version`), that later backend is still in
+            // `kinds` and its own marks apply; an entry that routed versions
+            // to an unknown backend this way would slip past the `env`
+            // marker, and none does today.
+            || (redirected.contains(ENV) && kinds.first().is_some_and(|kind| env_unknown(kind)))
+            || (!embedded
+                && redirected.contains(NPM_ENV)
+                && kinds.iter().any(|kind| kind == "npm"))
+        {
             return Some(format!(
                 "settings in {config} may move where mise installs it from"
             ));

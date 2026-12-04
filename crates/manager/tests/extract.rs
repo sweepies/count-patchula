@@ -4512,19 +4512,33 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     for name in ["node", "npm:@acme/cli", "aws-cdk", "cargo:ripgrep"] {
         assert_eq!(lookup(&[("app/mise.toml", tools)], name), None, "{name}");
     }
-    // Registry settings mise would install npm tools with.
+    // A project `.npmrc` moves npm tools; a registry variable in `[env]`
+    // does not reach mise's embedded aube, but does reach Cargo installs.
     let env = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
     let npmrc = [
         ("app/mise.toml", tools),
         (".npmrc", "@acme:registry=https://npm.acme.dev/\n"),
     ];
-    for files in [vec![("app/mise.toml", env.as_str())], npmrc.to_vec()] {
-        for name in ["npm:@acme/cli", "aws-cdk"] {
-            assert!(fails(lookup(&files, name)), "{files:?} {name}");
-        }
-        assert_eq!(lookup(&files, "node"), None);
-        assert_eq!(lookup(&files, "cargo:ripgrep"), None);
+    for name in ["npm:@acme/cli", "aws-cdk"] {
+        assert!(fails(lookup(&npmrc, name)), "{name}");
+        assert_eq!(
+            lookup(&[("app/mise.toml", env.as_str())], name),
+            None,
+            "{name}"
+        );
     }
+    assert_eq!(lookup(&npmrc, "node"), None);
+    // Cargo installs see `[env]`, but only Cargo's own variables move them.
+    assert_eq!(
+        lookup(&[("app/mise.toml", env.as_str())], "cargo:ripgrep"),
+        None
+    );
+    let cargo_env = format!("{tools}\n[env]\nCARGO_REGISTRIES_CRATES_IO_PROTOCOL = \"git\"\n");
+    assert!(fails(lookup(
+        &[("app/mise.toml", cargo_env.as_str())],
+        "cargo:ripgrep"
+    )));
+    assert_eq!(lookup(&npmrc, "cargo:ripgrep"), None);
     // Settings that could move any tool, a mise configuration below the
     // tool's that redirects it, and one the Count cannot read.
     let replacements = format!(
@@ -4706,6 +4720,134 @@ os = "linux"
         .as_deref(),
         Some("settings in mise.toml may move where mise installs it from")
     );
+}
+
+/// Settings and variables move only the tools that read them: mise
+/// downloads aqua, GitHub and most core tools itself, out of `[env]`'s
+/// reach, while package managers, python-build, ruby-build and rustup see
+/// every variable.
+#[test]
+fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
+    let tools = "[tools]\njq = \"1.7.1\"\nnode = \"22.0.0\"\nerlang = \"27.0\"\npython = \"3.13.0\"\nrust = \"1.90.0\"\n\"npm:@acme/cli\" = \"1.0.0\"\n";
+    let lookup = |text: &str, name: &str| {
+        registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
+    };
+    // Dotfiles and release-age filters move nothing.
+    let plain = format!(
+        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
+    );
+    for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
+        assert_eq!(lookup(&plain, name), None, "{name}");
+    }
+    // A variable moves a tool only when it changes where that tool comes from:
+    // python-build's and rustup's mirrors, never mise's own downloads (jq,
+    // node, erlang, go), and not code that runs in the project's own install.
+    for (variable, python, rust) in [
+        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false, false),
+        (
+            "PYTHON_BUILD_MIRROR_URL = \"https://py.acme.dev\"",
+            true,
+            false,
+        ),
+        (
+            "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
+            false,
+            true,
+        ),
+        ("CARGO_HOME = \"{{config_root}}/cargo\"", false, true),
+        (
+            "OPENSSL_CONF = \"{{config_root}}/openssl.cnf\"",
+            false,
+            false,
+        ),
+        ("LD_PRELOAD = \"{{config_root}}/hook.so\"", false, false),
+        ("_.path = \"bin\"", false, false),
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
+        for name in ["jq", "node", "erlang"] {
+            assert_eq!(lookup(&text, name), None, "{variable} {name}");
+        }
+        assert_eq!(fails(lookup(&text, "python")), python, "{variable}");
+        assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
+        // Neither mise's default (its embedded aube, which never sees
+        // `[env]`) nor pnpm fetches from elsewhere for these variables.
+        assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
+        let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+        assert_eq!(lookup(&pnpm, "npm:@acme/cli"), None, "{variable}");
+    }
+    // A registry variable moves npm tools only for an installer that sees it.
+    for variable in [
+        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
+        "npm_config_registry = \"https://npm.acme.dev\"",
+        "HOME = \"{{config_root}}\"",
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
+        assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
+        let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+        assert!(fails(lookup(&pnpm, "npm:@acme/cli")), "{variable}");
+    }
+    // Choosing an npm client whose registry settings the Count checks moves
+    // nothing; other npm settings, and a Bun registry, move npm tools.
+    let client = format!("{tools}\n[settings]\nnpm.package_manager = \"aube\"\n");
+    assert_eq!(lookup(&client, "npm:@acme/cli"), None);
+    let shell_out = format!("{tools}\n[settings]\nnpm.shell_out = true\n");
+    assert!(fails(lookup(&shell_out, "npm:@acme/cli")));
+    let bunfig = registry_of(
+        Manager::Mise,
+        &[
+            ("mise.toml", tools),
+            (
+                "bunfig.toml",
+                "[install.scopes]\nacme = { url = \"https://npm.acme.dev\" }\n",
+            ),
+        ],
+        "mise.toml",
+        "npm:@acme/cli",
+    );
+    assert!(fails(bunfig));
+    // `MISE_*` and loaded files move every tool.
+    for variable in [
+        "MISE_NODE_MIRROR_URL = \"https://acme.dev\"",
+        "_.file = \".env\"",
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
+        assert!(fails(lookup(&text, "jq")), "{variable}");
+    }
+    // `[settings.go]` moves the core Go toolchain, not only the go backend.
+    let go =
+        "[tools]\ngo = \"1.24.0\"\n\n[settings]\ngo.download_mirror = \"https://go.acme.dev\"\n";
+    assert!(fails(lookup(go, "go")));
+    // mise's other spellings of core tools are the same tools.
+    for (name, moved_by) in [
+        (
+            "core:rust",
+            "[env]\nRUSTUP_DIST_SERVER = \"https://rust.acme.dev\"",
+        ),
+        (
+            "nodejs",
+            "[settings]\nnode.mirror_url = \"https://node.acme.dev\"",
+        ),
+        (
+            "golang",
+            "[settings]\ngo.download_mirror = \"https://go.acme.dev\"",
+        ),
+    ] {
+        let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
+        assert!(fails(lookup(&text, name)), "{name}");
+    }
+    // The go command's variables move go tools, prefix and all.
+    for variable in [
+        "GOPROXY = \"https://goproxy.acme.dev\"",
+        "GOPRIVATE = \"acme.dev/*\"",
+    ] {
+        let text = format!("[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\n{variable}\n");
+        assert!(fails(lookup(&text, "go:acme.dev/tool")), "{variable}");
+    }
+    let unrelated = "[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\nMBX_DISPLAY = \"plain\"\n";
+    assert_eq!(lookup(unrelated, "go:acme.dev/tool"), None);
+    // A backend the Count does not know may read any variable.
+    let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
+    assert!(fails(lookup(spinel, "spinel:acme/tool")));
 }
 
 /// The full extraction of `files`, as (file, name, package, registry).
