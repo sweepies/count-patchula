@@ -1,0 +1,18 @@
+#!/usr/bin/env nu
+#MISE description="In the release workflow: write a prerelease's notes, the plain list of commits since the latest release before its tag"
+#USAGE arg "<tag>" help="The prerelease tag, such as v1.2.3-rc.1"
+#USAGE arg "<file>" help="Write the notes to this file"
+
+# A prerelease's notes are only what it holds: one line per commit on main
+# since the latest release, newest first. communique writes a release's notes.
+def main [
+  tag: string # the prerelease tag
+  file: path # where the notes go
+] {
+  let previous = ^git describe --tags --abbrev=0 --match "v*" --exclude "*-*" $"($tag)^" | complete
+  let since = if $previous.exit_code == 0 { $previous.stdout | str trim } else { null }
+  let range = if $since == null { $tag } else { $"($since)..($tag)" }
+  let commits = ^git log --first-parent --format="%h%x09%s" $range | lines | parse "{sha}\t{subject}"
+  let heading = if $since == null { "Commits:" } else { $"Commits since ($since):" }
+  [$heading ""] ++ ($commits | each {|c| $"- ($c.subject) \(($c.sha)\)" }) | str join "\n" | save --force $file
+}

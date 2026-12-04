@@ -71,7 +71,8 @@ server:
    which publishes a GitHub prerelease and the image
    `ghcr.io/sweepies/count-patchula:X.Y.Z-rc.N`, and moves the image's `rc`
    tag, which always points at the newest prerelease. It moves neither
-   `latest` nor `X.Y.Z`, and writes no release notes.
+   `latest` nor `X.Y.Z`. Its notes are the plain list of commits since the
+   last release (`release:commits`), never communique's.
 2. Point the App server at `X.Y.Z-rc.N` (or `rc`) and watch it work.
 3. Run the workflow with `step: release` (`release:merge`). It merges
    `release-next` only when a `vX.Y.Z-rc.N` tag points at its exact head and

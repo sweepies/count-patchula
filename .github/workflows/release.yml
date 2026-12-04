@@ -6,9 +6,10 @@ name: Release
 # communique rewrite the notes. A prerelease tag, v<version>-rc.<n>, which
 # release:prerelease pushes for the release PR's head, builds and checks the
 # same way, pushes the image as <version>-rc.<n> and rc (never latest or the
-# version alone), and publishes a GitHub prerelease, without new notes. A pull
-# request that changes the image or this workflow builds and checks the Linux
-# archives and the image, with read-only permissions, and publishes nothing.
+# version alone), and publishes a GitHub prerelease whose notes list its
+# commits. A pull request that changes the image or this workflow builds and
+# checks the Linux archives and the image, with read-only permissions, and
+# publishes nothing.
 on:
   push:
     tags: ["v*"]
@@ -255,12 +256,31 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      # A prerelease is never the latest release on GitHub.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        env:
+          MISE_ENABLE_TOOLS: nu
+        with:
+          version: ${{ env.PIN_MISE }}
+          # A release never restores a cache, so nothing cached reaches the artifacts.
+          cache: false
       - name: Create a draft release
+        if: ${{ !contains(github.ref_name, '-rc.') }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ contains(github.ref_name, '-rc.') }}
-        run: gh release create "$GITHUB_REF_NAME" --draft --prerelease="$PRERELEASE" --verify-tag --title "Count Patchula $GITHUB_REF_NAME" --generate-notes dist/*
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Count Patchula $GITHUB_REF_NAME" --generate-notes dist/*
+      # A prerelease's notes are the plain list of its commits, and it is
+      # never the latest release on GitHub.
+      - name: List the prerelease's commits
+        if: contains(github.ref_name, '-rc.')
+        env:
+          MISE_LOCKED: "1"
+          MISE_ENABLE_TOOLS: nu
+        run: mise run release:commits "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md"
+      - name: Create a draft prerelease
+        if: contains(github.ref_name, '-rc.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag --title "Count Patchula $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" dist/*
       - uses: jdx/packslip@9d5b1c469ba90d26b6dbd0a0162e84a95da524d5 # v1.11.5
         with:
           artifacts: dist/*.tar.gz
@@ -280,15 +300,7 @@ jobs:
       # OpenBao: the job's OIDC token logs in to the jwt/ role
       # count-patchula-notes, which only this workflow on a v* tag can use.
       # Until BAO_ADDR is set, the release keeps GitHub's generated notes. A
-      # prerelease keeps them too.
-      - if: vars.BAO_ADDR != '' && !contains(github.ref_name, '-rc.')
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        env:
-          MISE_ENABLE_TOOLS: nu
-        with:
-          version: ${{ env.PIN_MISE }}
-          # A release never restores a cache, so nothing cached reaches the artifacts.
-          cache: false
+      # prerelease keeps its list of commits.
       - name: Lease the Anthropic key
         if: vars.BAO_ADDR != '' && !contains(github.ref_name, '-rc.')
         env:
