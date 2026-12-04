@@ -4835,6 +4835,16 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
         assert!(fails(lookup(&text, name)), "{name}");
     }
+    // The go command's variables move go tools, prefix and all.
+    for variable in [
+        "GOPROXY = \"https://goproxy.acme.dev\"",
+        "GOPRIVATE = \"acme.dev/*\"",
+    ] {
+        let text = format!("[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\n{variable}\n");
+        assert!(fails(lookup(&text, "go:acme.dev/tool")), "{variable}");
+    }
+    let unrelated = "[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\nMBX_DISPLAY = \"plain\"\n";
+    assert_eq!(lookup(unrelated, "go:acme.dev/tool"), None);
     // A backend the Count does not know may read any variable.
     let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
     assert!(fails(lookup(spinel, "spinel:acme/tool")));
