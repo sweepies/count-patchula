@@ -66,16 +66,16 @@ impl CredentialScan {
     /// Run the check on `text`; an unparseable file is left to the tool.
     fn check(self, path: &str, text: &str) -> Option<String> {
         match self {
-            Self::Npmrc => npmrc(text).or_else(|| npmrc_urls(text)),
+            Self::Npmrc => npmrc(text),
             Self::PnpmWorkspace => pnpm_workspace(text),
-            Self::Yarnrc => yarnrc(text).or_else(|| yarnrc_urls(text)),
-            Self::Composer => composer(text).or_else(|| composer_urls(text)),
+            Self::Yarnrc => yarnrc(text),
+            Self::Composer => composer(text),
             Self::Poetry => poetry(text),
-            Self::Python => poetry(text).or_else(|| python_urls(path, text)),
+            Self::Python => python(path, text),
             Self::Pip => pip_urls(text),
             Self::Gemfile => gemfile_urls(text),
-            Self::Nuget => nuget(text).or_else(|| nuget_urls(text)),
-            Self::Cargo => cargo(text).or_else(|| cargo_urls(text)),
+            Self::Nuget => nuget(text),
+            Self::Cargo => cargo(text),
         }
     }
 }
@@ -87,68 +87,55 @@ impl CredentialScan {
 /// account, nothing more), and neither is an empty password.
 fn passworded(url: &str) -> bool {
     let url = url.trim().trim_matches(['"', '\'']);
-    let Some(authority) = url
-        .split("://")
-        .nth(1)
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
+    let Some((userinfo, _)) = crate::public::url_authority(url).and_then(|a| a.rsplit_once('@'))
     else {
-        return false;
-    };
-    let Some((userinfo, _)) = authority.rsplit_once('@') else {
         return false;
     };
     userinfo
         .split(':')
         .nth(1)
-        .is_some_and(|password| !password.is_empty() && !password.starts_with(['$', '%']))
+        .is_some_and(|password| !password.is_empty() && !crate::public::placeholder(password))
 }
 
 /// Whether any of `urls` carries a committed password.
-fn credentialed(urls: &[&str]) -> Option<String> {
-    urls.iter()
-        .any(|url| passworded(url))
+fn credentialed<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    urls.into_iter()
+        .any(passworded)
         .then(|| "a password in a registry URL".to_string())
 }
 
-/// `.npmrc` auth lines with a literal value: `//host/:_authToken=`,
-/// `:_auth=` or `:_password=`. `${VAR}` references stay allowed: the
-/// value lives in the environment, not the file. `username` and `email`
-/// are contact details, not credentials, and an empty value sets nothing.
+/// `.npmrc` auth lines with a literal value (`//host/:_authToken=`,
+/// `:_auth=`, `:_password=`) and `registry`/`@scope:registry` URLs with a
+/// committed password. `${VAR}` references stay allowed: the value lives
+/// in the environment, not the file. `username` and `email` are contact
+/// details, not credentials, and an empty value sets nothing.
 fn npmrc(text: &str) -> Option<String> {
+    let mut url_password = false;
     for line in crate::npm::npmrc_lines(text) {
-        let crate::npm::NpmrcLine::Setting { key, value } = line else {
-            continue;
-        };
-        // The key npm reads is after the last ':', as in `//host/:_authToken`.
-        let key = key
-            .rsplit(':')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let value = value.trim().trim_matches(['"', '\'']);
-        if matches!(key.as_str(), "_authtoken" | "_auth" | "_password")
-            && !value.is_empty()
-            && !value.contains("${")
-        {
-            return Some(format!("an {key} credential in .npmrc"));
+        match line {
+            crate::npm::NpmrcLine::Setting { key, value } => {
+                // The key npm reads is after the last ':', as in `//host/:_authToken`.
+                let key = key
+                    .rsplit(':')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let value = value.trim().trim_matches(['"', '\'']);
+                if matches!(key.as_str(), "_authtoken" | "_auth" | "_password")
+                    && !value.is_empty()
+                    && !value.contains("${")
+                {
+                    return Some(format!("an {key} credential in .npmrc"));
+                }
+            }
+            crate::npm::NpmrcLine::Registry { value, .. } => {
+                url_password |= passworded(value.trim().trim_matches(['"', '\'']));
+            }
+            _ => {}
         }
     }
-    None
-}
-
-/// `.npmrc` `registry` and `@scope:registry` values carrying a committed
-/// password.
-fn npmrc_urls(text: &str) -> Option<String> {
-    let urls: Vec<&str> = crate::npm::npmrc_lines(text)
-        .filter_map(|line| match line {
-            crate::npm::NpmrcLine::Registry { value, .. } => {
-                Some(value.trim().trim_matches(['"', '\'']))
-            }
-            _ => None,
-        })
-        .collect();
-    credentialed(&urls)
+    url_password.then(|| "a password in a registry URL".to_string())
 }
 
 /// `pnpm-workspace.yaml` auth keys, anywhere in the file, with the same
@@ -175,70 +162,70 @@ fn pnpm_workspace(text: &str) -> Option<String> {
     None
 }
 
-/// `npmAuthToken` or `npmAuthIdent` anywhere Yarn reads them: top level,
-/// under `npmScopes` or `npmRegistries`. `${VAR}` references stay allowed.
+/// `npmAuthToken` or `npmAuthIdent` anywhere Yarn reads them (top level,
+/// under `npmScopes` or `npmRegistries`), and `npmRegistryServer` URLs
+/// carrying a committed password. `${VAR}` references stay allowed.
 fn yarnrc(text: &str) -> Option<String> {
     let mut pairs = Vec::new();
     yaml_pairs(text, &mut pairs)?;
-    pairs.into_iter().find_map(|(key, value)| {
-        (matches!(key.as_str(), "npmAuthToken" | "npmAuthIdent") && literal(&value))
+    if let Some(found) = pairs.iter().find_map(|(key, value)| {
+        (matches!(key.as_str(), "npmAuthToken" | "npmAuthIdent") && literal(value))
             .then(|| format!("a {key} credential in .yarnrc.yml"))
-    })
+    }) {
+        return Some(found);
+    }
+    credentialed(
+        pairs
+            .iter()
+            .filter(|(key, _)| key == "npmRegistryServer")
+            .filter_map(|(_, value)| value.as_str()),
+    )
 }
 
-/// `.yarnrc.yml` `npmRegistryServer` values carrying a committed password.
-fn yarnrc_urls(text: &str) -> Option<String> {
-    let mut pairs = Vec::new();
-    yaml_pairs(text, &mut pairs)?;
-    let urls: Vec<&str> = pairs
-        .iter()
-        .filter(|(key, _)| key == "npmRegistryServer")
-        .filter_map(|(_, value)| value.as_str())
-        .collect();
-    credentialed(&urls)
-}
-
-/// The auth settings Composer documents for `config` in `composer.json`,
-/// refused when set to anything non-empty.
+/// The auth settings Composer documents for `config` in `composer.json`
+/// (refused when set to anything non-empty) and `repositories` URLs
+/// carrying a committed password.
 fn composer(text: &str) -> Option<String> {
     let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let config = value.get("config")?;
-    [
-        "http-basic",
-        "bearer",
-        "github-oauth",
-        "gitlab-oauth",
-        "gitlab-token",
-        "bitbucket-oauth",
-        "forgejo-oauth",
-        "forgejo-token",
-        "gitea-oauth",
-        "gitea-token",
-    ]
-    .iter()
-    .find_map(|key| {
-        let value = config.get(key)?;
-        let empty = value.is_null()
-            || value.as_str().is_some_and(str::is_empty)
-            || value.as_object().is_some_and(|o| o.is_empty())
-            || value.as_array().is_some_and(|a| a.is_empty());
-        (!empty).then(|| format!("a Composer {key} credential"))
-    })
-}
-
-/// `repositories` URLs in `composer.json` carrying a committed password.
-fn composer_urls(text: &str) -> Option<String> {
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let urls: Vec<&str> = crate::composer::repositories(&value)?
-        .into_iter()
-        .filter_map(|(_, entry)| entry.get("url").and_then(|url| url.as_str()))
-        .collect();
-    credentialed(&urls)
+    if let Some(config) = value.get("config")
+        && let Some(found) = [
+            "http-basic",
+            "bearer",
+            "github-oauth",
+            "gitlab-oauth",
+            "gitlab-token",
+            "bitbucket-oauth",
+            "forgejo-oauth",
+            "forgejo-token",
+            "gitea-oauth",
+            "gitea-token",
+        ]
+        .iter()
+        .find_map(|key| {
+            let value = config.get(key)?;
+            let empty = value.is_null()
+                || value.as_str().is_some_and(str::is_empty)
+                || value.as_object().is_some_and(|o| o.is_empty())
+                || value.as_array().is_some_and(|a| a.is_empty());
+            (!empty).then(|| format!("a Composer {key} credential"))
+        })
+    {
+        return Some(found);
+    }
+    credentialed(
+        crate::composer::repositories(&value)?
+            .into_iter()
+            .filter_map(|(_, entry)| entry.get("url").and_then(|url| url.as_str())),
+    )
 }
 
 /// `http-basic` or `pypi-token` settings with literal values, as
 /// `poetry config` writes them into `poetry.toml`.
 fn poetry(text: &str) -> Option<String> {
+    poetry_doc(&text.parse::<toml_edit::DocumentMut>().ok()?)
+}
+
+fn poetry_doc(document: &toml_edit::DocumentMut) -> Option<String> {
     fn valued(item: &toml_edit::Item) -> bool {
         if let Some(table) = item.as_table_like() {
             table.iter().any(|(_, value)| valued(value))
@@ -250,7 +237,6 @@ fn poetry(text: &str) -> Option<String> {
             item.as_str().is_some_and(|value| !value.is_empty())
         }
     }
-    let document = text.parse::<toml_edit::DocumentMut>().ok()?;
     ["http-basic", "pypi-token"].iter().find_map(|key| {
         document
             .get(key)
@@ -259,44 +245,43 @@ fn poetry(text: &str) -> Option<String> {
     })
 }
 
-/// The index and source URLs `pyproject.toml` or `uv.toml` name, checked
-/// for committed passwords.
-fn python_urls(path: &str, text: &str) -> Option<String> {
-    let leaf = crate::roles::leaf(path);
+/// Poetry auth settings and index/source URLs in `pyproject.toml` or
+/// `uv.toml`, parsed once.
+fn python(path: &str, text: &str) -> Option<String> {
     let document = text.parse::<toml_edit::DocumentMut>().ok()?;
-    let mut urls: Vec<String> = Vec::new();
-    let mut collect = |item: Option<&toml_edit::Item>| {
+    if let Some(found) = poetry_doc(&document) {
+        return Some(found);
+    }
+    let leaf = crate::roles::leaf(path);
+    let mut urls: Vec<&str> = Vec::new();
+    fn collect<'a>(urls: &mut Vec<&'a str>, item: Option<&'a toml_edit::Item>) {
         if let Some(value) = item.and_then(toml_edit::Item::as_str) {
-            urls.push(value.to_owned());
+            urls.push(value);
         } else if let Some(array) = item.and_then(toml_edit::Item::as_array) {
-            urls.extend(
-                array
-                    .iter()
-                    .filter_map(|value| value.as_str().map(str::to_owned)),
-            );
+            urls.extend(array.iter().filter_map(toml_edit::Value::as_str));
         }
-    };
+    }
     let uv = if leaf == "uv.toml" {
         Some(document.as_item())
     } else {
         document.get("tool").and_then(|tool| tool.get("uv"))
     };
     if let Some(uv) = uv {
-        collect(uv.get("index-url"));
-        collect(uv.get("extra-index-url"));
-        collect(uv.get("find-links"));
+        collect(&mut urls, uv.get("index-url"));
+        collect(&mut urls, uv.get("extra-index-url"));
+        collect(&mut urls, uv.get("find-links"));
         if let Some(index) = uv
             .get("index")
             .and_then(toml_edit::Item::as_array_of_tables)
         {
             for entry in index {
-                collect(entry.get("url"));
+                collect(&mut urls, entry.get("url"));
             }
         }
         if let Some(pip) = uv.get("pip") {
-            collect(pip.get("index-url"));
-            collect(pip.get("extra-index-url"));
-            collect(pip.get("find-links"));
+            collect(&mut urls, pip.get("index-url"));
+            collect(&mut urls, pip.get("extra-index-url"));
+            collect(&mut urls, pip.get("find-links"));
         }
     }
     if leaf == "pyproject.toml"
@@ -305,72 +290,64 @@ fn python_urls(path: &str, text: &str) -> Option<String> {
             .and_then(|tool| tool.get("poetry"))
             .and_then(|poetry| poetry.get("source"))
     {
-        let tables: Vec<&dyn toml_edit::TableLike> =
-            if let Some(tables) = sources.as_array_of_tables() {
-                tables
-                    .iter()
-                    .map(|t| t as &dyn toml_edit::TableLike)
-                    .collect()
-            } else if let Some(array) = sources.as_array() {
-                array
-                    .iter()
-                    .filter_map(|value| value.as_inline_table())
-                    .map(|t| t as &dyn toml_edit::TableLike)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        for source in tables {
-            collect(source.get("url"));
+        if let Some(tables) = sources.as_array_of_tables() {
+            for source in tables {
+                collect(&mut urls, source.get("url"));
+            }
+        } else if let Some(array) = sources.as_array() {
+            for source in array.iter().filter_map(toml_edit::Value::as_inline_table) {
+                if let Some(value) = source.get("url") {
+                    if let Some(s) = value.as_str() {
+                        urls.push(s);
+                    } else if let Some(arr) = value.as_array() {
+                        urls.extend(arr.iter().filter_map(toml_edit::Value::as_str));
+                    }
+                }
+            }
         }
     }
-    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-    credentialed(&refs)
+    credentialed(urls)
 }
 
 /// `index-url`, `extra-index-url` and `find-links` settings in
 /// `pip.conf`/`pip.ini` carrying a committed password.
 fn pip_urls(text: &str) -> Option<String> {
-    let urls: Vec<&str> = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.starts_with(['#', ';']) {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            matches!(
-                key.trim().to_ascii_lowercase().as_str(),
-                "index-url" | "extra-index-url" | "find-links"
-            )
-            .then(|| value.trim())
-        })
-        .collect();
-    credentialed(&urls)
+    credentialed(text.lines().filter_map(|line| {
+        let line = line.trim();
+        if line.starts_with(['#', ';']) {
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        matches!(
+            key.trim().to_ascii_lowercase().as_str(),
+            "index-url" | "extra-index-url" | "find-links"
+        )
+        .then(|| value.trim())
+    }))
 }
 
 /// `Gemfile` `source` lines carrying a committed password, read as
 /// Bundler's DSL reads them so escapes never hide a value.
 fn gemfile_urls(text: &str) -> Option<String> {
     let urls = crate::bundler::source_urls(text);
-    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-    credentialed(&refs)
+    credentialed(urls.iter().map(String::as_str))
 }
 
 /// A `nuget.config` with `packageSourceCredentials` `Password` or
-/// `ClearTextPassword` entries. `%VAR%` references stay allowed: the
-/// value lives in the environment. Element and attribute names compare
-/// without case, as NuGet reads them.
+/// `ClearTextPassword` entries, or `packageSources` URLs carrying a
+/// committed password. `%VAR%` references stay allowed: the value lives in
+/// the environment. Element and attribute names compare without case, as
+/// NuGet reads them.
 fn nuget(text: &str) -> Option<String> {
     let document = roxmltree::Document::parse(text).ok()?;
-    let named = |node: roxmltree::Node, name: &str| {
+    fn named(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
         node.is_element() && node.tag_name().name().eq_ignore_ascii_case(name)
-    };
-    let attribute = |node: roxmltree::Node, name: &str| {
+    }
+    fn attribute<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
         node.attributes()
             .find(|a| a.name().eq_ignore_ascii_case(name))
-            .map(|a| a.value().to_owned())
-    };
+            .map(|a| a.value())
+    }
     for credentials in document
         .descendants()
         .filter(|node| named(*node, "packageSourceCredentials"))
@@ -391,35 +368,18 @@ fn nuget(text: &str) -> Option<String> {
             }
         }
     }
-    None
+    credentialed(
+        document
+            .descendants()
+            .filter(|node| named(*node, "packageSources"))
+            .flat_map(|sources| sources.descendants())
+            .filter(|node| named(*node, "add"))
+            .filter_map(|add| attribute(add, "value")),
+    )
 }
 
-/// `packageSources` URLs in `nuget.config` carrying a committed password.
-fn nuget_urls(text: &str) -> Option<String> {
-    let document = roxmltree::Document::parse(text).ok()?;
-    let urls: Vec<String> = document
-        .descendants()
-        .filter(|node| {
-            node.is_element()
-                && node
-                    .tag_name()
-                    .name()
-                    .eq_ignore_ascii_case("packageSources")
-        })
-        .flat_map(|sources| sources.descendants())
-        .filter(|node| node.is_element() && node.tag_name().name().eq_ignore_ascii_case("add"))
-        .filter_map(|add| {
-            add.attributes()
-                .find(|a| a.name().eq_ignore_ascii_case("value"))
-                .map(|a| a.value().to_owned())
-        })
-        .collect();
-    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-    credentialed(&refs)
-}
-
-/// A `token` under `[registry]` or `[registries.*]` in `.cargo/config.toml`
-/// or `.cargo/config`.
+/// A `token` under `[registry]` or `[registries.*]`, or an `index` URL
+/// carrying a committed password, in `.cargo/config.toml` or `.cargo/config`.
 fn cargo(text: &str) -> Option<String> {
     let document = text.parse::<toml_edit::DocumentMut>().ok()?;
     let token = |table: &dyn toml_edit::TableLike| {
@@ -432,30 +392,23 @@ fn cargo(text: &str) -> Option<String> {
         .get("registry")
         .and_then(toml_edit::Item::as_table_like)
         .is_some_and(token);
-    let registries_token = document
-        .get("registries")
-        .and_then(toml_edit::Item::as_table_like)
-        .is_some_and(|registries| {
-            registries
-                .iter()
-                .any(|(_, registry)| registry.as_table_like().is_some_and(token))
-        });
-    (registry_token || registries_token).then(|| "a Cargo registry token".to_string())
-}
-
-/// `index` URLs under `[registries.*]` carrying a committed password.
-fn cargo_urls(text: &str) -> Option<String> {
-    let document = text.parse::<toml_edit::DocumentMut>().ok()?;
     let registries = document
         .get("registries")
-        .and_then(toml_edit::Item::as_table_like)?;
-    let urls: Vec<String> = registries
-        .iter()
-        .filter_map(|(_, registry)| registry.get("index"))
-        .filter_map(|index| index.as_str().map(str::to_owned))
-        .collect();
-    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-    credentialed(&refs)
+        .and_then(toml_edit::Item::as_table_like);
+    let registries_token = registries.is_some_and(|registries| {
+        registries
+            .iter()
+            .any(|(_, registry)| registry.as_table_like().is_some_and(token))
+    });
+    if registry_token || registries_token {
+        return Some("a Cargo registry token".to_string());
+    }
+    credentialed(
+        registries?
+            .iter()
+            .filter_map(|(_, registry)| registry.get("index"))
+            .filter_map(toml_edit::Item::as_str),
+    )
 }
 
 /// Every key-value pair in a YAML document, recursively, or None when it

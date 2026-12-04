@@ -125,6 +125,13 @@ const MSBUILD_INERT: &[&str] = &[
     "Authors",
 ];
 
+/// The authority portion of a `scheme://authority/...` URL, if any.
+pub(crate) fn url_authority(url: &str) -> Option<&str> {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+}
+
 /// The host a fetch `url` reaches: the authority's host without its
 /// userinfo or port, for the schemes tools fetch over.
 pub(crate) fn url_host(url: &str) -> Option<String> {
@@ -143,7 +150,7 @@ pub(crate) fn url_host(url: &str) -> Option<String> {
 /// Whether `userinfo` is entirely a placeholder the environment or CI
 /// resolves at run time — `$NAME`, `${NAME}`, `${{ … }}`, `$(…)` or
 /// `%NAME%` — and so holds no credential of its own.
-fn placeholder(userinfo: &str) -> bool {
+pub(crate) fn placeholder(userinfo: &str) -> bool {
     if let Some(inner) = userinfo
         .strip_prefix("${{")
         .and_then(|u| u.strip_suffix("}}"))
@@ -568,16 +575,152 @@ fn cargo_rule(path: &[String], key: &str) -> Rule {
     Rule::Walk
 }
 
-/// Whether `value` — the scalar or list a source key holds — passes
-/// `check` in every string it is.
-fn json_strings(value: &Value<'_>, check: &dyn Fn(&str) -> bool) -> bool {
-    match value {
-        Value::StringLit(lit) => check(&lit.value),
-        Value::Array(array) => array
-            .elements
-            .iter()
-            .all(|element| json_strings(element, check)),
-        _ => false,
+/// Tree adapter shared by the JSON, TOML and YAML public-only walkers so
+/// every format runs the same key/path [`Rule`] engine.
+trait Tree: Sized {
+    fn as_str(&self) -> Option<&str>;
+    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool>;
+    fn all_seq(&self, for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool>;
+}
+
+/// Whether `node` — the scalar or list a source key holds — passes `check`
+/// in every string it is.
+fn tree_strings<T: Tree>(node: &T, check: &dyn Fn(&str) -> bool) -> bool {
+    if let Some(s) = node.as_str() {
+        return check(s);
+    }
+    node.all_seq(true, &mut |el| tree_strings(el, check))
+        .unwrap_or(false)
+}
+
+/// Every key and string in a parsed tree, recursively, with each key's
+/// [`Rule`] applied.
+fn tree_public<T: Tree>(root: &T, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
+    fn walk<T: Tree>(
+        node: &T,
+        path: &mut Vec<String>,
+        rule: &dyn Fn(&[String], &str) -> Rule,
+        public: &Public,
+    ) -> bool {
+        if let Some(ok) = node.all_entries(&mut |key, value| {
+            let Some(key) = key else {
+                return walk(value, path, rule, public);
+            };
+            if !string_ok(key, public) {
+                return false;
+            }
+            let nested = |path: &mut Vec<String>, value: &T| {
+                path.push(key.to_owned());
+                let ok = walk(value, path, rule, public);
+                path.pop();
+                ok
+            };
+            match rule(path, key) {
+                Rule::Inert => true,
+                Rule::Registry => tree_strings(value, &|s| registry_ok(s, public)),
+                Rule::Location { local } => tree_strings(value, &|s| location_ok(s, public, local)),
+                Rule::RegistryKeys => value
+                    .all_entries(&mut |entry_key, entry_val| {
+                        entry_key.is_some_and(|k| registry_ok(k, public)) && nested(path, entry_val)
+                    })
+                    .unwrap_or(false),
+                Rule::Walk => nested(path, value),
+            }
+        }) {
+            return ok;
+        }
+        if let Some(ok) = node.all_seq(false, &mut |el| walk(el, path, rule, public)) {
+            return ok;
+        }
+        node.as_str().is_none_or(|s| string_ok(s, public))
+    }
+    walk(root, &mut Vec::new(), &rule, public)
+}
+
+impl Tree for Value<'_> {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::StringLit(lit) => Some(&lit.value),
+            _ => None,
+        }
+    }
+    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
+        match self {
+            Value::Object(object) => Some(
+                object
+                    .properties
+                    .iter()
+                    .all(|prop| f(Some(prop.name.as_str()), &prop.value)),
+            ),
+            _ => None,
+        }
+    }
+    fn all_seq(&self, _for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
+        match self {
+            Value::Array(array) => Some(array.elements.iter().all(f)),
+            _ => None,
+        }
+    }
+}
+
+enum TomlNode<'a> {
+    Item(&'a toml_edit::Item),
+    Value(&'a toml_edit::Value),
+    Table(&'a dyn toml_edit::TableLike),
+}
+
+impl Tree for TomlNode<'_> {
+    fn as_str(&self) -> Option<&str> {
+        match *self {
+            Self::Item(toml_edit::Item::Value(v)) | Self::Value(v) => v.as_str(),
+            _ => None,
+        }
+    }
+    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
+        let table: &dyn toml_edit::TableLike = match *self {
+            Self::Table(t) => t,
+            Self::Item(toml_edit::Item::Table(t)) => t,
+            Self::Item(toml_edit::Item::Value(toml_edit::Value::InlineTable(t)))
+            | Self::Value(toml_edit::Value::InlineTable(t)) => t,
+            _ => return None,
+        };
+        Some(table.iter().all(|(k, v)| f(Some(k), &Self::Item(v))))
+    }
+    fn all_seq(&self, for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
+        match *self {
+            Self::Item(toml_edit::Item::Value(toml_edit::Value::Array(array)))
+            | Self::Value(toml_edit::Value::Array(array)) => {
+                Some(array.iter().all(|v| f(&Self::Value(v))))
+            }
+            Self::Item(toml_edit::Item::ArrayOfTables(tables)) if !for_strings => {
+                Some(tables.iter().all(|t| f(&Self::Table(t))))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Tree for serde_yaml_ng::Value {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s),
+            Self::Tagged(tagged) => tagged.value.as_str(),
+            _ => None,
+        }
+    }
+    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
+        match self {
+            Self::Mapping(map) => Some(map.iter().all(|(k, v)| f(k.as_str(), v))),
+            Self::Tagged(tagged) => tagged.value.all_entries(f),
+            _ => None,
+        }
+    }
+    fn all_seq(&self, _for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
+        match self {
+            Self::Sequence(items) => Some(items.iter().all(f)),
+            Self::Tagged(tagged) => tagged.value.all_seq(_for_strings, f),
+            _ => None,
+        }
     }
 }
 
@@ -589,211 +732,21 @@ fn json_public(
     public: &Public,
     rule: impl Fn(&[String], &str) -> Rule,
 ) -> bool {
-    let Ok(root) = crate::npm::ast(text, jsonc) else {
-        return false;
-    };
-    fn item(
-        value: &Value<'_>,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
-        public: &Public,
-    ) -> bool {
-        match value {
-            Value::Object(object) => object.properties.iter().all(|prop| {
-                let key = prop.name.as_str();
-                if !string_ok(key, public) {
-                    return false;
-                }
-                let nested = |path: &mut Vec<String>| {
-                    path.push(key.to_owned());
-                    let ok = item(&prop.value, path, rule, public);
-                    path.pop();
-                    ok
-                };
-                match rule(path, key) {
-                    Rule::Inert => true,
-                    Rule::Registry => json_strings(&prop.value, &|s| registry_ok(s, public)),
-                    Rule::Location { local } => {
-                        json_strings(&prop.value, &|s| location_ok(s, public, local))
-                    }
-                    Rule::RegistryKeys => match &prop.value {
-                        Value::Object(entries) => entries
-                            .properties
-                            .iter()
-                            .all(|entry| registry_ok(entry.name.as_str(), public) && nested(path)),
-                        _ => false,
-                    },
-                    Rule::Walk => nested(path),
-                }
-            }),
-            Value::Array(array) => array
-                .elements
-                .iter()
-                .all(|element| item(element, path, rule, public)),
-            Value::StringLit(lit) => string_ok(&lit.value, public),
-            _ => true,
-        }
-    }
-    item(&root, &mut Vec::new(), &rule, public)
-}
-
-/// Whether `item` — the scalar or list a source key holds — passes
-/// `check` in every string it is.
-fn toml_strings(item: &toml_edit::Item, check: &dyn Fn(&str) -> bool) -> bool {
-    fn scalar(nested: &toml_edit::Value, check: &dyn Fn(&str) -> bool) -> bool {
-        match nested {
-            toml_edit::Value::Array(array) => array.iter().all(|v| scalar(v, check)),
-            _ => nested.as_str().is_some_and(check),
-        }
-    }
-    match item {
-        toml_edit::Item::Value(value) => scalar(value, check),
-        _ => false,
-    }
+    crate::npm::ast(text, jsonc).is_ok_and(|root| tree_public(&root, public, rule))
 }
 
 /// Every key and string in a TOML document, recursively, with each key's
 /// [`Rule`] applied.
 fn toml_public(text: &str, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
-    fn table(
-        table: &dyn toml_edit::TableLike,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
-        public: &Public,
-    ) -> bool {
-        table.iter().all(|(key, nested)| {
-            if !string_ok(key, public) {
-                return false;
-            }
-            let nested_item = |path: &mut Vec<String>| {
-                path.push(key.to_owned());
-                let ok = item(nested, path, rule, public);
-                path.pop();
-                ok
-            };
-            match rule(path, key) {
-                Rule::Inert => true,
-                Rule::Registry => toml_strings(nested, &|s| registry_ok(s, public)),
-                Rule::Location { local } => {
-                    toml_strings(nested, &|s| location_ok(s, public, local))
-                }
-                Rule::RegistryKeys => {
-                    let entries = match nested {
-                        toml_edit::Item::Table(inner) => Some(inner as &dyn toml_edit::TableLike),
-                        toml_edit::Item::Value(toml_edit::Value::InlineTable(inner)) => {
-                            Some(inner as &dyn toml_edit::TableLike)
-                        }
-                        _ => None,
-                    };
-                    entries.is_some_and(|entries| {
-                        entries.iter().all(|(name, _)| registry_ok(name, public))
-                    }) && nested_item(path)
-                }
-                Rule::Walk => nested_item(path),
-            }
-        })
-    }
-    fn scalar(
-        value: &toml_edit::Value,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
-        public: &Public,
-    ) -> bool {
-        match value {
-            toml_edit::Value::InlineTable(inline) => table(inline, path, rule, public),
-            toml_edit::Value::Array(array) => array
-                .iter()
-                .all(|nested| scalar(nested, path, rule, public)),
-            _ => value.as_str().is_none_or(|s| string_ok(s, public)),
-        }
-    }
-    fn item(
-        value: &toml_edit::Item,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
-        public: &Public,
-    ) -> bool {
-        match value {
-            toml_edit::Item::Table(inner) => table(inner, path, rule, public),
-            toml_edit::Item::ArrayOfTables(tables) => {
-                tables.iter().all(|inner| table(inner, path, rule, public))
-            }
-            toml_edit::Item::Value(inner) => scalar(inner, path, rule, public),
-            toml_edit::Item::None => true,
-        }
-    }
-    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
-        return false;
-    };
-    item(document.as_item(), &mut Vec::new(), &rule, public)
-}
-
-/// Whether `value` — the scalar or list a source key holds — passes
-/// `check` in every string it is.
-fn yaml_strings(value: &serde_yaml_ng::Value, check: &dyn Fn(&str) -> bool) -> bool {
-    match value {
-        serde_yaml_ng::Value::String(value) => check(value),
-        serde_yaml_ng::Value::Sequence(items) => items.iter().all(|v| yaml_strings(v, check)),
-        serde_yaml_ng::Value::Tagged(tagged) => yaml_strings(&tagged.value, check),
-        _ => false,
-    }
+    text.parse::<toml_edit::DocumentMut>()
+        .is_ok_and(|document| tree_public(&TomlNode::Item(document.as_item()), public, rule))
 }
 
 /// Every key and string in a YAML document, recursively, with each key's
 /// [`Rule`] applied.
 fn yaml_public(text: &str, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
-    let Ok(root) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) else {
-        return false;
-    };
-    fn item(
-        value: &serde_yaml_ng::Value,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
-        public: &Public,
-    ) -> bool {
-        match value {
-            serde_yaml_ng::Value::Mapping(map) => map.iter().all(|(key, value)| {
-                let Some(name) = key.as_str() else {
-                    return item(value, path, rule, public);
-                };
-                if !string_ok(name, public) {
-                    return false;
-                }
-                let nested = |path: &mut Vec<String>| {
-                    path.push(name.to_owned());
-                    let ok = item(value, path, rule, public);
-                    path.pop();
-                    ok
-                };
-                match rule(path, name) {
-                    Rule::Inert => true,
-                    Rule::Registry => yaml_strings(value, &|s| registry_ok(s, public)),
-                    Rule::Location { local } => {
-                        yaml_strings(value, &|s| location_ok(s, public, local))
-                    }
-                    Rule::RegistryKeys => match value {
-                        serde_yaml_ng::Value::Mapping(entries) => entries.iter().all(|(k, v)| {
-                            k.as_str().is_some_and(|k| registry_ok(k, public)) && {
-                                path.push(name.to_owned());
-                                let ok = item(v, path, rule, public);
-                                path.pop();
-                                ok
-                            }
-                        }),
-                        _ => false,
-                    },
-                    Rule::Walk => nested(path),
-                }
-            }),
-            serde_yaml_ng::Value::Sequence(items) => {
-                items.iter().all(|v| item(v, path, rule, public))
-            }
-            serde_yaml_ng::Value::String(value) => string_ok(value, public),
-            serde_yaml_ng::Value::Tagged(tagged) => item(&tagged.value, path, rule, public),
-            _ => true,
-        }
-    }
-    item(&root, &mut Vec::new(), &rule, public)
+    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+        .is_ok_and(|root| tree_public(&root, public, rule))
 }
 
 /// Every tag name, attribute and text node of one XML element, its

@@ -17,30 +17,22 @@ impl Runner {
         &self,
         context: context::Context<'_>,
     ) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            directory,
-            versions,
-            public,
-            ..
-        } = context;
-        let cwd = root.join(directory);
+        let cwd = context.cwd();
         if cwd.join(".terraform.lock.hcl").exists() {
             std::fs::remove_file(cwd.join(".terraform.lock.hcl")).map_err(|e| e.to_string())?;
         }
         let (env, entries) = self.terraform_env();
         self.tool(
-            driver,
+            context.driver,
             Invocation {
                 descriptor: &DESCRIPTOR,
-                tools: vec![("terraform".into(), context::version(versions, "terraform")?)],
+                tools: vec![("terraform".into(), context.version("terraform")?)],
                 bin: caches::Bin::Terraform,
                 cwd: None,
                 env,
                 held: credentials::Held::of(entries.iter().copied()),
                 refused: None,
-                public,
+                public: context.public,
                 args: vec![
                     format!("-chdir={}", cwd.display()),
                     "providers".into(),

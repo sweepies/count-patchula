@@ -52,7 +52,7 @@ pub(super) fn compact_listing(
     serde_json::to_vec(&listing)
 }
 pub(crate) const NOTES_ADAPTER_LISTING: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("notes-adapter-listing", 15, compact_listing);
+    patchula_http::Derived::new("notes-adapter-listing", 16, compact_listing);
 
 pub(super) fn compact_sgml(
     body: &mut dyn std::io::Read,
@@ -60,7 +60,7 @@ pub(super) fn compact_sgml(
     serde_json::to_vec(&parse_release_sgml(&changelog::blob_text(body)?))
 }
 pub(crate) const PARSED_POSTGRES_SGML: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("parsed-postgres-sgml", 15, compact_sgml);
+    patchula_http::Derived::new("parsed-postgres-sgml", 16, compact_sgml);
 
 pub(super) fn compact_history(
     body: &mut dyn std::io::Read,
@@ -68,7 +68,7 @@ pub(super) fn compact_history(
     serde_json::to_vec(&parse_go_history(&changelog::blob_text(body)?))
 }
 pub(crate) const PARSED_GO_HISTORY: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("parsed-go-history", 15, compact_history);
+    patchula_http::Derived::new("parsed-go-history", 16, compact_history);
 
 impl Client {
     /// Adapter notes for the requested range, and whether the adapter covered
@@ -168,52 +168,26 @@ impl Client {
     }
 }
 
-/// A parsed SGML node. The release notes use a small, regular subset.
+type Attrs = Vec<(String, String)>;
+
+/// A parsed SGML/HTML node. The release notes and Go history use a small,
+/// regular subset.
 enum Node {
     Text(String),
     Element {
         name: String,
-        attrs: Vec<(String, String)>,
+        attrs: Attrs,
         children: Vec<Node>,
     },
 }
 
-impl TreeNode for Node {
-    type Attrs = Vec<(String, String)>;
-    fn text(text: String) -> Self {
-        Node::Text(text)
-    }
-    fn text_mut(&mut self) -> Option<&mut String> {
-        match self {
-            Node::Text(text) => Some(text),
-            Node::Element { .. } => None,
-        }
-    }
-    fn element(name: String, attrs: Self::Attrs, children: Vec<Self>) -> Self {
-        Node::Element {
-            name,
-            attrs,
-            children,
-        }
-    }
-}
-
-/// A node of a tag tree the adapters build: text, or an element with its
-/// attributes and children.
-trait TreeNode: Sized {
-    type Attrs;
-    fn text(text: String) -> Self;
-    fn text_mut(&mut self) -> Option<&mut String>;
-    fn element(name: String, attrs: Self::Attrs, children: Vec<Self>) -> Self;
-}
-
 /// A tag tree under construction: the open elements, innermost last, and
 /// the document's finished top-level nodes.
-struct Tree<N: TreeNode> {
-    open: Vec<(String, N::Attrs, Vec<N>)>,
-    root: Vec<N>,
+struct Tree {
+    open: Vec<(String, Attrs, Vec<Node>)>,
+    root: Vec<Node>,
 }
-impl<N: TreeNode> Tree<N> {
+impl Tree {
     fn new() -> Self {
         Self {
             open: Vec::new(),
@@ -221,7 +195,7 @@ impl<N: TreeNode> Tree<N> {
         }
     }
     /// The children of the open element, or the document's nodes.
-    fn nodes(&mut self) -> &mut Vec<N> {
+    fn nodes(&mut self) -> &mut Vec<Node> {
         match self.open.last_mut() {
             Some(frame) => &mut frame.2,
             None => &mut self.root,
@@ -230,16 +204,20 @@ impl<N: TreeNode> Tree<N> {
     /// Add text, merged into text just before it.
     fn text(&mut self, text: &str) {
         let nodes = self.nodes();
-        match nodes.last_mut().and_then(N::text_mut) {
-            Some(existing) => existing.push_str(text),
-            None => nodes.push(N::text(text.to_string())),
+        match nodes.last_mut() {
+            Some(Node::Text(existing)) => existing.push_str(text),
+            _ => nodes.push(Node::Text(text.to_string())),
         }
     }
-    fn open(&mut self, name: String, attrs: N::Attrs) {
+    fn open(&mut self, name: String, attrs: Vec<(String, String)>) {
         self.open.push((name, attrs, Vec::new()));
     }
-    fn element(&mut self, name: String, attrs: N::Attrs, children: Vec<N>) {
-        self.nodes().push(N::element(name, attrs, children));
+    fn element(&mut self, name: String, attrs: Vec<(String, String)>, children: Vec<Node>) {
+        self.nodes().push(Node::Element {
+            name,
+            attrs,
+            children,
+        });
     }
     /// Close the innermost open element named `name`, and every element
     /// opened inside it; a close with no such element is ignored.
@@ -253,7 +231,7 @@ impl<N: TreeNode> Tree<N> {
         }
     }
     /// The document, with every element still open closed.
-    fn finish(mut self) -> Vec<N> {
+    fn finish(mut self) -> Vec<Node> {
         while let Some((name, attrs, children)) = self.open.pop() {
             self.element(name, attrs, children);
         }
@@ -261,9 +239,10 @@ impl<N: TreeNode> Tree<N> {
     }
 }
 
-/// Parse the SGML subset used by the PostgreSQL release notes.
-fn sgml_nodes(text: &str) -> Vec<Node> {
-    let mut tree = Tree::<Node>::new();
+/// Parse the SGML/HTML tag subset used by the PostgreSQL release notes and
+/// Go release history.
+fn tag_nodes(text: &str) -> Vec<Node> {
+    let mut tree = Tree::new();
     let mut start = 0;
     let mut index = 0;
     while index < text.len() {
@@ -282,6 +261,12 @@ fn sgml_nodes(text: &str) -> Vec<Node> {
             start = index;
             continue;
         }
+        if text[open + 1..].starts_with(|c: char| c.is_whitespace()) {
+            tree.text("<");
+            index = open + 1;
+            start = index;
+            continue;
+        }
         let Some(end) = sgml_tag_end(text, open) else {
             break;
         };
@@ -292,11 +277,10 @@ fn sgml_nodes(text: &str) -> Vec<Node> {
             continue;
         }
         if let Some(name) = tag.strip_prefix('/') {
-            tree.close(name.trim());
+            tree.close(&name.trim().to_ascii_lowercase());
             continue;
         }
-        let self_closing = tag.ends_with('/');
-        let (name, attrs) = sgml_tag(tag.trim_end_matches('/').trim());
+        let (name, attrs, self_closing) = parse_tag(tag);
         if !sgml_element(&name) {
             // Not an element: keep the text, such as an address.
             tree.text(&text[open..=end]);
@@ -335,10 +319,10 @@ fn sgml_tag_end(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-fn sgml_tag(tag: &str) -> (String, Vec<(String, String)>) {
+fn parse_tag(tag: &str) -> (String, Vec<(String, String)>, bool) {
     let mut end = tag.len();
     for (index, character) in tag.char_indices() {
-        if character.is_whitespace() {
+        if character.is_whitespace() || character == '/' {
             end = index;
             break;
         }
@@ -347,17 +331,30 @@ fn sgml_tag(tag: &str) -> (String, Vec<(String, String)>) {
     let rest = &tag[end..];
     let bytes = rest.as_bytes();
     let mut attrs = Vec::new();
+    let mut self_closing = false;
     let mut index = 0;
     while index < bytes.len() {
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
             index += 1;
         }
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes[index] == b'/' {
+            self_closing = true;
+            index += 1;
+            continue;
+        }
         let start = index;
-        while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'=' {
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && !matches!(bytes[index], b'=' | b'/')
+        {
             index += 1;
         }
         if start == index {
-            break;
+            index += 1;
+            continue;
         }
         let key = rest[start..index].to_ascii_lowercase();
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
@@ -382,7 +379,9 @@ fn sgml_tag(tag: &str) -> (String, Vec<(String, String)>) {
                 index += 1;
             }
             let value = rest[value_start..index].to_string();
-            index += 1;
+            if index < bytes.len() {
+                index += 1;
+            }
             value
         } else {
             let value_start = index;
@@ -393,7 +392,7 @@ fn sgml_tag(tag: &str) -> (String, Vec<(String, String)>) {
         };
         attrs.push((key, value));
     }
-    (name, attrs)
+    (name, attrs, self_closing)
 }
 
 fn sgml_element(name: &str) -> bool {
@@ -680,7 +679,7 @@ fn sgml_item<'a>(nodes: &'a [Node], paragraphs: &mut Vec<String>, lists: &mut Ve
 /// The PostgreSQL release notes of one major, as Markdown sections.
 pub fn parse_release_sgml(text: &str) -> Vec<Section> {
     let mut sections = Vec::new();
-    for node in &sgml_nodes(text) {
+    for node in &tag_nodes(text) {
         let Node::Element {
             name,
             attrs,
@@ -1090,162 +1089,12 @@ fn go_target(fixes: &GoFixes) -> String {
     target
 }
 
-/// A node of the small HTML subset used by the Go release history.
-enum GoHtml {
-    Text(String),
-    Element {
-        name: String,
-        href: Option<String>,
-        children: Vec<GoHtml>,
-    },
-}
-
-impl TreeNode for GoHtml {
-    /// The element's `href`, the one attribute the history keeps.
-    type Attrs = Option<String>;
-    fn text(text: String) -> Self {
-        GoHtml::Text(text)
-    }
-    fn text_mut(&mut self) -> Option<&mut String> {
-        match self {
-            GoHtml::Text(text) => Some(text),
-            GoHtml::Element { .. } => None,
-        }
-    }
-    fn element(name: String, href: Self::Attrs, children: Vec<Self>) -> Self {
-        GoHtml::Element {
-            name,
-            href,
-            children,
-        }
-    }
-}
-
+/// Render the small HTML subset used by the Go release history as Markdown.
 fn go_html(text: &str) -> String {
-    go_html_render(&go_html_nodes(text)).trim().to_string()
+    go_html_render(&tag_nodes(text)).trim().to_string()
 }
 
-fn go_html_nodes(text: &str) -> Vec<GoHtml> {
-    let mut tree = Tree::<GoHtml>::new();
-    let mut rest = text;
-    while let Some(index) = rest.find('<') {
-        if index > 0 {
-            tree.text(&rest[..index]);
-        }
-        rest = &rest[index..];
-        let Some((name, href, closing, empty, end)) = go_html_tag(rest) else {
-            // Not a tag: keep the literal character.
-            tree.text("<");
-            rest = &rest[1..];
-            continue;
-        };
-        rest = &rest[end..];
-        if closing {
-            tree.close(&name);
-            continue;
-        }
-        tree.open(name.clone(), href);
-        if empty {
-            tree.close(&name);
-        }
-    }
-    if !rest.is_empty() {
-        tree.text(rest);
-    }
-    tree.finish()
-}
-
-/// The name, href, kind and end of one HTML tag at the start of `text`.
-fn go_html_tag(text: &str) -> Option<(String, Option<String>, bool, bool, usize)> {
-    let bytes = text.as_bytes();
-    let mut index = 1;
-    let closing = bytes.get(index) == Some(&b'/');
-    if closing {
-        index += 1;
-    }
-    let start = index;
-    while index < bytes.len()
-        && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'-' | b'_'))
-    {
-        index += 1;
-    }
-    if index == start {
-        return None;
-    }
-    let name = text[start..index].to_ascii_lowercase();
-    let mut href = None;
-    let mut empty = false;
-    loop {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        let byte = bytes.get(index).copied()?;
-        match byte {
-            b'>' => {
-                index += 1;
-                break;
-            }
-            b'/' => {
-                empty = true;
-                index += 1;
-            }
-            _ => {
-                // An attribute. Its value may span lines, so the quotes end it.
-                let key_start = index;
-                while index < bytes.len()
-                    && !bytes[index].is_ascii_whitespace()
-                    && !matches!(bytes[index], b'=' | b'>' | b'/')
-                {
-                    index += 1;
-                }
-                if index == key_start {
-                    index += 1;
-                    continue;
-                }
-                let key = text[key_start..index].to_ascii_lowercase();
-                while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                    index += 1;
-                }
-                if bytes.get(index) != Some(&b'=') {
-                    continue;
-                }
-                index += 1;
-                while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                    index += 1;
-                }
-                let value = match bytes.get(index).copied() {
-                    Some(quote @ (b'"' | b'\'')) => {
-                        index += 1;
-                        let value_start = index;
-                        while index < bytes.len() && bytes[index] != quote {
-                            index += 1;
-                        }
-                        let value = text[value_start..index].to_string();
-                        index += 1;
-                        value
-                    }
-                    Some(_) => {
-                        let value_start = index;
-                        while index < bytes.len()
-                            && !bytes[index].is_ascii_whitespace()
-                            && bytes[index] != b'>'
-                        {
-                            index += 1;
-                        }
-                        text[value_start..index].to_string()
-                    }
-                    None => return None,
-                };
-                if key == "href" {
-                    href = Some(value);
-                }
-            }
-        }
-    }
-    Some((name, href, closing, empty, index))
-}
-
-fn go_html_render(nodes: &[GoHtml]) -> String {
+fn go_html_render(nodes: &[Node]) -> String {
     let mut out = String::new();
     for node in nodes {
         out.push_str(&go_html_render_node(node));
@@ -1253,18 +1102,18 @@ fn go_html_render(nodes: &[GoHtml]) -> String {
     out
 }
 
-fn go_html_render_node(node: &GoHtml) -> String {
+fn go_html_render_node(node: &Node) -> String {
     match node {
-        GoHtml::Text(text) => normalize(&expand_entities(text)),
-        GoHtml::Element {
+        Node::Text(text) => normalize(&expand_entities(text)),
+        Node::Element {
             name,
-            href,
+            attrs,
             children,
         } => match name.as_str() {
             "code" => format!("`{}`", go_html_plain(children)),
-            "a" => match href {
+            "a" => match sgml_attr(attrs, "href") {
                 Some(href) => {
-                    format!("[{}]({})", go_html_render(children).trim(), go_href(href))
+                    format!("[{}]({})", go_html_render(children).trim(), go_href(&href))
                 }
                 None => go_html_render(children),
             },
@@ -1276,12 +1125,12 @@ fn go_html_render_node(node: &GoHtml) -> String {
 }
 
 /// The text of nodes, without any markup.
-fn go_html_plain(nodes: &[GoHtml]) -> String {
+fn go_html_plain(nodes: &[Node]) -> String {
     let mut out = String::new();
     for node in nodes {
         match node {
-            GoHtml::Text(text) => out.push_str(&normalize(&expand_entities(text))),
-            GoHtml::Element { children, .. } => out.push_str(&go_html_plain(children)),
+            Node::Text(text) => out.push_str(&normalize(&expand_entities(text))),
+            Node::Element { children, .. } => out.push_str(&go_html_plain(children)),
         }
     }
     out

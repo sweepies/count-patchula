@@ -48,30 +48,18 @@ impl Runner {
         context: context::Context<'_>,
         jobs: &[&Job],
     ) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            directory,
-            config,
-            versions,
-            ..
-        } = context;
-        let cwd = root.join(directory);
-        let go = go_version(&cwd, &context::version(versions, "go")?)?;
+        let cwd = context.cwd();
+        let go = go_version(&cwd, &context.version("go")?)?;
         // Credentials for Go and Git in `~/.netrc`, gone when Go
         // finishes, and their hosts private to Go.
         let (netrc, hosts, entries) = self.netrc();
         let credentials = credentials::Held::of(entries.iter().copied());
-        let held = !hosts.is_empty();
-        let mut _netrc = context::Private::default();
+        let _netrc = context.write_netrc(&netrc, &hosts)?;
         // Go writes its module cache read-only by default, which a plain
         // `rm -rf` or a scratch directory's cleanup then cannot remove;
         // `-modcacherw` keeps it writable, cached or not.
         let mut env = vec![("GOFLAGS".to_string(), "-modcacherw".to_string())];
-        if held {
-            let home = driver.join("home");
-            std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-            _netrc.write(&home.join(".netrc"), &netrc)?;
+        if !hosts.is_empty() {
             env.push(("GOPRIVATE".to_string(), hosts.join(",")));
         }
         let mut calls = Vec::new();
@@ -89,7 +77,7 @@ impl Runner {
             "-C".into(),
             cwd.to_string_lossy().into_owned(),
             "mod".into(),
-            if config.lockfiles.tidy_go {
+            if context.config.lockfiles.tidy_go {
                 "tidy".into()
             } else {
                 "download".into()
@@ -125,7 +113,7 @@ impl Runner {
                 run_env.extend(extra.iter().cloned());
                 let result = self
                     .tool(
-                        driver,
+                        context.driver,
                         Invocation {
                             descriptor: &DESCRIPTOR,
                             tools: vec![("go".into(), go.clone())],

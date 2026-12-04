@@ -327,13 +327,8 @@ impl crate::Ecosystem for Descriptor {
     ) -> Result<Prepared<'a>, String> {
         let manager = self.manager;
         let host = scanner.config.gitlab.host.as_str();
-        Ok(Prepared {
-            extract: Some(Box::new(move |path, text, out| {
-                let result = extract(manager, path, text, host, &mut out.skipped);
-                file_result(out, path, result);
-                Ok(())
-            })),
-            finish: None,
-        })
+        Ok(Prepared::each(move |path, text, skipped| {
+            extract(manager, path, text, host, skipped)
+        }))
     }
 }

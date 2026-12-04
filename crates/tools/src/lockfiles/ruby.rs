@@ -89,39 +89,25 @@ impl Runner {
         context: context::Context<'_>,
         jobs: &[&Job],
     ) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            baseline,
-            directory,
-            config,
-            versions,
-            maintenance,
-            public,
-        } = context;
-        let cwd = root.join(directory);
-        let lock = context::join(directory, "Gemfile.lock");
+        let cwd = context.cwd();
         let committed = std::fs::read_to_string(cwd.join("Gemfile.lock")).ok();
         if let Some(why) = committed.as_deref().and_then(refused_lock) {
-            return Err(refusal(directory, &why));
+            return Err(refusal(context.directory, &why));
         }
-        let gems: BTreeSet<_> = jobs
-            .iter()
-            .filter_map(|j| j.package().map(str::to_owned))
-            .collect();
+        let gems = context.packages(jobs);
         let mut args = vec!["lock".to_string(), "--update".into()];
-        if !maintenance {
+        if !context.maintenance {
             args.extend(gems.iter().cloned());
         }
-        let home = driver.join("ruby");
+        let home = context.driver.join("ruby");
         let path = |p: &str| home.join(p).to_string_lossy().into_owned();
         // Outside the checkout, so Bundler finds no file of the
         // repository's beyond the two it is given.
         let scratch = tempfile::Builder::new()
             .prefix("bundler-")
-            .tempdir_in(driver)
+            .tempdir_in(context.driver)
             .map_err(|e| e.to_string())?;
-        let ruby = ruby_version(&cwd, &context::version(versions, "ruby")?);
+        let ruby = ruby_version(&cwd, &context.version("ruby")?);
         let (credentials, entries) = self.bundler_env();
         let held = credentials::Held::of(entries.iter().copied());
         let invocation = |args| Invocation {
@@ -151,7 +137,7 @@ impl Runner {
             .collect(),
             held: held.clone(),
             refused: None,
-            public,
+            public: context.public,
             args,
         };
         if let Some(text) = &committed {
@@ -160,31 +146,25 @@ impl Runner {
         // Bundler moves a gem as far as its requirement allows and cannot be
         // told a version, so a package whose declaration stays as it is has
         // the requirement pinned for one resolution and restored for the next.
-        let mut pinned = pin::apply(root, directory, config, Manager::Bundler, jobs)?;
-        render(&cwd, scratch.path(), directory)?;
-        self.tool(driver, invocation(args)).await?;
+        let mut pinned = pin::apply(
+            context.root,
+            context.directory,
+            context.config,
+            Manager::Bundler,
+            jobs,
+        )?;
+        render(&cwd, scratch.path(), context.directory)?;
+        self.tool(context.driver, invocation(args)).await?;
         if !pinned.is_empty() {
             pinned.restore()?;
-            render(&cwd, scratch.path(), directory)?;
-            self.tool(driver, invocation(vec!["lock".to_string()]))
+            render(&cwd, scratch.path(), context.directory)?;
+            self.tool(context.driver, invocation(vec!["lock".to_string()]))
                 .await?;
         }
         let after = std::fs::read_to_string(scratch.path().join("Gemfile.lock"))
             .map_err(|_| "tool did not produce Gemfile.lock".to_owned())?;
         std::fs::write(cwd.join("Gemfile.lock"), &after).map_err(|e| e.to_string())?;
-        let before = baseline.get(&lock).map(|b| b.content.as_str());
-        let manifest = context::join(directory, "Gemfile");
-        let edited = baseline.get(&manifest).map(|b| b.content.clone())
-            != std::fs::read_to_string(root.join(&manifest)).ok();
-        if !maintenance && (edited || !gems.is_empty()) && before == Some(after.as_str()) {
-            let trigger = if edited {
-                context::Trigger::ManifestEdit
-            } else {
-                context::Trigger::TargetedUpgrade
-            };
-            return Err(context::unchanged("Gemfile.lock", directory, trigger));
-        }
-        Ok(())
+        context.ensure_lock_moved("Gemfile.lock", "Gemfile", !gems.is_empty())
     }
 }
 

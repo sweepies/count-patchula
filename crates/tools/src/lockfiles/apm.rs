@@ -14,46 +14,26 @@ pub(super) static DESCRIPTOR: Tool = Tool {
 
 impl Runner {
     pub(super) async fn apm_lock(&self, context: context::Context<'_>) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            baseline,
-            directory,
-            versions,
-            maintenance,
-            public,
-            ..
-        } = context;
-        let lock = context::join(directory, "apm.lock.yaml");
         let mut args = vec!["lock".to_string()];
-        if maintenance {
+        if context.maintenance {
             args.push("--update".into());
         }
         self.tool(
-            driver,
+            context.driver,
             Invocation {
                 descriptor: &DESCRIPTOR,
-                tools: vec![("apm".into(), context::version(versions, "apm")?)],
+                tools: vec![("apm".into(), context.version("apm")?)],
                 bin: caches::Bin::Apm,
-                cwd: Some(root.join(directory)),
+                cwd: Some(context.cwd()),
                 // APM clones each package from its own local bare cache.
                 env: vec![("GIT_ALLOW_PROTOCOL".into(), "https:file".into())],
                 held: credentials::Held::default(),
                 refused: None,
-                public,
+                public: context.public,
                 args,
             },
         )
         .await?;
-        let before = baseline.get(&lock).map(|b| b.content.as_str());
-        let after = std::fs::read_to_string(root.join(&lock)).ok();
-        if !maintenance && before == after.as_deref() {
-            return Err(context::unchanged(
-                "apm.lock.yaml",
-                directory,
-                context::Trigger::ManifestEdit,
-            ));
-        }
-        Ok(())
+        context.ensure_lock_changed("apm.lock.yaml", context::Trigger::ManifestEdit)
     }
 }

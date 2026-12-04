@@ -366,7 +366,17 @@ impl patchula_http::Transport for InventoryPages {
             )
         };
         let query = input["query"].as_str().unwrap();
-        let (name, value) = if query == patchula_update::INVENTORY_QUERY {
+        assert_eq!(
+            query,
+            patchula_update::INVENTORY_QUERY,
+            "unexpected inventory document: {query}"
+        );
+        let variables = &input["variables"];
+        let first = variables["first"] == true;
+        let summary = variables["summary"] == true;
+        let want_refs = variables["refs"] == true;
+        let want_issues = variables["issues"] == true;
+        let (name, value) = if first {
             // The first page asks for everything once.
             (
                 "first",
@@ -378,31 +388,10 @@ impl patchula_http::Transport for InventoryPages {
                     "issues":issues(&input)
                 }}}),
             )
-        } else if query == patchula_update::INVENTORY_NEXT_QUERY {
-            // Continuations carry the connections `$refs` and `$issues`
-            // include, the actor and the default branch's head — nothing
-            // else. The recorded name says which connections were asked.
-            let variables = &input["variables"];
-            let mut repository = json!({"defaultBranchRef":head});
-            if variables["refs"] == true {
-                repository["refs"] = refs(&input);
-            }
-            if variables["issues"] == true {
-                repository["issues"] = issues(&input);
-            }
-            let name = match (variables["refs"] == true, variables["issues"] == true) {
-                (true, true) => "next",
-                (true, false) => "refs",
-                (false, true) => "issues",
-                (false, false) => panic!("a continuation that asks for nothing"),
-            };
-            (
-                name,
-                json!({"data":{"viewer":{"login":"patchula[bot]"},"repository":repository}}),
-            )
-        } else if query == patchula_update::INVENTORY_LAST_QUERY {
+        } else if summary {
             // The closing re-read of the first page's constants, sent when
             // the walk paged: the same constants, no connections.
+            assert!(!want_refs && !want_issues);
             (
                 "last",
                 json!({"data":{"viewer":{"login":"patchula[bot]"},"nodes":[],"repository":{
@@ -412,7 +401,26 @@ impl patchula_http::Transport for InventoryPages {
                 }}}),
             )
         } else {
-            panic!("unexpected inventory document: {query}");
+            // Continuations carry the connections `$refs` and `$issues`
+            // include, the actor and the default branch's head — nothing
+            // else. The recorded name says which connections were asked.
+            let mut repository = json!({"defaultBranchRef":head});
+            if want_refs {
+                repository["refs"] = refs(&input);
+            }
+            if want_issues {
+                repository["issues"] = issues(&input);
+            }
+            let name = match (want_refs, want_issues) {
+                (true, true) => "next",
+                (true, false) => "refs",
+                (false, true) => "issues",
+                (false, false) => panic!("a continuation that asks for nothing"),
+            };
+            (
+                name,
+                json!({"data":{"viewer":{"login":"patchula[bot]"},"repository":repository}}),
+            )
         };
         self.0
             .lock()

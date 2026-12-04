@@ -12,7 +12,7 @@ use ratatui::{
     Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{
         Block, Borders, Cell, Clear, Paragraph, Row as TableRow, Table, TableState, Tabs, Wrap,
@@ -1048,6 +1048,45 @@ fn table_state(model: &mut Model, rows: usize, height: u16) -> TableState {
         .with_selected((rows > 0).then_some(model.cursor))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_table<'a>(
+    frame: &mut Frame,
+    model: &mut Model,
+    area: Rect,
+    title: String,
+    rows: Vec<TableRow<'a>>,
+    count: usize,
+    widths: impl IntoIterator<Item = Constraint>,
+    header: Option<&'a [&'a str]>,
+    spacing: Option<u16>,
+) {
+    let mut state = table_state(model, count, area.height);
+    let mut table = Table::new(rows, widths)
+        .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
+        .block(
+            Block::new()
+                .borders(Borders::TOP)
+                .title(title)
+                .title_style(Style::new().fg(palette::ACCENT.tui())),
+        );
+    if let Some(gap) = spacing {
+        table = table.column_spacing(gap);
+    }
+    if let Some(header) = header {
+        table = table.header(
+            TableRow::new(header.iter().copied())
+                .style(Style::new().fg(palette::ACCENT_DIM.tui()).bold()),
+        );
+    }
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn detail_block() -> Block<'static> {
+    Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(palette::MUTED.tui()))
+}
+
 fn draw_updates(frame: &mut Frame, model: &mut Model, area: Rect) {
     let [list, detail] = Layout::vertical([Constraint::Min(3), Constraint::Length(6)]).areas(area);
     let visible = model.visible();
@@ -1130,32 +1169,22 @@ fn draw_updates(frame: &mut Frame, model: &mut Model, area: Rect) {
             ])
         })
         .collect();
-    let mut state = table_state(model, visible.len(), list.height);
     let title = format!(
         " Updates ({} of {}, type: {}) ",
         visible.len(),
         model.updates.len(),
         model.filter.label()
     );
-    frame.render_stateful_widget(
-        Table::new(rows, widths.iter().map(|&w| Constraint::Length(w as u16)))
-            .column_spacing(GAP as u16)
-            .header(
-                TableRow::new(header).style(
-                    Style::new()
-                        .fg(palette::ACCENT_DIM.tui())
-                        .add_modifier(Modifier::BOLD),
-                ),
-            )
-            .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
-            .block(
-                Block::new()
-                    .borders(Borders::TOP)
-                    .title(title)
-                    .title_style(Style::new().fg(palette::ACCENT.tui())),
-            ),
+    render_table(
+        frame,
+        model,
         list,
-        &mut state,
+        title,
+        rows,
+        visible.len(),
+        widths.iter().map(|&w| Constraint::Length(w as u16)),
+        Some(&header),
+        Some(GAP as u16),
     );
     let text = match visible.get(model.cursor).map(|&i| &model.updates[i]) {
         Some(u) => vec![
@@ -1193,11 +1222,9 @@ fn draw_updates(frame: &mut Frame, model: &mut Model, area: Rect) {
         })],
     };
     frame.render_widget(
-        Paragraph::new(text).wrap(Wrap { trim: true }).block(
-            Block::new()
-                .borders(Borders::TOP)
-                .border_style(Style::new().fg(palette::MUTED.tui())),
-        ),
+        Paragraph::new(text)
+            .wrap(Wrap { trim: true })
+            .block(detail_block()),
         detail,
     );
 }
@@ -1259,6 +1286,7 @@ fn middle(text: &str, width: usize) -> String {
 }
 
 fn draw_held(frame: &mut Frame, model: &mut Model, area: Rect) {
+    let count = model.held.len();
     let rows: Vec<TableRow> = model
         .held
         .iter()
@@ -1272,39 +1300,28 @@ fn draw_held(frame: &mut Frame, model: &mut Model, area: Rect) {
             ])
         })
         .collect();
-    let mut state = table_state(model, model.held.len(), area.height);
-    frame.render_stateful_widget(
-        Table::new(
-            rows,
-            [
-                Constraint::Percentage(30),
-                Constraint::Percentage(18),
-                Constraint::Length(7),
-                Constraint::Fill(1),
-                Constraint::Fill(1),
-            ],
-        )
-        .header(
-            TableRow::new(["Dependency", "Version", "Type", "Published", "Eligible"])
-                .style(Style::new().fg(palette::ACCENT_DIM.tui()).bold()),
-        )
-        .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
-        .block(
-            Block::new()
-                .borders(Borders::TOP)
-                .title(format!(
-                    " Held back by the release-age wait ({}) ",
-                    model.held.len()
-                ))
-                .title_style(Style::new().fg(palette::ACCENT.tui())),
-        ),
+    render_table(
+        frame,
+        model,
         area,
-        &mut state,
+        format!(" Held back by the release-age wait ({count}) "),
+        rows,
+        count,
+        [
+            Constraint::Percentage(30),
+            Constraint::Percentage(18),
+            Constraint::Length(7),
+            Constraint::Fill(1),
+            Constraint::Fill(1),
+        ],
+        Some(&["Dependency", "Version", "Type", "Published", "Eligible"]),
+        None,
     );
 }
 
 fn draw_templates(frame: &mut Frame, model: &mut Model, area: Rect) {
     let [area, detail] = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).areas(area);
+    let count = model.templates.len();
     let rows: Vec<TableRow> = if model.templates.is_empty() {
         vec![TableRow::new(["No template updates. The night is quiet."])]
     } else {
@@ -1325,31 +1342,22 @@ fn draw_templates(frame: &mut Frame, model: &mut Model, area: Rect) {
             })
             .collect()
     };
-    let mut state = table_state(model, model.templates.len(), area.height);
-    frame.render_stateful_widget(
-        Table::new(
-            rows,
-            [
-                Constraint::Length(4),
-                Constraint::Percentage(36),
-                Constraint::Length(14),
-                Constraint::Length(14),
-                Constraint::Fill(1),
-            ],
-        )
-        .header(
-            TableRow::new(["", "Template", "Current", "Available", "Answers file"])
-                .style(Style::new().fg(palette::ACCENT_DIM.tui()).bold()),
-        )
-        .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
-        .block(
-            Block::new()
-                .borders(Borders::TOP)
-                .title(format!(" Template updates ({}) ", model.templates.len()))
-                .title_style(Style::new().fg(palette::ACCENT.tui())),
-        ),
+    render_table(
+        frame,
+        model,
         area,
-        &mut state,
+        format!(" Template updates ({count}) "),
+        rows,
+        count,
+        [
+            Constraint::Length(4),
+            Constraint::Percentage(36),
+            Constraint::Length(14),
+            Constraint::Length(14),
+            Constraint::Fill(1),
+        ],
+        Some(&["", "Template", "Current", "Available", "Answers file"]),
+        None,
     );
     let changes = match model.templates.get(model.cursor) {
         Some(t) => match &t.notice.compare_url {
@@ -1361,11 +1369,7 @@ fn draw_templates(frame: &mut Frame, model: &mut Model, area: Rect) {
     frame.render_widget(
         Paragraph::new(changes)
             .style(Style::new().fg(palette::MUTED.tui()))
-            .block(
-                Block::new()
-                    .borders(Borders::TOP)
-                    .border_style(Style::new().fg(palette::MUTED.tui())),
-            ),
+            .block(detail_block()),
         detail,
     );
 }
@@ -1428,20 +1432,16 @@ fn draw_found(frame: &mut Frame, model: &mut Model, area: Rect) {
         })
         .collect();
     let count = found.len();
-    let mut state = table_state(model, count, area.height);
-    frame.render_stateful_widget(
-        Table::new(rows, widths.iter().map(|&w| Constraint::Length(w as u16)))
-            .column_spacing(GAP as u16)
-            .header(TableRow::new(header).style(Style::new().fg(palette::ACCENT_DIM.tui()).bold()))
-            .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
-            .block(
-                Block::new()
-                    .borders(Borders::TOP)
-                    .title(format!(" Dependencies ({count}) "))
-                    .title_style(Style::new().fg(palette::ACCENT.tui())),
-            ),
+    render_table(
+        frame,
+        model,
         area,
-        &mut state,
+        format!(" Dependencies ({count}) "),
+        rows,
+        count,
+        widths.iter().map(|&w| Constraint::Length(w as u16)),
+        Some(&header),
+        Some(GAP as u16),
     );
 }
 
@@ -1452,18 +1452,16 @@ fn draw_list(frame: &mut Frame, model: &mut Model, area: Rect, title: &str, line
     } else {
         lines.into_iter().map(|l| TableRow::new([l])).collect()
     };
-    let mut state = table_state(model, count, area.height);
-    frame.render_stateful_widget(
-        Table::new(rows, [Constraint::Fill(1)])
-            .row_highlight_style(Style::new().bg(palette::SELECTION.tui()))
-            .block(
-                Block::new()
-                    .borders(Borders::TOP)
-                    .title(format!(" {title} ({count}) "))
-                    .title_style(Style::new().fg(palette::ACCENT.tui())),
-            ),
+    render_table(
+        frame,
+        model,
         area,
-        &mut state,
+        format!(" {title} ({count}) "),
+        rows,
+        count,
+        [Constraint::Fill(1)],
+        None,
+        None,
     );
 }
 

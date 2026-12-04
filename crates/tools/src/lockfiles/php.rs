@@ -45,32 +45,18 @@ impl Runner {
         context: context::Context<'_>,
         jobs: &[&Job],
     ) -> Result<(), Failure> {
-        let context::Context {
-            driver,
-            root,
-            baseline,
-            directory,
-            config,
-            versions,
-            maintenance,
-            public,
-        } = context;
-        let php = context::version(versions, "php")?;
+        let php = context.version("php")?;
         let full = context::numeric(&php, Some(3));
-        if config.lockfiles.php == PhpBuild::Static && !full {
+        if context.config.lockfiles.php == PhpBuild::Static && !full {
             return Err(format!(
                 "static PHP needs an exact version, not {php}; pin php to x.y.z or set lockfiles.php = \"compiled\""
             )
             .into());
         }
-        let cwd = root.join(directory);
-        let lock = context::join(directory, "composer.lock");
-        let packages: BTreeSet<_> = jobs
-            .iter()
-            .filter_map(|j| j.package().map(str::to_owned))
-            .collect();
+        let cwd = context.cwd();
+        let packages = context.packages(jobs);
         let mut args = vec!["update".to_string()];
-        if !maintenance {
+        if !context.maintenance {
             args.extend(packages.iter().cloned());
             // Only the transitive changes the requested versions need.
             args.extend(["--with-all-dependencies".into(), "--minimal-changes".into()]);
@@ -96,7 +82,7 @@ impl Runner {
             ]
             .map(String::from),
         );
-        let home = driver.join("composer");
+        let home = context.driver.join("composer");
         let path = |p: &str| home.join(p).to_string_lossy().into_owned();
         let mut env = vec![
             ("COMPOSER_HOME".into(), path("home")),
@@ -108,33 +94,24 @@ impl Runner {
             env.push(("COMPOSER_AUTH".into(), auth));
         }
         self.tool(
-            driver,
+            context.driver,
             Invocation {
                 descriptor: &DESCRIPTOR,
                 tools: tools(
-                    config.lockfiles.php,
+                    context.config.lockfiles.php,
                     &php,
-                    &context::version(versions, "composer")?,
+                    &context.version("composer")?,
                 ),
                 bin: caches::Bin::Composer,
                 cwd: Some(cwd),
                 env,
                 held: credentials::Held::of(entries.iter().copied()),
                 refused: None,
-                public,
+                public: context.public,
                 args,
             },
         )
         .await?;
-        let before = baseline.get(&lock).map(|b| b.content.as_str());
-        let after = std::fs::read_to_string(root.join(&lock)).ok();
-        if !maintenance && before == after.as_deref() {
-            return Err(context::unchanged(
-                "composer.lock",
-                directory,
-                context::Trigger::ManifestEdit,
-            ));
-        }
-        Ok(())
+        context.ensure_lock_changed("composer.lock", context::Trigger::ManifestEdit)
     }
 }
