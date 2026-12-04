@@ -565,7 +565,7 @@ const BACKENDS: &[Backend] = &[
 
 /// Top-level tables of a mise configuration that cannot change where a tool
 /// installs from, apart from `env` and `settings`, which are read below.
-const PLAIN_TABLES: [&str; 9] = [
+const PLAIN_TABLES: [&str; 10] = [
     "tools",
     "tasks",
     "task_config",
@@ -575,6 +575,8 @@ const PLAIN_TABLES: [&str; 9] = [
     "min_version",
     "redactions",
     "wrappers",
+    // Files mise links or edits in the home folder: no tool install.
+    "dotfiles",
 ];
 
 /// Core tools, whose `[settings]` tables move only themselves.
@@ -584,7 +586,7 @@ const CORE_TOOLS: [&str; 12] = [
 ];
 
 /// `[settings]` keys that cannot change where a tool installs from.
-const PLAIN_SETTINGS: [&str; 18] = [
+const PLAIN_SETTINGS: [&str; 21] = [
     "experimental",
     "lockfile",
     "idiomatic_version_file",
@@ -603,6 +605,12 @@ const PLAIN_SETTINGS: [&str; 18] = [
     "status",
     "task_output",
     "task_timings",
+    // The `[dotfiles]` feature's own settings.
+    "dotfiles",
+    // Which versions mise picks, by age; the Count applies its own release
+    // age, and the versions still come from the same place.
+    "minimum_release_age",
+    "minimum_release_age_excludes",
 ];
 
 /// The folders mise reads configuration from inside a directory, beside
@@ -801,6 +809,18 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
                         redirected = true;
                     }
                 }
+                // A core tool, or the build tool mise runs for it, reads
+                // variables named after it: `NODE_BUILD_MIRROR_URL`,
+                // python-build's `PYTHON_CONFIGURE_OPTS`, ruby-build's
+                // `RUBY_BUILD_*`. kerl builds Erlang and Elixir from `KERL_*`.
+                for tool in CORE_TOOLS {
+                    let named = key.starts_with(&format!("{}_", tool.to_ascii_uppercase()))
+                        || (matches!(tool, "erlang" | "elixir") && key.starts_with("KERL_"));
+                    if named {
+                        out.insert(format!("tool:{tool}"));
+                        redirected = true;
+                    }
+                }
                 if !redirected
                     && (["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
                         .contains(&key.as_str())
@@ -810,7 +830,17 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
                 {
                     // Where tools read their configuration, find commands,
                     // or download from: homes, paths, mirrors and proxies.
-                    out.insert("*".to_owned());
+                    // Only a package backend runs another program to
+                    // install, one that may read them; mise downloads every
+                    // other tool itself, reading only `MISE_*` and the
+                    // variables named above.
+                    out.extend(
+                        BACKENDS
+                            .iter()
+                            .filter(|backend| backend.package)
+                            .flat_map(|backend| backend.names.iter().copied())
+                            .map(str::to_owned),
+                    );
                 }
             }
         }

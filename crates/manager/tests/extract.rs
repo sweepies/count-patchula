@@ -4708,6 +4708,44 @@ os = "linux"
     );
 }
 
+/// Settings and variables move only the tools that read them: mise's own
+/// downloads read no generic variable, a core tool reads those named after
+/// it (or its build tool), and only package backends, which run another
+/// program to install, can read homes, paths, mirrors and proxies.
+#[test]
+fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
+    let tools = "[tools]\njq = \"1.7.1\"\nnode = \"22.0.0\"\nerlang = \"27.0\"\n\"npm:@acme/cli\" = \"1.0.0\"\n";
+    let lookup = |text: &str, name: &str| {
+        registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
+    };
+    // Dotfiles, release-age filters and a variable for another program.
+    let plain = format!(
+        "{tools}\n[env]\nBAO_CONFIG_PATH = \"/opt/bao.hcl\"\nVAULT_ADDR = \"http://bao:8200\"\n\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
+    );
+    for name in ["jq", "node", "erlang"] {
+        assert_eq!(lookup(&plain, name), None, "{name}");
+    }
+    // `BAO_CONFIG_PATH` reads as configuration to a package manager.
+    assert!(fails(lookup(&plain, "npm:@acme/cli")));
+    for (variable, moved) in [
+        (
+            "NODE_BUILD_MIRROR_URL = \"https://mirror.acme.dev\"",
+            "node",
+        ),
+        ("KERL_BUILD_DOCS = \"yes\"", "erlang"),
+        ("HTTPS_PROXY = \"http://proxy.acme.dev\"", "npm:@acme/cli"),
+    ] {
+        let text = format!("{tools}\n[env]\n{variable}\n");
+        for name in ["jq", "node", "erlang", "npm:@acme/cli"] {
+            assert_eq!(
+                fails(lookup(&text, name)),
+                name == moved,
+                "{variable} {name}"
+            );
+        }
+    }
+}
+
 /// The full extraction of `files`, as (file, name, package, registry).
 fn mise_extract(files: &[(&str, &str)]) -> Vec<(String, String, String, Option<String>)> {
     let files: Files = files

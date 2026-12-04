@@ -156,11 +156,17 @@ mise configuration's `[env]` (`NPM_CONFIG_*`, `PIP_*`, `UV_*`, `CARGO_*` and
 the like, or variables loaded from files through `_.file` or `_.source`),
 or the project's own `.npmrc` or `.yarnrc.yml` mentioning a registry, any `pip.conf` or `pip.ini`, Python
 index settings, Cargo registry settings, or NuGet feeds other than
-nuget.org's, in the tool's folder, above it or below it. Every tool fails
-its lookup where a mise configuration there holds
+nuget.org's, in the tool's folder, above it or below it. Variables for
+homes, paths, mirrors, proxies or configuration (`HTTPS_PROXY`,
+`*_CONFIG*`) fail those package backends' tools too: only they run
+another program to install. A variable named after a core tool, or the
+build tool mise runs for it (`NODE_BUILD_MIRROR_URL`,
+`PYTHON_CONFIGURE_OPTS`, `KERL_*` for Erlang and Elixir), fails that tool.
+Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
-`min_version`, `redactions` and `wrappers`, sets a `MISE_*` variable, or sets anything
-but a few plain settings such as `experimental` and `lockfile`; where a
+`min_version`, `redactions`, `wrappers` and `dotfiles`, sets a `MISE_*`
+variable, or sets anything but a few plain settings such as `experimental`,
+`lockfile`, `dotfiles` and `minimum_release_age`; where a
 `.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists; or
 where the Count cannot read the configuration. Options on the tool's own
 entry do not fail it: they go to mise with the lookup.
