@@ -20,7 +20,11 @@ zizmor = { version = "1.33.1", lazy = true }
 "forgejo:wvhulle/nu-lint" = { version = "1.9.2", api_url = "https://codeberg.org/api/v1", os = [
   "linux",
 ], lazy = true, lazy_bins = ["nu-lint"] }
-"cargo:nu-lint" = { version = "1.9.2", os = ["macos"], lazy = true, lazy_bins = ["nu-lint"] }
+"cargo:nu-lint" = { version = "1.9.2", os = [
+  "macos",
+], lazy = true, lazy_bins = [
+  "nu-lint",
+] }
 # The DeepSource CLI, for the deepsource agent skill. Its current builds are
 # published on cli.deepsource.com, not as GitHub releases.
 "http:deepsource" = { version = "2.0.55", url = 'https://cli.deepsource.com/build/deepsource_{{ version }}_{{ os(macos="darwin") }}_{{ arch(x64="amd64") }}.tar.gz' }
