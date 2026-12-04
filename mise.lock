@@ -1162,9 +1162,9 @@ url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/819508470"
 provenance = "github-attestations"
 
 [[tools.yarn]]
-version = "4.18.1"
+version = "4.19.0"
 backend = "vfox:jdx/vfox-yarn"
-specifiers = ["4.18.1"]
+specifiers = ["4.19.0"]
 
 [[tools.zig]]
 version = "0.17.0"
