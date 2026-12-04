@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-#MISE description="In the release bot's job: merge the release PR when its checks passed, it is the bot's bump of the current main, and a prerelease tag points at its head; at most weekly unless --now. Needs GH_TOKEN from openbao:lease"
+#MISE description="In the release bot's job: merge the release PR when its checks passed, it is the bot's bump of the current main, and a published prerelease of its head exists; at most weekly unless --now. Needs GH_TOKEN from openbao:lease"
 #MISE tools={gh="2.103.3"}
 #USAGE flag "--now" help="Merge regardless of when the latest release was"
 #USAGE flag "--dry-run" help="Make every check and print what would merge, but merge nothing"
@@ -26,12 +26,24 @@ def main [--now, --dry-run] {
   # The head must be exactly the bump of the current main to the version
   # release:next picks for it, so a commit pushed by hand never merges.
   let version = ^mise run --quiet release:candidate $pr.headRefOid --pr $pr.number | str trim
-  # The owner releases only what they watched work: a prerelease of this very
-  # head, which release:prerelease tagged. A newer main moves the head, so the
-  # older prerelease no longer counts.
-  let rcs = ^git tag --points-at $pr.headRefOid --list $"v($version)-rc.*" | lines | where {|tag| $tag =~ '-rc\.[1-9][0-9]*$' }
-  if ($rcs | is-empty) {
+  # The owner releases only what they watched work: a published prerelease of
+  # this very head, from a tag release:prerelease pushed. A tag whose release
+  # workflow failed has no published prerelease, so it does not count. A newer
+  # main moves the head, so an older prerelease no longer counts either.
+  let tags = ^git tag --points-at $pr.headRefOid --list $"v($version)-rc.*" | lines | where {|tag| $tag =~ '-rc\.[1-9][0-9]*$' }
+  if ($tags | is-empty) {
     error make --unspanned {msg: $"no prerelease tag v($version)-rc.<n> points at the release PR head ($pr.headRefOid); run the Release bot workflow with prerelease, watch it work, then release"}
+  }
+  let rcs = $tags | where {|tag| published-prerelease $repo $tag }
+  if ($rcs | is-empty) {
+    error make --unspanned {msg: $"($tags | str join ', ') at the release PR head has no published GitHub prerelease; its release workflow must succeed before the release"}
+  }
+  # Main must still be the head's parent when the merge starts, so the release
+  # holds the tree the prerelease was built from.
+  let main = ^gh api $"repos/($repo)/commits/main" --jq .sha | str trim
+  let parent = ^git rev-parse $"($pr.headRefOid)^" | str trim
+  if $main != $parent {
+    error make --unspanned {msg: $"main moved to ($main) after the checks; the bot moves the release PR, and it needs a new prerelease"}
   }
   if $dry_run {
     print $"would merge #($pr.number) at ($pr.headRefOid), prereleased as ($rcs | str join ', ')"
@@ -39,4 +51,15 @@ def main [--now, --dry-run] {
   }
   ^gh pr merge ($pr.number) --repo $repo --squash --subject $"($pr.title) \(#($pr.number)\)" --body "" --match-head-commit $pr.headRefOid
   print $"merged #($pr.number), prereleased as ($rcs | str join ', ')"
+}
+
+# True when the tag has a published (not draft) GitHub release marked as a
+# prerelease.
+def published-prerelease [repo: string, tag: string]: nothing -> bool {
+  let release = ^gh release view $tag --repo $repo --json isPrerelease,isDraft | complete
+  if $release.exit_code != 0 {
+    return false
+  }
+  let state = $release.stdout | from json
+  $state.isPrerelease and not $state.isDraft
 }

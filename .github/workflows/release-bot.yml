@@ -7,7 +7,7 @@ name: Release bot
 # merges that PR on its own. Running this workflow by hand with "prerelease"
 # tags the PR's head as v<version>-rc.<n>, which publishes a prerelease image
 # to watch on a server; running it with "release" merges the PR, but only when
-# a prerelease tag points at its head.
+# a published prerelease of its head exists.
 #
 # The bot acts as the sweepies-ops App, with a token leased from OpenBao: the
 # job's OIDC token logs in to the jwt/ role count-patchula-release, which only
