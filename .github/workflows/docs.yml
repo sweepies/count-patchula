@@ -34,7 +34,7 @@ concurrency:
 env:
   # The mise release jdx/mise-action installs, pinned so a new one arrives as
   # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.0"
+  PIN_MISE: "2026.12.2"
   MISE_LOCKED: "1"
   MISE_ENABLE_TOOLS: node,aube,nu
   # One task per step, so workflow commands (masks, GITHUB_ENV) reach the runner
