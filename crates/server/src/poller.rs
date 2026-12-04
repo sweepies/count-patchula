@@ -41,6 +41,7 @@ pub struct Tick {
     pub due: usize,
 }
 impl Tick {
+    #[cfg(feature = "testing")]
     pub(crate) fn add(&mut self, other: &Tick) {
         for (kind, count) in &other.polls {
             *self.polls.entry(*kind).or_default() += count;
