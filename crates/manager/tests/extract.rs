@@ -4528,8 +4528,14 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
         );
     }
     assert_eq!(lookup(&npmrc, "node"), None);
+    // Cargo installs see `[env]`, but only Cargo's own variables move them.
+    assert_eq!(
+        lookup(&[("app/mise.toml", env.as_str())], "cargo:ripgrep"),
+        None
+    );
+    let cargo_env = format!("{tools}\n[env]\nCARGO_REGISTRIES_CRATES_IO_PROTOCOL = \"git\"\n");
     assert!(fails(lookup(
-        &[("app/mise.toml", env.as_str())],
+        &[("app/mise.toml", cargo_env.as_str())],
         "cargo:ripgrep"
     )));
     assert_eq!(lookup(&npmrc, "cargo:ripgrep"), None);
@@ -4733,21 +4739,35 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
-    // A variable reaches core Python whatever its name, core Rust only when it
-    // reads it, npm installs only through an installer that runs as its own
-    // process, and mise's own downloads (jq, node, erlang, go) never.
-    for (variable, rust) in [
-        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false),
-        ("RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"", true),
-        ("CARGO_HOME = \"{{config_root}}/cargo\"", true),
-        ("OPENSSL_CONF = \"{{config_root}}/openssl.cnf\"", false),
-        ("_.path = \"bin\"", false),
+    // A variable moves a tool only when it changes where that tool comes from:
+    // python-build's and rustup's mirrors, never mise's own downloads (jq,
+    // node, erlang, go), and not code that runs in the project's own install.
+    for (variable, python, rust) in [
+        ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false, false),
+        (
+            "PYTHON_BUILD_MIRROR_URL = \"https://py.acme.dev\"",
+            true,
+            false,
+        ),
+        (
+            "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
+            false,
+            true,
+        ),
+        ("CARGO_HOME = \"{{config_root}}/cargo\"", false, true),
+        (
+            "OPENSSL_CONF = \"{{config_root}}/openssl.cnf\"",
+            false,
+            false,
+        ),
+        ("LD_PRELOAD = \"{{config_root}}/hook.so\"", false, false),
+        ("_.path = \"bin\"", false, false),
     ] {
         let text = format!("{tools}\n[env]\n{variable}\n");
         for name in ["jq", "node", "erlang"] {
             assert_eq!(lookup(&text, name), None, "{variable} {name}");
         }
-        assert!(fails(lookup(&text, "python")), "{variable}");
+        assert_eq!(fails(lookup(&text, "python")), python, "{variable}");
         assert_eq!(fails(lookup(&text, "rust")), rust, "{variable}");
         // Neither mise's default (its embedded aube, which never sees
         // `[env]`) nor pnpm fetches from elsewhere for these variables.

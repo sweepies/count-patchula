@@ -445,9 +445,6 @@ struct Backend {
 enum Env {
     /// mise installs its tools itself, out of `[env]`'s reach.
     None,
-    /// mise runs another program for it (a package manager, SwiftPM) with
-    /// the configuration's variables, and any of them may matter.
-    Any,
     /// mise runs a program whose documented configuration is these
     /// variables: an entry ending in `_` is a prefix, any other a name.
     Named(&'static [&'static str]),
@@ -457,7 +454,6 @@ impl Env {
     fn redirected_by(&self, key: &str) -> bool {
         match self {
             Env::None => false,
-            Env::Any => true,
             Env::Named(names) => names.iter().any(|name| {
                 if name.ends_with('_') && name.len() > 1 {
                     key.starts_with(name)
@@ -506,7 +502,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["pypi", "pipx"],
-        env: Env::Any,
+        env: Env::Named(PYPI_SOURCES),
         project: Some(Project {
             settings: |path| {
                 matches!(
@@ -519,7 +515,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["cargo"],
-        env: Env::Any,
+        env: Env::Named(CARGO_SOURCES),
         project: Some(Project {
             settings: crate::cargo::config_file,
             check: cargo_project,
@@ -527,12 +523,12 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["gem"],
-        env: Env::Any,
+        env: Env::Named(GEM_SOURCES),
         project: None,
     },
     Backend {
         names: &["dotnet"],
-        env: Env::Any,
+        env: Env::Named(DOTNET_SOURCES),
         project: Some(Project {
             settings: crate::nuget::config_file,
             check: dotnet_project,
@@ -540,7 +536,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["go"],
-        env: Env::Any,
+        env: Env::Named(GO_SOURCES),
         project: None,
     },
     // Backend kinds that install tools but read no registry settings the
@@ -589,7 +585,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         names: &["spm"],
-        env: Env::Any,
+        env: Env::Named(SPM_SOURCES),
         project: None,
     },
     // The AWS SDK runs inside mise and reads only mise's own environment.
@@ -622,15 +618,16 @@ const CORE_TOOLS: [&str; 12] = [
     "swift",
 ];
 
-/// The core tools whose installs read the configuration's `[env]`, and
-/// which of its variables: mise runs python-build and ruby-build with all
-/// of them, and takes rustup's mirrors (`RUSTUP_DIST_SERVER`, and
-/// `RUSTUP_UPDATE_ROOT`, from which it downloads and runs `rustup-init`)
-/// and the rustup and Cargo homes from it for Rust. mise installs every
-/// other core tool itself, out of `[env]`'s reach.
+/// The core tools whose installs read the configuration's `[env]`, and the
+/// variables among it that move where they come from: python-build's and
+/// ruby-build's mirrors and definitions, and rustup's mirrors
+/// (`RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`) and homes for Rust. mise
+/// installs every other core tool itself, out of `[env]`'s reach. The check
+/// is about where a tool comes from, not what runs in the project's own
+/// install, which the project controls anyway.
 const CORE_ENV: [(&str, Env); 3] = [
-    ("python", Env::Any),
-    ("ruby", Env::Any),
+    ("python", Env::Named(&["PYTHON_BUILD_"])),
+    ("ruby", Env::Named(&["RUBY_BUILD_"])),
     ("rust", Env::Named(&["RUSTUP_", "CARGO_HOME"])),
 ];
 
@@ -884,6 +881,31 @@ const NPM_ENV: &str = "env:npm";
 /// a variable that runs code in the project's own install (`LD_PRELOAD`,
 /// `NODE_OPTIONS`) changes nothing the Count looks up, and the project
 /// controls its own installs anyway.
+/// pip, uv and pipx: their index settings and config files, and the homes
+/// `pip.conf` and `uv.toml` are read from.
+const PYPI_SOURCES: &[&str] = &[
+    "PIP_",
+    "UV_",
+    "PIPX_",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "XDG_CONFIG_HOME",
+];
+/// Cargo: its registries and source replacement (`CARGO_REGISTRIES_*`,
+/// `CARGO_SOURCE_*`), and `CARGO_HOME` or `HOME`, where its configuration is.
+const CARGO_SOURCES: &[&str] = &["CARGO_", "HOME", "USERPROFILE"];
+/// RubyGems and Bundler: their sources and mirrors, and `~/.gemrc`.
+const GEM_SOURCES: &[&str] = &["GEM_", "BUNDLE_", "GEMRC", "HOME", "USERPROFILE"];
+/// NuGet and the .NET CLI: their feeds and config locations.
+const DOTNET_SOURCES: &[&str] = &["NUGET_", "DOTNET_", "HOME", "USERPROFILE", "APPDATA"];
+/// The go command: `GOPROXY`, `GOFLAGS`, `GOENV` and the rest, and the homes
+/// its env file is read from.
+const GO_SOURCES: &[&str] = &["GO", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"];
+/// SwiftPM fetches with git: `GIT_CONFIG_*` and the homes `.gitconfig` is read
+/// from can rewrite a dependency's URL.
+const SPM_SOURCES: &[&str] = &["GIT_", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
+
 const NPM_SOURCES: &[&str] = &[
     "NPM_CONFIG_",
     "PNPM_CONFIG_",

@@ -154,25 +154,31 @@ through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails its lookup
 where committed settings could send it elsewhere: the project's own
 `.npmrc`, `.yarnrc.yml` or `bunfig.toml` naming a registry, any `pip.conf`
 or `pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
-other than nuget.org's, in the tool's folder, above it or below it. Any
-variable in a mise configuration's `[env]` fails the tools whose installs
-read it, whatever its name: those package backends, `spm`, a backend the
-Count does not know (including a vfox or asdf plugin a short name's registry
-entry lists first), and core Python and Ruby (mise runs python-build and
-ruby-build with it). Core Rust fails only for the variables mise reads for
-it: `RUSTUP_*` (its mirrors) and `CARGO_HOME`. `core:` names, `nodejs` and
-`golang` count as the core tools they are. npm tools fail only when the
-project picks an installer that runs as its own process
-(`npm.package_manager` set to npm, pnpm, Bun or `aube_cli`) and `[env]` sets
-a variable that chooses where it fetches from: `NPM_CONFIG_*` (registries
-and scopes, in any case), `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
-`BUN_*`, or the homes its user `.npmrc` is read from (`HOME`, `USERPROFILE`,
-`XDG_CONFIG_HOME`). A variable that only runs code in the project's own
-install, such as `LD_PRELOAD` or `NODE_OPTIONS`, changes nothing the Count
-looks up. mise's default, its embedded aube, runs inside mise and never sees
-`[env]`. Choosing the installer fails nothing by itself, since the Count
-checks every installer's registry files. mise downloads every other tool
-itself, out of `[env]`'s reach.
+other than nuget.org's, in the tool's folder, above it or below it. A
+variable in a mise configuration's `[env]` fails a tool only when it can
+change where that tool comes from, for the installers that see `[env]`:
+`PIP_*`, `UV_*` and `PIPX_*` for pypi and pipx tools, `CARGO_*` for cargo,
+`GEM_*`, `BUNDLE_*` and `GEMRC` for gem, `NUGET_*` and `DOTNET_*` for
+dotnet, `GO*` for go, `GIT_*` for spm, and the homes each reads its user
+configuration from; python-build's `PYTHON_BUILD_*` and ruby-build's
+`RUBY_BUILD_*` for core Python and Ruby; and `RUSTUP_*` and `CARGO_HOME` for
+core Rust. A variable that only runs code in the project's own install, such
+as `LD_PRELOAD`, changes nothing the Count looks up. Any variable fails a
+tool whose backend the Count does not know, including a vfox or asdf plugin
+a short name's registry entry lists first, since the plugin's code can read
+anything. `core:` names, `nodejs` and `golang` count as the core tools they
+are. npm tools fail only when the project picks an installer that runs as
+its own process (`npm.package_manager` set to npm, pnpm, Bun or `aube_cli`)
+and `[env]` sets a variable that chooses where it fetches from:
+`NPM_CONFIG_*` (registries and scopes, in any case), `PNPM_CONFIG_*`,
+`AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, or the homes its user `.npmrc` is
+read from (`HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`). A variable that only
+runs code in the project's own install, such as `LD_PRELOAD` or
+`NODE_OPTIONS`, changes nothing the Count looks up. mise's default, its
+embedded aube, runs inside mise and never sees `[env]`. Choosing the
+installer fails nothing by itself, since the Count checks every installer's
+registry files. mise downloads every other tool itself, out of `[env]`'s
+reach.
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
