@@ -149,7 +149,7 @@ jobs:
           key: &cargo-downloads-key cargo-downloads-v1-${{ hashFiles('Cargo.lock') }}
           restore-keys: &cargo-downloads-restore cargo-downloads-v1-
       - if: needs.changes.outputs.rust_lint == 'true'
-        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         # The pinned action has no nonfatal-cache input. This also covers its post step.
         continue-on-error: true
         with:
@@ -221,7 +221,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         continue-on-error: true
         env:
           # A fixture-scan-only push restores the CLI build's bundle read-only
@@ -286,7 +286,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         continue-on-error: true
         env:
           # Selective runs restore the shard's full bundle read-only so a
@@ -336,7 +336,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         continue-on-error: true
         with:
           backend: github
@@ -386,8 +386,8 @@ jobs:
       - uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/corpus-cache/cache.sqlite
-          key: corpus-v3-${{ github.run_id }}
-          restore-keys: corpus-v3-
+          key: corpus-v4-${{ github.run_id }}
+          restore-keys: corpus-v4-
       # A dry run looks every dependency up and plans every branch, editing
       # each manifest in memory, without writing anything.
       - name: Look up and plan every corpus dependency
@@ -404,7 +404,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/corpus-cache/cache.sqlite
-          key: corpus-v3-${{ github.run_id }}
+          key: corpus-v4-${{ github.run_id }}
       - name: Publish the corpus report
         if: always()
         uses: actions/upload-artifact@v7.0.2
