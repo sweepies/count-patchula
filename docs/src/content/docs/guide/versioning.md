@@ -9,7 +9,7 @@ is rewritten.
 | Scheme | Used by | Notes |
 |---|---|---|
 | `semver` | npm, Cargo, most GitHub sources | npm and Cargo requirements are parsed separately: bare `1.2.3` is exact in npm and compatible in Cargo |
-| `docker` | container images | a numeric prefix plus a variant suffix that never changes (`-alpine`, `-bookworm`) |
+| `docker` | container images | a numeric prefix, an optional prerelease (`-rc.1`) and a variant suffix that never changes (`-alpine`, `-bookworm`) |
 | `pep440` | PEP 621, uv | epochs, pre/dev/post and local versions, `~=`, wildcards and exclusions |
 | `poetry` | Poetry | `^` keeps the leftmost nonzero part, `~` allows patches (minors for a bare major), `\|\|` separates alternatives |
 | `go` | Go modules | canonical `v` SemVer and pseudo-versions |
@@ -143,7 +143,18 @@ left as written, even under exact policy.
 
 ## Docker tags
 
-Numeric tags can have more than three parts, and the suffix after the number is
-a compatibility label, not a prerelease. `3.12-alpine` upgrades to
-`3.13-alpine`, never to `3.13-slim`. Floating tags such as `latest` and opaque
-ones get digest updates only.
+Numeric tags can have more than three parts. The suffix after the number is a
+variant, a compatibility label that a tag keeps: `3.12-alpine` upgrades to
+`3.13-alpine`, never to `3.13-slim`.
+
+A suffix that starts with a semver prerelease is a prerelease first:
+`-rc`, `-alpha`, `-beta`, `-pre` or `-preview` in any case, followed by up to
+two numbers (`-rc`, `-rc1`, `-rc.1`, `-rc.1.2`) or one hyphenated counter
+(`-beta-1`), then the end of the tag or another `-`. Whatever comes after it is the variant, so `1.0.0-rc.1-alpine` is
+the prerelease `rc.1` of `1.0.0` with the variant `-alpine`, and moves to
+`1.0.0-alpine` when that is released. Prereleases sort by semver precedence
+(`rc.2` before `rc.10`, and every `1.0.0-rc.N` below `1.0.0`), and are
+proposed only as the [lookup policy](/guide/lookup-policy/) allows. Any other
+suffix, such as `-slim`, `-jre`, `-r1` or a date, is all variant.
+
+Floating tags such as `latest` and opaque ones get digest updates only.

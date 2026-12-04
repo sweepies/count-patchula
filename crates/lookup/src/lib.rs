@@ -1615,6 +1615,10 @@ fn without_prerelease(scheme: Ecosystem, text: &str, parsed: &Parsed) -> String 
     if parsed.0.pre.is_empty() {
         return text.to_owned();
     }
+    // A Docker tag keeps its variant: `1.0.0-rc.1-alpine` is `1.0.0-alpine`.
+    if scheme == Ecosystem::Docker {
+        return patchula_versioning::docker_release(text);
+    }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for i in (1..chars.len()).rev() {
         let (at, c) = chars[i];
@@ -1737,8 +1741,15 @@ fn numeric_prefix(prefix: &str, version: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// `target` at the precision of `current`, a short numeric tag such as `v4`
+/// or `3.13`. Only a target that is all release numbers is shortened: one
+/// with a prerelease or variant (`3.14-rc.1`, `v5.0.0-beta.2`) is written
+/// whole, since cutting its numbers would name another tag than the one
+/// whose digest is pinned.
 fn action_value(current: &str, target: &str) -> String {
-    if let Some(n @ 1..=2) = numeric_fields(current) {
+    if let Some(n @ 1..=2) = numeric_fields(current)
+        && numeric_fields(target).is_some()
+    {
         let prefix = if current.starts_with('v') { "v" } else { "" };
         format!(
             "{prefix}{}",

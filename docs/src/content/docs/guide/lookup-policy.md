@@ -9,14 +9,21 @@ already a prerelease, or when a rule's `permitted` filter asks for them.
 
 A release is a prerelease when its version says so (`2.0.0-rc.1`, `3.0rc1`,
 `1.5-beta1`), or when its source marks it one: a GitHub release flagged as a
-prerelease, listed through mise. A `permitted` filter asks for a prerelease
+prerelease, listed through mise. A container image tag is a prerelease when
+its suffix starts with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview`
+(`0.12.0-rc.1`, `2.0-RC1`, `1.0.0-beta.2-alpine`); the rest of the suffix is
+its [variant](/guide/versioning/#docker-tags), which every candidate keeps.
+From `0.12.0-rc.1` the Count proposes `0.12.0-rc.2`, then `0.12.0`; from
+`1.0.0-rc.1-alpine`, the release is `1.0.0-alpine`. A `permitted` filter asks for a prerelease
 only on purpose; one that just narrows or excludes versions does not:
 
 - A `regex:` filter asks when it matches the prerelease but not the same
   version without its prerelease part, so the prerelease part is what
   matched: `regex:-rc\.` and `regex:nightly` ask, `regex:^2\.` does not.
   A version that is a prerelease only by its source's flag has no
-  prerelease part, so no `regex:` filter asks for it.
+  prerelease part, so no `regex:` filter asks for it. An image tag's
+  variant is not part of its prerelease part: `regex:-alpine$` does not
+  ask for `1.0.0-rc.1-alpine`.
 - A `semver:` range asks when it names a prerelease version itself and
   the prerelease is inside it: `semver:>=3.0.0-rc.1` or `semver:[1.0-beta1,2)` ask,
   `semver:^2` and `semver:[1,2)` do not.

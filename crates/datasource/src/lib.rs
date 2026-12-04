@@ -11,6 +11,7 @@ mod catalog;
 pub use catalog::{Catalog, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
+pub use compact::NPM_CATALOG;
 mod contents;
 mod dates;
 #[cfg(test)]

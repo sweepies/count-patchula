@@ -115,7 +115,7 @@ through it. See [mise backends](/renovate/departures/#mise-backends).
 | Renovate | Count Patchula |
 |---|---|
 | `npm`, `cargo`, `semver` | `semver`, with separate npm and Cargo requirement parsers |
-| `docker` | `docker` |
+| `docker` | `docker`, with `-rc.1`-style suffixes read as [prereleases](/renovate/departures/#docker-prereleases) |
 | `pep440`, `poetry` | `pep440`, `poetry` |
 | `gomod`, `go-mod-directive` | `go` |
 | `hashicorp` | `hashicorp` |

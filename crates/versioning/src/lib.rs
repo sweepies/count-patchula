@@ -9,6 +9,7 @@ mod extended;
 mod maven;
 mod nuget;
 mod rubygems;
+pub use extended::docker_release;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ecosystem {
@@ -165,7 +166,10 @@ impl Ecosystem {
             return composer::order(a, b);
         }
         if let (Some(a), Some(b)) = (&left.1, &right.1) {
-            return a.cmp(b);
+            // A Docker tag's release numbers come first, then its semver
+            // prerelease: 1.0.0-rc.2 sorts below 1.0.0. A PEP 440 version
+            // carries its prerelease inside `.1`, so this tie never splits it.
+            return a.cmp(b).then_with(|| left.0.pre.cmp(&right.0.pre));
         }
         // SemVer precedence ignores build metadata, including Go +incompatible.
         left.0.cmp_precedence(&right.0)
@@ -404,7 +408,8 @@ impl Ecosystem {
         })
     }
     /// Whether `candidate` is a release on `baseline`'s line: Maven keeps
-    /// the published variant, Docker keeps the tag's suffix and precision.
+    /// the published variant, Docker keeps the tag's variant and precision
+    /// (its prerelease is not part of the line: 1.0.0-rc.1 moves to 1.0.0).
     /// `baseline_text` and `candidate_text` are the source texts the parsed
     /// versions came from.
     pub fn same_release_line(
@@ -744,6 +749,11 @@ mod tests {
             ("3.20-alpine", "3.21.0-alpine", false),
             ("3.20", "3.20.0", false),
             ("3.20-alpine", "3.21-bookworm", false),
+            ("0.12.0-rc.1", "0.12.0-rc.2", true),
+            ("0.12.0-rc.1", "0.12.0", true),
+            ("0.11.1", "0.12.0-rc.1", true),
+            ("1.0.0-rc.1-alpine", "1.0.0-alpine", true),
+            ("1.0.0-rc.1-alpine", "1.0.0", false),
             ("1.2.3", "1.2.4", true),
             ("2024.01.01", "2024.02.02", true),
         ] {

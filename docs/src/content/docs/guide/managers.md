@@ -87,6 +87,9 @@ Actions and images are pinned to digests by default, keeping the version in a
 comment. A SHA pin with a version comment (`@8e5e7e5... # v4.2.2`) upgrades
 both; one without a comment cannot safely pick a replacement tag, so it stays
 put with a warning. Branch refs keep the branch and only refresh the digest.
+A short tag such as `v4` keeps its precision when it moves to a release
+(`v5`), but a prerelease target is written whole (`v5.0.0-rc.1`), since no
+short alias points at it.
 Hosted runner labels in `runs-on`, such as `ubuntu-24.04`, upgrade within
 their OS and architecture family; `ubuntu-latest` floats and is left alone.
 Flow-style YAML and YAML aliases at a version location are not editable yet
