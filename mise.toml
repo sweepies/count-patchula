@@ -3,7 +3,7 @@ rust = { version = "1.100.0", profile = "minimal", components = "clippy,rustfmt"
 mr-boxington = "2.0.0"
 usage = "7.5.0"
 tak = "0.0.18"
-zig = "0.17.0"
+zig = "0.17.1"
 # File tasks with real logic are nu scripts.
 nu = "0.117.0"
 node = "26.14.0"
