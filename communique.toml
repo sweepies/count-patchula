@@ -13,9 +13,17 @@ alternative to Renovate.
 system_extra = """
 The Count is referred to as "he". A light touch of his vampire whimsy is
 welcome in the opening line; the rest stays plain and specific.
+
+Breaking changes come first. A commit whose type ends in `!` (such as
+`refactor(server)!:`) or that carries a `BREAKING CHANGE:` footer is
+breaking. When the release has any, put a `## Breaking changes` section
+right after the opening line, before every other section: one entry per
+breaking change, saying what changed, who it affects (CLI users, App
+server operators, repository config) and exactly what to do to upgrade.
+Never fold a breaking change into the features or fixes lists.
 """
 
 [defaults]
-model = "claude-haiku-5-5"
+model = "claude-sonnet-5-5"
 repo = "sweepies/count-patchula"
 emoji = false
