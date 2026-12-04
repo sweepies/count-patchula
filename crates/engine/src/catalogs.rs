@@ -196,7 +196,7 @@ impl Engine {
             if vulnerable.contains(key) {
                 self.vulnerable_bound(key)
             } else {
-                self.catalog_bound(key)
+                self.exp_demand_bound(key, waits.get(key).copied().unwrap_or(0))
             }
         };
         let mut aged = Aged::default();

@@ -186,6 +186,22 @@ pub fn parse_scope(column: &str) -> Option<(u64, &str)> {
 /// accumulate: the next slot is counted from the period, not from the
 /// observation. Due at once when it was never observed; never with a zero
 /// bound.
+/// EXPERIMENT: batched polling for batchable sources (OSV listings and
+/// GraphQL tag and ref digests), on when `PATCHULA_EXP_BATCHED` is set.
+pub fn exp_batched() -> bool {
+    std::env::var_os("PATCHULA_EXP_BATCHED").is_some()
+}
+/// EXPERIMENT: the kinds batched polling pulls forward.
+fn exp_batchable(kind: Kind) -> bool {
+    matches!(kind, Kind::Advisory | Kind::Ref | Kind::Tag)
+}
+/// EXPERIMENT: a batched row's next poll, one period after this one, so
+/// rows polled together stay together; still inside the bound.
+fn exp_next_batched(observed_at: i64, max_age_ms: i64) -> i64 {
+    let margin = (max_age_ms / 20).clamp(30_000, 300_000).min(max_age_ms / 2);
+    observed_at + (max_age_ms - margin).max(1)
+}
+
 pub(crate) fn next_poll(seed: &str, observed_at: Option<i64>, max_age_ms: i64) -> i64 {
     if max_age_ms <= 0 {
         return NEVER;
@@ -759,6 +775,38 @@ impl Cache {
                     ))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut rows = rows;
+            // EXPERIMENT: a batchable source with a row due polls every row
+            // of it due within the next quarter of its bound too.
+            if exp_batched() {
+                let groups: std::collections::BTreeSet<(i64, String)> = rows
+                    .iter()
+                    .filter(|row| Kind::from_stored(row.1).is_some_and(exp_batchable))
+                    .map(|row| (row.1, row.2.clone()))
+                    .collect();
+                let seen: std::collections::BTreeSet<i64> = rows.iter().map(|row| row.0).collect();
+                let mut ahead = store.conn.prepare_cached(
+                    "SELECT id,kind,scope,key,source,max_age_ms,failures FROM fleet_watch \
+                     WHERE kind=?1 AND scope=?2 AND max_age_ms>0 \
+                     AND poll_at<=?3+max_age_ms/4 ORDER BY poll_at LIMIT ?4",
+                )?;
+                for (kind, scope) in groups {
+                    let more = ahead
+                        .query_map(params![kind, scope, now, limit as i64], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, i64>(5)?,
+                                r.get::<_, i64>(6)?,
+                            ))
+                        })?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    rows.extend(more.into_iter().filter(|row| !seen.contains(&row.0)));
+                }
+            }
             Ok(rows
                 .into_iter()
                 .filter_map(|(id, kind, scope, key, source, max_age_ms, failures)| {
@@ -857,12 +905,15 @@ impl Cache {
                                     polled.woken += 1;
                                 }
                             }
-                            observed.execute(params![
-                                id,
-                                found,
-                                now,
-                                next_poll(&key, Some(now), max_age_ms)
-                            ])?;
+                            let next = match Kind::from_stored(kind) {
+                                Some(kind)
+                                    if exp_batched() && exp_batchable(kind) && max_age_ms > 0 =>
+                                {
+                                    exp_next_batched(now, max_age_ms)
+                                }
+                                _ => next_poll(&key, Some(now), max_age_ms),
+                            };
+                            observed.execute(params![id, found, now, next])?;
                         }
                         Poll::Failed => {
                             polled.failed += 1;

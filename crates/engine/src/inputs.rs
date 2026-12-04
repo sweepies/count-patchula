@@ -140,6 +140,18 @@ impl Engine {
         self.poll_bound()
     }
 
+    /// EXPERIMENT: a demand-based catalog bound, on when
+    /// `PATCHULA_EXP_DEMAND_BOUNDS` is set: a dependent that waits needs the
+    /// catalog only every `reuse_hours(wait)`; one that does not, every F.
+    pub(crate) fn exp_demand_bound(&self, key: &LookupKey, wait_hours: u32) -> i64 {
+        match crate::catalogs::reuse_hours(wait_hours) {
+            Some(hours) if std::env::var_os("PATCHULA_EXP_DEMAND_BOUNDS").is_some() => {
+                i64::from(hours) * 3_600_000
+            }
+            _ => self.catalog_bound(key),
+        }
+    }
+
     /// The bound of a catalog a dependency with an open advisory reads:
     /// [`Engine::catalog_bound`], or `http.advisoryFreshnessSecs` when that
     /// is shorter, so a fix release is seen as soon as a new advisory is.
@@ -192,7 +204,7 @@ impl Engine {
                     let bound = if vulnerable {
                         self.vulnerable_bound(key)
                     } else {
-                        self.catalog_bound(key)
+                        self.exp_demand_bound(key, dep.needs.wait_hours)
                     };
                     catalogs
                         .entry(key)
