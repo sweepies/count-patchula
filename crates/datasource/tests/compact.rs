@@ -120,7 +120,10 @@ async fn fresh_reopen_304_changed_200_and_invalid_200_preserve_catalog_semantics
         BTreeMap::from([("accept".into(), "application/json".into())]),
     )
     .unwrap()
-    .representation(&patchula_cache::representation("npm-catalog-v2", 4));
+    .representation(&patchula_cache::representation(
+        patchula_datasource::NPM_CATALOG.name,
+        patchula_datasource::NPM_CATALOG.version,
+    ));
     let mut entry = cache.http_get(&key).await.unwrap().unwrap();
     assert!(
         entry.body.len() < 500,

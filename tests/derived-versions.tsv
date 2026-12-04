@@ -22,9 +22,9 @@
 # that every listed package is in Cargo.lock, so a typo fails.
 #
 # name	version	sources	deps	sha256
-npm-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,semver,serde,serde_json	ed9471ced45576f98c3f88d11c2309b42a782b054f0e7ea8a40cedf15e205890
-crates-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	ac235cc5ece3bbe640dd4012cd5d65b9e8ff597480fc5b43396398d658769e98
-pypi-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json	127a36c1a76d1b5af73314428a03efd9bfb80ee795ceb23cb0619e9469704f63
+npm-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,semver,serde,serde_json	baa6d92c8e4490ef8a16c4ee2905d2c0ebec873a1b5bffbd3309d2e5b968f9bc
+crates-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	f43afa27bb7f40bb8fe8b819ab2149ee2ce5dc2d493e14ed7825a4dc57720e5e
+pypi-catalog-v2	5	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json	b562370e628a6754526c6b33b41b13fda95881c6fcb34c44fffe396d7322f4b9
 terraform-catalog	9	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json	fa3d028e1db50d8240a61daadac6a05a16bd3fd92dbf6e95885d4f8738efc3a7
 helm-index	9	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json	2f8499d940845baa641316adbf87182e950d342a5f068d27d6a44d69959b906f
 pypi-index-catalog	9	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json	269b4c8b910f8fc8ba679f4432784cf7cb516397b1027201e7ef47f86d6082b5

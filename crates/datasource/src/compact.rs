@@ -59,7 +59,8 @@ pub(super) fn npm(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> {
     sort(&mut catalog.versions, Ecosystem::Npm);
     encode(catalog)
 }
-pub(crate) const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 5, npm);
+/// The npm catalog's derived representation; tests read the cache key from it.
+pub const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 5, npm);
 
 #[derive(Deserialize)]
 struct CrateVersion {
