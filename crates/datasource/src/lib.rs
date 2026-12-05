@@ -12,6 +12,8 @@ pub use catalog::{Catalog, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
 pub use compact::NPM_CATALOG;
+pub use docker::OCI_TAGS;
+pub use mirror::MISE_VERSIONS;
 mod contents;
 mod dates;
 #[cfg(test)]
@@ -23,6 +25,7 @@ mod helm;
 mod images;
 pub use images::{ImageSbom, Sbom};
 mod maven;
+mod mirror;
 mod mise;
 pub use mise::{MiseAccess, MiseRepository, mise_scope_rule};
 mod nix;

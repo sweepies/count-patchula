@@ -49,7 +49,9 @@ GitHub histories are read in pieces:
 - When the head did change, history is read newest first and merged into the
   cache until a known release turns up.
 - Tags use one conditional read of the matching refs, then hydrate only new or
-  moved tags.
+  moved annotated tags, for their tagger date and commit. A lightweight tag's
+  ref already names its commit and it has no tagger date, so it is never
+  hydrated.
 
 A history-head check cannot see a release deleted or edited behind an
 unchanged head. Webhook invalidation or periodic reconciliation covers that.

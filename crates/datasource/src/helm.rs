@@ -1043,9 +1043,50 @@ fn helm_walk(body: &mut dyn Read) -> std::result::Result<Vec<u8>, CacheError> {
             (name, chart)
         })
         .collect();
-    serde_json::to_vec(&charts).map_err(|_| CacheError::Document)
+    index(charts)
 }
-pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 9, helm);
+pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 10, helm);
+
+/// Where each chart's document sits in an indexed body, as `[start, length]`
+/// past the table.
+type Offsets = BTreeMap<String, (usize, usize)>;
+
+/// A repository's charts as one body a lookup reads one chart of: a JSON
+/// table of each chart's byte range, then every chart's own JSON document.
+/// A lookup parses the table and its chart, never the other charts.
+pub(crate) fn index(
+    charts: BTreeMap<String, HelmChart>,
+) -> std::result::Result<Vec<u8>, CacheError> {
+    let mut offsets = Offsets::new();
+    let mut documents = Vec::new();
+    for (name, chart) in charts {
+        let start = documents.len();
+        serde_json::to_writer(&mut documents, &chart).map_err(|_| CacheError::Document)?;
+        offsets.insert(name, (start, documents.len() - start));
+    }
+    let mut body = serde_json::to_vec(&offsets).map_err(|_| CacheError::Document)?;
+    body.extend(documents);
+    Ok(body)
+}
+
+/// One chart from a body `index` wrote; `None` when the repository has no
+/// chart of that name.
+pub(crate) fn chart(body: &[u8], name: &str) -> serde_json::Result<Option<HelmChart>> {
+    let mut table = serde_json::Deserializer::from_slice(body).into_iter::<Offsets>();
+    let offsets = match table.next() {
+        Some(offsets) => offsets?,
+        None => return Err(serde::de::Error::custom("an empty Helm index")),
+    };
+    let documents = &body[table.byte_offset()..];
+    let Some(&(start, length)) = offsets.get(name) else {
+        return Ok(None);
+    };
+    let document = start
+        .checked_add(length)
+        .and_then(|end| documents.get(start..end))
+        .ok_or_else(|| serde::de::Error::custom("a Helm chart outside its index"))?;
+    serde_json::from_slice(document).map(Some)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1105,7 +1146,7 @@ mod tests {
                 (name, chart)
             })
             .collect();
-        serde_json::to_vec(&charts).map_err(|_| CacheError::Document)
+        super::index(charts)
     }
 
     impl std::fmt::Debug for Ev {
@@ -1123,6 +1164,32 @@ mod tests {
                 Ev::StreamEnd => write!(f, "StreamEnd"),
             }
         }
+    }
+
+    /// A lookup reads its own chart's document from the indexed body and
+    /// no other: a broken neighbour does not fail it, a missing chart is
+    /// none, and a table pointing past the body fails.
+    #[test]
+    fn an_indexed_body_reads_one_chart() {
+        let body = b"apiVersion: v1\nentries:\n  a:\n    - version: 1.0.0\n  b:\n    - version: 2.0.0\n      sources: [https://github.com/o/b]\n";
+        let derived = helm(&mut &body[..]).unwrap();
+        let b = chart(&derived, "b").unwrap().unwrap();
+        assert_eq!(b.catalog.versions[0].version, "2.0.0");
+        assert_eq!(b.notes["2.0.0"].sources, ["https://github.com/o/b"]);
+        assert!(chart(&derived, "c").unwrap().is_none());
+        // Break chart `a`'s document in place: `b` still reads.
+        let mut table = serde_json::Deserializer::from_slice(&derived).into_iter::<Offsets>();
+        let offsets = table.next().unwrap().unwrap();
+        let at = table.byte_offset() + offsets["a"].0;
+        let mut broken = derived.clone();
+        broken[at] = b'!';
+        assert!(chart(&broken, "a").is_err());
+        assert_eq!(
+            chart(&broken, "b").unwrap().unwrap().catalog.versions.len(),
+            1
+        );
+        let cut = &derived[..derived.len() - 1];
+        assert!(chart(cut, "b").is_err());
     }
 
     /// A body arriving `size` bytes at a time.

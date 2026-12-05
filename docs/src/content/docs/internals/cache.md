@@ -65,8 +65,13 @@ Expiry keeps validators. An invalid compressed body is a miss, and its
 validators are never sent.
 
 Large registry bodies use a versioned local `representation` in the key. npm,
-Cargo sparse indexes, PyPI and GitHub REST release heads store a derived
-document with only the fields the Count reads, never the raw response.
+Cargo sparse indexes, PyPI, GitHub REST release heads and Git trees store a
+derived document with only the fields the Count reads, never the raw response.
+The mise-versions mirror's documents are stored as `mise-versions`, which
+lookups and release notes share, so each URL is cached once.
+A Helm repository's `index.yaml` is one request per repository but is stored
+chart by chart: a table of each chart's byte range, then each chart's own
+document, so a lookup parses the table and its own chart and never the rest.
 Derivation runs on `spawn_blocking`; a successful derived response streams
 straight into its derive worker, so the raw document is never held whole.
 The request's host permit is held until its body is read, so in-flight bodies

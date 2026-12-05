@@ -7,7 +7,6 @@ use patchula_testkit::derived::{Registered, erase, streams_the_same};
 /// Every `Derived` the crate registers.
 fn derives() -> Vec<Registered> {
     vec![
-        erase(crate::mirror::NOTES_MISE_VERSIONS),
         erase(crate::source::NOTES_SOURCE_NPM),
         erase(crate::source::NOTES_SOURCE_CRATES),
         erase(crate::source::NOTES_SOURCE_PYPI),

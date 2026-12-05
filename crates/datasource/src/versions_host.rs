@@ -34,7 +34,10 @@ impl Client {
             return Ok(None);
         }
         let url = mirror_url(package, kind);
-        let response = self.http.get(&url, "application/json").await;
+        let response = self
+            .http
+            .get_derived(&url, "application/json", &crate::mirror::MISE_VERSIONS)
+            .await;
         match response {
             Ok(response) => Ok(Some(serde_json::from_slice(&response.body)?)),
             Err(error) if fallback(&error) => Ok(None),

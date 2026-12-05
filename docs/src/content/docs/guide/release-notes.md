@@ -74,7 +74,9 @@ annotations:
 
 Plain entries (`- Fixed probe timeouts`) are listed as they are; structured
 ones are grouped by kind. A version in the range without the annotation says
-the chart lists no changes for it. Charts in an OCI registry are read one
+the chart lists no changes for it. One version's list is kept up to the
+12,000 bytes a dependency's notes can show, cut before the entry that would
+cross it; a cut list marks the notes incomplete. Charts in an OCI registry are read one
 version at a time, at most 32 per range; an `index.yaml` holds every version
 already.
 

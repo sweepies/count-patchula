@@ -945,9 +945,14 @@ async fn typed_responses_decode_through_the_generic_methods() {
 
 #[tokio::test]
 async fn a_decode_error_names_operation_and_field_path_but_never_the_value() {
-    // `truncated` wants a boolean and `viewer` a struct; each got a string a
-    // serde type-mismatch message would quote, and that text must not leak.
+    // `commit` and `viewer` want a struct and `truncated` a boolean; each
+    // got a string a serde type-mismatch message would quote, and that text
+    // must not leak.
     let (_directory, client) = json_client(BTreeMap::from([
+        (
+            "/repos/o/r/branches/main",
+            r#"{"name":"main","commit":"sensitive-body-text"}"#,
+        ),
         (
             "/repos/o/r/git/trees/abc",
             r#"{"tree":[],"truncated":"sensitive-body-text"}"#,
@@ -956,16 +961,23 @@ async fn a_decode_error_names_operation_and_field_path_but_never_the_value() {
     ]))
     .await;
     let error = client
-        .get_fresh::<model::Tree>("repos/o/r/git/trees/abc")
+        .get_fresh::<model::BranchHead>("repos/o/r/branches/main")
         .await
         .unwrap_err();
     assert_eq!(
         error,
         Error::Decode {
-            operation: "GET repos/o/r/git/trees/abc".into(),
-            path: "truncated".into()
+            operation: "GET repos/o/r/branches/main".into(),
+            path: "commit".into()
         }
     );
+    // A tree is compacted as it is read, so a malformed one fails there.
+    let error = client
+        .get_fresh::<model::Tree>("repos/o/r/git/trees/abc")
+        .await
+        .unwrap_err();
+    assert_eq!(error, Error::Json);
+    assert!(!format!("{error} {error:?}").contains("sensitive-body-text"));
     let error = client
         .graphql::<Data>("query{viewer{login}}", json!({}))
         .await

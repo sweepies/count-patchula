@@ -93,6 +93,12 @@ that skips revalidation on anything else fails with `Error::Unrevalidated`,
 and a unit test checks the path of every `get_immutable` call in the
 workspace against the list.
 
+Every Git tree read by SHA, immutable or revalidated, is stored as the
+`git-tree` derived representation: each entry's path, mode, type, SHA and
+size, without the per-entry API `url` and the tree's own `sha` and `url`. The
+client applies it to any `git/trees/{sha}` path, so the readers share one
+entry and none can store the raw response.
+
 ## Transport
 
 reqwest 0.13 uses HTTP/2 negotiation, rustls, gzip, brotli and zstd

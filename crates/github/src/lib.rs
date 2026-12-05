@@ -3,7 +3,10 @@
 
 pub mod app;
 mod blobs;
+pub mod compact_tree;
 mod credentials;
+#[cfg(test)]
+mod derive_parity;
 mod governor;
 mod identity;
 pub mod model;
@@ -580,6 +583,11 @@ impl Client {
             if read != Read::Revalidate && !unrevalidated::listed(&self.0.options.api_url, &url) {
                 return Err(Error::Unrevalidated);
             }
+            // Every tree read is stored compact, whoever asks.
+            let derived = derived.or_else(|| {
+                compact_tree::reads_tree(&self.0.options.api_url, &url)
+                    .then_some(&compact_tree::GIT_TREE)
+            });
             let mut request = self.request(Method::GET, url.clone());
             // One key per request: the client sends a fixed header set, so any
             // Vary the server names selects the same values every time.
