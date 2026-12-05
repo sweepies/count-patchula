@@ -548,6 +548,10 @@ struct Pending {
     bound: i64,
     /// What the event changed.
     reach: Reach,
+    /// Whether it happened before the repository gained its config and
+    /// was inherited then, see [`inherited`]. Its absorption records no
+    /// staleness: the repository had no answer to be stale in.
+    inherited: bool,
 }
 
 /// What an event changed in a repository, and so which differences it
@@ -574,6 +578,14 @@ impl Pending {
             at,
             bound: bounds.of(event, wait),
             reach,
+            inherited: false,
+        }
+    }
+    /// The same event, inherited by a repository that gained a config.
+    fn inherited(self) -> Self {
+        Self {
+            inherited: true,
+            ..self
         }
     }
     /// Whether this event can explain a difference in `group`.
@@ -631,7 +643,8 @@ impl std::fmt::Display for Group {
 
 /// What one observation of a repository books.
 struct Booked {
-    /// Each event it absorbed, with its staleness.
+    /// Each event it absorbed, with its staleness, but for the inherited
+    /// ones, which record none.
     absorbed: Vec<(Event, i64)>,
     /// Each difference newly past its bound.
     findings: Vec<Violation>,
@@ -654,10 +667,17 @@ struct Track {
 
 impl Track {
     /// Books one comparison at `now` and returns the staleness of each
-    /// event it absorbs and each difference newly past a bound.
+    /// event it absorbs and each difference newly past a bound. `settled`
+    /// is whether the comparison had both the server's settled row and
+    /// the oracle's.
     ///
     /// An event is absorbed once no difference it could explain remains,
-    /// and its staleness runs from the event's own instant. A difference
+    /// and its staleness runs from the event's own instant. Without a
+    /// settled row, as before a repository's first settled run, the
+    /// comparison says nothing about its dependencies, so it absorbs no
+    /// event: one it cannot see stays pending until a settled comparison
+    /// absorbs it or its own deadline passes, and one dropped at its
+    /// deadline records no staleness. A difference
     /// is judged against the latest deadline among the events that could
     /// explain it, or, when none can, one sweep after it was first seen:
     /// while it is still present, and once more when it heals. A
@@ -670,6 +690,7 @@ impl Track {
         now: i64,
         sweep: i64,
         groups: BTreeMap<Group, String>,
+        settled: bool,
     ) -> Booked {
         let last = std::mem::replace(&mut self.last, now);
         let mut findings = Vec::new();
@@ -704,9 +725,9 @@ impl Track {
             } else {
                 groups.keys().any(|g| p.covers(g))
             };
-            if open {
+            if open || (!settled && now <= p.deadline()) {
                 kept.push(p);
-            } else {
+            } else if settled && !p.inherited {
                 absorbed.push((p.event, now - p.at));
             }
         }
@@ -1512,11 +1533,22 @@ impl Sim {
     fn pend_reach(&mut self, repo: usize, event: Event, at: i64, reach: Reach) {
         let wait = self.repos[repo].wait;
         let pending = Pending::new(&self.bounds, event, wait, at, reach);
+        self.track(repo, pending);
+    }
+
+    fn track(&mut self, repo: usize, pending: Pending) {
         if let Some(track) = self.tracks.get_mut(&self.repos[repo].name) {
+            let inherited = if pending.inherited {
+                " (inherited)"
+            } else {
+                ""
+            };
+            track.history.push(format!(
+                "{} {}{inherited}",
+                world::iso(pending.at),
+                pending.event.name()
+            ));
             track.pending.push(pending);
-            track
-                .history
-                .push(format!("{} {}", world::iso(at), event.name()));
         }
     }
 
@@ -1740,7 +1772,9 @@ impl Sim {
                 let repo = &self.repos[r];
                 let earlier = inherited(&self.upstream, |p| repo.reads(p), wait, now, &self.bounds);
                 for Upstream { event, at, package } in earlier {
-                    self.pend(r, event, at, package);
+                    let reach = Reach::Package(self.name(package));
+                    let pending = Pending::new(&self.bounds, event, wait, at, reach);
+                    self.track(r, pending.inherited());
                 }
                 vec![r]
             }
@@ -2123,9 +2157,12 @@ impl Sim {
             // run: a quiet sweep finishes a repository only when its replay
             // hashes the same.
             let oracle = rows.iter().find(|r| &r.repository == repo);
-            let mut groups = match (self.rows.get(repo), oracle) {
-                (Some(old), Some(new)) => differences(old, new),
-                _ => BTreeMap::from([(Group::Row, "no settled or oracle row".to_owned())]),
+            let (mut groups, settled) = match (self.rows.get(repo), oracle) {
+                (Some(old), Some(new)) => (differences(old, new), true),
+                _ => (
+                    BTreeMap::from([(Group::Row, "no settled or oracle row".to_owned())]),
+                    false,
+                ),
             };
             // A dry run reads no PR inventory, so every branch it would
             // keep open reads `planned`: compare that set with the PRs the
@@ -2146,11 +2183,11 @@ impl Sim {
             groups.extend(open_pr_differences(&open, &planned, &closed));
             self.oracle
                 .insert(repo.clone(), (oracle.cloned(), planned.clone()));
-            verdicts.push((repo.clone(), groups));
+            verdicts.push((repo.clone(), groups, settled));
         }
         self.transport.on.store(true, Ordering::SeqCst);
-        for (repo, groups) in verdicts {
-            self.observe(&repo, groups);
+        for (repo, groups, settled) in verdicts {
+            self.observe(&repo, groups, settled);
         }
     }
 
@@ -2166,13 +2203,13 @@ impl Sim {
     }
 
     /// Books one comparison, see [`Track::observe`].
-    fn observe(&mut self, repo: &str, groups: BTreeMap<Group, String>) {
+    fn observe(&mut self, repo: &str, groups: BTreeMap<Group, String>, settled: bool) {
         self.checks.0 += 1;
         if groups.is_empty() {
             self.checks.1 += 1;
         }
         let track = self.tracks.get_mut(repo).expect("a tracked repository");
-        let booked = track.observe(repo, self.now, self.bounds.sweep, groups);
+        let booked = track.observe(repo, self.now, self.bounds.sweep, groups, settled);
         for (event, age) in booked.absorbed {
             self.staleness.entry(event.name()).or_default().push(age);
         }
@@ -2589,7 +2626,13 @@ mod tests {
 
     fn observe(track: &mut Track, now: i64, groups: &[Group]) -> Booked {
         let groups = groups.iter().map(|g| (g.clone(), "diff".to_owned()));
-        track.observe("o/r", now, HOUR_MS, groups.collect())
+        track.observe("o/r", now, HOUR_MS, groups.collect(), true)
+    }
+
+    /// An observation before the repository's first settled run.
+    fn observe_unsettled(track: &mut Track, now: i64) -> Booked {
+        let groups = BTreeMap::from([(Group::Row, "no settled or oracle row".to_owned())]);
+        track.observe("o/r", now, HOUR_MS, groups, false)
     }
 
     fn set(branches: &[&str]) -> BTreeSet<String> {
@@ -2750,6 +2793,91 @@ mod tests {
                 .len();
         }
         assert_eq!(unexplained, 1);
+    }
+
+    /// A repository waiting 24 hours that gains a config with its webhook
+    /// lost at `ADDED`, inheriting a release of acme/setup published at 0
+    /// and a tag move of acme/other 50 minutes before the config.
+    const ADDED: i64 = 8 * HOUR_MS;
+
+    fn dropped_config_track() -> Track {
+        let mut track = Track::default();
+        let added = Pending::new(
+            &BOUNDS,
+            Event::DroppedConfigAdded,
+            24,
+            ADDED,
+            Reach::Repository,
+        );
+        track.pending.push(added);
+        track
+            .pending
+            .push(pending(Event::Publish, 24, 0).inherited());
+        let moved = Pending::new(
+            &BOUNDS,
+            Event::ActionTagMove,
+            24,
+            ADDED - 50 * MIN,
+            Reach::Package("acme/other".to_owned()),
+        );
+        track.pending.push(moved.inherited());
+        track
+    }
+
+    fn events(track: &Track) -> Vec<Event> {
+        track.pending.iter().map(|p| p.event).collect()
+    }
+
+    #[test]
+    fn inherited_events_wait_for_the_first_settled_run() {
+        // The config-time check and one more find no settled row: they
+        // absorb nothing, and the tag move, whose bound ends 15 minutes
+        // after the config, is dropped without a staleness.
+        let mut track = dropped_config_track();
+        let booked = observe_unsettled(&mut track, ADDED);
+        assert!(booked.absorbed.is_empty() && booked.findings.is_empty());
+        assert_eq!(events(&track).len(), 3);
+        let booked = observe_unsettled(&mut track, ADDED + 20 * MIN);
+        assert!(booked.absorbed.is_empty() && booked.findings.is_empty());
+        assert_eq!(
+            events(&track),
+            vec![Event::DroppedConfigAdded, Event::Publish]
+        );
+        // The next sweep's probe runs it, served the catalog every reader
+        // is, read before the release: the release is missing.
+        let dep = Group::Dependency("acme/setup".to_owned());
+        let first = ADDED + 50 * MIN;
+        let booked = observe(&mut track, first, std::slice::from_ref(&dep));
+        assert_eq!(booked.absorbed, vec![(Event::DroppedConfigAdded, 50 * MIN)]);
+        assert!(booked.findings.is_empty(), "{:?}", booked.findings);
+        // It stays explained until the release's own bound ends.
+        for now in [first + 2 * HOUR_MS, 20 * HOUR_MS, 24 * HOUR_MS] {
+            let findings = observe(&mut track, now, std::slice::from_ref(&dep)).findings;
+            assert!(
+                findings.is_empty(),
+                "inside the publish's bound: {findings:?}"
+            );
+        }
+        // Healed: the release is absorbed with no staleness, as the
+        // repository had no answer when it was published.
+        let booked = observe(&mut track, 24 * HOUR_MS + MIN, &[]);
+        assert!(booked.absorbed.is_empty() && booked.findings.is_empty());
+        assert!(track.pending.is_empty());
+    }
+
+    #[test]
+    fn after_the_first_settled_run_an_inherited_event_keeps_its_bound() {
+        let mut track = dropped_config_track();
+        observe_unsettled(&mut track, ADDED);
+        let dep = Group::Dependency("acme/setup".to_owned());
+        observe(&mut track, ADDED + 50 * MIN, std::slice::from_ref(&dep));
+        // Past the release's 24-hour-5-minute bound the difference is a
+        // violation.
+        let findings = observe(&mut track, 24 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        assert!(findings.is_empty(), "{findings:?}");
+        let findings = observe(&mut track, 25 * HOUR_MS, std::slice::from_ref(&dep)).findings;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].events, vec!["publish"]);
     }
 
     #[test]

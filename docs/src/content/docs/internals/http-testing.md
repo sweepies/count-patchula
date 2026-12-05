@@ -235,7 +235,11 @@ gone by an observation is judged at that observation's instant, the first
 the oracle saw it gone, against the events pending when it was last seen,
 so one that heals between two observations still counts. An event that
 arrives after that last sighting is not used for it. An event is absorbed, and its staleness from its own instant
-recorded, once no difference it could explain remains.
+recorded, once no difference it could explain remains. A comparison without
+the server's settled row, as before a repository's first settled run, says
+nothing about its dependencies, so it absorbs no event: one it cannot see
+stays pending until a settled comparison absorbs it, or is dropped without a
+staleness once its own deadline passes.
 
 The bounds, from the code and the default settings:
 
@@ -259,7 +263,8 @@ their bounds at its wait, each from its own instant, with the release
 reaching the wait that each publish brings: its first runs read stored
 catalogs and advisory listings by the same reuse rules as every other
 reader, so a release published before the config can be missing from its
-answer until the release's own bound ends. A lost merge or close of the Count's PR
+answer until the release's own bound ends. An inherited event records no
+staleness when absorbed, as the repository had no answer when it happened. A lost merge or close of the Count's PR
 covers the rest of the row, every PR difference and the dependency its
 branch updates, and stays pending until none of those differences remains:
 a close changes no commit, so the row alone cannot tell it was seen. The
