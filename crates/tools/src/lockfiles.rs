@@ -15,6 +15,7 @@ mod nix;
 mod node;
 mod php;
 mod pin;
+mod pkl;
 mod process;
 mod python;
 mod ruby;
@@ -401,6 +402,7 @@ impl Runner {
                 Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
                 Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
                 Ecosystem::Helm => self.helm_lock(context).await?,
+                Ecosystem::Pkl => self.pkl_lock(context).await?,
             }
         }
         // Only manifests and lockfiles can enter the API commit. Reject links,
@@ -829,6 +831,22 @@ fn validate_targets(
                     target.package
                 ));
             }
+        }
+        // A project's lock must resolve the version the update asked for,
+        // or a newer one of its major version that another package in the
+        // graph asks for.
+        if leaf == patchula_manager::pkl::PKL_PROJECT
+            && let Some(lock) = files.get(&context::join(
+                directory(target.file),
+                patchula_manager::pkl::PKL_PROJECT_LOCK,
+            ))
+            && let Some(requested) = target.version.or(target.value)
+            && !pkl::locked(lock, target.package, requested)
+        {
+            return Err(format!(
+                "lockfile did not resolve {} to requested version {requested}",
+                target.package
+            ));
         }
         // A manifest proves its declared target only for managers whose
         // ecosystem's descriptor says `validate_targets` reads declarations

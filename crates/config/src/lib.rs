@@ -8,9 +8,14 @@ pub use matching::{ConfigRegex, Filter, Pattern, Patterns};
 mod model;
 mod package;
 mod pkl_package;
+mod pkl_project;
 pub use pkl_package::{
     PklPackage, VERSION_PLACEHOLDER, github_segment, pkl_authority, pkl_package, pkl_pinned,
     pkl_pinned_name, pkl_semver, pkl_uri_path, tag_affixes,
+};
+pub use pkl_project::{
+    PklProject, PklProjectDependency, PklProjectSource, PklString, pkl_literal, pkl_project,
+    render_pkl_project,
 };
 pub mod settings;
 pub use package::{

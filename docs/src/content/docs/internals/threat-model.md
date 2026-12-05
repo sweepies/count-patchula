@@ -180,6 +180,18 @@ On top of that, each tool keeps the rule like this:
   `gemspec`, `path:`, `git:`, `github:` and other forge keys, `git_source`,
   `plugin`, `eval_gemfile`, `install_if`, any line the Count does not read,
   and a lock with `GIT`, `PATH` or `PLUGIN SOURCE` sections are refused.
+- **Pkl**: a `PklProject` is Pkl, and `pkl project resolve` evaluates it,
+  so Pkl never reads the repository's. The Count reads the dependencies
+  from the project's tokens, only as string literals in `dependencies`
+  entries of a module that amends `pkl:Project` itself, renders a project
+  declaring exactly those, and runs Pkl on it in a scratch directory
+  outside the checkout; only `PklProject.deps.json` comes back. A project
+  whose dependencies need evaluating, a local dependency, and a project
+  another project's lock records as a local dependency are refused. Pkl
+  reads `~/.pkl/settings.pkl` from the account's home whatever `HOME`
+  says, so the run passes a settings module of the Count's own, which
+  carries the operator's headers, and `--no-cache`. Resolving reads
+  package metadata, over HTTPS only, and runs nothing it fetches.
 - **dotnet**: `packages.lock.json` is not regenerated at all. `dotnet
   restore` evaluates MSBuild projects, props and targets from the repository
   and from every package it restores, so every update that would move one is

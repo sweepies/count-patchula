@@ -121,6 +121,32 @@ fn a_helm_chart_lock_is_regenerated_beside_its_chart() {
     );
 }
 
+/// A project's lock is regenerated beside its `PklProject`; a module's
+/// package imports have no lock.
+#[test]
+fn a_pkl_project_lock_is_regenerated_beside_its_project() {
+    let dep = dependency(Manager::Pkl, "config/PklProject");
+    assert_eq!(job(&dep, &update(), &paths(&[])).unwrap(), None);
+    let j = job(&dep, &update(), &paths(&["config/PklProject.deps.json"]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (j.ecosystem, j.directory.as_str(), j.scope),
+        (Ecosystem::Pkl, "config", Scope::Directory)
+    );
+    let dep = dependency(Manager::Pkl, "config/main.pkl");
+    assert_eq!(
+        job(&dep, &update(), &paths(&["config/PklProject.deps.json"])).unwrap(),
+        None
+    );
+    // A lock above the project is another project's.
+    let dep = dependency(Manager::Pkl, "config/sub/PklProject");
+    assert_eq!(
+        job(&dep, &update(), &paths(&["config/PklProject.deps.json"])).unwrap(),
+        None
+    );
+}
+
 /// A chart of `apiVersion: v1` keeps `requirements.lock`, which Helm
 /// regenerates from either of its manifests.
 #[test]

@@ -58,7 +58,7 @@ Managers the Count supports, under Renovate's names:
 | `gitlabci-include` | `gitlabci-include` | |
 | `nix` | `nix` | on by default; inputs resolved by nix itself, not `git-refs` |
 | `apm` | `apm` | `apm.lock.yaml` refreshed with `apm lock`; commit pins by default |
-| `pkl` | `pkl` | Renovate's manager is still an open pull request; looked up in a `pkl` source rather than `github-releases`, so packages of one repository stay apart; a package shares a PR with its repository's other dependencies, such as the mise tool or Go module it ships with; packages on any host, found through their metadata, and URIs that pin a checksum, updated with the new version's; `PklProject` dependencies are not read |
+| `pkl` | `pkl` | Renovate's manager is still an open pull request; looked up in a `pkl` source rather than `github-releases`, so packages of one repository stay apart; a package shares a PR with its repository's other dependencies, such as the mise tool or Go module it ships with; packages on any host, found through their metadata, and URIs that pin a checksum, updated with the new version's; `PklProject` dependencies read without evaluating the project, a `checksums` block moved with its version, and `PklProject.deps.json` regenerated; local project dependencies are not followed |
 | `regex` | `regex` | Pkl extractors |
 
 Renovate managers with no Count equivalent yet:
@@ -140,6 +140,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `uv.lock`, `poetry.lock`, `pdm.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
 | `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/guide/lockfiles/#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | yes, with `helm dependency update`; the chart archives it downloads are not kept |
+| `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/guide/lockfiles/#what-is-refused) |
 | `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/guide/lockfiles/#what-is-refused)) |
 | `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/guide/lockfiles/#what-is-refused) |
 | `composer.lock` | yes |
