@@ -7,7 +7,7 @@ use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 use toml_edit::{Document, Item, Value};
 
-const PORTAL: &str = "https://plugins.gradle.org/m2";
+pub(crate) const PORTAL: &str = "https://plugins.gradle.org/m2";
 
 pub(super) fn plugin(id: &str) -> String {
     join_package(PORTAL, &format!("{id}:{id}.gradle.plugin"))
@@ -299,8 +299,9 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
     }
 }
 
-/// Maven Central, Google's Maven repository and the Gradle Plugin Portal,
-/// for `crate::origins`: the public repositories Maven lookups use.
+/// Maven Central, Google's Maven repository, the Gradle Plugin Portal and
+/// JCenter, for `crate::origins`: the public repositories Maven lookups
+/// treat as one.
 pub(crate) const MAVEN_PUBLIC: crate::origins::Public = crate::origins::Public {
     source: Source::Maven,
     label: "https://repo.maven.apache.org/maven2",
@@ -310,6 +311,7 @@ pub(crate) const MAVEN_PUBLIC: crate::origins::Public = crate::origins::Public {
         "maven.google.com",
         "dl.google.com",
         "plugins.gradle.org",
+        "jcenter.bintray.com",
     ],
 };
 
@@ -443,7 +445,7 @@ fn string_after<'s>(
 
 /// The folder of the build `path` belongs to: the nearest folder at or
 /// above it with a settings script, as a path prefix.
-fn root_folder(files: &Files, path: &str) -> Option<String> {
+pub(crate) fn root_folder(files: &Files, path: &str) -> Option<String> {
     // `buildSrc` is a build of its own, for its own scripts; its plugins
     // run in the main build.
     if let Some(at) = path
@@ -477,7 +479,7 @@ fn root_folder(files: &Files, path: &str) -> Option<String> {
 /// path: a plain string, a project's or the root project's `file(…)`, or a
 /// string starting with the project's or root project's folder (`$rootDir`,
 /// `${rootDir}`, `$projectDir`, `${projectDir}`); none for anything else.
-fn applied_script(
+pub(crate) fn applied_script(
     files: &Files,
     path: &str,
     text: &str,
@@ -626,8 +628,8 @@ pub(crate) fn wanted(files: &Files) -> (Vec<String>, Vec<String>) {
     let mut builds = Vec::new();
     let mut scripts = Vec::new();
     for (path, text) in files.iter().filter(|(path, _)| logic_source(path)) {
-        // An unread script names nothing more to read; `private_repositories`
-        // fails its lookups.
+        // An unread script names nothing more to read; `scan` fails its
+        // lookups.
         let Ok(text) = text.read() else {
             continue;
         };
@@ -654,9 +656,9 @@ struct Lexer<'a> {
     /// The text with only comments blanked, from the same pass, so both
     /// views agree on where every comment and string is.
     kept: Vec<u8>,
-    /// Each string's start and literal text, with `$` standing for each
-    /// template.
-    strings: Vec<(usize, String)>,
+    /// Each string's start, end and literal text, with `$` standing for
+    /// each template.
+    strings: Vec<(usize, usize, String)>,
     /// Kotlin: raw strings take no escapes, and backticks quote names.
     kotlin: bool,
     /// Java: strings hold no templates, and there are no slashy strings.
@@ -813,8 +815,11 @@ impl Lexer<'_> {
                 return None;
             }
             if bytes[i..].starts_with(close) {
-                self.strings
-                    .push((start, String::from_utf8_lossy(&literal).into_owned()));
+                self.strings.push((
+                    start,
+                    i + close.len(),
+                    String::from_utf8_lossy(&literal).into_owned(),
+                ));
                 return Some(i + close.len());
             }
             let escape: &[u8] = if open == b"/" { b"\\/" } else { b"$/" };
@@ -849,8 +854,11 @@ impl Lexer<'_> {
                 return None;
             }
             if bytes[i..].starts_with(quote) {
-                self.strings
-                    .push((start, String::from_utf8_lossy(&literal).into_owned()));
+                self.strings.push((
+                    start,
+                    i + width,
+                    String::from_utf8_lossy(&literal).into_owned(),
+                ));
                 return Some(i + width);
             }
             let raw = self.kotlin && width == 3;
@@ -878,6 +886,20 @@ impl Lexer<'_> {
 /// offsets, and the strings' literal text with where they start; none when
 /// a comment, string or template does not end, or braces do not balance.
 fn code(path: &str, text: &str) -> Option<(String, Vec<(usize, String)>)> {
+    let (code, strings) = lexed(path, text)?;
+    let strings = strings
+        .into_iter()
+        .map(|(start, _, literal)| (start, literal))
+        .collect();
+    Some((code, strings))
+}
+
+/// Code as `code` blanks it, with each string's start, end and literal
+/// text, sorted by where it starts.
+pub(crate) type Lexed = (String, Vec<(usize, usize, String)>);
+
+/// `code`, with each string's end as well, sorted by where it starts.
+pub(crate) fn lexed(path: &str, text: &str) -> Option<Lexed> {
     let mut lexer = Lexer {
         bytes: text.as_bytes(),
         out: text.as_bytes().to_vec(),
@@ -891,7 +913,9 @@ fn code(path: &str, text: &str) -> Option<(String, Vec<(usize, String)>)> {
     // Blanking replaced whole bytes, so a multi-byte character inside a
     // string becomes spaces and the rest stays as it was.
     let code = String::from_utf8(lexer.out).ok()?;
-    Some((code, lexer.strings))
+    let mut strings = lexer.strings;
+    strings.sort_by_key(|(start, _, _)| *start);
+    Some((code, strings))
 }
 
 /// `text` with only its comments blanked, keeping offsets and strings, for
@@ -986,160 +1010,30 @@ fn skip_ws(code: &str, mut i: usize) -> usize {
     i
 }
 
-/// The index just past the bracket at `open` (`{` or `(`); none when it
-/// never closes. Strings and comments are blanked in `code`, so plain
-/// counting finds the match.
-fn matching(code: &str, open: usize) -> Option<usize> {
-    let (left, right) = match code.as_bytes()[open] {
-        b'{' => (b'{', b'}'),
-        b'(' => (b'(', b')'),
-        _ => return None,
-    };
-    let mut depth = 0usize;
-    for (n, b) in code.as_bytes()[open..].iter().enumerate() {
-        match b {
-            _ if *b == left => depth += 1,
-            _ if *b == right => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + n + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The literal of the string starting at `at`, when one does.
-fn string_at(strings: &[(usize, String)], at: usize) -> Option<&str> {
-    strings
-        .iter()
-        .find(|(start, _)| *start == at)
-        .map(|(_, s)| s.as_str())
-}
-
 /// Calls that name a public repository: `mavenCentral()`, `google()`,
 /// `gradlePluginPortal()` and `jcenter()`. Given a body —
-/// `mavenCentral { url = "…" }` — they name one the Count does not read.
-const PUBLIC_REPOS: [&str; 4] = ["mavenCentral", "google", "gradlePluginPortal", "jcenter"];
+/// `mavenCentral { content { … } }` — they may be filtered or moved, which
+/// `gradle_repositories` reads.
+pub(crate) const PUBLIC_REPOS: [&str; 4] =
+    ["mavenCentral", "google", "gradlePluginPortal", "jcenter"];
 
-/// Whether the `repositories` call ending at `end` mutates the handler —
-/// `repositories.all { … }`, `repositories.add(…)` — which the Count does
-/// not read.
-fn handler_mutation(code: &str, end: usize) -> bool {
-    let bytes = code.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    if bytes.get(skip_ws(code, end)) != Some(&b'.') {
-        return false;
-    }
-    let j = skip_ws(code, skip_ws(code, end) + 1);
-    let e = (j..code.len())
-        .find(|&k| !word(bytes[k]))
-        .unwrap_or(code.len());
-    matches!(&code[j..e], "all" | "add" | "addAll")
+/// What reading a Gradle build's logic for repositories found.
+pub(crate) struct Scan<'a> {
+    /// The build logic read: scripts, build-logic sources, and what they
+    /// include and apply.
+    pub logic: BTreeSet<&'a str>,
+    /// Whether any of it adds, or could add, a repository besides Maven
+    /// Central, Google's, the Gradle Plugin Portal and JCenter, or filters
+    /// one.
+    pub private: bool,
 }
 
-/// The address a repository call names, for the warning that says why the
-/// build's lookups fail: the literal a `url` or `setUrl` statement gives
-/// in its argument list or block — `url = "…"`, `setUrl("…")`,
-/// `url = uri("…")` — `maven "…"` bare, or the one literal an argument
-/// list holds, as `maven("…")`. `None` when the Count reads no address
-/// there; the lookups fail either way.
-fn repo_url(code: &str, strings: &[(usize, String)], end: usize) -> Option<String> {
-    let bytes = code.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = skip_ws(code, end);
-    if matches!(bytes.get(i), Some(b'"' | b'\'')) {
-        return string_at(strings, i)
-            .filter(|url| !url.contains('$'))
-            .map(str::to_owned);
-    }
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    if bytes.get(i) == Some(&b'(') {
-        let close = matching(code, i)?;
-        ranges.push(i + 1..close - 1);
-        i = skip_ws(code, close);
-    }
-    if bytes.get(i) == Some(&b'{') {
-        let close = matching(code, i)?;
-        ranges.push(i + 1..close - 1);
-    }
-    if ranges.is_empty() {
-        return None;
-    }
-    for range in &ranges {
-        let mut j = range.start;
-        while j < range.end {
-            if !word(bytes[j]) || (j > range.start && word(bytes[j - 1])) {
-                j += 1;
-                continue;
-            }
-            let e = (j..range.end)
-                .find(|&k| !word(bytes[k]))
-                .unwrap_or(range.end);
-            if matches!(&code[j..e], "url" | "setUrl") {
-                let mut k = skip_ws(code, e);
-                if matches!(bytes.get(k), Some(b'=' | b':' | b'(')) {
-                    k = skip_ws(code, k + 1);
-                }
-                // `url = uri("…")` and `setUrl(uri("…"))`.
-                if code[k..].starts_with("uri") && !bytes.get(k + 3).is_some_and(|b| word(*b)) {
-                    k = skip_ws(code, k + 3);
-                    if bytes.get(k) == Some(&b'(') {
-                        k = skip_ws(code, k + 1);
-                    }
-                }
-                if let Some(url) = string_at(strings, k).filter(|url| !url.contains('$')) {
-                    return Some(url.to_owned());
-                }
-            }
-            j = e;
-        }
-    }
-    // `maven("…")`: the one literal a lone argument list holds.
-    let [range] = ranges.as_slice() else {
-        return None;
-    };
-    if bytes[range.start - 1] != b'(' {
-        return None;
-    }
-    let mut in_range = strings.iter().filter(|(at, _)| range.contains(at));
-    let (Some((at, url)), None) = (in_range.next(), in_range.next()) else {
-        return None;
-    };
-    let past = code[*at + 1..range.end]
-        .find(bytes[*at] as char)
-        .map(|n| at + n + 2)
-        .unwrap_or(range.end);
-    (code[range.start..*at].trim().is_empty()
-        && code[past..range.end].trim().is_empty()
-        && !url.contains('$'))
-    .then(|| url.clone())
-}
-
-/// Why a repository call ending at `end` in `path` fails the build's
-/// lookups: the address it names where the Count reads one, redacted.
-fn repository_reason(code: &str, strings: &[(usize, String)], end: usize, path: &str) -> String {
-    match repo_url(code, strings, end) {
-        Some(url) => format!("a repository in {path} at {}", crate::redacted(&url)),
-        None => format!("a repository {path} may add"),
-    }
-}
-
-/// Why a Gradle build's Maven lookups cannot be taken to be public, and
-/// the warnings that say so once per build: build logic that could add a
-/// repository besides Maven Central, Google's and the Gradle Plugin
-/// Portal, a build it includes or a script it applies that the Count does
-/// not read, or a file it cannot read. Gradle tries repositories in order
-/// and filters them by content; the Count does not follow that, so any
-/// other repository anywhere — however it is filtered — makes every
-/// lookup fail.
-///
-/// Build logic is read from the scripts and build-logic folders, then from
-/// what they include and apply, until nothing new is named.
-pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repositories> {
-    let mut out = crate::origins::Repositories::default();
+/// Read a Gradle build's logic for repositories: the scripts and
+/// build-logic folders, then what they include and apply, until nothing new
+/// is named. Fails, saying why, on a file it cannot read, or a build or
+/// script named that the Count does not read.
+pub(crate) fn scan(files: &Files) -> Result<Scan<'_>, String> {
+    let mut private = false;
     let mut queue: Vec<&str> = files
         .keys()
         .filter(|path| build_logic(path))
@@ -1147,22 +1041,10 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
         .collect();
     let mut seen: BTreeSet<&str> = queue.iter().copied().collect();
     while let Some(path) = queue.pop() {
-        let text = match files[path].read() {
-            Ok(text) => text,
-            Err(unread) => {
-                out.close(unread.reason(path));
-                return Some(out);
-            }
-        };
+        let text = files[path].read().map_err(|unread| unread.reason(path))?;
         let unread = || format!("build logic in {path} the Count cannot read");
-        let Some((code, strings)) = code(path, text) else {
-            out.close(unread());
-            return Some(out);
-        };
-        let Some(code) = without_publishing(&code) else {
-            out.close(unread());
-            return Some(out);
-        };
+        let (code, strings) = code(path, text).ok_or_else(unread)?;
+        let code = without_publishing(&code).ok_or_else(unread)?;
         for reference in references(files, path, text, &code, &strings) {
             let named: Vec<&str> = match reference {
                 Reference::Build(Some(folder)) => files
@@ -1178,10 +1060,9 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
                 Reference::Build(None) | Reference::Script(None) => Vec::new(),
             };
             if named.is_empty() {
-                out.close(format!(
+                return Err(format!(
                     "a build or script {path} names, which the Count does not read"
                 ));
-                return Some(out);
             }
             for next in named {
                 if seen.insert(next) {
@@ -1189,49 +1070,47 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
                 }
             }
         }
+        // Any use of `repositories` beyond bare calls of the public ones,
+        // whatever repository type it names, is for `gradle_repositories`
+        // to read.
+        if private || crate::gradle_repositories::beyond_public(path, text) {
+            private = true;
+            continue;
+        }
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         let bytes = code.as_bytes();
         let len = bytes.len();
         let mut i = 0;
-        while i < len {
+        while i < len && !private {
             if !word(bytes[i]) || (i > 0 && word(bytes[i - 1])) {
                 i += 1;
                 continue;
             }
             let end = (i..len).find(|&j| !word(bytes[j])).unwrap_or(len);
             let token = &code[i..end];
-            if REPOSITORY_CALLS.contains(&token) {
-                out.close(repository_reason(&code, &strings, end, path));
-            } else if PUBLIC_REPOS.contains(&token) {
-                // `mavenCentral { url = "…" }` configures a repository the
-                // Count does not read; the bare `mavenCentral()` calls
-                // stay public.
-                if bytes.get(skip_ws(&code, end)) == Some(&b'{') {
-                    out.close(format!("a repository in {path} the Count does not read"));
-                }
-            } else if token.contains("ArtifactRepository")
-                || token.contains("RepositoryHandler")
-                || token == "repositories" && handler_mutation(&code, end)
-            {
-                out.close(format!("a repository {path} may add"));
-            }
+            // `mavenCentral { … }` configures a public repository; the bare
+            // `mavenCentral()` calls stay public.
+            private = REPOSITORY_CALLS.contains(&token)
+                || PUBLIC_REPOS.contains(&token) && bytes.get(skip_ws(&code, end)) == Some(&b'{')
+                || token.contains("ArtifactRepository")
+                || token.contains("RepositoryHandler");
             i = end;
         }
         // A repository call by a quoted name, as Groovy allows:
         // `'maven' { … }`.
-        for (at, string) in &strings {
+        private |= strings.iter().any(|(at, string)| {
             let after = at + string.len() + 2;
             let next = code
                 .get(after..)
                 .and_then(|rest| rest.trim_start().bytes().next());
-            if REPOSITORY_CALLS.contains(&string.as_str()) && matches!(next, Some(b'{' | b'('))
+            REPOSITORY_CALLS.contains(&string.as_str()) && matches!(next, Some(b'{' | b'('))
                 || PUBLIC_REPOS.contains(&string.as_str()) && next == Some(b'{')
-            {
-                out.close(repository_reason(&code, &strings, after, path));
-            }
-        }
+        });
     }
-    out.any().then_some(out)
+    Ok(Scan {
+        logic: seen,
+        private,
+    })
 }
 
 pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
@@ -1262,13 +1141,27 @@ impl crate::Ecosystem for Descriptor {
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         Ok(Prepared::per_file(extract).with_finish(move |out| {
+            // A version a variable holds may serve any project.
+            let mut shared = BTreeSet::new();
             match gradle_vars::extract(files, |path| scanner.selected(Manager::Gradle, path)) {
-                Ok(dependencies) => out.dependencies.extend(dependencies),
+                Ok(dependencies) => {
+                    shared.extend(
+                        dependencies
+                            .iter()
+                            .map(|dep| (dep.file.clone(), dep.location.start)),
+                    );
+                    out.dependencies.extend(dependencies);
+                }
                 Err(warning) => out.warnings.push(warning),
             }
-            if let Some(repositories) = private_repositories(files) {
-                repositories.apply(Manager::Gradle, out);
-            }
+            let (repositories, decider) = crate::gradle_repositories::lookups(files);
+            repositories.apply(Manager::Gradle, out, |dep| match &decider {
+                Some(decider) => decider.decide(
+                    dep,
+                    shared.contains(&(dep.file.clone(), dep.location.start)),
+                ),
+                None => Ok(None),
+            });
             Ok(())
         }))
     }

@@ -19,7 +19,7 @@ manager, and rules can select by it.
 | `github-runners` | runner family | a catalog of GitHub-hosted runner labels |
 | `forge-tags` | `host/path` | GitLab and Gitea/Forgejo tags, for pre-commit hooks and GitLab CI includes and components |
 | `mise` | tool name, as written in `mise.toml` | `mise ls-remote --json`, run by the Count's pinned mise ([mise lookups](#mise-lookups)) |
-| `maven` | `group:artifact` | `maven-metadata.xml` on Maven Central, Google Maven or the Gradle plugin portal; each candidate's POM `Last-Modified`, read once per version, dates it |
+| `maven` | `group:artifact` | `maven-metadata.xml` in the [repositories the build declares](#package-registries), the first that lists the artifact answering, or on Maven Central, Google Maven or the Gradle plugin portal; each candidate's POM `Last-Modified`, read once per version, dates it |
 | `nuget` | package ID | the nuget.org flat container and the registration pages that may hold a candidate, for dates and unlisted and deprecated flags; any other v3 feed's, from its service index |
 | `rubygems` | gem name | the RubyGems versions API; any other gem source's compact index (`info/<gem>`) |
 | `packagist` | `vendor/name` | Packagist's p2 metadata; any other Composer repository's `metadata-url`, or the packages its `packages.json` lists and includes |
@@ -532,38 +532,118 @@ dependency's `registry`:
   environment, which no committed file sets, so a private module's path does
   reach the proxy in its lookup. Modules a `replace` directive names are
   skipped; see [Go](/guide/managers/).
-- Maven and Gradle artifacts come from Maven Central (or Google's Maven
-  repository for Android groups, and the Gradle Plugin Portal for plugins)
-  only when no build file in the repository could take them from anywhere
-  else. Neither tool records which repository served an artifact, and both
-  try repositories in order, so the Count does not work out which one an
-  artifact comes from: any other repository anywhere fails every lookup of
-  that build system, since private Maven repositories are not read yet.
-  For Maven, that is a `repository`, `pluginRepository` or `mirror` other
-  than Central's or Google's in any POM or profile (including POMs a
-  `<module>`, a parent's `<relativePath>` or `.mvn/maven.config` names),
-  or in any file named `*settings.xml` in the repository or named by
-  `.mvn/maven.config`; one in `distributionManagement` does not count. For
-  Gradle, the Count reads every script, the sources in `buildSrc`,
-  `build-logic`, `build-conventions` and `gradle/plugins`, and everything
-  the settings include and the scripts apply. `mavenCentral()`, `google()`,
-  `gradlePluginPortal()` and `jcenter()` are fine, without a body, while
-  `maven`, `ivy`, `flatDir`, `mavenLocal`, `exclusiveContent` or a
-  custom `ArtifactRepository` outside a `publishing` block fails every
-  lookup — the Count does not weigh `content` filters or
-  `exclusiveContent`, so even a repository bounded to named groups fails
-  them all — as do `repositories.all` and `repositories.add`, build
-  logic the Count cannot read, an `includeBuild` outside the settings or
-  with a computed name, and an `apply from` other than a plain path,
-  `file(…)`, `rootProject.file(…)`, or a path under `$rootDir` or
-  `$projectDir`. A build whose lookups fail says so once, in a warning
-  naming the file and, where the Count reads it, the repository's
-  address, rather than once per dependency. Repositories that a Gradle
-  plugin, a Maven build extension, an init script or a CI machine's own
-  settings add are not in the repository's files, so the Count does not
-  see them; Maven Central and the Gradle Plugin Portal check who owns a
-  group or plugin ID, which keeps someone else from publishing your
-  coordinates there.
+- Maven and Gradle artifacts are looked up in the repositories the build
+  declares, in the order Maven or Gradle tries them. The first repository
+  whose `maven-metadata.xml` lists the artifact answers, with its own
+  versions and dates; the repositories after it are not asked, and their
+  lists are not merged in. A repository that does not have the artifact
+  (404) is passed over. One that refuses the request (401, 403, a server
+  error), or that the Count cannot request (a URL from a variable or
+  property it cannot resolve, plain `http`, a local folder, an Ivy or flat
+  directory layout), fails the lookup once the lookup reaches it, rather
+  than let a later repository answer with what may be someone else's
+  artifact of those coordinates. Requests go through the operator's
+  [`registries`](#private-registries), so an entry's credentials reach only
+  the hosts it covers, and a repository that needs credentials no entry
+  gives fails as refused. When the only repository an artifact can reach is
+  the one the Count looks it up in by default (Google's for Android groups,
+  the Plugin Portal for plugins, and Central for the rest), it looks it up
+  as before; any other list, public repositories alone included, is tried as
+  declared. Answers are kept under the list of repositories they came from.
+  - **Maven**, as Maven 3.9 does: a module tries its active profiles'
+    repositories, the last active profile first, then its own, then its
+    parent's (read the same way), then the super POM's Central; a repository
+    whose id is already in the list adds nothing, so a module's own
+    `central` replaces Central. The settings that `.mvn/maven.config` names
+    with `-s` or `-gs` add their active profiles' repositories in front of
+    the module's, and those of the profiles `<activeProfiles>` names behind
+    Central too. Profiles count when `activeByDefault` (in a POM, only while
+    no other profile of it is active), named by `-P` or `<activeProfiles>`
+    (which name a POM's profiles as well as the settings'), and not turned
+    off with `-P !id`. Maven reads one `.mvn/maven.config`: the one in the
+    nearest folder holding `.mvn` at or above the top of the multi-module
+    project, where it runs; a module's own does nothing. Each of its lines
+    is one argument, as written: `-s settings.xml` on one line names the
+    file ` settings.xml`, which Maven and the Count fail on, while `-s` with
+    the file on the next line works. Plugins and build
+    extensions use `pluginRepositories` the same way. A `<parent>` resolves,
+    for the POM and for every module below it, from the repositories of that
+    module and the POMs up to this one, and fails when they differ. A mirror
+    in those settings stands in for each repository it matches — an exact id
+    first, then the first matching `*`, `external:*` (all but exactly
+    `localhost` and `127.0.0.1`, and `file:`), `external:http:*` (plain HTTP
+    and WebDAV over it) or list with `!id` — and repositories one mirror
+    takes become one entry. A repository with releases disabled serves no
+    release. `${…}` in a URL comes from the module's, its profiles', its
+    parents' and the settings profiles' properties and `-D` in
+    `.mvn/maven.config`. A parent is the POM where `relativePath` points
+    (`../pom.xml` by default) with the same group, artifact and version, or
+    another POM of the build with them. Any other parent is fetched before
+    extraction, in every build, as Maven fetches it, from the repositories
+    of the POMs read so far and then Central, and joins the chain like a
+    local one: its repositories and its active profiles' come after the
+    child's, its properties yield to the child's, and its own parent is
+    fetched in turn, even one with the coordinates of a POM in the
+    repository, which Maven does not take from the build either. A build
+    whose POMs, settings and fetched parents name only public repositories
+    (a Spring Boot parent, say) is looked up as before, profiles on a JDK,
+    OS, property or file condition included: whether they activate, a public
+    repository answers. Its parents are fetched from those profiles'
+    repositories too.
+    A parent that is no fixed release (a `-SNAPSHOT`, a range, a `${…}`
+    version), that no repository has, or that could not be fetched fails the
+    lookups that need it; a fetch that failed is tried again on the next
+    run. A dependency or plugin a parent declares is resolved by every
+    module that inherits it, and fails when they would resolve it from
+    different repositories.
+  - **Gradle**, as Gradle 9 does: a project tries what each project above it
+    adds to it, the root first, each in its script's order (`allprojects {
+    repositories }` and `subprojects { repositories }`), then its own
+    `repositories` and `allprojects { repositories }` and those of the
+    scripts it applies with `apply from`, in its order. A project that
+    declares none uses the settings' `dependencyResolutionManagement {
+    repositories }`, and under `repositoriesMode` `PREFER_SETTINGS` or
+    `FAIL_ON_PROJECT_REPOS` every project does. A project the settings
+    `include` without a build script of its own (`include 'a:lib'` makes
+    `:a` too) tries what the projects above it add; where the settings
+    include projects in a way the Count cannot read (a loop, a condition,
+    `includeFlat`), it takes such a project to be possible below any
+    project. A script the settings apply with `apply from` is settings
+    too: its `include`, `pluginManagement` and
+    `dependencyResolutionManagement` count where it is applied, and one
+    applied inside a block or a condition counts as an `include` the Count
+    cannot read. `plugins {}` use the
+    settings' `pluginManagement { repositories }`, or the Gradle Plugin
+    Portal when it declares none, and `buildscript { dependencies }` the
+    script's own `buildscript { repositories }`. `content {}` and
+    `mavenContent {}` filters (`include`/`exclude` `Group`, `GroupByRegex`,
+    `GroupAndSubgroups`, `Module` and `ModuleByRegex`, and
+    `snapshotsOnly()`) decide which repositories a module reaches, and
+    `exclusiveContent` gives the modules its filter matches to its
+    repository alone. `mavenLocal()` counts as a declared repository but
+    serves nothing, as on a fresh CI runner. A version catalog entry, a
+    version in a variable, or anything else any project may use takes its
+    repositories from every project that could, and fails when they differ.
+  - **What fails every lookup of the build:** a file the Count cannot read
+    or a POM, settings file, build or script one names that it does not
+    read; a settings file with a repository or mirror other than the public
+    ones that no `.mvn/maven.config` names, since `mvn -s` in a workflow may
+    or may not use it; a Maven profile that adds a repository on a condition
+    the Count does not evaluate (JDK, OS, property, file) to a build with
+    a repository other than the public ones; a script the Gradle settings
+    apply inside a block or a condition that adds repositories; and Gradle build
+    logic that adds repositories anywhere but the places above — a
+    convention plugin or plugin source in `buildSrc`, `build-logic`,
+    `build-conventions` or `gradle/plugins`, `afterEvaluate`,
+    `repositories.add`, a repository call or type the Count does not read (a
+    plugin's `s3 {}`, say), a script applied inside a string template, a
+    `pluginManagement` `resolutionStrategy`, a `repositoriesMode` it does
+    not read. The Count reads every script, those build-logic folders,
+    everything the settings include and the scripts apply, and never runs
+    any of it. A build whose lookups fail says so once, in a warning naming
+    the file. Repositories that a Gradle plugin, a Maven build extension, an
+    init script or a CI machine's own settings add are not in the
+    repository's files, so the Count does not see them.
 - Python packages come from what the project's lockfile records. The
   Count does not work out which index uv or Poetry would pick from their
   settings; the tool already did, and wrote it down:
@@ -710,8 +790,11 @@ repository where it records a `time`. NuGet reads them from the
 registration pages, skipping a page whose versions all sit at or below the
 version every dependency on the package is on. Maven Central's search API lags
 by months, so Maven dates each candidate once by its POM's `Last-Modified`
-header and keeps the answer; the POM is read the way the metadata is, through
-an operator [mirror](#private-registries) when one stands in. A date request
+header and keeps the answer; the POM is read from the repository that listed
+the version, the way the metadata is, through an operator
+[mirror](#private-registries) when one stands in. Repository managers send the
+header as Central does; a repository that sends none leaves its releases
+undated. A date request
 that fails, a 429 the retries do not clear included, leaves its version
 unchecked, so a positive wait holds it until a later lookup reads the date.
 GitHub tags are dated [as the release-age

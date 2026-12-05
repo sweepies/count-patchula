@@ -393,13 +393,23 @@ impl Client {
     /// https URL, and so does a mise tool mise installs from an npm registry;
     /// Composer a repository or a `composer: ` list of them; NuGet a v3 feed
     /// or a `merged: ` list of feeds; RubyGems a gem source; Terraform a
-    /// registry host (`patchula_config::takes_registry`). An
-    /// ambiguous or unusable registry fails without a request.
+    /// registry host (`patchula_config::takes_registry`); Maven the
+    /// repositories a build tries in order. An ambiguous or unusable
+    /// registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
+        let mut repositories = None;
         if let Some(registry) = registry {
             match registry {
+                Registry::Repositories { urls, .. } if source == Source::Maven => {
+                    repositories = Some(urls.as_slice());
+                }
+                Registry::Repositories { recorded, .. } => {
+                    return Err(Error::Registry(format!(
+                        "cannot look up {package} where the repository says it comes from: {recorded}"
+                    )));
+                }
                 Registry::Ambiguous { indexes, .. } => {
                     return Err(Error::Registry(format!(
                         "{package} could come from several registries ({}); commit a lockfile that records where it comes from",
@@ -468,7 +478,7 @@ impl Client {
             },
             Source::Helm => self.helm(package).await,
             Source::ForgeTags => self.forge_tags(package).await,
-            Source::Maven => self.maven(package).await,
+            Source::Maven => self.maven(repositories, package).await,
             Source::Nuget => match index {
                 Some(feeds) => self.nuget_feeds(feeds, package).await,
                 None => self.nuget(package).await,

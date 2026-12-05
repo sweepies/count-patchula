@@ -23,6 +23,7 @@ mod devcontainer;
 mod gitlabci;
 mod go;
 mod gradle;
+mod gradle_repositories;
 mod gradle_vars;
 mod helm;
 mod images;
@@ -32,6 +33,8 @@ mod public;
 mod pypi;
 pub use locked::Locked;
 mod maven;
+mod maven_repositories;
+pub use maven_repositories::{Fetched, ParentPom, RemotePoms};
 mod mise;
 mod nix;
 pub use nix::{
@@ -742,12 +745,14 @@ impl<'a> Prepared<'a> {
 
 /// State several ecosystems share: the YAML family parses each selected
 /// file once for all five managers, npm's registry settings serve the node
-/// extractor, custom extractors and locked packages, and NuGet's feeds serve
-/// NuGet and mise's dotnet redirects.
+/// extractor, custom extractors and locked packages, NuGet's feeds serve
+/// NuGet and mise's dotnet redirects, and the parent POMs fetched for the
+/// extraction serve Maven.
 pub(crate) struct Shared<'a> {
     pub yaml: Option<yaml::Docs<'a>>,
     pub npmrcs: BTreeMap<&'a str, npm::Npmrc>,
     pub feeds: Option<nuget::Feeds>,
+    pub parents: &'a RemotePoms,
 }
 
 /// The warning that skips the file at `path`: its own dependencies are
@@ -1019,7 +1024,30 @@ impl Scanner {
         }
         ecosystem(manager).selected(&self.config, path)
     }
+    /// The extraction of `files` without fetching parent POMs: a Maven
+    /// dependency whose build needs a parent outside the repository gets an
+    /// unusable registry ("the parent POM … was not fetched"), whatever
+    /// else it would get. Only the registry is affected, so this serves
+    /// callers that look for declarations to edit or check (`patchula`'s
+    /// local plan, lockfile jobs), which never look a Maven artifact up nor
+    /// regenerate a Maven lock. Lookups go through `extract_with`.
     pub fn extract(&self, files: &Files) -> Result<Extraction, String> {
+        self.extract_with(files, &RemotePoms::new())
+    }
+    /// The parent POMs outside the repository that the Maven builds among
+    /// `files` need fetched before `extract_with` can decide their lookups,
+    /// beyond those in `fetched`: a parent's own parent is needed once the
+    /// parent is in. None when Maven is not enabled.
+    pub fn maven_parents(&self, files: &Files, fetched: &RemotePoms) -> Vec<ParentPom> {
+        if !self.enabled(Manager::Maven) {
+            return Vec::new();
+        }
+        maven_repositories::parents(files, fetched)
+    }
+    /// The extraction of `files`, with `parents` the parent POMs fetched for
+    /// it (`maven_parents`). Extraction is a function of both: a parent
+    /// still missing fails the lookups that need it.
+    pub fn extract_with(&self, files: &Files, parents: &RemotePoms) -> Result<Extraction, String> {
         let mut result = Extraction::default();
         let npmrcs = if self.npm_enabled() {
             result.warnings.extend(npm::registry_warnings(files));
@@ -1038,6 +1066,7 @@ impl Scanner {
             yaml,
             npmrcs,
             feeds,
+            parents,
         };
         let mut prepared = Vec::new();
         for &manager in EXTRACT_ORDER {

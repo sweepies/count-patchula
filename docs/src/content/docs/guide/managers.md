@@ -629,6 +629,12 @@ Maven reads `parent`, `dependencies`, `dependencyManagement`, build `plugins`,
 `pluginManagement` and `extensions`. A `${property}` version is edited where the
 property is defined.
 
+Both look each artifact up in the repositories the build declares, in the
+order Maven or Gradle tries them: profiles, parents, settings and mirrors for
+Maven; project, settings, plugin and buildscript repositories and content
+filters for Gradle. The rules are in [package
+registries](/guide/sources/#package-registries).
+
 Gradle reads version catalogs, literal coordinates, `group:/name:/version:`
 notation and `id "…" version "…"` plugins in every Gradle script. It resolves
 versions kept in `ext` blocks, `def`/`val` locals, `extra[...]`, map literals

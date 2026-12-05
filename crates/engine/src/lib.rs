@@ -1681,7 +1681,7 @@ impl Engine {
         .map_err(|e| Error::Invalid(e.to_string()))??;
         let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
         let cached = match self.extract_view(repo, scanner, view, config_hash).await? {
-            Ok(cached) => cached,
+            Ok((cached, _)) => cached,
             Err(reason) => {
                 return Ok(Work::empty(
                     repo_report(repo, Status::Error, Some(reason)),
@@ -1705,15 +1705,16 @@ impl Engine {
         report.default_branch = Some("local".into());
         Ok(Work::from_extraction(report, config, cached))
     }
-    /// The extraction of `view` with the snapshot it was read from, or the
-    /// view's refusal.
+    /// The extraction of `view` with the snapshot it was read from, and
+    /// whether a commit may keep it (`extract_files`), or the view's
+    /// refusal.
     async fn extract_view(
         &self,
         repo: &str,
         scanner: Scanner,
         view: repository::View,
         config_hash: String,
-    ) -> Result<std::result::Result<Extracted, String>> {
+    ) -> Result<std::result::Result<(Extracted, bool), String>> {
         let repository::View {
             paths,
             files,
@@ -1725,7 +1726,7 @@ impl Engine {
         if let Some(reason) = refusal {
             return Ok(Err(reason));
         }
-        let mut extraction = self
+        let (mut extraction, durable) = self
             .extract_files(repo, scanner, files, config_hash)
             .await?;
         extraction.skipped.extend(unsupported);
@@ -1738,45 +1739,116 @@ impl Engine {
             cargo_cooldowns: extraction.cargo_cooldowns.clone(),
         };
         snapshot.keep_read_texts(&extraction.dependencies);
-        Ok(Ok(Extracted {
-            extraction,
-            snapshot,
-        }))
+        Ok(Ok((
+            Extracted {
+                extraction,
+                snapshot,
+            },
+            durable,
+        )))
     }
-    /// The extraction of `files` under the config `config_hash` names.
-    /// Extraction is a function of the config and the files it reads, so a
-    /// checkout or commit that leaves those as they were, whatever else it
-    /// changes, reuses the earlier result without scanning. Unlike a
-    /// commit, the same files recur across releases, so the key carries the
-    /// version as well as the namespace. The repository keeps the newest
-    /// files' extraction only.
+    /// The extraction of `files` under the config `config_hash` names, and
+    /// whether a commit may keep it. Extraction is a function of the config,
+    /// the files it reads and the parent POMs fetched for it, so a checkout
+    /// or commit that leaves those as they were, whatever else it changes,
+    /// reuses the earlier result without scanning. Unlike a commit, the
+    /// same files recur across releases, so the key carries the version as
+    /// well as the namespace. The repository keeps the newest files'
+    /// extraction only. A parent POM that could not be fetched leaves the
+    /// result unkept, so the next run asks again; one no repository has is
+    /// in the key, but a commit does not keep it either, since the parent
+    /// may yet be published.
     async fn extract_files(
         &self,
         repo: &str,
         scanner: Scanner,
         files: patchula_manager::Files,
         config_hash: String,
-    ) -> Result<Extraction> {
+    ) -> Result<(Extraction, bool)> {
+        let scanner = Arc::new(scanner);
+        let files = Arc::new(files);
+        let parents = self.maven_parents(&scanner, &files).await?;
+        let failed = parents
+            .values()
+            .any(|fetched| matches!(fetched, patchula_manager::Fetched::Failed(_)));
+        let durable = parents
+            .values()
+            .all(|fetched| matches!(fetched, patchula_manager::Fetched::Pom(_)));
         let scope = repository_scope(repo);
-        let files_hash = patchula_manager::hash_json(&files)?;
-        if let Some(saved) = self.cache.state::<FileExtraction>(&scope).await?
+        let files_hash = if parents.is_empty() {
+            patchula_manager::hash_json(&*files)?
+        } else {
+            patchula_manager::hash_json(&(&*files, parents.iter().collect::<Vec<_>>()))?
+        };
+        if !failed
+            && let Some(saved) = self.cache.state::<FileExtraction>(&scope).await?
             && saved.files_hash == files_hash
             && saved.config_hash == config_hash
         {
             self.extraction_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(saved.extraction);
+            return Ok((saved.extraction, durable));
         }
-        let extraction = tokio::task::spawn_blocking(move || scanner.extract(&files))
-            .await
-            .map_err(|e| Error::Invalid(e.to_string()))?
-            .map_err(Error::Invalid)?;
+        let extraction =
+            tokio::task::spawn_blocking(move || scanner.extract_with(&files, &parents))
+                .await
+                .map_err(|e| Error::Invalid(e.to_string()))?
+                .map_err(Error::Invalid)?;
         let saved = FileExtraction {
             files_hash,
             config_hash,
             extraction,
         };
-        self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.extraction)
+        if !failed {
+            self.cache.set_state(&scope, &saved).await?;
+        }
+        Ok((saved.extraction, durable && !failed))
+    }
+    /// The parent POMs outside the repository its Maven builds name,
+    /// fetched in rounds, each parent's own parent in the next, through the
+    /// shared HTTP client, which keeps operator credentials to the hosts
+    /// their entries cover. A chain deeper than the rounds allow, or more
+    /// parents than the cap, stays unfetched, and the lookups that need
+    /// them fail.
+    async fn maven_parents(
+        &self,
+        scanner: &Arc<Scanner>,
+        files: &Arc<patchula_manager::Files>,
+    ) -> Result<patchula_manager::RemotePoms> {
+        const ROUNDS: usize = 8;
+        const MOST: usize = 64;
+        let mut fetched = patchula_manager::RemotePoms::new();
+        for _ in 0..ROUNDS {
+            let (scanner, files, known) = (scanner.clone(), files.clone(), fetched.clone());
+            let needs = tokio::task::spawn_blocking(move || scanner.maven_parents(&files, &known))
+                .await
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+            let needs: Vec<_> = needs
+                .into_iter()
+                .filter(|need| !fetched.contains_key(need))
+                .take(MOST.saturating_sub(fetched.len()))
+                .collect();
+            if needs.is_empty() {
+                break;
+            }
+            let answers = futures_util::future::join_all(needs.iter().map(|need| {
+                self.sources.maven_pom(
+                    &need.repositories,
+                    &need.group,
+                    &need.artifact,
+                    &need.version,
+                )
+            }))
+            .await;
+            for (need, answer) in needs.into_iter().zip(answers) {
+                let answer = match answer {
+                    Ok(Some(text)) => patchula_manager::Fetched::Pom(text),
+                    Ok(None) => patchula_manager::Fetched::Missing,
+                    Err(error) => patchula_manager::Fetched::Failed(error.to_string()),
+                };
+                fetched.insert(need, answer);
+            }
+        }
+        Ok(fetched)
     }
     async fn head(&self, repo: &str, branch: &str) -> Result<model::BranchHead> {
         let mut url = self
@@ -1845,17 +1917,22 @@ impl Engine {
                     self.tree(repo, tree_sha).await?
                 };
                 let view = self.repository_view(repo, entries, &config).await?;
-                let cached = match self
+                let (cached, durable) = match self
                     .extract_view(repo, scanner, view, config_hash.clone())
                     .await?
                 {
-                    Ok(cached) => cached,
+                    Ok(extracted) => extracted,
                     Err(reason) => {
                         report.status = Status::Error;
                         report.reason = Some(reason);
                         return Ok(Work::empty(report, Some(config)));
                     }
                 };
+                // A parent POM not fetched, or not yet published, is asked
+                // for again on the next run of this commit.
+                if !durable {
+                    return Ok(Work::from_extraction(report, config, cached));
+                }
                 let saved = CachedExtraction {
                     commit,
                     config_hash,
