@@ -335,7 +335,7 @@ mod tests {
     }
 
     /// Ecosystems with a committed lockfile keep their ranges behind it and
-    /// move it; only Cargo moves a transitive entry.
+    /// move it; Cargo and `package-lock.json` move a transitive entry.
     #[test]
     fn lockfile_ecosystems_keep_ranges_and_move_their_locks() {
         use DependencyKind::*;
@@ -362,11 +362,23 @@ mod tests {
                 .lock
                 .transitive_movable
         );
-        assert!(
-            !facts(Manager::Npm, Transitive, Source::Npm)
-                .lock
-                .transitive_movable
-        );
+        // npm moves a `package-lock.json` entry; aube keeps a pnpm-format
+        // entry its dependents exclude, so an `aube-lock.yaml` one stays put.
+        let locked = |file: &str| {
+            let mut transitive = dep(Manager::Npm, Transitive, Source::Npm);
+            transitive.file = file.into();
+            transitive.proposing().lock
+        };
+        for file in ["package-lock.json", "web/package-lock.json"] {
+            let lock = locked(file);
+            assert!(lock.transitive_movable && lock.movable, "{file}");
+        }
+        for file in ["aube-lock.yaml", "pnpm-lock.yaml", "package.json"] {
+            assert!(!locked(file).transitive_movable, "{file}");
+        }
+        let mut direct = dep(Manager::Npm, Production, Source::Npm);
+        direct.file = "package-lock.json".into();
+        assert!(!direct.proposing().lock.movable);
         let module = dep(Manager::Go, Production, Source::Go);
         let go = module.proposing().lock;
         assert!(go.movable && go.reported(&module) && !go.keeps_ranges);

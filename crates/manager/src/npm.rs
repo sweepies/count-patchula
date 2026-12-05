@@ -1097,6 +1097,13 @@ pub(crate) struct Descriptor {
 
 impl crate::Ecosystem for Descriptor {
     fn proposing(&self, dep: &Dependency) -> Proposing {
+        // A `package-lock.json` entry moves to an exact version through npm
+        // itself, which re-checks every dependent's range. aube keeps a
+        // pnpm-format entry its dependents' ranges exclude, so
+        // `aube-lock.yaml` entries are reported but not moved.
+        let transitive_movable = dep.kind == DependencyKind::Transitive
+            && dep.source == Source::Npm
+            && crate::roles::leaf(&dep.file) == "package-lock.json";
         Proposing {
             range: match dep.kind {
                 DependencyKind::Peer => Range::Peer,
@@ -1111,6 +1118,8 @@ impl crate::Ecosystem for Descriptor {
             runtime_toolchain: dep.kind == DependencyKind::Toolchain,
             lock: Lock {
                 lock_resolved: true,
+                movable: transitive_movable,
+                transitive_movable,
                 ..Proposing::BASE.lock
             },
             ..Proposing::BASE

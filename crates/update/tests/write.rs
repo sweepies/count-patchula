@@ -31,6 +31,7 @@ fn metadata(dep: &patchula_manager::Dependency) -> DependencyMetadata {
         source: dep.source,
         kinds: vec![],
         locations: vec![],
+        via: Vec::new(),
         held_back: vec![],
         stale: Default::default(),
         lookup: None,

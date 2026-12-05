@@ -614,8 +614,9 @@ impl Evaluator {
     }
     /// A lockfile-only package's one update: the lowest fixed release that
     /// fixes the most of its advisories without a breaking change, under
-    /// `security.apply`. Only Cargo locks can be moved to an exact version of
-    /// one package. A dated target still inside `security.apply`'s wait is
+    /// `security.apply`. Only locks whose tool moves one package to an exact
+    /// version and re-checks its dependents' ranges propose one: Cargo's
+    /// and npm's `package-lock.json`. A dated target still inside `security.apply`'s wait is
     /// held back, as the direct path holds its targets, rather than proposed
     /// so Cargo refuses it every run.
     pub fn transitive_fix(

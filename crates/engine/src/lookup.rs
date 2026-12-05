@@ -1027,22 +1027,23 @@ impl Engine {
             if repo.evaluator.is_none() {
                 continue;
             }
-            let vulnerable: Vec<Dependency> = repo
+            let vulnerable: Vec<(Dependency, Vec<String>)> = repo
                 .locked
                 .iter()
-                .map(patchula_manager::Locked::dependency)
-                .filter(|dep| {
+                .map(|locked| (locked.dependency(), locked.via.clone()))
+                .filter(|(dep, _)| {
                     patchula_lookup::advisory_query(dep)
                         .and_then(|q| lookups.advisories.get(&q))
                         .is_some_and(|found| !found.is_empty())
                 })
                 .collect();
-            for dependency in vulnerable {
+            for (dependency, via) in vulnerable {
                 let needs = self.needs(repo, &dependency, false);
                 repo.dependencies.push(Dep {
                     dependency,
                     needs,
                     evaluation: Evaluation::default(),
+                    via,
                 });
             }
         }

@@ -145,6 +145,12 @@ impl Replaced {
         self.0.entry(path.to_path_buf()).or_insert(original);
         std::fs::write(path, text).map_err(|e| e.to_string())
     }
+    /// Take `path`, whose text before the run is `original`, away until
+    /// the files are put back.
+    pub(super) fn hide(&mut self, path: &Path, original: String) -> Result<(), String> {
+        self.0.entry(path.to_path_buf()).or_insert(original);
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

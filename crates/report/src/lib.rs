@@ -339,6 +339,10 @@ pub struct DependencyMetadata {
     pub source: Source,
     pub kinds: Vec<DependencyKind>,
     pub locations: Vec<Location>,
+    /// For a package only a lockfile records, the direct dependencies whose
+    /// graph pulls it in, as the lockfile records them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_back: Vec<HeldBack>,
     /// Registry cache provenance, present only after a rate-limited lookup.
@@ -827,6 +831,9 @@ pub fn normalize_dependencies(dependencies: Vec<Dependency>) -> Vec<Dependency> 
                 a.kinds.append(&mut b.kinds);
                 a.kinds.sort();
                 a.kinds.dedup();
+                a.via.append(&mut b.via);
+                a.via.sort();
+                a.via.dedup();
                 a.held_back.append(&mut b.held_back);
                 a.held_back.sort();
                 a.held_back.dedup();

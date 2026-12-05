@@ -47,7 +47,7 @@ pub(super) struct NodeRegistry {
 }
 
 impl NodeRegistry {
-    fn start(git: PathBuf) -> Arc<Self> {
+    pub(super) fn start(git: PathBuf) -> Arc<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let registry = Arc::new(Self {
             base: format!("http://{}", listener.local_addr().unwrap()),
@@ -64,7 +64,7 @@ impl NodeRegistry {
         });
         registry
     }
-    fn publish(&self, name: &str, manifest: serde_json::Value) {
+    pub(super) fn publish(&self, name: &str, manifest: serde_json::Value) {
         self.packages.lock().unwrap().push(Package {
             name: name.into(),
             manifest,
@@ -75,6 +75,36 @@ impl NodeRegistry {
             "package/package.json".into(),
             serde_json::to_vec_pretty(manifest).unwrap(),
         )]))
+    }
+    /// The version a published manifest gives, `1.0.0` when it gives none.
+    fn version(manifest: &serde_json::Value) -> &str {
+        manifest
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("1.0.0")
+    }
+    /// The URL `name` at `version` downloads from.
+    pub(super) fn tarball_url(&self, name: &str, version: &str) -> String {
+        format!("{}/{name}/-/{name}-{version}.tgz", self.base)
+    }
+    /// The `sha512-` integrity of `name` at `version`'s tarball.
+    pub(super) fn integrity(&self, name: &str, version: &str) -> String {
+        use base64::Engine;
+        use sha2::Digest;
+        let packages = self.packages.lock().unwrap();
+        let package = packages
+            .iter()
+            .find(|p| p.name == name && Self::version(&p.manifest) == version)
+            .expect("a published version");
+        format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD
+                .encode(sha2::Sha512::digest(Self::tarball(&package.manifest)))
+        )
+    }
+    /// The registry's base URL.
+    pub(super) fn base(&self) -> &str {
+        &self.base
     }
     fn answer(&self, path: &str) -> Option<(&'static str, Vec<u8>)> {
         if let Some(rest) = path.strip_prefix("/git/") {
@@ -87,31 +117,53 @@ impl NodeRegistry {
         }
         let packages = self.packages.lock().unwrap();
         let name = path.trim_start_matches('/');
-        if let Some((name, _)) = name.split_once("/-/") {
-            let package = packages.iter().find(|p| p.name == name)?;
+        if let Some((name, file)) = name.split_once("/-/") {
+            let package = packages.iter().find(|p| {
+                p.name == name
+                    && file
+                        == format!(
+                            "{}-{}.tgz",
+                            name.rsplit('/').next().unwrap_or(name),
+                            Self::version(&p.manifest)
+                        )
+            })?;
             return Some(("application/octet-stream", Self::tarball(&package.manifest)));
         }
         let name = name.replace("%2f", "/").replace("%2F", "/");
-        let package = packages.iter().find(|p| p.name == name)?;
-        let tarball = Self::tarball(&package.manifest);
-        let integrity = {
+        let published: Vec<_> = packages.iter().filter(|p| p.name == name).collect();
+        let latest = Self::version(&published.last()?.manifest).to_owned();
+        let mut versions = serde_json::Map::new();
+        let mut time = serde_json::Map::new();
+        for package in &published {
             use base64::Engine;
             use sha2::Digest;
-            format!(
+            let number = Self::version(&package.manifest);
+            let tarball = Self::tarball(&package.manifest);
+            let integrity = format!(
                 "sha512-{}",
                 base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(&tarball))
-            )
-        };
-        let mut version = package.manifest.clone();
-        version["dist"] = serde_json::json!({
-            "tarball": format!("{}/{}/-/{}-1.0.0.tgz", self.base, package.name, package.name),
-            "integrity": integrity,
-        });
+            );
+            let mut version = package.manifest.clone();
+            version["version"] = number.into();
+            version["dist"] = serde_json::json!({
+                "tarball": format!(
+                    "{}/{}/-/{}-{number}.tgz",
+                    self.base,
+                    package.name,
+                    package.name.rsplit('/').next().unwrap_or(&package.name)
+                ),
+                "integrity": integrity,
+            });
+            versions.insert(number.to_owned(), version);
+            time.insert(number.to_owned(), "2020-01-01T00:00:00.000Z".into());
+        }
+        time.insert("created".into(), "2020-01-01T00:00:00.000Z".into());
+        time.insert("modified".into(), "2020-01-01T00:00:00.000Z".into());
         let packument = serde_json::json!({
-            "name": package.name,
-            "dist-tags": {"latest": "1.0.0"},
-            "versions": {"1.0.0": version},
-            "time": {"1.0.0": "2020-01-01T00:00:00.000Z", "created": "2020-01-01T00:00:00.000Z", "modified": "2020-01-01T00:00:00.000Z"},
+            "name": name,
+            "dist-tags": {"latest": latest},
+            "versions": versions,
+            "time": time,
         });
         Some(("application/json", serde_json::to_vec(&packument).unwrap()))
     }

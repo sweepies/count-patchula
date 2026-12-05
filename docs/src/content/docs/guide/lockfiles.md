@@ -126,6 +126,39 @@ lock back (npm, `aube-lock.yaml`, Bun, Cargo, uv, Poetry, Bundler, Composer,
 Terraform providers), the requested version must be the one the new lock
 records. `pnpm-lock.yaml` and `yarn.lock` are not read back.
 
+## Lockfile-only packages {#lockfile-only-packages}
+
+A vulnerable package that only a lockfile records, with no declaration of its
+own, gets a [security fix](/guide/security/#lockfile-only-packages) that
+changes the lockfile alone. Two locks can move one:
+
+- **`Cargo.lock`**: `cargo update -p <crate>@<current> --precise <fix>`.
+- **`package-lock.json`**: npm, whatever `lockfiles.npmEngine` says, since
+  aube keeps a version a dependent's range excludes and npm does not. npm
+  has no command that moves one nested package to an exact version, so the
+  run takes two passes. The first runs `npm install --package-lock-only`
+  with a temporary `overrides` entry in the root `package.json`,
+  `"<package>@<current>": "<fix>"`, which moves every copy at the vulnerable
+  version and no other. The manifest is then put back and npm runs again as
+  it would for any update. npm keeps a moved copy only where every package
+  that depends on it allows the fix, and puts the rest back.
+
+The new lock must show the fix and no copy left at the vulnerable version,
+with every other version of the package where it was. When a dependent's
+range holds a copy back, the update is held with that reason until the
+repository changes; the dependent has to move first. The temporary override
+never reaches the pull request, and the Count does not write a permanent
+`overrides` or `resolutions` entry. A package the repository already
+overrides is left where the repository put it, and the update is held saying
+so.
+
+npm's output for the move matches aube's for the rest of the lock: on a lock
+aube keeps, only the moved entries change, and aube's next run leaves them
+as npm wrote them. Another lockfile in the same directory, such as a
+`yarn.lock`, is regenerated as it would be for any update; only
+`package-lock.json` is moved. npm never writes a `yarn.lock` beside its lock:
+the Count sets it aside while npm runs, and Yarn regenerates it.
+
 :::caution[Not supported]
 Binary `bun.lockb` is not supported, and neither is regenerating `Chart.lock`,
 `gradle.lockfile` or the Python locks `pdm.lock`, `pylock.toml` and

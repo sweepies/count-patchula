@@ -366,7 +366,7 @@ impl Runner {
                 public,
             };
             match ecosystem {
-                Ecosystem::Node => self.node(context).await?,
+                Ecosystem::Node => self.node(context, &jobs).await?,
                 Ecosystem::Cargo => {
                     self.cargo_locks(
                         context,
@@ -772,6 +772,35 @@ fn validate_targets(
                 ));
             }
             continue;
+        }
+        // A lockfile-only npm package: no copy is left at the version it
+        // moved from, and the target is installed.
+        if leaf == "package-lock.json" {
+            let versions = files
+                .get(target.file)
+                .map(|lock| node::npm_locked_versions(lock, target.package))
+                .unwrap_or_default();
+            let moved = target.version.is_some_and(|requested| {
+                versions
+                    .iter()
+                    .any(|locked| same_release(locked, requested))
+                    && !versions.contains(target.current)
+            });
+            if !moved {
+                return Err(format!(
+                    "lockfile did not resolve {} to requested version {}",
+                    target.package,
+                    target.version.unwrap_or("?")
+                ));
+            }
+            continue;
+        }
+        // Any other Node lockfile has no reader to prove a move with.
+        if node_locks().contains(&leaf) {
+            return Err(format!(
+                "the Count cannot read {} back to prove {} moved",
+                target.file, target.package
+            ));
         }
         // A manifest proves its declared target only for managers whose
         // ecosystem's descriptor says `validate_targets` reads declarations

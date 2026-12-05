@@ -125,8 +125,13 @@ pub(super) fn dependencies(text: &str) -> Option<serde_json::Value> {
 }
 
 impl Runner {
-    /// Regenerate every Node lockfile committed in one directory.
-    pub(super) async fn node(&self, context: context::Context<'_>) -> Result<(), Failure> {
+    /// Regenerate every Node lockfile committed in one directory, moving
+    /// the lockfile-only packages `jobs` target.
+    pub(super) async fn node(
+        &self,
+        context: context::Context<'_>,
+        jobs: &[&Job],
+    ) -> Result<(), Failure> {
         // Operator registry credentials the entries allow tools to use, in
         // the run's own user configuration, gone when the tools finish.
         let _credentials = registry_credentials(context.driver, &self.registries)?;
@@ -144,11 +149,15 @@ impl Runner {
             };
             settings.replace(&context.root.join(path), blob.content.clone(), &sanitized)?;
         }
-        let result = self.node_locks(context).await;
+        let result = self.node_locks(context, jobs).await;
         settings.restore()?;
         result
     }
-    async fn node_locks(&self, context: context::Context<'_>) -> Result<(), Failure> {
+    async fn node_locks(
+        &self,
+        context: context::Context<'_>,
+        jobs: &[&Job],
+    ) -> Result<(), Failure> {
         let context::Context {
             driver,
             root,
@@ -171,6 +180,23 @@ impl Runner {
             {
                 engine = Engine::Npm;
             }
+            // Only a lockfile-only package has a targeted job, and the
+            // planner targets only `package-lock.json` entries, so a sibling
+            // lock in the directory regenerates as it would without them.
+            // npm moves the entry, whatever engine keeps the lock otherwise:
+            // aube keeps an entry its dependents' ranges exclude, npm
+            // re-resolves it.
+            let moves: Vec<&Job> = if leaf == "package-lock.json" {
+                jobs.iter()
+                    .copied()
+                    .filter(|job| job.package().is_some())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !moves.is_empty() {
+                engine = Engine::Npm;
+            }
             refuse_code_sources(engine, root, baseline, directory, leaf)?;
             match engine {
                 Engine::Bun => {
@@ -178,8 +204,20 @@ impl Runner {
                         .await?
                 }
                 Engine::Npm => {
+                    self.npm_moves(driver, &cwd, versions, public, &moves)
+                        .await?;
+                    // With the manifest as planned, npm keeps each moved
+                    // entry only where every dependent's range allows it.
                     self.npm(driver, &cwd, versions, maintenance, public)
-                        .await?
+                        .await?;
+                    moved_exactly(
+                        context
+                            .baseline
+                            .get(&context::join(directory, leaf))
+                            .map(|blob| blob.content.as_str()),
+                        &std::fs::read_to_string(cwd.join(leaf)).unwrap_or_default(),
+                        &moves,
+                    )?;
                 }
                 Engine::Aube => {
                     self.aube(driver, &cwd, leaf, versions, maintenance, public)
@@ -207,6 +245,9 @@ impl Runner {
                 && !baseline.contains_key(&context::join(directory, "aube-lock.yaml"))
             {
                 return Err("aube wrote aube-lock.yaml instead of the existing lockfile".into());
+            }
+            if !moves.is_empty() {
+                context.ensure_lock_changed(leaf, context::Trigger::TargetedUpgrade)?;
             }
             if self.lock_unchanged(&context, leaf) {
                 return Err(context::unchanged(
@@ -298,28 +339,97 @@ impl Runner {
         ];
         let guard = driver.join("npm-prepare-guard.cjs");
         std::fs::write(&guard, NPM_PREPARE_GUARD).map_err(|e| e.to_string())?;
-        self.node_tool(
-            driver,
-            Invocation {
-                descriptor: &DESCRIPTOR,
-                tools: vec![("node".into(), context::version(versions, "node")?)],
-                bin: caches::Bin::Npm,
-                cwd: None,
-                env: vec![
-                    ("GIT_ALLOW_PROTOCOL".into(), NO_GIT_TRANSPORT.into()),
-                    (
-                        "NODE_OPTIONS".into(),
-                        format!("--require={}", guard.to_string_lossy()),
-                    ),
-                ],
-                held: credentials::Held::default(),
-                refused: None,
-                public,
-                args,
-            },
-        )
-        .await
-        .map(drop)
+        // npm rewrites a `yarn.lock` beside its lock in Yarn Classic's
+        // format. The directory's own Yarn run keeps that file, from the
+        // text it had before npm ran.
+        let mut yarn = context::Replaced::default();
+        let yarn_lock = cwd.join("yarn.lock");
+        if let Ok(committed) = std::fs::read_to_string(&yarn_lock) {
+            yarn.hide(&yarn_lock, committed)?;
+        }
+        let result = self
+            .node_tool(
+                driver,
+                Invocation {
+                    descriptor: &DESCRIPTOR,
+                    tools: vec![("node".into(), context::version(versions, "node")?)],
+                    bin: caches::Bin::Npm,
+                    cwd: None,
+                    env: vec![
+                        ("GIT_ALLOW_PROTOCOL".into(), NO_GIT_TRANSPORT.into()),
+                        (
+                            "NODE_OPTIONS".into(),
+                            format!("--require={}", guard.to_string_lossy()),
+                        ),
+                    ],
+                    held: credentials::Held::default(),
+                    refused: None,
+                    public,
+                    args,
+                },
+            )
+            .await;
+        yarn.restore()?;
+        result.map(drop)
+    }
+    /// The first of two npm runs that move each lockfile-only package
+    /// `moves` names to its exact target: the root manifest overrides
+    /// `<package>@<current>` with the target for one run, then is put back.
+    /// The run that follows, with the manifest as planned, keeps a moved
+    /// entry only where every dependent's range allows it. A package whose
+    /// copies already left `current` needs nothing.
+    async fn npm_moves(
+        &self,
+        driver: &Path,
+        cwd: &Path,
+        versions: &BTreeMap<String, String>,
+        public: bool,
+        moves: &[&Job],
+    ) -> Result<(), Failure> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        let lock =
+            std::fs::read_to_string(cwd.join("package-lock.json")).map_err(|e| e.to_string())?;
+        let manifest_path = cwd.join("package.json");
+        let planned = std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&planned).map_err(|e| format!("package.json: {e}"))?;
+        let Some(object) = manifest.as_object_mut() else {
+            return Err("package.json is not an object".into());
+        };
+        let mut overrides = serde_json::Map::new();
+        for job in moves {
+            let (package, current, target) = move_of(job)?;
+            // The repository's own override of the package is its choice.
+            if object
+                .get("overrides")
+                .is_some_and(|existing| overrides_name(existing, package))
+            {
+                return Err(Failure::Refused(format!(
+                    "package.json overrides {package}, so the Count leaves it where the repository put it"
+                )));
+            }
+            if npm_locked_versions(&lock, package).contains(current) {
+                overrides.insert(format!("{package}@{current}"), target.into());
+            }
+        }
+        if overrides.is_empty() {
+            return Ok(());
+        }
+        let entry = object
+            .entry("overrides")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        let Some(existing) = entry.as_object_mut() else {
+            return Err("package.json: overrides is not an object".into());
+        };
+        existing.extend(overrides);
+        let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        let mut replaced = context::Replaced::default();
+        replaced.replace(&manifest_path, planned, &text)?;
+        let result = self.npm(driver, cwd, versions, false, public).await;
+        replaced.restore()?;
+        result
     }
     async fn aube(
         &self,
@@ -767,6 +877,119 @@ pub(super) fn yarnrc(text: &str) -> Result<String, String> {
     serde_yaml_ng::to_string(&value).map_err(|e| e.to_string())
 }
 
+/// A lockfile-only move's package, current version and target, each
+/// checked: an npm package name, and exact versions, so nothing else
+/// reaches the manifest override.
+fn move_of(job: &Job) -> Result<(&str, &str, &str), Failure> {
+    let package = job.package().unwrap_or("");
+    let valid = !package.is_empty()
+        && package.len() <= 214
+        && !package.starts_with(['.', '_', '-'])
+        && match package.strip_prefix('@') {
+            Some(scoped) => scoped
+                .split_once('/')
+                .is_some_and(|(scope, name)| npm_name_part(scope) && npm_name_part(name)),
+            None => npm_name_part(package),
+        };
+    // A version, prerelease and build included, and nothing npm could read
+    // as a range, tag, alias, path or URL.
+    let version = |v: &&str| {
+        v.starts_with(|c: char| c.is_ascii_digit())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    };
+    let (Some(current), Some(target)) =
+        (job.current().filter(version), job.target().filter(version))
+    else {
+        return Err(format!("{package}: a lockfile-only move needs exact versions").into());
+    };
+    if !valid {
+        return Err(format!("{package}: not an npm package name").into());
+    }
+    Ok((package, current, target))
+}
+
+/// One part of an npm package name: lowercase letters, digits and `-._~`.
+fn npm_name_part(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~".contains(&b))
+}
+
+/// Whether an `overrides` value names `package` anywhere: as a key, with
+/// or without a version selector, at any depth.
+fn overrides_name(overrides: &serde_json::Value, package: &str) -> bool {
+    overrides.as_object().is_some_and(|object| {
+        object.iter().any(|(key, value)| {
+            let name = match key.char_indices().skip(1).find(|(_, c)| *c == '@') {
+                Some((n, _)) => &key[..n],
+                None => key.as_str(),
+            };
+            name == package || overrides_name(value, package)
+        })
+    })
+}
+
+/// The versions a `package-lock.json` installs `package` at, in every
+/// copy under `node_modules`. A workspace link is not an install.
+pub(super) fn npm_locked_versions(lock: &str, package: &str) -> BTreeSet<String> {
+    let Ok(lock) = serde_json::from_str::<serde_json::Value>(lock) else {
+        return BTreeSet::new();
+    };
+    lock.get("packages")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.rsplit_once("node_modules/").map(|(_, name)| name) == Some(package))
+        .filter(|(_, entry)| entry.get("link").and_then(serde_json::Value::as_bool) != Some(true))
+        .filter_map(|(_, entry)| entry.get("version")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Proof that npm moved each lockfile-only package and nothing else of
+/// it: no copy is left at the current version, the target is installed,
+/// and every other version of the package stays as `before` had it.
+/// Anything else is a refusal, which holds the update with its reason.
+fn moved_exactly(before: Option<&str>, after: &str, moves: &[&Job]) -> Result<(), Failure> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let Some(before) = before else {
+        return Err("package-lock.json was not in the checkout".into());
+    };
+    let mut wanted = BTreeMap::<&str, (BTreeSet<String>, BTreeSet<String>)>::new();
+    for job in moves {
+        let (package, current, target) = move_of(job)?;
+        let (gone, added) = wanted.entry(package).or_default();
+        gone.insert(current.to_owned());
+        added.insert(target.to_owned());
+    }
+    for (package, (gone, added)) in wanted {
+        let mut expected = npm_locked_versions(before, package);
+        expected.retain(|version| !gone.contains(version));
+        expected.extend(added);
+        let found = npm_locked_versions(after, package);
+        // A dependent whose range excludes the target holds the package
+        // back until the repository moves that dependent.
+        if found != expected {
+            let list = |versions: &BTreeSet<String>| {
+                versions.iter().cloned().collect::<Vec<_>>().join(", ")
+            };
+            return Err(Failure::Refused(format!(
+                "package-lock.json: npm keeps {package} at {} rather than {}: a package that depends on it does not allow the fix, so that package has to move first",
+                if found.is_empty() {
+                    "no version".to_owned()
+                } else {
+                    list(&found)
+                },
+                list(&expected)
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod registry_credentials {
     use super::*;
@@ -864,5 +1087,74 @@ mod registry_credentials {
         }
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
         assert!(!link.exists());
+    }
+}
+
+#[cfg(test)]
+mod moves {
+    use super::*;
+
+    /// A repository override names the package at any depth, with or
+    /// without a version selector; another package's name never counts.
+    #[test]
+    fn an_override_of_the_package_is_found_wherever_it_sits() {
+        for overrides in [
+            serde_json::json!({"leaf": "1.0.1"}),
+            serde_json::json!({"leaf@1": "1.0.1"}),
+            serde_json::json!({"parent": {"leaf": "1.0.1"}}),
+            serde_json::json!({"parent@2": {".": "2.0.0", "leaf@^1.0.0": "1.0.1"}}),
+        ] {
+            assert!(overrides_name(&overrides, "leaf"), "{overrides}");
+        }
+        for overrides in [
+            serde_json::json!({"leaf-two": "1.0.1"}),
+            serde_json::json!({"parent": {"other": "leaf"}}),
+        ] {
+            assert!(!overrides_name(&overrides, "leaf"), "{overrides}");
+        }
+        let scoped = serde_json::json!({"@acme/leaf@1.0.0": "1.0.1"});
+        assert!(overrides_name(&scoped, "@acme/leaf"));
+    }
+
+    /// Only an npm package name and two exact versions reach the
+    /// temporary override.
+    #[test]
+    fn a_move_takes_only_a_package_name_and_exact_versions() {
+        let job = |package: &str, current: &str, target: &str| {
+            Job::new(
+                Ecosystem::Node,
+                "",
+                Scope::Package {
+                    package: package.into(),
+                    current: Some(current.into()),
+                    target: Some(target.into()),
+                },
+            )
+        };
+        for (package, current, target) in [
+            ("leaf", "1.0.0", "1.0.1"),
+            ("@acme/leaf.js", "1.0.0-rc.1", "1.0.0"),
+        ] {
+            let job = job(package, current, target);
+            assert_eq!(
+                move_of(&job).ok(),
+                Some((package, current, target)),
+                "{package}"
+            );
+        }
+        for (package, current, target) in [
+            ("leaf", "^1.0.0", "1.0.1"),
+            ("leaf", "1.0.0", "npm:evil@1.0.0"),
+            ("leaf", "1.0.0", "github:evil/leaf"),
+            ("Leaf", "1.0.0", "1.0.1"),
+            ("-leaf", "1.0.0", "1.0.1"),
+            ("@acme", "1.0.0", "1.0.1"),
+            ("../leaf", "1.0.0", "1.0.1"),
+        ] {
+            assert!(
+                move_of(&job(package, current, target)).is_err(),
+                "{package} {current} {target}"
+            );
+        }
     }
 }

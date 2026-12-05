@@ -39,6 +39,7 @@ mod flux_bundles;
 mod real_actions_lock;
 mod real_mise_download_store;
 mod real_node_sources;
+mod real_npm_moves;
 mod real_python_indexes;
 mod real_sparse_registry;
 
@@ -2022,6 +2023,7 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
                 body_notes: Vec::new(),
                 advisories: Vec::new(),
                 image: None,
+                via: Vec::new(),
             })
             .build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -2500,6 +2502,7 @@ async fn cargo_lock_adds_a_semver_incompatible_entry_then_pins_the_target() {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: None,
+            via: Vec::new(),
         })
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -2547,6 +2550,7 @@ fn provider_lock_drift_is_rejected_before_publication() {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: None,
+            via: Vec::new(),
         })
         .build();
     assert!(
@@ -4081,6 +4085,7 @@ fn npm_change(value: &str) -> patchula_update::Change {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     }
 }
 
@@ -5585,6 +5590,142 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
 }
 
 #[test]
+fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
+    let lock = |copies: &[(&str, &str)]| {
+        let mut packages = serde_json::json!({
+            "": {"name": "app", "version": "1.0.0", "dependencies": {"mkdirp": "0.5.5", "rc": "1.2.8"}},
+            "node_modules/mkdirp": {"version": "0.5.5", "dependencies": {"minimist": "^1.2.5"}},
+            "node_modules/rc": {"version": "1.2.8", "dependencies": {"minimist": "^1.2.0"}},
+        });
+        for (path, version) in copies {
+            packages[*path] = serde_json::json!({"version": version});
+        }
+        serde_json::json!({"name": "app", "lockfileVersion": 3, "packages": packages}).to_string()
+    };
+    let manifest = "{\"name\":\"app\",\"dependencies\":{\"mkdirp\":\"0.5.5\",\"rc\":\"1.2.8\"}}\n";
+    let mut files = BTreeMap::from([
+        ("package.json".to_string(), manifest.to_string()),
+        (
+            "package-lock.json".to_string(),
+            lock(&[
+                ("node_modules/minimist", "1.2.5"),
+                ("node_modules/rc/node_modules/minimist", "1.2.5"),
+            ]),
+        ),
+    ]);
+    let config = config();
+    let extraction = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap();
+    let locked: Vec<_> = extraction
+        .locked
+        .iter()
+        .filter(|l| l.package == "minimist")
+        .collect();
+    assert_eq!(locked.len(), 1, "one dependency per version");
+    // Both copies count: the hoisted one serves mkdirp, the nested one rc.
+    assert_eq!(locked[0].via, ["mkdirp", "rc"]);
+    let dependencies = vec![locked[0].dependency()];
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::json!([{
+        "path": "package-lock.json",
+        "dependencies": [{
+            "manager": "npm", "name": "minimist", "package": "minimist",
+            "current": {"value": "1.2.5", "version": "1.2.5", "digest": null},
+            "updates": [{"newValue": null, "newVersion": "1.2.6", "newDigest": null,
+                "updateType": "patch", "group": null, "fixes": ["GHSA-xvch-5gv4-984h"]}],
+            "metadata": {"source": "npm", "kinds": ["transitive"], "locations": [],
+                "via": ["mkdirp", "rc"],
+                "advisories": [{"id": "GHSA-xvch-5gv4-984h", "url": "https://osv.dev/vulnerability/GHSA-xvch-5gv4-984h"}]}
+        }]
+    }]))
+    .unwrap();
+    let plans = patchula_update::plan(
+        &repository,
+        &config,
+        &dependencies,
+        &snapshot(&files),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap();
+    assert_eq!(plans.len(), 1);
+    let plan = &plans[0];
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert!(plan.contents().is_empty());
+    assert_eq!(plan.changes()[0].via, ["mkdirp", "rc"]);
+    assert_eq!(
+        plan.lock_jobs(),
+        [Job {
+            ecosystem: Ecosystem::Node,
+            directory: String::new(),
+            scope: Scope::Package {
+                package: "minimist".into(),
+                current: Some("1.2.5".into()),
+                target: Some("1.2.6".into()),
+            },
+            exact_version: true,
+            publish_age_allow: false,
+            wait_hours: 0,
+            registries: Default::default(),
+        }]
+    );
+    // A copy left at the vulnerable version fails the read-back, though
+    // the other moved.
+    files.insert(
+        "package-lock.json".into(),
+        lock(&[
+            ("node_modules/minimist", "1.2.6"),
+            ("node_modules/rc/node_modules/minimist", "1.2.5"),
+        ]),
+    );
+    assert!(
+        validate_targets(plan, &config, &files)
+            .unwrap_err()
+            .contains("did not resolve minimist")
+    );
+    files.insert(
+        "package-lock.json".into(),
+        lock(&[("node_modules/minimist", "1.2.6")]),
+    );
+    validate_targets(plan, &config, &files).unwrap();
+}
+
+#[test]
+fn a_vulnerable_aube_lock_package_is_reported_but_not_moved() {
+    let files = BTreeMap::from([
+        (
+            "package.json".to_string(),
+            "{\"dependencies\":{\"astro\":\"^7.0.0\"}}\n".to_string(),
+        ),
+        (
+            "aube-lock.yaml".to_string(),
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      astro:\n        specifier: ^7.0.0\n        version: 7.4.2\npackages:\n  astro@7.4.2:\n    resolution: {integrity: sha512-a}\n  vite@6.0.0:\n    resolution: {integrity: sha512-b}\nsnapshots:\n  astro@7.4.2:\n    dependencies:\n      vite: 6.0.0\n  vite@6.0.0: {}\n".to_string(),
+        ),
+    ]);
+    let extraction = patchula_manager::Scanner::new(&config())
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap();
+    let vite = extraction
+        .locked
+        .iter()
+        .find(|l| l.package == "vite")
+        .unwrap();
+    assert_eq!(vite.via, ["astro"]);
+    // aube keeps an entry its dependents' ranges exclude, so nothing the
+    // run could do would prove the move.
+    assert!(!vite.dependency().proposing().lock.transitive_movable);
+}
+
+#[test]
 fn a_lock_resolves_a_target_that_names_no_build_metadata() {
     let lock = |version: &str| {
         format!(
@@ -5618,6 +5759,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: None,
+            via: Vec::new(),
         })
         .build();
     let check = |plan: &Plan, version: &str| {
@@ -5837,6 +5979,7 @@ async fn real_cargo_moves_a_locked_package_without_a_manifest_change() {
     let mut snapshot = snapshot(&files);
     let config = config();
     let mut dep = patchula_manager::Locked {
+        via: Vec::new(),
         cooldown: None,
         registry: None,
         manager: Manager::Cargo,
@@ -6850,6 +6993,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     body_notes: Vec::new(),
                     advisories: Vec::new(),
                     image: None,
+                    via: Vec::new(),
                 }])
                 .build();
             prepare_one(&runner, &mut p, &mut snapshot, &config).await;

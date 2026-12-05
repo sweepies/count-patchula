@@ -382,6 +382,7 @@ mod security_tests {
             body_notes: Vec::new(),
             advisories: vec![advisory],
             image: None,
+            via: Vec::new(),
         }
     }
 
@@ -467,6 +468,7 @@ mod image_tests {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: Some(check),
+            via: Vec::new(),
         }
     }
     fn state(state: &str) -> ImageCheck {

@@ -90,6 +90,9 @@ struct Row<'a> {
     target: String,
     security: bool,
     files: Vec<&'a str>,
+    /// The direct dependencies that pull in a package only a lockfile
+    /// records.
+    via: BTreeSet<&'a str>,
 }
 /// Where a row's package and version range link: the source repository and
 /// the compare view, as the release-notes fetch found them.
@@ -127,11 +130,33 @@ impl Row<'_> {
         };
         let files: Vec<_> = self.files.iter().map(|f| code_cell(f)).collect();
         format!(
-            "| {package} | {range} | <kbd>{}</kbd>{security} | {} |\n",
+            "| {package} | {range} | <kbd>{}</kbd>{security} | {}{} |\n",
             cell(self.first.kind.as_str()),
-            files.join("<br>")
+            files.join("<br>"),
+            pulled_in_by(&self.via)
         )
     }
+}
+/// The most direct dependencies a table cell names as pulling a package in.
+const VIA_SHOWN: usize = 5;
+/// A cell's note on which direct dependencies pull in a package only a
+/// lockfile records, or nothing for a declared one.
+pub(crate) fn pulled_in_by<'a>(via: impl IntoIterator<Item = &'a &'a str>) -> String {
+    let via: Vec<_> = via.into_iter().collect();
+    if via.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<_> = via.iter().take(VIA_SHOWN).map(|v| code_cell(v)).collect();
+    let more = via.len() - shown.len();
+    format!(
+        "<br><sub>pulled in by {}{}</sub>",
+        shown.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    )
 }
 /// The rows of `changes`' table, in plan order: changes that share a
 /// package, a version, a target and a kind share a row.
@@ -159,12 +184,14 @@ fn rows(changes: &[Change]) -> Vec<Row<'_>> {
                 if !row.files.contains(&c.file.as_str()) {
                     row.files.push(&c.file);
                 }
+                row.via.extend(c.via.iter().map(String::as_str));
             }
             None => rows.push(Row {
                 first: c,
                 target,
                 security,
                 files: vec![&c.file],
+                via: c.via.iter().map(String::as_str).collect(),
             }),
         }
     }

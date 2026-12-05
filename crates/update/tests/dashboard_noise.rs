@@ -193,6 +193,7 @@ fn plan(
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     })
     .build()
 }

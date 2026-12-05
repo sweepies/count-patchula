@@ -132,7 +132,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 | Lockfile | Count Patchula |
 |---|---|
-| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused) |
+| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube |
 | `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/guide/lockfiles/#what-is-refused) |
 | `bun.lock` | Bun |
@@ -169,6 +169,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `fetchChangeLogs` | `releaseNotes`; Helm charts also show their own `artifacthub.io/changes`, which Renovate does not read |
 | `customManagers` (regex) | `extractors` |
 | `vulnerabilityAlerts`, `osvVulnerabilityAlerts` | OSV.dev [advisories](/guide/security/), on by default |
+| `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
 | none, for OS packages in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |
 | JSONata managers, custom datasources | none |
 | `hostRules`, private registries | operator [`registries`](/guide/sources/#private-registries) with basic or bearer credentials, and [`mirrorOf`](/guide/sources/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, Cargo sparse registries, and the Go module proxies a mise tool is sent to; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |

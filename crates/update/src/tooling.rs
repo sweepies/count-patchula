@@ -805,6 +805,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             image: None,
+            via: Vec::new(),
         })
         .lockfiles_ready(true)
         .build()
