@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 17, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 18, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -368,7 +368,10 @@ impl Client {
                         .filter(|s| !s.is_empty())
                         .ok_or(Error::Invalid)?;
                     let sha = tag["commit"]["sha"].as_str().ok_or(Error::Invalid)?;
-                    Ok(json!({"ref": format!("refs/tags/{name}"), "object": {"sha": sha}}))
+                    Ok(json!({
+                        "ref": format!("refs/tags/{name}"),
+                        "object": {"sha": sha, "type": "commit"},
+                    }))
                 })
                 .collect::<Result<_>>()?;
         }
@@ -392,6 +395,15 @@ impl Client {
                 .and_then(|name| name.strip_prefix("refs/tags/"))
                 .ok_or(Error::Invalid)?;
             let sha = reference["object"]["sha"].as_str().ok_or(Error::Invalid)?;
+            // A lightweight tag names its commit, and has no tagger date to
+            // read: nothing to hydrate.
+            if reference["object"]["type"] == "commit" {
+                versions.push(Version {
+                    digest: Some(sha.into()),
+                    ..Version::new(name.into())
+                });
+                continue;
+            }
             targets.entry(sha.into()).or_default().push(name.into());
         }
         // The stored tag objects are read across the cache's readers at once.
@@ -865,6 +877,106 @@ mod tests {
             );
         }
         assert_eq!(transport.hydrations.load(Ordering::SeqCst), 1);
+    }
+
+    /// A lightweight tag's commit comes from its ref, never a hydration;
+    /// only annotated tag objects are hydrated, for their tagger date and
+    /// peeled commit.
+    #[tokio::test]
+    async fn only_annotated_tags_are_hydrated() {
+        use patchula_http::{Exchange, Response, Transport};
+        use std::sync::Mutex;
+        struct Refs {
+            hydrated: Mutex<Vec<String>>,
+        }
+        let sha = |i: u32| format!("{i:040x}");
+        impl Transport for Refs {
+            fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+                Box::pin(async move {
+                    let sha = |i: u32| format!("{i:040x}");
+                    let body = if request.url().path().ends_with("/releases") {
+                        json!([])
+                    } else if request.url().path().contains("matching-refs") {
+                        json!([
+                            {"ref":"refs/tags/v1.0.0","object":{"sha":sha(1),"type":"tag"}},
+                            {"ref":"refs/tags/v2.0.0","object":{"sha":sha(2),"type":"commit"}},
+                            {"ref":"refs/tags/v2.1.0","object":{"sha":sha(3),"type":"tag"}},
+                        ])
+                    } else {
+                        let body: Value =
+                            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
+                                .unwrap();
+                        let query = body["query"].as_str().unwrap();
+                        if query.contains("releases(") {
+                            let empty = json!({"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}});
+                            if query.contains("r0:repository") {
+                                json!({"data":{"r0":{"releases":empty}}})
+                            } else {
+                                json!({"data":{"repository":{"releases":empty}}})
+                            }
+                        } else {
+                            let mut objects = serde_json::Map::new();
+                            for (name, oid) in body["variables"].as_object().unwrap() {
+                                let Some(i) = name.strip_prefix('s') else {
+                                    continue;
+                                };
+                                let oid = oid.as_str().unwrap().to_owned();
+                                self.hydrated.lock().unwrap().push(oid.clone());
+                                objects.insert(format!("t{i}"), json!({"oid":oid,"__typename":"Tag","tagger":{"date":"2026-10-10T00:00:00Z"},"target":{"__typename":"Commit","oid":format!("c{}", &oid[1..])}}));
+                            }
+                            json!({"data":{"repository":objects}})
+                        }
+                    };
+                    Ok(Response {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: serde_json::to_vec(&body).unwrap(),
+                        stale: None,
+                    })
+                })
+            }
+        }
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let transport = Arc::new(Refs {
+            hydrated: Mutex::new(Vec::new()),
+        });
+        let github = patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            transport.clone(),
+        )
+        .unwrap();
+        let client = Client::new(
+            github,
+            crate::cached(cache.clone(), transport.clone(), 2).unwrap(),
+            cache,
+        );
+        let id = patchula_config::PackageId::public(Source::GithubTags, "example/refs");
+        let catalog = client.lookup(&id).await.unwrap();
+        let find = |name: &str| {
+            catalog
+                .versions
+                .iter()
+                .find(|v| v.version == name)
+                .unwrap()
+                .clone()
+        };
+        let mut hydrated = transport.hydrated.lock().unwrap().clone();
+        hydrated.sort();
+        assert_eq!(hydrated, [sha(1), sha(3)]);
+        let lightweight = find("v2.0.0");
+        assert_eq!(lightweight.digest, Some(sha(2)));
+        assert_eq!(lightweight.published_at, None);
+        assert!(!lightweight.unchecked);
+        for (name, object) in [("v1.0.0", 1), ("v2.1.0", 3)] {
+            let annotated = find(name);
+            assert_eq!(annotated.digest, Some(format!("c{}", &sha(object)[1..])));
+            assert_eq!(
+                annotated.published_at.as_deref(),
+                Some("2026-10-10T00:00:00Z")
+            );
+        }
     }
 
     #[tokio::test]

@@ -185,11 +185,17 @@ impl Client {
         let mut incomplete = range.len() > RANGE;
         range.truncate(RANGE);
         // Per version: its listed changes, `None` without the annotation, or `Err`
-        // when its chart could not be read.
-        let changes: Vec<std::result::Result<Option<String>, ()>> = match index {
+        // when its chart could not be read; with whether the list was cut.
+        let listed = |notes: Option<&ChartNotes>| {
+            (
+                notes.and_then(|n| n.changes.clone()),
+                notes.is_some_and(|n| n.cut),
+            )
+        };
+        let changes: Vec<std::result::Result<(Option<String>, bool), ()>> = match index {
             Some((_, notes)) => range
                 .iter()
-                .map(|(_, version)| Ok(notes.get(version).and_then(|n| n.changes.clone())))
+                .map(|(_, version)| Ok(listed(notes.get(version))))
                 .collect(),
             None => {
                 use futures_util::{StreamExt, stream};
@@ -203,20 +209,25 @@ impl Client {
                     .await;
                 read.into_iter()
                     .map(|chart| match chart {
-                        Ok(chart) => Ok(chart.and_then(|c| c.changes)),
+                        Ok(chart) => Ok(listed(chart.as_ref())),
                         Err(_) => Err(()),
                     })
                     .collect()
             }
         };
-        if !changes.iter().any(|c| matches!(c, Ok(Some(_)))) {
+        if !changes.iter().any(|c| matches!(c, Ok((Some(_), _)))) {
             return Ok(None);
         }
         let sections = range
             .iter()
             .zip(changes)
             .map(|((version, _), changes)| {
-                let body = match changes.as_ref().map(|c| c.as_deref().map(render_changes)) {
+                // A list cut to what a PR shows is incomplete.
+                incomplete |= matches!(changes, Ok((_, true)));
+                let body = match changes
+                    .as_ref()
+                    .map(|(c, _)| c.as_deref().map(render_changes))
+                {
                     Ok(Some(Some(body))) => body,
                     Ok(Some(None)) => {
                         incomplete = true;

@@ -69,7 +69,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 7, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 8, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -200,7 +200,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 7);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 8);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -223,8 +223,9 @@ fn compact_tags(
         .map_err(|_| patchula_http::CacheError::Document)?;
     serde_json::to_vec(&page).map_err(|_| patchula_http::CacheError::Document)
 }
-pub(crate) const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 7, compact_tags);
+/// The registry tag list's derived representation; tests read the cache key from it.
+pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
+    patchula_http::Derived::new("oci-tags", 8, compact_tags);
 
 /// Whether `response` is the content `digest` addresses: a manifest's bytes
 /// hash to it, and a blob's derived body names it as its `sha256`.

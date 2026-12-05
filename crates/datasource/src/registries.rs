@@ -38,7 +38,7 @@ fn terraform(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, Cache
     encode(&catalog)
 }
 pub(crate) const TERRAFORM_CATALOG: Derived<CacheError> =
-    Derived::new("terraform-catalog", 9, terraform);
+    Derived::new("terraform-catalog", 10, terraform);
 
 /// One chart from a Helm repository index: its versions, and what release
 /// notes read from each version's metadata.
@@ -99,8 +99,7 @@ impl Client {
             .http
             .get_derived(&url, "application/yaml", &crate::helm::HELM_INDEX)
             .await?;
-        let mut charts: BTreeMap<String, HelmChart> = serde_json::from_slice(&response.body)?;
-        charts.remove(chart).ok_or(Error::Invalid)
+        crate::helm::chart(&response.body, chart)?.ok_or(Error::Invalid)
     }
     /// A package's versions from a private simple index at `index`.
     pub(super) async fn pypi_index(&self, index: &str, package: &str) -> Result<Catalog> {
@@ -427,13 +426,13 @@ fn simple_any(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, Cach
     serde_json::to_vec(&catalogs).map_err(|_| CacheError::Document)
 }
 pub(crate) const PYPI_INDEX_CATALOG: Derived<CacheError> =
-    Derived::new("pypi-index-catalog", 9, simple_any);
+    Derived::new("pypi-index-catalog", 10, simple_any);
 
 fn simple(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, CacheError> {
     encode(&catalog_of(&simple_files(body)?))
 }
 pub(crate) const PYPI_SIMPLE_CATALOG: Derived<CacheError> =
-    Derived::new("pypi-simple-catalog", 9, simple);
+    Derived::new("pypi-simple-catalog", 10, simple);
 
 #[derive(Deserialize)]
 struct SimpleFile {

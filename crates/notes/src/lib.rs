@@ -8,7 +8,6 @@ mod chart;
 mod derive_parity;
 mod forge;
 mod markdown;
-mod mirror;
 mod releases;
 mod source;
 pub use adapters::{parse_go_history, parse_release_sgml};
@@ -107,7 +106,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 25;
+    const VERSION: u32 = 26;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
@@ -554,7 +553,11 @@ impl Client {
                 Ok(self
                     .sources
                     .http
-                    .get_derived(&url, "application/json", &mirror::NOTES_MISE_VERSIONS)
+                    .get_derived(
+                        &url,
+                        "application/json",
+                        &patchula_datasource::MISE_VERSIONS,
+                    )
                     .await?
                     .body)
             })
