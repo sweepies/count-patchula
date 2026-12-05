@@ -11,8 +11,10 @@
 # seeds from.
 const LOCKFILES = "crates/tools/src/lockfiles"
 
-# The sandbox config's tools: each one test-tools.toml lists, by the spec the
-# runner installs it with, at its defaults.toml pin.
+# The sandbox's tools as {spec, version, install}: each defaults.toml key
+# test-tools.toml places, by the spec the runner installs it with, at its
+# defaults.toml pin, and the pinned tools. `install` is false for the tools
+# it only locks.
 def sandbox-tools [] {
   let defaults = open $"($LOCKFILES)/defaults.toml" | get tools
   let listed = open $"($LOCKFILES)/test-tools.toml"
@@ -23,10 +25,11 @@ def sandbox-tools [] {
     }
     $version
   }
-  let plain = $listed.tools | each {|name| {spec: $name, version: (do $pin $name)} }
-  let specs = $listed.specs | transpose name spec | each {|entry| {spec: $entry.spec, version: (do $pin $entry.name)} }
-  let pinned = $listed.pinned | transpose spec version
-  [...$plain ...$specs ...$pinned] | reduce --fold {} {|tool, tools| $tools | merge {($tool.spec): $tool.version} }
+  let plain = $listed.tools | each {|name| {spec: $name, version: (do $pin $name), install: true} }
+  let locked = $listed.locked | each {|name| {spec: $name, version: (do $pin $name), install: false} }
+  let specs = $listed.specs | transpose name spec | each {|entry| {spec: $entry.spec, version: (do $pin $entry.name), install: true} }
+  let pinned = $listed.pinned | transpose spec version | insert install true
+  [...$plain ...$locked ...$specs ...$pinned]
 }
 
 # Run mise in `dir` alone: no global, system or repository configuration, and
@@ -52,7 +55,8 @@ def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
 # A sandbox outside the repository holding the config and a copy of the lock.
 def sandbox [] {
   let dir = mktemp --directory --tmpdir
-  {tools: (sandbox-tools)} | to toml | save ($dir | path join "mise.toml")
+  let tools = sandbox-tools | reduce --fold {} {|tool, tools| $tools | merge {($tool.spec): $tool.version} }
+  {tools: $tools} | to toml | save ($dir | path join "mise.toml")
   cp $"($LOCKFILES)/mise.lock" ($dir | path join "mise.lock")
   $dir
 }
@@ -78,7 +82,8 @@ def main [--lock, --check] {
     rm --recursive $dir $store
   } else {
     # Locked: every download is the one the lock records, with its checksum.
-    with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir null install }
+    let installed = sandbox-tools | where install | each {|tool| $"($tool.spec)@($tool.version)" }
+    with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir null install ...$installed }
     rm --recursive $dir
     # The runner's own mise, which the tests drive, runs unlocked.
     hide-env --ignore-errors MISE_LOCKED

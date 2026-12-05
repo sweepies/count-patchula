@@ -21,6 +21,15 @@ tools = [
   "github:github/gh-actions-lock[bin=gh-actions-lock]",
 ]
 
+# defaults.toml keys the tests don't run. The sandbox config locks them and
+# `test:tools` doesn't install them: the Count relocks this mise.lock whenever
+# he moves one in defaults.toml, and `test:tools --lock --check` must agree.
+locked = ["node", "rust", "go", "terraform"]
+
+# defaults.toml keys neither installed nor locked here: the runner installs
+# mise itself with packslip, and the Count never moves it (patchula.pkl).
+unlocked = ["mise"]
+
 # defaults.toml keys the runner installs under another mise spec, the one it
 # builds on linux-x64 (php.rs; a unit test compares them).
 [specs]

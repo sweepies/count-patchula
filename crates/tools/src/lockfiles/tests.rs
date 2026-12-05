@@ -4297,7 +4297,10 @@ fn npm_locks_aube_cannot_write_stay_on_native_npm() {
 }
 
 /// `test:tools` installs each tool `test-tools.toml` lists by the spec the
-/// runner installs it with on linux-x64, at the version the runner uses.
+/// runner installs it with on linux-x64, at the version the runner uses, and
+/// test-tools.toml places every defaults.toml key exactly once: a
+/// key it leaves out would be one the Count locks beside defaults.toml and
+/// `test:tools --lock --check` does not.
 #[test]
 fn test_tools_install_the_runner_specs() {
     let defaults = tool_defaults().unwrap();
@@ -4306,8 +4309,36 @@ fn test_tools_install_the_runner_specs() {
     let installed: BTreeSet<(String, String)> = tool::descriptors()
         .flat_map(|tool| tool.install_specs(defaults))
         .collect();
-    for name in listed["tools"].as_array().unwrap() {
-        let name = name.as_str().unwrap();
+    let names = |key: &str| -> Vec<String> {
+        listed[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut placed: Vec<String> = ["tools", "locked", "unlocked"]
+        .into_iter()
+        .flat_map(names)
+        .chain(
+            listed["specs"]
+                .as_table()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| key.to_owned()),
+        )
+        .collect();
+    placed.sort_unstable();
+    let mut keys: Vec<String> = defaults["tools"]
+        .as_table()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(placed, keys);
+    for name in names("tools") {
+        let name = name.as_str();
         let version = default_version(name);
         assert!(
             installed.contains(&(name.to_owned(), version.clone())),
