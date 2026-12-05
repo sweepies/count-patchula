@@ -3536,7 +3536,11 @@ async fn lock_tools_file(
             include_str!("fixtures/mise.lock").into(),
         ),
     ]);
-    files.extend(extra.iter().map(|(path, text)| ((*path).into(), (*text).into())));
+    files.extend(
+        extra
+            .iter()
+            .map(|(path, text)| ((*path).into(), (*text).into())),
+    );
     let executor = Arc::new(MiseFixture {
         git: fixture(files.clone(), false, false),
         fault: "",

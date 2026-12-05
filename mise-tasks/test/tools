@@ -13,11 +13,17 @@ const SIDECARS = ".mise/locks"
 def sandbox-tools [] {
   let defaults = open $"($LOCKFILES)/defaults.toml" | get tools
   let listed = open $"($LOCKFILES)/test-tools.toml"
-  let pin = {|name| $defaults | get ([$name] | into cell-path) }
+  let pin = {|name|
+    let version = $defaults | get --optional ([$name] | into cell-path)
+    if $version == null {
+      error make {msg: $"defaults.toml pins no ($name)"}
+    }
+    $version
+  }
   let plain = $listed.tools | each {|name| {spec: $name, version: (do $pin $name)} }
   let specs = $listed.specs | transpose name spec | each {|entry| {spec: $entry.spec, version: (do $pin $entry.name)} }
   let pinned = $listed.pinned | transpose spec version
-  $plain | append $specs | append $pinned | reduce --fold {} {|tool, tools| $tools | merge {($tool.spec): $tool.version} }
+  [...$plain ...$specs ...$pinned] | reduce --fold {} {|tool, tools| $tools | merge {($tool.spec): $tool.version} }
 }
 
 # Run mise in `dir` alone: no global, system or repository configuration, and
@@ -63,7 +69,7 @@ def main [--lock, --check] {
   if $lock and $check {
     let changes = sandboxed-mise $dir lock --dry-run --json | from json
     rm --recursive $dir
-    if not ($changes | is-empty) {
+    if ($changes | is-not-empty) {
       error make {msg: $"($LOCKFILES)/mise.lock is out of date; run `mise run test:tools --lock`"}
     }
   } else if $lock {

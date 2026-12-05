@@ -49,12 +49,14 @@ local linters = new Mapping<String, Step> {
   // test-tools.toml, lock in their own mise.lock, which `test:tools` installs
   // against in a sandbox outside the repository's configuration.
   ["mise-lock-tools"] {
-    glob = List(
-      "crates/tools/src/lockfiles/defaults.toml",
-      "crates/tools/src/lockfiles/test-tools.toml",
-      "crates/tools/src/lockfiles/mise.lock",
-      "mise-tasks/test/tools"
-    )
+    glob =
+      List(
+        "crates/tools/src/lockfiles/defaults.toml",
+        "crates/tools/src/lockfiles/test-tools.toml",
+        "crates/tools/src/lockfiles/mise.lock",
+        "crates/tools/src/lockfiles/.mise/**",
+        "mise-tasks/test/tools",
+      )
     check = "mise run test:tools --lock --check"
     fix = "mise run test:tools --lock"
   }
