@@ -387,7 +387,8 @@ fn an_edit_refuses_a_file_that_changed_under_it() {
 }
 
 /// Every Pkl module is read except the repository's own config, whose
-/// imports config loading already limits to local modules.
+/// imports config loading already limits to local modules, and so is every
+/// `PklProject`.
 #[test]
 fn every_module_but_the_repository_config_is_read() {
     let scanner = Scanner::new(&config()).unwrap();
@@ -396,7 +397,9 @@ fn every_module_but_the_repository_config_is_read() {
         ("deep/dir/module.pkl", true),
         ("sub/patchula.pkl", true),
         ("patchula.pkl", false),
-        ("PklProject", false),
+        ("PklProject", true),
+        ("sub/PklProject", true),
+        ("PklProject.deps.json", false),
         ("module.pkl.txt", false),
     ] {
         assert_eq!(scanner.needs(path), needed, "{path}");
@@ -474,4 +477,153 @@ fn decoded_uris_are_skipped_and_shown_safely() {
             ),
         ]
     );
+}
+
+const HEX: &str = "ab5ec52c453bda3db3b4cb7302a8700ddb4565febc532d5173c0b97e317785d1";
+const NEW_HEX: &str = "1f8ec750430794149605ec2237ac51ce2e9eb010b29d64996ad8860ddc7feb8f";
+
+fn project() -> String {
+    format!(
+        "amends \"pkl:Project\"\n\
+         \n\
+         dependencies {{\n\
+         \x20 [\"toml\"] {{ uri = \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0\" }}\n\
+         \x20 [\"hk\"] {{\n\
+         \x20   uri = \"package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0\"\n\
+         \x20   checksums {{ sha256 = \"{HEX}\" }}\n\
+         \x20 }}\n\
+         \x20 [\"lib\"] = import(\"../lib/PklProject\")\n\
+         \x20 [\"pinned\"] {{ uri = \"package://example.com/a/b@1.0.0::sha256:{HEX}\" }}\n\
+         \x20 [\"escaped\"] {{ uri = \"package://example.com/a/c\\u{{40}}1.0.0\" }}\n\
+         \x20 [\"fragment\"] {{ uri = \"package://example.com/a/d@1.0.0#/D.pkl\" }}\n\
+         \x20 [\"short\"] {{ uri = \"package://example.com/a/e@1.0.0\"; checksums {{ sha256 = \"abc\" }} }}\n\
+         \x20 [\"https\"] {{ uri = \"https://example.com/a/f@1.0.0\" }}\n\
+         }}\n"
+    )
+}
+
+/// A `PklProject` declares its packages in `dependencies`: each URI's
+/// version is located as in a module, and a `checksums` block's SHA-256 is
+/// the digest and one more occurrence of the declaration.
+#[test]
+fn a_project_declares_its_packages() {
+    let text = project();
+    let extraction = extract("config/PklProject", &text);
+    let hk = "github.com/jdx/hk/releases/download/v%version%/hk";
+    let located: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|dep| {
+            (
+                dep.name.as_str(),
+                dep.package.as_str(),
+                dep.current.as_str(),
+                dep.digest.as_deref(),
+                &text[dep.location.start..dep.location.end],
+            )
+        })
+        .collect();
+    let digest = format!("sha256:{HEX}");
+    assert_eq!(
+        located,
+        [
+            (
+                "pkl.toml",
+                "pkg.pkl-lang.org/pkl-pantry/pkl.toml",
+                "1.0.0",
+                None,
+                "1.0.0"
+            ),
+            ("hk", hk, "2.9.0", Some(digest.as_str()), "2.9.0"),
+            ("hk", hk, "2.9.0", Some(digest.as_str()), "2.9.0"),
+            ("hk", hk, "2.9.0", Some(digest.as_str()), HEX),
+        ]
+    );
+    assert!(!extraction.dependencies[0].proposing().pin.checksum);
+    assert!(
+        extraction.dependencies[1..]
+            .iter()
+            .all(|dep| dep.proposing().pin.checksum)
+    );
+    // Every other entry is skipped, each with its own reason and a value
+    // that shows no checksum.
+    let skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.value.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some(9), "import(\"../lib/PklProject\")"),
+            (Some(10), "package://example.com/a/b@1.0.0"),
+            (Some(11), "package://example.com/a/c@1.0.0"),
+            (Some(12), "package://example.com/a/d@1.0.0"),
+            (Some(13), "package://example.com/a/e@1.0.0"),
+            (Some(14), "<unreadable URL>"),
+        ]
+    );
+    let reasons: std::collections::BTreeSet<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| s.reason.as_str())
+        .collect();
+    assert_eq!(reasons.len(), skipped.len(), "{reasons:?}");
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+}
+
+/// An update moves the URI's version and writes the new version's
+/// checksum into the `checksums` block, and never moves without it.
+#[test]
+fn a_project_update_moves_the_version_and_its_checksum() {
+    let text = project();
+    let deps = extract("PklProject", &text).dependencies;
+    let digest = format!("sha256:{NEW_HEX}");
+    let mut changes = Vec::new();
+    for dep in deps.iter().filter(|dep| dep.name == "hk") {
+        changes.extend(edits(dep, &text, "2.11.1", Some(&digest)).unwrap());
+    }
+    let moved = apply(&text, changes).unwrap();
+    assert_eq!(
+        moved,
+        text.replace("v2.9.0/hk@2.9.0", "v2.11.1/hk@2.11.1")
+            .replacen(
+                &format!("sha256 = \"{HEX}\""),
+                &format!("sha256 = \"{NEW_HEX}\""),
+                1
+            )
+    );
+    let project = patchula_config::pkl_project(&moved).unwrap();
+    assert_eq!(project.dependencies.len(), 8);
+    for dep in deps.iter().filter(|dep| dep.name == "hk") {
+        assert!(edits(dep, &text, "2.11.1", None).is_err());
+    }
+    let toml = deps.iter().find(|dep| dep.name == "pkl.toml").unwrap();
+    assert_eq!(
+        apply(&text, edits(toml, &text, "1.0.3", None).unwrap()).unwrap(),
+        text.replace("pkl.toml@1.0.0", "pkl.toml@1.0.3")
+    );
+}
+
+/// A project whose dependencies cannot be read without evaluating it is
+/// skipped whole, with the reason, and no package is read from it.
+#[test]
+fn a_computed_project_is_skipped_whole() {
+    for text in [
+        "amends \"pkl:Project\"\nlocal v = \"1.0.0\"\ndependencies { [\"a\"] { uri = \"package://example.com/a@\\(v)\" } }\n",
+        "amends \"base.pkl\"\ndependencies { [\"a\"] { uri = \"package://example.com/a@1.0.0\" } }\n",
+    ] {
+        let extraction = extract("PklProject", text);
+        assert!(extraction.dependencies.is_empty(), "{text}");
+        assert_eq!(extraction.skipped.len(), 1, "{text}");
+        assert_eq!(extraction.skipped[0].value, "dependencies");
+        assert!(extraction.warnings.is_empty());
+    }
+    // A module that only shares the name's extension is not a project.
+    let extraction = extract(
+        "base.pkl",
+        "amends \"pkl:Project\"\ndependencies { [\"a\"] { uri = \"package://example.com/a@1.0.0\" } }\n",
+    );
+    assert!(extraction.dependencies.is_empty());
+    assert!(extraction.skipped.is_empty());
 }

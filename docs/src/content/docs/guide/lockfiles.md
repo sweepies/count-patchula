@@ -25,6 +25,7 @@ commit. If the tool fails, nothing is published.
 | `pylock.toml` | uv | the `uv export` its header records, again with `--no-build`, after `uv.lock`; see [pylock.toml](#pylocktoml) |
 | `Pipfile.lock` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | Helm | `helm dependency update`; see [Helm](#helm) |
+| `PklProject.deps.json` | Pkl | `pkl project resolve --no-cache`, on a `PklProject` the Count renders; see [Pkl](#pkl) |
 | `packages.lock.json` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `Gemfile.lock` | Bundler | `bundle lock --update <gems>`, on a Gemfile the Count [renders](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
 | `composer.lock` | Composer | `composer update <packages> --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins`, plus `--with <package>:<target>` for a lockfile-only update |
@@ -127,8 +128,9 @@ changed recorded dependencies fails the branch, so a tool that says "up to date"
 without re-resolving cannot publish a stale lock. An edit that cannot affect the
 lock, such as a description, is not a failure. Where the Count can read the
 lock back (npm, `aube-lock.yaml`, Bun, Cargo, uv, Poetry, PDM,
-`pylock.toml`, Bundler, Composer, Terraform providers, `Chart.lock`), the
-requested version must be the one the new lock records. `pnpm-lock.yaml` and `yarn.lock` are not read back.
+`pylock.toml`, Bundler, Composer, Terraform providers, `Chart.lock`,
+`PklProject.deps.json`), the requested version must be the one the new lock
+records; Pkl may lock a newer one of the same major version (see [Pkl](#pkl)). `pnpm-lock.yaml` and `yarn.lock` are not read back.
 
 ## Lockfile-only packages {#lockfile-only-packages}
 
@@ -256,6 +258,7 @@ defaults apply:
 | Terraform | 1.17.1 |
 | Python, uv, Poetry, PDM | 3.15.2, 0.13.12, 2.5.2, 2.29.8 |
 | Helm | 4.3.2 |
+| Pkl | 0.33.1 |
 | Ruby | 4.0.9 |
 | PHP, Composer | 8.5.8, 2.10.3 |
 | APM | 0.35.0 |
@@ -353,6 +356,41 @@ checked again the same way, and a lock that records a chart outside the
 repository is discarded and the update held. That check keeps such a chart
 out of a commit; Helm has already read it by then. The check before the run
 is what keeps Helm from reading it.
+
+### Pkl
+
+`pkl project resolve` evaluates the project it resolves, and a `PklProject`
+is a Pkl module the repository wrote, so Pkl never sees the repository's.
+The Count reads the project's dependencies without evaluating it (see
+[Pkl](/guide/managers/#pklproject)), writes a `PklProject` that declares
+exactly those, each with its name, URI and `checksums` block, and runs
+`pkl project resolve` on it in a scratch directory outside the checkout.
+Only `PklProject.deps.json` comes back. The lock Pkl writes depends only on
+those names, URIs and checksums, not on how the project is written or what
+else it sets, and `pkl project resolve` reads no `evaluatorSettings` of the
+project, so the lock is byte for byte the one the repository's own project
+gets.
+
+Pkl reads `~/.pkl/settings.pkl` from the home directory its user account
+names, whatever `HOME` says, and keeps its package cache there. The run
+passes a settings module of the Count's own and `--no-cache`, so neither
+your settings nor a cache another run filled is read; resolving reads only
+package metadata, never a package's archive.
+
+Pkl locks each package at the newest version of its major version that any
+package in the graph asks for. So the new lock may record a newer version
+than the update names, which counts as moving it, and raising a version
+that the graph already asks past leaves the lock as it was, which is not a
+failure. Lockfile maintenance leaves `PklProject.deps.json` alone: Pkl
+resolves exact versions from each package's own metadata, which a published
+version never changes, so a refresh would move nothing.
+
+A project with a local dependency (`import("…")`) is refused: its lock
+records the other project's own package and dependencies, which the Count
+does not read. So is a project that another project's committed
+`PklProject.deps.json` records as a local dependency: that lock would go
+stale beside the new one, and Pkl refuses to evaluate a project whose lock
+is older than what its dependencies declare.
 
 ### pylock.toml
 
@@ -656,6 +694,9 @@ with a stale lock.
   `gemspec`, `path:`, `git:`, `github:` and other forge keys, `git_source`,
   `plugin`, `eval_gemfile`, `install_if` or a line the Count does not read, or
   a `Gemfile.lock` with `GIT`, `PATH` or `PLUGIN SOURCE` sections.
+- **`PklProject.deps.json`** for a project whose dependencies the Count
+  cannot read without evaluating it, one with a local dependency, or one
+  another project's lock records as a local dependency (see [Pkl](#pkl)).
 
 ## Tool caches
 
@@ -747,6 +788,7 @@ Each tool gets the credentials in the form it reads, only for its own run:
 | Poetry | `POETRY_HTTP_BASIC_<NAME>_USERNAME` and `_PASSWORD`, and `~/.netrc` | basic | the URL of each `[[tool.poetry.source]]`; host |
 | PDM | `[pypi.<name>]` (`[pypi]` for the default index) in its user configuration | basic | the URL of each index PDM searches, from `[[tool.pdm.source]]` and `pdm.toml` |
 | Helm | `repositories.yaml` for an https chart repository, the registry `config.json` for an OCI registry (`auth`, or `registrytoken` for a bearer token) | basic; bearer for OCI | host and port; Docker Hub (`docker.io`, `registry-1.docker.io`) by Docker's own key, as Helm looks it up |
+| Pkl | an `Authorization` header under `http.headers` in the settings module the run passes | bearer, basic | prefix, as the glob `<prefix>/**` |
 | Bundler | `BUNDLE_<HOST>` | basic | host |
 | Composer | `COMPOSER_AUTH` | bearer, basic | host |
 | Go | `~/.netrc`, with the host in `GOPRIVATE` | basic | host |
@@ -797,7 +839,13 @@ entry on that host and port. An entry with a port reaches only a repository
 written with that exact host and port (`oci://harbor.example:5000/charts`);
 an entry without one reaches only a repository on https's own port, written
 without a port or with `:443`. Helm gets an https repository's credentials
-over https only. A
+over https only. Pkl adds a header to every request whose URL its glob
+matches, so it gets no entry whose prefix holds a character its glob does
+not match literally (`* ? [ ] { } \`, and `@ + ! ( )`, which it reads as
+extglob syntax), and none
+that encloses another entry, for any installation: the Count's own requests
+under the inner entry take its credentials or none, while Pkl would send the
+outer one's. A
 credential a tool cannot take is left out without a warning, and the tool
 then fails on the registry: a bearer entry for Bundler, Go, Poetry or
 uv, a basic one for Terraform, a `.netrc` user or password with whitespace,

@@ -66,6 +66,7 @@ pub(super) enum Bin {
     Mise,
     Flux,
     Helm,
+    Pkl,
 }
 
 /// One binary's cache wiring, or `None` for a tool with no cache to keep.
@@ -103,6 +104,7 @@ impl Bin {
             Self::Mise => "mise",
             Self::Flux => "flux",
             Self::Helm => "helm",
+            Self::Pkl => "pkl",
         }
     }
     /// The program `Run::Direct` starts: the binary itself, except Poetry
@@ -165,9 +167,15 @@ impl Bin {
                 serial: true,
             },
             // Terraform's `providers lock` keeps no package cache, nix and
-            // apm keep their own, and `flux install --export` prints
-            // embedded manifests.
-            Self::Terraform | Self::Nix | Self::Apm | Self::ActionsLock | Self::Flux => {
+            // apm keep their own, `flux install --export` prints embedded
+            // manifests, and `pkl project resolve` runs with `--no-cache`:
+            // it reads only package metadata.
+            Self::Terraform
+            | Self::Nix
+            | Self::Apm
+            | Self::ActionsLock
+            | Self::Flux
+            | Self::Pkl => {
                 return None;
             }
         })

@@ -75,4 +75,12 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
     assert!(refresh_jobs(&config, &[".github/workflows/ci.yml".to_owned()].into()).is_empty());
     config.managers = vec![Manager::Cargo];
     assert!(!actions.claims(&config, "actions.lock", ".github/workflows", &paths));
+    // A Pkl project's lock moves only with an update: a refresh within its
+    // exact versions would move nothing.
+    config.managers = vec![Manager::Pkl];
+    let project = BTreeSet::from([
+        "app/PklProject".to_owned(),
+        "app/PklProject.deps.json".to_owned(),
+    ]);
+    assert!(refresh_jobs(&config, &project).is_empty());
 }

@@ -185,7 +185,7 @@ fn collect(text: &str, tokens: &[pklr::lexer::Token], out: &mut Vec<PklImport>) 
 /// The byte range of a string literal's contents within `span`, its
 /// delimiters (`#`s, then `"` or `"""`, and their mirror) stripped, when the
 /// raw contents are `decoded` exactly: one line, no escapes.
-fn contents(text: &str, span: Range<usize>, decoded: &str) -> Option<Range<usize>> {
+pub(crate) fn contents(text: &str, span: Range<usize>, decoded: &str) -> Option<Range<usize>> {
     let raw = text.get(span.clone())?;
     let pounds = raw.bytes().take_while(|b| *b == b'#').count();
     let quotes = if raw[pounds..].starts_with("\"\"\"") {

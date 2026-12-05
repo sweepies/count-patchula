@@ -17,14 +17,33 @@
 //! `@<version>::sha256:<hex>`, records it as the dependency's digest, and
 //! the occurrence after the `@` covers the checksum too, so an update
 //! writes the new version's.
+//!
+//! A `PklProject` declares its packages in `dependencies`, read without
+//! evaluating the project ([`patchula_config::pkl_project`]): each entry's
+//! `uri` is a package URI as above, and a `checksums { sha256 = … }` block,
+//! which takes the place of a checksum in the URI there, is the
+//! dependency's digest and a further occurrence an update rewrites. A local
+//! dependency (`import("…")`) is skipped: its lock entry and its packages
+//! are another project's, which the lockfile run does not render.
 use crate::*;
-use patchula_config::{PklPackage, VERSION_PLACEHOLDER, pkl_authority, pkl_package, pkl_semver};
+use patchula_config::{
+    PklPackage, PklProjectSource, VERSION_PLACEHOLDER, pkl_authority, pkl_package, pkl_semver,
+};
+
+/// The file name of a Pkl project.
+pub const PKL_PROJECT: &str = "PklProject";
+/// The lock `pkl project resolve` writes beside it.
+pub const PKL_PROJECT_LOCK: &str = "PklProject.deps.json";
 
 const HOST: &str = "package URI host is not a DNS name, with an optional port";
 const PATH: &str = "package URI path is not plain segments of letters, digits and `._+@-`";
 const CHECKSUM: &str = "package URI checksum is not `sha256:` and 64 lowercase hex digits";
 const ESCAPED: &str = "package URIs written with escapes or as a text block are not supported";
 const VERSION: &str = "package version is not a semantic version";
+const NOT_PACKAGE: &str = "PklProject dependency URI is not a `package://` URI";
+const PROJECT_CHECKSUM: &str = "PklProject dependency URI pins a checksum, which Pkl refuses there; it belongs in a `checksums` block";
+const FRAGMENT: &str = "PklProject dependency URI has a fragment, which Pkl refuses there";
+const LOCAL: &str = "local project dependencies are not followed: the lock records the other project's own package and dependencies, which the Count does not read";
 
 /// A package URI read: the package, its name, version and checksum, and the
 /// byte ranges of each copy of the version within the URI, the one after
@@ -159,13 +178,15 @@ pub(crate) fn replacement(
         .digest
         .as_deref()
         .ok_or("package URI pins no checksum")?;
+    // A `PklProject` writes the checksum alone, in its `checksums` block.
+    let block = current.strip_prefix("sha256:") == Some(raw);
     let checksummed = raw.contains("::");
     let written = if checksummed {
         format!("{}::{current}", dep.current)
     } else {
         dep.current.clone()
     };
-    if raw != written {
+    if raw != written && !block {
         return Err(format!(
             "extracted package URI does not match {} at {}",
             dep.name, dep.location.pointer
@@ -181,10 +202,12 @@ pub(crate) fn replacement(
             );
         }
     };
-    if !digest.strip_prefix("sha256:").is_some_and(sha256) {
+    let Some(hex) = digest.strip_prefix("sha256:").filter(|hex| sha256(hex)) else {
         return Err("invalid package checksum".into());
-    }
-    Ok(if checksummed {
+    };
+    Ok(if block {
+        hex.into()
+    } else if checksummed {
         format!("{value}::{digest}")
     } else {
         value.into()
@@ -204,11 +227,14 @@ pub(super) fn extract(
     text: &Lines<'_>,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<Dependency>, String> {
+    let mut out = Vec::new();
+    if crate::roles::leaf(path) == PKL_PROJECT {
+        project(path, text, skipped, &mut out);
+    }
     if !text.contains("package:") {
-        return Ok(Vec::new());
+        return Ok(out);
     }
     let imports = patchula_config::pkl_imports(text)?;
-    let mut out = Vec::new();
     for (index, import) in imports.into_iter().enumerate() {
         let mut skip = |reason: &str| {
             skipped.push(Skipped {
@@ -235,33 +261,143 @@ pub(super) fn extract(
         };
         let start = range.start;
         let occurrences = found.spans.len();
-        for (n, span) in found.spans.into_iter().enumerate() {
+        for (n, span) in found.spans.iter().enumerate() {
             let pointer = if occurrences == 1 {
                 format!("/imports/{index}")
             } else {
                 format!("/imports/{index}/{n}")
             };
-            out.push(Dependency {
-                cooldown: None,
-                manager: Manager::Pkl,
-                file: path.into(),
-                location: Location::new(text, start + span.start, start + span.end, pointer),
-                form: EditForm::Scalar(Syntax::InnerToken),
-                name: found.name.clone(),
-                package: found.package.clone(),
-                kind: DependencyKind::Production,
-                current: found.version.clone(),
-                resolved: Some(found.version.clone()),
-                digest: found.checksum.clone(),
-                source: Source::Pkl,
-                scheme: Scheme::Semver,
-                extract: None,
-                included_by: None,
-                registry: None,
-            });
+            out.push(dependency(
+                path,
+                Location::new(text, start + span.start, start + span.end, pointer),
+                &found,
+                found.checksum.clone(),
+            ));
         }
     }
     Ok(out)
+}
+
+/// A local dependency's path as a report shows it: hidden unless it is
+/// printable ASCII with no `:`.
+fn shown_path(path: &str) -> String {
+    if !path.is_empty() && path.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
+        format!("import(\"{path}\")")
+    } else {
+        "<unreadable path>".into()
+    }
+}
+
+/// The packages a `PklProject` declares in `dependencies`, into `out`; an
+/// entry this manager cannot read, or a project it cannot read without
+/// evaluating it, is recorded in `skipped` with the reason.
+fn project(path: &str, text: &Lines<'_>, skipped: &mut Vec<Skipped>, out: &mut Vec<Dependency>) {
+    let project = match patchula_config::pkl_project(text) {
+        Ok(project) => project,
+        Err(reason) => {
+            skipped.push(Skipped {
+                manager: Manager::Pkl,
+                file: path.into(),
+                line: None,
+                value: "dependencies".into(),
+                reason,
+            });
+            return;
+        }
+    };
+    for (index, entry) in project.dependencies.iter().enumerate() {
+        let mut skip = |value: String, reason: &str| {
+            skipped.push(Skipped {
+                manager: Manager::Pkl,
+                file: path.into(),
+                line: Some(text.line_column(entry.at).0),
+                value,
+                reason: reason.into(),
+            })
+        };
+        let (uri, sha256) = match &entry.source {
+            PklProjectSource::Local { path } => {
+                skip(shown_path(path), LOCAL);
+                continue;
+            }
+            PklProjectSource::Remote { uri, sha256 } => (uri, sha256),
+        };
+        let found = match read(&uri.value) {
+            None => {
+                skip("<unreadable URL>".into(), NOT_PACKAGE);
+                continue;
+            }
+            Some(Err(reason)) => {
+                skip(shown(&uri.value), reason);
+                continue;
+            }
+            Some(Ok(found)) => found,
+        };
+        let reason = if found.checksum.is_some() {
+            Some(PROJECT_CHECKSUM)
+        } else if uri.value.contains('#') {
+            Some(FRAGMENT)
+        } else if uri.range.is_none() || sha256.as_ref().is_some_and(|s| s.range.is_none()) {
+            Some(ESCAPED)
+        } else if sha256.as_ref().is_some_and(|s| !self::sha256(&s.value)) {
+            Some(CHECKSUM)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skip(shown(&uri.value), reason);
+            continue;
+        }
+        let start = uri.range.as_ref().map_or(0, |range| range.start);
+        let digest = sha256.as_ref().map(|s| format!("sha256:{}", s.value));
+        let occurrences = found.spans.len();
+        let mut located: Vec<_> = found
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(n, span)| {
+                let pointer = if occurrences == 1 {
+                    format!("/dependencies/{index}")
+                } else {
+                    format!("/dependencies/{index}/{n}")
+                };
+                (start + span.start..start + span.end, pointer)
+            })
+            .collect();
+        if let Some(range) = sha256.as_ref().and_then(|s| s.range.clone()) {
+            located.push((range, format!("/dependencies/{index}/checksums/sha256")));
+        }
+        for (range, pointer) in located {
+            out.push(dependency(
+                path,
+                Location::new(text, range.start, range.end, pointer),
+                &found,
+                digest.clone(),
+            ));
+        }
+    }
+}
+
+/// The dependency one occurrence of a package's version declares.
+fn dependency(path: &str, location: Location, found: &Read, digest: Option<String>) -> Dependency {
+    Dependency {
+        cooldown: None,
+        manager: Manager::Pkl,
+        file: path.into(),
+        location,
+        form: EditForm::Scalar(Syntax::InnerToken),
+        name: found.name.clone(),
+        package: found.package.clone(),
+        kind: DependencyKind::Production,
+        current: found.version.clone(),
+        resolved: Some(found.version.clone()),
+        digest,
+        source: Source::Pkl,
+        scheme: Scheme::Semver,
+        extract: None,
+        included_by: None,
+        registry: None,
+    }
 }
 
 pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
@@ -289,9 +425,11 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     /// Every Pkl module but the repository's own config, whose imports
-    /// config loading already refuses unless they are local modules.
+    /// config loading already refuses unless they are local modules, and
+    /// every `PklProject`.
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        path != patchula_config::CONFIG_PATH && crate::roles::leaf(path).ends_with(".pkl")
+        let leaf = crate::roles::leaf(path);
+        (path != patchula_config::CONFIG_PATH && leaf.ends_with(".pkl")) || leaf == PKL_PROJECT
     }
     /// Python pickles are `.pkl` files too.
     fn shared_name(&self, path: &str) -> bool {

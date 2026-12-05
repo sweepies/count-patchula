@@ -120,6 +120,9 @@ const PYTHON_READ: &[&str] = &[
 /// A chart's locks: `helm dependency update` writes `requirements.lock`
 /// for a chart of `apiVersion: v1` and `Chart.lock` for any other.
 const HELM_LOCKS: &[&str] = &["Chart.lock", "requirements.lock"];
+/// A Pkl project's lock, which `pkl project resolve` writes beside its
+/// `PklProject`.
+const PKL_LOCKS: &[&str] = &[crate::pkl::PKL_PROJECT_LOCK];
 /// The NuGet JSON manifests that are not MSBuild files.
 pub(crate) const NUGET_JSON: &[&str] = &["global.json", "dotnet-tools.json"];
 /// The MSBuild targets file NuGet reads settings from.
@@ -292,6 +295,14 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
                 || named(lock_names(Manager::Helm).supported, path);
             roles.steers = roles.writable;
         }
+        Manager::Pkl => {
+            // The Pkl run writes a project's lock from a project the Count
+            // renders; it reads every `PklProject`, to find the projects
+            // that depend on the one it locks.
+            roles.writable = named(lock_names(Manager::Pkl).supported, path);
+            roles.read = named(manifest_names(Manager::Pkl), path);
+            roles.steers = roles.writable || roles.read;
+        }
         Manager::GithubActions => {
             // The Actions run writes the lock; the workflows and action
             // files it is written from are checked out only while the
@@ -462,6 +473,11 @@ pub fn lock_names(manager: Manager) -> LockNames {
             unsupported: &[],
             readable: HELM_LOCKS,
         },
+        Manager::Pkl => LockNames {
+            supported: PKL_LOCKS,
+            unsupported: &[],
+            readable: PKL_LOCKS,
+        },
         _ => LockNames::default(),
     }
 }
@@ -495,6 +511,7 @@ pub fn manifest_names(manager: Manager) -> &'static [&'static str] {
         Manager::Nix => &["flake.nix"],
         Manager::Apm => &["apm.yml"],
         Manager::Helm => &["Chart.yaml", "requirements.yaml"],
+        Manager::Pkl => &[crate::pkl::PKL_PROJECT],
         _ => &[],
     }
 }
@@ -594,6 +611,7 @@ mod tests {
                     ".terraform.lock.hcl",
                     "apm.lock.yaml",
                     "mise.lock",
+                    "PklProject.deps.json",
                     ACTIONS_LOCK,
                 ],
                 "a lockfile: names, versions, hashes and sources",
@@ -618,6 +636,10 @@ mod tests {
                     ".python-version",
                 ],
                 "names packages and versions; its tool reads no credential here",
+            ),
+            (
+                &["PklProject"],
+                "the Pkl run reads a project the Count renders from the dependencies, never this file's evaluatorSettings",
             ),
             (&["src/main.rs"], "Rust source, out of the check's scope"),
             (

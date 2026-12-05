@@ -46,7 +46,7 @@ pub use nix::{
 };
 mod npm;
 mod nuget;
-mod pkl;
+pub mod pkl;
 mod precommit;
 mod proposal;
 pub use proposal::{

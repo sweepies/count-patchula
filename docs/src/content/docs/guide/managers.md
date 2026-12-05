@@ -477,8 +477,47 @@ These URIs are skipped:
 - a version that is not a semantic version;
 - a URI written with escapes or as a text block.
 
-`PklProject` dependencies are not read yet: updating one also means
-regenerating `PklProject.deps.json`.
+### PklProject
+
+A `PklProject` declares a project's packages in `dependencies`. The project
+is a Pkl module, and the Count never evaluates a repository's Pkl, so he
+reads the dependencies from its text, in this form only:
+
+```pkl
+amends "pkl:Project"
+
+dependencies {
+  ["toml"] { uri = "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0" }
+  ["k8s"] {
+    uri = "package://pkg.pkl-lang.org/pkl-k8s/k8s@1.0.1"
+    checksums { sha256 = "75c6d66d…" }
+  }
+}
+```
+
+Each entry's `uri` is a package URI, read and updated as above. A
+`checksums` block pins the SHA-256 of the package's metadata, which Pkl
+checks, and takes the place of a `::sha256:` checksum, which Pkl refuses in
+a project's URI. An update writes the new version's checksum into the block,
+and is never proposed without one. The rest of the project, such as its
+`package` section or `evaluatorSettings`, is not read and may hold anything.
+
+A project is skipped whole, with the reason, when its dependencies cannot be
+read without evaluating it: it amends a module other than `pkl:Project`,
+which may declare dependencies of its own, or `dependencies` holds anything
+but entries of the form above with plain strings, such as a computed URI,
+a spread, a generator or a second definition. These entries are skipped one
+by one:
+
+- a local dependency, `["lib"] = import("../lib/PklProject")`: its lock
+  entry and its packages come from the other project's own `package` section
+  and dependencies, which the Count does not read;
+- a URI with a `::sha256:` checksum or a fragment, which Pkl refuses there;
+- a URI or checksum written with escapes or as a text block;
+- what a module's package URI is skipped for.
+
+When `PklProject.deps.json` sits beside the project, the Count regenerates
+it with `pkl project resolve`; see [lockfiles](/guide/lockfiles/#pkl).
 
 ### Pkl packages move with their repository's other dependencies
 
