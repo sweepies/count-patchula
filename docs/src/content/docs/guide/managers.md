@@ -71,8 +71,8 @@ paths and `.tgz` files. Catalogs are
 dependencies where they are declared: `catalog` and named `catalogs` in
 `pnpm-workspace.yaml`, `.yarnrc.yml` for Yarn 4, and the root `package.json`
 for Bun. `.nvmrc` and `.node-version` pin Node; aliases such as
-`lts/*` are not versions. `.npmrc` and `.yarnrc.yml` name each package's
-[registry](/guide/sources/#package-registries).
+`lts/*` are not versions. `.npmrc`, `.yarnrc.yml` and Bun's `bunfig.toml`
+name each package's [registry](/guide/sources/#package-registries).
 
 When both `npm` and `bun` are enabled, `npm` owns `package.json` so nothing is
 updated twice. Binary `bun.lockb` is not supported; switch to text `bun.lock`.

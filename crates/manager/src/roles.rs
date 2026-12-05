@@ -86,6 +86,8 @@ pub(crate) const NODE_MANIFEST: &[&str] = &["package.json"];
 pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock"];
 pub(crate) const PNPM_WORKSPACE: &[&str] = &["pnpm-workspace.yaml"];
 pub(crate) const BUN_LOCK: &[&str] = &["bun.lock"];
+/// Bun's own settings, which can name registries beside `NODE_SETTINGS`.
+pub(crate) const BUN_SETTINGS: &[&str] = &["bunfig.toml"];
 /// Python's settings files: `pyproject.toml`'s tool tables and the tool's
 /// own config, including `poetry.toml`, which `poetry lock` reads for its
 /// repositories. `pdm.toml`, `pixi.toml` and `hatch.toml` are only checked
@@ -111,7 +113,7 @@ const NUGET_BUILD_TARGETS: &[&str] = &["Directory.Build.targets"];
 const GRADLE_WRAPPER: &[&str] = &["gradle-wrapper.properties"];
 /// The credential-bearing files and the check each gets. `.npmrc` and
 /// `.yarnrc.yml` are npm's settings, which bun reads too;
-/// `pnpm-workspace.yaml` is npm's alone.
+/// `pnpm-workspace.yaml` is npm's alone, `bunfig.toml` Bun's.
 const NPM_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
     (&[".npmrc"], CredentialScan::Npmrc),
     (&[".yarnrc.yml"], CredentialScan::Yarnrc),
@@ -120,6 +122,7 @@ const NPM_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
 const BUN_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
     (&[".npmrc"], CredentialScan::Npmrc),
     (&[".yarnrc.yml"], CredentialScan::Yarnrc),
+    (BUN_SETTINGS, CredentialScan::Bunfig),
 ];
 /// Python's credential-bearing files and the check each gets.
 const PYTHON_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
@@ -169,13 +172,13 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
                 || named(NPM_LOCKS, path);
         }
         Manager::Bun => {
-            roles.registry = named(NODE_SETTINGS, path);
-            roles.settings = roles.registry;
+            let settings = named(NODE_SETTINGS, path) || named(BUN_SETTINGS, path);
+            roles.registry = settings;
+            roles.settings = settings;
             roles.credential_scan = scanned(path, BUN_CREDENTIAL_SCANS);
             roles.writable = named(BUN_LOCK, path);
-            roles.read = named(NODE_SETTINGS, path);
-            roles.steers =
-                named(NODE_MANIFEST, path) || named(NODE_SETTINGS, path) || named(BUN_LOCK, path);
+            roles.read = settings;
+            roles.steers = named(NODE_MANIFEST, path) || settings || named(BUN_LOCK, path);
         }
         Manager::Pyproject => {
             roles.registry = named(PYTHON_SETTINGS, path) || named(PYTHON_LOCKS, path);
@@ -507,6 +510,7 @@ mod tests {
         const SCANNED: &[&str] = &[
             ".npmrc",
             ".yarnrc.yml",
+            "bunfig.toml",
             "pnpm-workspace.yaml",
             "composer.json",
             "pyproject.toml",
@@ -645,7 +649,12 @@ mod tests {
         };
         let mut probes: Vec<&str> = SCANNED.to_vec();
         probes.extend(UNSCANNED.iter().flat_map(|(names, _)| names.iter()));
-        probes.extend(NODE_SETTINGS.iter().chain(PNPM_WORKSPACE));
+        probes.extend(
+            NODE_SETTINGS
+                .iter()
+                .chain(PNPM_WORKSPACE)
+                .chain(BUN_SETTINGS),
+        );
         probes.extend(
             PYTHON_SETTINGS
                 .iter()

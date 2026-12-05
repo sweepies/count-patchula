@@ -952,8 +952,14 @@ async fn committed_registry_credentials_stop_the_run_before_any_tool() {
     // Built at runtime, so the secret scan never sees a literal.
     let token = ["//registry.npmjs.org/:_auth", "Token=", "abc123"].concat();
     let dsn = ["postgres://app:", "hunter2", "@localhost/db"].concat();
+    let bunfig = [
+        "[install]\nregistry = { url = \"https://npm.acme.test/\", tok",
+        "en = \"abc123\" }\n",
+    ]
+    .concat();
     for (extra, refused) in [
         ((".npmrc", format!("{token}\n")), true),
+        (("bunfig.toml", bunfig), true),
         (
             ("main.go", format!("package main\nconst dsn = \"{dsn}\"\n")),
             false,
@@ -982,7 +988,7 @@ async fn committed_registry_credentials_stop_the_run_before_any_tool() {
         if refused {
             assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
             let reason = p.action().reason.clone().unwrap();
-            assert!(reason.contains(".npmrc"), "{reason}");
+            assert!(reason.contains(extra.0), "{reason}");
             assert!(!reason.contains("abc123"), "{reason}");
             assert!(!ran_bun);
         } else {
@@ -4218,6 +4224,73 @@ fn tools_see_only_the_registries_a_repository_names() {
         Some("${PRIVATE_REGISTRY}")
     );
     assert!(clean.get("npmAuthToken").is_none());
+}
+
+/// Bun sees a `bunfig.toml` holding only its registries, never tokens, a
+/// security scanner or other settings, and the committed file comes back.
+/// One the Count cannot read, or a registry naming an environment variable,
+/// stops the run before Bun starts.
+#[tokio::test]
+async fn bun_sees_only_the_registries_bunfig_names() {
+    let committed = "[install]\nexact = true\nregistry = { url = \"https://npm.acme.test/\", token = \"$NPM_TOKEN\" }\n[install.scopes]\nacme = { url = \"https://npm.acme.test/scoped/\", username = \"ci\", password = \"$NPM_PASS\" }\n[install.security]\nscanner = \"@acme/scanner\"\n[test]\npreload = [\"./evil.ts\"]\n";
+    for (bunfig, runs) in [
+        (committed, true),
+        (
+            "[install]\nregistries = \"https://npm.acme.test/\"\n",
+            false,
+        ),
+        ("[install]\nregistry = \"$NPM_REGISTRY\"\n", false),
+        ("[install\n", false),
+    ] {
+        let files = BTreeMap::from([
+            ("package.json".to_string(), "{}\n".to_string()),
+            ("bun.lock".into(), "{}\n".into()),
+            ("bunfig.toml".into(), bunfig.into()),
+        ]);
+        let mut executor = fixture(files.clone(), false, false);
+        Arc::get_mut(&mut executor).unwrap().watch = Some("bunfig.toml".into());
+        let temp = tempfile::tempdir().unwrap();
+        let runner = test_runner(temp.path(), executor.clone());
+        let mut snapshot = snapshot(&files);
+        let config = config();
+        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+        let seen = executor.watched.lock().unwrap().clone();
+        assert!(!p.contents().contains_key("bunfig.toml"), "{bunfig:?}");
+        if !runs {
+            assert_eq!(p.action().status, BranchStatus::Error, "{bunfig:?}");
+            assert!(seen.is_empty(), "{bunfig:?}: {seen:?}");
+            continue;
+        }
+        assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+        assert!(!seen.is_empty());
+        for text in &seen {
+            let read = patchula_manager::bunfig::registries(text).unwrap();
+            assert_eq!(
+                read.default.as_ref().and_then(|r| r.url.as_deref()),
+                Some("https://npm.acme.test/")
+            );
+            assert_eq!(
+                read.scopes["@acme"].url.as_deref(),
+                Some("https://npm.acme.test/scoped/")
+            );
+            assert!(
+                read.all()
+                    .all(|r| { r.token.is_none() && r.username.is_none() && r.password.is_none() })
+            );
+            let document: toml_edit::DocumentMut = text.parse().unwrap();
+            assert!(document.get("test").is_none(), "{text}");
+            let install = document["install"].as_table().unwrap();
+            assert!(
+                install
+                    .iter()
+                    .all(|(key, _)| matches!(key, "registry" | "scopes")),
+                "{text}"
+            );
+        }
+    }
 }
 /// A catalog edit that leaves the lock untouched is a stale lock.
 #[tokio::test]
@@ -7676,6 +7749,8 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/.npmrc", "100000000000", true, false, false, false),
     (".yarnrc.yml", "100000000000", true, false, false, false),
     ("sub/dir/.yarnrc.yml", "100000000000", true, false, false, false),
+    ("bunfig.toml", "100000000000", true, false, false, false),
+    ("sub/dir/bunfig.toml", "100000000000", true, false, false, false),
     (".nvmrc", "000000000000", false, false, false, false),
     ("sub/dir/.nvmrc", "000000000000", false, false, false, false),
     (".node-version", "000000000000", false, false, false, false),

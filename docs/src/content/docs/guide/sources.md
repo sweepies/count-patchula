@@ -298,7 +298,8 @@ The refusal is hygiene, not a security boundary — only the settings a
 tool or a registry lookup reads as a credential are checked, with each
 format's parser so escapes cannot hide one: `_authToken`, `_auth` and
 `_password` keys in `.npmrc` or `pnpm-workspace.yaml` with literal values;
-`npmAuthToken` and `npmAuthIdent` in `.yarnrc.yml`; Composer `config` auth
+`npmAuthToken` and `npmAuthIdent` in `.yarnrc.yml`; a registry `token` or
+`password` in `bunfig.toml` (`$VAR` references allowed); Composer `config` auth
 keys (`http-basic`, `bearer`, `github-oauth`, `gitlab-oauth`,
 `gitlab-token`, `bitbucket-oauth`, `forgejo-oauth`/`forgejo-token`,
 `gitea-oauth`/`gitea-token`); `Password` and `ClearTextPassword` in a
@@ -307,7 +308,8 @@ Poetry `http-basic` and `pypi-token` literals in `poetry.toml` or
 `pyproject.toml`; a Cargo registry `token` in `.cargo/config*`; and a URL
 carrying a user **and** password in a field that names a registry, index
 or source URL — `.npmrc` `registry`/`@scope:registry`, `.yarnrc.yml`
-`npmRegistryServer`, pyproject/uv/poetry index and source URLs, Composer
+`npmRegistryServer`, `bunfig.toml` `install.registry` and `install.scopes`,
+pyproject/uv/poetry index and source URLs, Composer
 `repositories[].url`, `nuget.config` `packageSources`, pip index URLs,
 Gemfile `source` lines, and Cargo registry `index` values.
 
@@ -384,10 +386,24 @@ dependency's `registry`:
   `@scope:registry=` for a scope, else `registry=` for every package, each
   from the nearest file that sets it. Yarn Berry's `npmRegistryServer` in
   `.yarnrc.yml`, at the top level and under `npmScopes`, works the same and
-  wins over `.npmrc` in the same directory. A file that names no registry
-  does not hide one further up. Packages only a lockfile records get the same
-  registry as a declared one would. `packageManager` stays on the public
-  registry, since Corepack does not read `.npmrc`.
+  wins over `.npmrc` in the same directory. Bun's `bunfig.toml` works the
+  same and wins over both, as Bun reads it after `.npmrc`: `[install]
+  registry` for every package and `[install.scopes]` for a scope, each a URL
+  string or a table of `url` with `token`, `username` or `password`. A
+  registry table without a `url` is Bun's default, the public registry. It
+  counts for the manifests at or below it whether `npm` or `bun` owns them.
+  A file that names no registry does not hide one further up. Packages only
+  a lockfile records get the same registry as a declared one would.
+  `packageManager` stays on the public registry, since Corepack does not
+  read `.npmrc`.
+
+  The Count reads `bunfig.toml` strictly, so a file Bun could read
+  differently fails every lookup at or below it, with a warning naming the
+  file: one that is not TOML, an `[install]` key Bun does not read (Bun's
+  own keys such as `exact` or `linker` are fine), a registry that is neither
+  a string nor a table of those keys, a value that is not a string, or a
+  scope with no `url`. Other tables, such as `[test]` or `[run]`, are
+  ignored.
 - A mise npm tool comes from the registry its installer reads from the mise
   configuration's `[env]`; see
   [package backends](#package-backends-and-the-projects-settings).
@@ -555,12 +571,12 @@ dependency's `registry`:
   means the public registry. Without it, npm packages follow `.npmrc` like a
   `package.json` beside them.
 
-`.npmrc` and `.yarnrc.yml` are read whenever npm, Bun or an npm extractor is
-enabled, and every `pyproject.toml`, `uv.toml`, `uv.lock` and `poetry.lock`
-whenever pyproject is, with `pdm.toml`, `pixi.toml` and `hatch.toml`. `files`
-and `exclude` do not limit these. Bun's
-`bunfig.toml` and Yarn 1's `.yarnrc` are not read yet: a registry set only
-there is not used.
+`.npmrc`, `.yarnrc.yml` and `bunfig.toml` are read whenever npm, Bun or an
+npm extractor is enabled, and every `pyproject.toml`, `uv.toml`, `uv.lock`
+and `poetry.lock` whenever pyproject is, with `pdm.toml`, `pixi.toml` and
+`hatch.toml`. `files` and `exclude` do not limit these. Yarn 1's `.yarnrc`
+is not read yet: a registry set only there is not used. Neither is a
+user-wide `~/.bunfig.toml` or `~/.npmrc`, which is not in the repository.
 
 npm's, Yarn's and PyPI's public registries (`registry.npmjs.org`,
 `registry.yarnpkg.com`, `pypi.org`, over https or plain http) count as none. A value the Count cannot read from,
