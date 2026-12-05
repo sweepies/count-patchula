@@ -609,7 +609,10 @@ impl Runner {
         for (key, value) in &call.env {
             spec.env.insert(key.into(), value.into());
         }
-        let (cache_env, _caches) = self.use_caches(&call).await?;
+        let (cache_env, mut caches) = self.use_caches(&call).await?;
+        if let Some(hold) = &mut caches {
+            hold.link(&driver.join("home"))?;
+        }
         for (key, value) in cache_env {
             spec.env.insert(key.into(), value.into());
         }

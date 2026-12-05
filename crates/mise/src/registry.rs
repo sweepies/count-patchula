@@ -248,6 +248,55 @@ fn backend_sources(backend: &str) -> Option<BTreeSet<String>> {
     registry_name.then(BTreeSet::new)
 }
 
+/// Whether mise fetches `tool` only from the source its name picks, with
+/// nothing a repository chose: a core tool, an `aqua:` package from the
+/// aqua registry mise bakes in, or a `github:` repository on github.com,
+/// with only options that change how mise installs it. A shorthand counts
+/// when every backend the snapshot lists for it does, as in
+/// `github_sources`, and one it does not list does not. Every other
+/// backend fails closed: its name can be a URL, a host, a module path or
+/// a package a registry setting moves, or its source is a registry with
+/// dependency graphs of its own.
+pub fn public_source(tool: &str) -> bool {
+    if !crate::policy::install_only(tool) {
+        return false;
+    }
+    let name = crate::policy::split(tool).0;
+    if name.contains(':') {
+        return public_backend(name);
+    }
+    let listed: Vec<&String> = backends(name)
+        .iter()
+        .filter(|backend| {
+            backend
+                .split_once(':')
+                .is_none_or(|(kind, _)| !crate::policy::PLUGIN_BACKENDS.contains(&kind))
+        })
+        .collect();
+    !listed.is_empty() && listed.iter().all(|backend| public_backend(backend))
+}
+
+/// `public_source` for one `backend:name`.
+fn public_backend(backend: &str) -> bool {
+    let Some((kind, name)) = backend.split_once(':') else {
+        return false;
+    };
+    let segment = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+    };
+    let segments: Vec<&str> = name.split('/').collect();
+    let plain = segments.iter().all(|part| segment(part));
+    match kind {
+        "core" => plain && segments.len() == 1,
+        "github" => plain && segments.len() == 2,
+        "aqua" => plain && segments.len() >= 2,
+        _ => false,
+    }
+}
+
 /// Whether the snapshot lists `owner/repo`, case-insensitively. A lookup
 /// reads the mirror only for a listed repository rather than discovering
 /// an unlisted one by a mirror 404.
@@ -299,6 +348,53 @@ mod tests {
             ("rust[profile=\"minimal\"]", None),
         ] {
             assert_eq!(github_sources(tool), sources, "{tool}");
+        }
+    }
+    #[test]
+    fn public_sources_are_the_ones_the_name_alone_picks() {
+        for tool in [
+            "node",
+            "core:node",
+            "aqua:cli/cli",
+            "aqua:kubernetes/kubernetes/kubectl",
+            "github:BurntSushi/ripgrep",
+            // The snapshot lists aqua and plugin backends for gh; plugins
+            // never run.
+            "gh",
+            "rust",
+            // Options that change only how mise installs the tool.
+            "github:org/tool[os=[\"linux\"]]",
+            "rust[profile=\"minimal\"]",
+        ] {
+            assert!(public_source(tool), "{tool}");
+        }
+        for tool in [
+            // A source option or a repository-chosen host.
+            "github:org/tool[api_url=https://ghe.example/api/v3]",
+            "github:org/tool[bin=tool]",
+            "http:tool[url=https://example.com/tool.tgz]",
+            "gitlab:org/tool",
+            "forgejo:org/tool",
+            "ubi:org/tool",
+            "go:github.com/org/tool",
+            "cargo:https://github.com/org/tool.git",
+            "s3:tool",
+            // Registry packages, whose registry a setting moves and whose
+            // dependency graphs mise resolves.
+            "npm:prettier",
+            "prettier",
+            "pipx:black",
+            "cargo:ripgrep",
+            // uv's shorthand lists `pypi:uv` too.
+            "uv",
+            "unknown-shorthand",
+            "github:org",
+            "github:org/tool/extra",
+            "github:org/..",
+            "aqua:org",
+            "core:a/b",
+        ] {
+            assert!(!public_source(tool), "{tool}");
         }
     }
     #[test]

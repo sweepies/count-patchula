@@ -25,6 +25,11 @@
 //! concurrent use (Cargo's package cache, the Go module cache, npm's cacache,
 //! uv's cache) share a partition freely; for the rest an exclusive
 //! `<partition>/<tool>.lock` serialises them.
+//!
+//! A tool whose cache no variable moves on its own gets the partition's
+//! directory linked into its per-run HOME for the run instead: `mise lock`
+//! shares only mise's download store this way, and keeps the rest of its
+//! cache in the run.
 use super::*;
 use std::time::{Duration, SystemTime};
 
@@ -66,6 +71,10 @@ pub(super) enum Bin {
 pub(super) struct Cache {
     /// `(ENV_VAR, partition-relative directory)` pairs placing the cache.
     env: &'static [(&'static str, &'static str)],
+    /// `(HOME-relative path, partition-relative directory)` pairs: a cache
+    /// directory the tool keeps at a fixed place under its HOME, linked to
+    /// the partition for the run (`Hold::link`).
+    links: &'static [(&'static str, &'static str)],
     /// Take the partition's `<bin>.lock` exclusively while it runs.
     serial: bool,
 }
@@ -103,7 +112,11 @@ impl Bin {
     /// How the binary's cache is wired, keyed by the binary itself rather
     /// than a string a call site could rename.
     pub(super) fn cache(self) -> Option<Cache> {
-        let cache = |env, serial| Cache { env, serial };
+        let cache = |env, serial| Cache {
+            env,
+            links: &[],
+            serial,
+        };
         Some(match self {
             // Documented concurrent-safe caches, shared freely within a
             // partition: Cargo locks its package cache itself, the Go module
@@ -128,15 +141,25 @@ impl Bin {
             Self::Composer => cache(&[("COMPOSER_CACHE_DIR", "composer")], true),
             Self::Poetry => cache(&[("POETRY_CACHE_DIR", "poetry")], true),
             Self::Bundle => cache(&[("BUNDLE_USER_CACHE", "bundler")], true),
+            // Only mise's download store, `$MISE_CACHE_DIR/downloads-cas`,
+            // which mise keys by URL and request headers (revalidated with
+            // the server) or by a checksum together with the URL that served
+            // it, and hashes again before use: a planted download cannot pose
+            // as another URL's. Its version listings and release metadata are
+            // keyed by tool name, not by every option that steers them
+            // (`api_url`), so they stay in the run's own cache. No variable
+            // moves the store alone, so it is linked under the run's
+            // `XDG_CACHE_HOME` (`sandbox_env`'s `HOME/cache`). mise documents
+            // no concurrency guarantee for it.
+            Self::Mise => Cache {
+                env: &[],
+                links: &[("cache/mise/downloads-cas", "mise/downloads-cas")],
+                serial: true,
+            },
             // Terraform's `providers lock` keeps no package cache, nix and
-            // apm keep their own, and `mise lock` downloads only to checksum.
-            // `flux install --export` prints embedded manifests.
-            Self::Terraform
-            | Self::Nix
-            | Self::Apm
-            | Self::ActionsLock
-            | Self::Mise
-            | Self::Flux => {
+            // apm keep their own, and `flux install --export` prints
+            // embedded manifests.
+            Self::Terraform | Self::Nix | Self::Apm | Self::ActionsLock | Self::Flux => {
                 return None;
             }
         })
@@ -189,10 +212,58 @@ impl std::fmt::Display for Partition {
     }
 }
 
-/// The locks a run holds on its partition, dropped when it finishes.
+/// The locks a run holds on its partition, dropped when it finishes, and
+/// the links it placed in the run's HOME, removed first.
 pub(super) struct Hold {
+    dir: PathBuf,
+    links: &'static [(&'static str, &'static str)],
+    linked: Vec<PathBuf>,
     _shared: std::fs::File,
     _serial: Option<std::fs::File>,
+}
+
+impl Hold {
+    /// Link the partition's directories into the run's `home`, replacing
+    /// whatever an earlier run in the same driver left there, until the
+    /// hold drops.
+    pub(super) fn link(&mut self, home: &Path) -> Result<(), String> {
+        for (at, target) in self.links {
+            let path = home.join(at);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+            .map_err(|e| e.to_string())?;
+            symlink(&self.dir.join(target), &path).map_err(|e| e.to_string())?;
+            self.linked.push(path);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Hold {
+    /// A link outlives no hold: once the partition is released it may be
+    /// evicted, or the next run in the driver may choose another one.
+    fn drop(&mut self) {
+        for path in &self.linked {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, path)
 }
 
 /// Open (creating) `path` and lock it; a run's shared hold keeps eviction out,
@@ -273,6 +344,9 @@ pub(super) fn acquire(
     for (_, value) in &env {
         std::fs::create_dir_all(value).map_err(|e| e.to_string())?;
     }
+    for (_, target) in cache.links {
+        std::fs::create_dir_all(dir.join(target)).map_err(|e| e.to_string())?;
+    }
     let serial = cache
         .serial
         .then(|| lock(&dir.join(format!("{}.lock", bin.name())), true))
@@ -280,6 +354,9 @@ pub(super) fn acquire(
     Ok((
         env,
         Hold {
+            dir,
+            links: cache.links,
+            linked: Vec::new(),
             _shared: shared,
             _serial: serial,
         },

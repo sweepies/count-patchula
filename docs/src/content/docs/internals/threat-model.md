@@ -88,7 +88,9 @@ On top of that, each tool keeps the rule like this:
   with `ignore_scripts`, `uv lock --no-build --no-config`). The updated
   tools' committed sidecar graphs are parsed and checked against their
   digests, never resolved from, and only pointers below mise's sidecar
-  directory are followed.
+  directory are followed. Of mise's cache only its download store is shared
+  between runs, since mise keys it by URL or checksum; the version listings
+  it keys by tool name alone stay in the run.
 - **npm** (`lockfiles.npmEngine = "npm"`, and format v1 locks):
   `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the

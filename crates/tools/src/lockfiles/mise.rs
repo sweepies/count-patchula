@@ -859,7 +859,6 @@ impl Runner {
             directory,
             config,
             maintenance,
-            public,
             ..
         } = context;
         let lock_path = context::join(directory, "mise.lock");
@@ -1034,11 +1033,23 @@ impl Runner {
             .map(|(name, spec)| arguments(name, spec))
             .collect::<Result<Vec<_>, _>>()?
             .concat();
-        for tool in requested {
-            patchula_mise::admit(&tool)
+        for tool in &requested {
+            patchula_mise::admit(tool)
                 .await
                 .map_err(|e| format!("mise.lock is not regenerated: {e}"))?;
         }
+        // What `mise lock` reads is the configuration written above, the
+        // committed lockfile and the selected tools' sidecars. A lockfile
+        // entry steers no fetch: mise resolves an entry it has to complete
+        // from the tool's own source, ignoring the URL recorded there, and
+        // takes a recorded checksum as a pin only for the URL it resolved
+        // itself, checked against the download. Sidecars, and the registries
+        // `followed` sends mise to, belong to npm and pipx tools, which are
+        // never public. So the run may share the `public` cache partition
+        // when every tool it requests fetches from the source its name picks.
+        let public = requested
+            .iter()
+            .all(|tool| patchula_mise::public_source(tool));
         // Each selected lock key and the one manifest name that declares it,
         // read once every name is admitted, so its brackets close at its end.
         let mut manifest: BTreeMap<String, String> = BTreeMap::new();

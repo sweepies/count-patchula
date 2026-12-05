@@ -34,17 +34,25 @@ const RUST_INSTALL_OPTIONS: &[&str] = &["profile", "components", "targets", "mr_
 /// change which versions mise lists, so the tool keeps its options and its
 /// own branch.
 pub fn branch_tool(tool: &str) -> &str {
+    match split(tool) {
+        (name, Some(_)) if install_only(tool) => name,
+        _ => tool,
+    }
+}
+
+/// Whether every option `tool` carries changes only how mise installs or
+/// runs it: true without options, false for options `check` refuses.
+pub(crate) fn install_only(tool: &str) -> bool {
     let (name, Some(_)) = split(tool) else {
-        return tool;
+        return true;
     };
     let Some(options) = options(tool) else {
-        return tool;
+        return false;
     };
     let rust = matches!(name, "rust" | "core:rust");
-    let install_only = options.iter().all(|(key, _)| {
+    options.iter().all(|(key, _)| {
         INSTALL_OPTIONS.contains(&key) || (rust && RUST_INSTALL_OPTIONS.contains(&key))
-    });
-    if install_only { name } else { tool }
+    })
 }
 
 /// Tool arguments the Count lets through to `mise ls-remote`: a registry

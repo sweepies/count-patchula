@@ -16,7 +16,7 @@ pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
 pub use policy::{bracketed, branch_tool, check, options, split};
 pub use registry::{
     DEFAULT_GOPROXY, Followed, INDEX_STRATEGIES, PYPI_SIMPLE, backends, followed, github_sources,
-    go_module_candidates, listed_github_repository, npm_package, python_indexes,
+    go_module_candidates, listed_github_repository, npm_package, public_source, python_indexes,
 };
 pub use sandbox::{sandbox_env, without_plugins};
 
