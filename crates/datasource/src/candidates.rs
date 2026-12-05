@@ -3,14 +3,27 @@
 //! `.info`, a Maven POM, a NuGet registration page) ask only about these;
 //! every other version is listed unchecked. A release newer than every
 //! dependency's baseline is always among them, wherever it sorts, so a patch
-//! release on an older line is dated like a new major.
+//! release on an older line is dated like a new major. A lookup also says
+//! whether it lists names no version scheme reads, such as the image tags
+//! `latest` or `commit-<sha>`: only an `extract` pattern can make a version
+//! of one, so every other lookup lets the source drop them.
 use patchula_versioning::{Ecosystem, Parsed};
 use patchula_words::{Scheme, Source};
 use serde::{Deserialize, Serialize};
 
-/// The versions a lookup describes. The default is every version.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Candidates(Option<Floor>);
+/// The versions a lookup describes. The default is every version, and
+/// every name no version scheme reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidates {
+    floor: Option<Floor>,
+    /// Whether the lookup lists names no version scheme reads.
+    unversioned: bool,
+}
+impl Default for Candidates {
+    fn default() -> Self {
+        Self::all()
+    }
+}
 
 /// Versions newer than `after` in the order of the scheme `scheme` and
 /// `source` select, prereleases among them only when `prereleases` is set.
@@ -28,27 +41,46 @@ impl Floor {
 }
 
 impl Candidates {
-    /// Every listed version.
+    /// Every listed version, and every name no version scheme reads.
     pub fn all() -> Self {
-        Self(None)
+        Self {
+            floor: None,
+            unversioned: true,
+        }
+    }
+    /// Every listed version, without the names no version scheme reads.
+    pub fn versions() -> Self {
+        Self {
+            floor: None,
+            unversioned: false,
+        }
     }
     /// Versions newer than `after` in the order of the scheme `scheme` and
-    /// `source` select, prereleases only when `prereleases` is set. A floor
-    /// that scheme cannot parse is every version.
+    /// `source` select, prereleases only when `prereleases` is set, without
+    /// the names no version scheme reads. A floor that scheme cannot parse
+    /// is every version.
     pub fn after(scheme: Scheme, source: Source, after: &str, prereleases: bool) -> Self {
         if Ecosystem::of(scheme, source).parse(after).is_err() {
-            return Self::all();
+            return Self::versions();
         }
-        Self(Some(Floor {
-            scheme,
-            source,
-            after: after.to_owned(),
-            prereleases,
-        }))
+        Self {
+            floor: Some(Floor {
+                scheme,
+                source,
+                after: after.to_owned(),
+                prereleases,
+            }),
+            unversioned: false,
+        }
     }
     /// Whether this is every version.
     pub fn is_all(&self) -> bool {
-        self.0.is_none()
+        self.floor.is_none()
+    }
+    /// Whether the lookup lists names no version scheme reads. A source
+    /// may drop them otherwise.
+    pub fn unversioned(&self) -> bool {
+        self.unversioned
     }
     /// Whether `version` is among the versions described.
     pub fn describes(&self, version: &str) -> bool {
@@ -56,26 +88,27 @@ impl Candidates {
     }
     /// The floor, parsed once, for testing many versions against it.
     pub(crate) fn wanted(&self) -> Wanted {
-        Wanted(self.0.as_ref().and_then(|floor| {
+        Wanted(self.floor.as_ref().and_then(|floor| {
             let scheme = floor.ecosystem();
             Some((scheme, scheme.parse(&floor.after).ok()?, floor.prereleases))
         }))
     }
     /// Widen to also cover `other`: the lower floor, prereleases when either
-    /// wants them, and every version when either does or their schemes
-    /// differ.
+    /// wants them, every version when either does or their schemes differ,
+    /// and the names no scheme reads when either lists them.
     pub fn widen(&mut self, other: &Self) {
-        let (Some(mine), Some(theirs)) = (&mut self.0, &other.0) else {
-            self.0 = None;
+        self.unversioned |= other.unversioned;
+        let (Some(mine), Some(theirs)) = (&mut self.floor, &other.floor) else {
+            self.floor = None;
             return;
         };
         let scheme = mine.ecosystem();
         if scheme != theirs.ecosystem() {
-            self.0 = None;
+            self.floor = None;
             return;
         }
         let (Ok(a), Ok(b)) = (scheme.parse(&mine.after), scheme.parse(&theirs.after)) else {
-            self.0 = None;
+            self.floor = None;
             return;
         };
         if scheme.order(&b, &a).is_lt() {
@@ -161,5 +194,24 @@ mod tests {
         let mut mixed = low.clone();
         mixed.widen(&Candidates::after(Scheme::Go, Source::Go, "v1.0.0", false));
         assert!(mixed.is_all(), "schemes that differ describe every version");
+    }
+
+    /// Only a lookup that lists unversioned names covers one that needs
+    /// them; widening with one lists them.
+    #[test]
+    fn unversioned_names_are_listed_only_on_request() {
+        let floor = Candidates::after(Scheme::Docker, Source::Docker, "1.0", false);
+        assert!(!floor.unversioned() && !Candidates::versions().unversioned());
+        assert!(Candidates::all().unversioned() && Candidates::default().unversioned());
+        assert!(Candidates::versions().covers(&floor));
+        assert!(!Candidates::versions().covers(&Candidates::all()));
+        assert!(Candidates::all().covers(&Candidates::versions()));
+        let mut widened = floor.clone();
+        widened.widen(&Candidates::all());
+        assert_eq!(widened, Candidates::all());
+        assert_eq!(
+            Candidates::after(Scheme::Docker, Source::Docker, "latest", false),
+            Candidates::versions()
+        );
     }
 }

@@ -175,7 +175,6 @@ pub struct RepositoryScope {
     pub repository: String,
 }
 
-/// A value the Count keeps between runs, under its own namespace.
 /// `value` as its state row keeps it: JSON, through zstd for a
 /// `State::COMPRESSED` type.
 fn encode_state<T: State>(value: &T) -> Result<Vec<u8>> {
@@ -203,6 +202,7 @@ fn decode_state<T: State>(bytes: &[u8]) -> Result<T> {
     ))?)
 }
 
+/// A value the Count keeps between runs, under its own namespace.
 pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// Names the stored shape. Never reused for a different shape.
     const NAMESPACE: &'static str;

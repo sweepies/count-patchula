@@ -32,6 +32,7 @@ fn derives() -> Vec<Registered> {
         erase(crate::maven::MAVEN_METADATA),
         erase(crate::docker::OCI_CONFIG_NOTES),
         erase(crate::docker::OCI_TAGS),
+        erase(crate::docker::OCI_VERSION_TAGS),
         erase(crate::images::IMAGE_PLATFORM),
         erase(crate::images::SBOM_OS),
         erase(crate::forge::FORGE_GITLAB_TAGS),
@@ -89,6 +90,10 @@ fn every_code_versioned_state_versions_its_source() {
         (
             crate::advisories::Stored::NAMESPACE,
             crate::advisories::Stored::VERSION,
+        ),
+        (
+            crate::docker::Cursor::NAMESPACE,
+            crate::docker::Cursor::VERSION,
         ),
     ]
     .into_iter()

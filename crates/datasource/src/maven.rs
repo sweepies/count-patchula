@@ -50,7 +50,7 @@ fn versions(
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const MAVEN_METADATA: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("maven-metadata", 5, versions);
+    patchula_http::Derived::new("maven-metadata", 6, versions);
 
 /// `url` when the Count can request it as a repository: https, with
 /// nothing to expand and no user, query or fragment.

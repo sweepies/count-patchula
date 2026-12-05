@@ -7,6 +7,7 @@ use patchula_cache::{HttpEntry, HttpKey};
 use patchula_http::conditional;
 use reqwest::Url;
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -69,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 8, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 9, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -200,7 +201,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 8);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 9);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -212,20 +213,217 @@ fn token_key(host: &str, path: &str) -> Result<HttpKey> {
         PULL_TOKEN_REPRESENTATION.1,
     )))
 }
-fn compact_tags(
+/// Whether some version scheme could read `tag`: past the leading
+/// whitespace and `v`s the schemes strip (Hashicorp trims both, more than
+/// once; PEP 440 and Composer take one `V`), it starts with a digit. No
+/// scheme reads anything else, so a tag such as `latest`, `main` or
+/// `commit-<sha>` is no version under any scheme a dependency can name,
+/// and only an `extract` pattern makes one of it.
+pub(crate) fn versionlike(tag: &str) -> bool {
+    tag.trim_start_matches(|c: char| c == 'v' || c == 'V' || c.is_whitespace())
+        .starts_with(|c: char| c.is_ascii_digit())
+}
+/// One `tags/list` page as a derive keeps it: the tags its filter kept,
+/// and, kept or not, the first tag the page listed, the last one, which
+/// names the page's end, and the one listed just before the last.
+#[derive(Deserialize, Serialize)]
+struct Page {
+    tags: Vec<String>,
+    first: Option<String>,
+    prev: Option<String>,
+    last: Option<String>,
+}
+/// Which tags a `tags/list` derive keeps.
+trait Keep {
+    fn keep(tag: &str) -> bool;
+}
+/// Every tag.
+struct Every;
+impl Keep for Every {
+    fn keep(_: &str) -> bool {
+        true
+    }
+}
+/// The tags some version scheme could read.
+struct Versions;
+impl Keep for Versions {
+    fn keep(tag: &str) -> bool {
+        versionlike(tag)
+    }
+}
+/// A raw `tags/list` page decoded into a [`Page`], filtering each tag as it
+/// is read, so a dropped tag is never collected.
+struct Listed<K>(Page, std::marker::PhantomData<K>);
+impl<'de, K: Keep> Deserialize<'de> for Listed<K> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+        use std::{fmt, marker::PhantomData};
+        struct Tags<K>(PhantomData<K>);
+        impl<'de, K: Keep> DeserializeSeed<'de> for Tags<K> {
+            type Value = Page;
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                d: D,
+            ) -> std::result::Result<Page, D::Error> {
+                d.deserialize_option(self)
+            }
+        }
+        impl<'de, K: Keep> Visitor<'de> for Tags<K> {
+            type Value = Page;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list of tags or null")
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Page, E> {
+                Ok(Page {
+                    tags: Vec::new(),
+                    first: None,
+                    prev: None,
+                    last: None,
+                })
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Page, E> {
+                self.visit_none()
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                d: D,
+            ) -> std::result::Result<Page, D::Error> {
+                d.deserialize_seq(self)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Page, A::Error> {
+                let mut tags = Vec::new();
+                let mut first: Option<String> = None;
+                let mut prev: Option<String> = None;
+                let mut last: Option<String> = None;
+                while let Some(tag) = seq.next_element::<String>()? {
+                    if K::keep(&tag) {
+                        tags.push(tag.clone());
+                    }
+                    if first.is_none() {
+                        first = Some(tag.clone());
+                    }
+                    prev = last.replace(tag);
+                }
+                Ok(Page {
+                    tags,
+                    first,
+                    prev,
+                    last,
+                })
+            }
+        }
+        struct Document<K>(PhantomData<K>);
+        impl<'de, K: Keep> Visitor<'de> for Document<K> {
+            type Value = Page;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a tags/list page")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Page, A::Error> {
+                let mut page = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "tags" {
+                        if page.is_some() {
+                            return Err(serde::de::Error::duplicate_field("tags"));
+                        }
+                        page = Some(map.next_value_seed(Tags::<K>(PhantomData))?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(page.unwrap_or(Page {
+                    tags: Vec::new(),
+                    first: None,
+                    prev: None,
+                    last: None,
+                }))
+            }
+        }
+        deserializer
+            .deserialize_map(Document::<K>(PhantomData))
+            .map(|page| Self(page, PhantomData))
+    }
+}
+fn compact_tags<K: Keep>(
     body: &mut dyn std::io::Read,
 ) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
-    #[derive(Deserialize, Serialize)]
-    struct Page {
-        tags: Option<Vec<String>>,
-    }
-    let page: Page = patchula_http::conditional::json_document(body)
+    let Listed::<K>(page, _) = patchula_http::conditional::json_document(body)
         .map_err(|_| patchula_http::CacheError::Document)?;
     serde_json::to_vec(&page).map_err(|_| patchula_http::CacheError::Document)
 }
-/// The registry tag list's derived representation; tests read the cache key from it.
+/// Every tag of a `tags/list` page, for a lookup whose `extract` pattern
+/// may read any of them. Public: tests read the cache key from it.
 pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 8, compact_tags);
+    patchula_http::Derived::new("oci-tags", 9, compact_tags::<Every>);
+/// The tags of a `tags/list` page some version scheme could read
+/// ([`versionlike`]), for every other lookup.
+pub(crate) const OCI_VERSION_TAGS: patchula_http::Derived<patchula_http::CacheError> =
+    patchula_http::Derived::new("oci-version-tags", 1, compact_tags::<Versions>);
+
+/// What a walk of `tags/list` pages read.
+#[derive(Default)]
+struct Walked {
+    /// The tags the pages' derive kept.
+    tags: BTreeSet<String>,
+    /// The last tag the last page that listed any named.
+    last: Option<String>,
+    /// The tag listed just before `last`, on its page or the one before.
+    prev: Option<String>,
+    /// When the oldest page a rate limit answered from the cache was read.
+    stale_at: Option<i64>,
+    /// Whether the listing is not the append-only continuation a resume
+    /// expects: its first tag is not the anchor the walk was given, or a
+    /// page listed a tag the walk was told it already knew.
+    moved: bool,
+}
+
+/// GHCR, the one registry whose listings resume from a cursor.
+const GHCR: &str = "ghcr.io";
+/// Where a GHCR listing resumes: the last tag the last full or resumed
+/// listing named, the tag listed just before it, and the tags some version
+/// scheme could read among every tag listed up to it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Cursor {
+    last: String,
+    prev: String,
+    tags: Vec<String>,
+}
+#[derive(Serialize)]
+pub(crate) struct CursorScope {
+    /// `ghcr.io/<path>`.
+    image: String,
+    share: CursorShare,
+}
+/// Whom a stored cursor serves, by the rule catalog views follow.
+#[derive(Serialize)]
+pub(crate) enum CursorShare {
+    /// Every run whose operator entries cover no URL of the image's tag
+    /// list: read with no credential, through no entry.
+    Public,
+    /// The runs of one credential scope whose tag list reads go through
+    /// one operator entry.
+    Scoped {
+        credential_scope: String,
+        entry: Option<String>,
+    },
+}
+impl State for Cursor {
+    const NAMESPACE: &'static str = "ghcr-tag-cursor";
+    const VERSION: u32 = 1;
+    // Code-versioned: the stored tags are the ones this build's
+    // `versionlike` keeps.
+    const CODE_VERSIONED: bool = true;
+    // An image can have tens of thousands of version tags.
+    const COMPRESSED: bool = true;
+    type Scope = CursorScope;
+}
 
 /// Whether `response` is the content `digest` addresses: a manifest's bytes
 /// hash to it, and a blob's derived body names it as its `sha256`.
@@ -241,7 +439,7 @@ fn holds(response: &patchula_http::Response, read: Read, digest: &str) -> bool {
                 None => return false,
             }
         }
-        Read::Head | Read::Referrers | Read::Tags => return false,
+        Read::Head | Read::Referrers | Read::Tags { .. } => return false,
     };
     digest
         .strip_prefix("sha256:")
@@ -299,8 +497,12 @@ pub(crate) enum Read {
     Manifest,
     /// One page of OCI 1.1 `referrers/<digest>`.
     Referrers,
-    /// One page of `tags/list`.
-    Tags,
+    /// One page of `tags/list`, kept as `derived` makes of it: every tag
+    /// ([`OCI_TAGS`]) or only those a version scheme could read
+    /// ([`OCI_VERSION_TAGS`]).
+    Tags {
+        derived: patchula_http::Derived<patchula_http::CacheError>,
+    },
     /// A blob, kept as `derived` makes of it.
     Blob {
         accept: &'static str,
@@ -312,7 +514,7 @@ impl Read {
         match self {
             Self::Head | Self::Manifest => MANIFEST,
             Self::Referrers => "application/vnd.oci.image.index.v1+json",
-            Self::Tags => "application/json",
+            Self::Tags { .. } => "application/json",
             Self::Blob { accept, .. } => accept,
         }
     }
@@ -470,7 +672,7 @@ impl Client {
         let kind = match read {
             Read::Manifest => "manifests",
             Read::Blob { .. } => "blobs",
-            Read::Head | Read::Referrers | Read::Tags => return Err(Error::Invalid),
+            Read::Head | Read::Referrers | Read::Tags { .. } => return Err(Error::Invalid),
         };
         let url = format!("https://{host}/v2/{path}/{kind}/{digest}");
         let mirror = format!("https://{DOCKER_HUB_MIRROR}/v2/{path}/{kind}/{digest}");
@@ -629,8 +831,9 @@ impl Client {
         let (method, derived) = match read {
             Read::Head => (reqwest::Method::HEAD, None),
             Read::Manifest | Read::Referrers => (reqwest::Method::GET, None),
-            Read::Tags => (reqwest::Method::GET, Some(OCI_TAGS)),
-            Read::Blob { derived, .. } => (reqwest::Method::GET, Some(derived)),
+            Read::Tags { derived } | Read::Blob { derived, .. } => {
+                (reqwest::Method::GET, Some(derived))
+            }
         };
         Ok(self
             .http
@@ -650,12 +853,7 @@ impl Client {
         Ok(match read {
             Read::Head => self.http.registry_head(url, accept, token).await?,
             Read::Manifest | Read::Referrers => self.http.registry_get(url, accept, token).await?,
-            Read::Tags => {
-                self.http
-                    .registry_get_derived(url, accept, token, &OCI_TAGS)
-                    .await?
-            }
-            Read::Blob { derived, .. } => {
+            Read::Tags { derived } | Read::Blob { derived, .. } => {
                 self.http
                     .registry_get_derived(url, accept, token, &derived)
                     .await?
@@ -786,37 +984,209 @@ impl Client {
     }
 
     /// The image's tags, with the catalog-stale bookkeeping a rate-limited
-    /// `tags/list` leaves behind.
+    /// `tags/list` leaves behind. A lookup that lists no names a version
+    /// scheme cannot read keeps only the tags one could. GHCR resumes from
+    /// the last listing's end ([`Client::ghcr_tags`]).
     async fn tags(&self, package: &str) -> Result<Vec<String>> {
         let (host, path) = identity(package)?;
-        let mut url = tags_url(&host, &path)?;
+        let first = tags_url(&host, &path)?;
+        let walked = if host == GHCR {
+            self.ghcr_tags(&host, &path, first).await?
+        } else {
+            self.walk(
+                &host,
+                &path,
+                first,
+                self.tags_derived(),
+                None,
+                &BTreeSet::new(),
+            )
+            .await?
+        };
+        let mut stale = self.stale_registry.lock().await;
+        let entries = stale.entry(format!("{host}/{path}")).or_default();
+        if let Some(time) = walked.stale_at {
+            entries.insert(StaleKey::CATALOG, time);
+        } else {
+            entries.remove(&StaleKey::CATALOG);
+        }
+        Ok(walked.tags.into_iter().collect())
+    }
+
+    /// How this lookup keeps `tags/list` pages: every tag when it lists
+    /// names no version scheme reads, else only the tags one could.
+    fn tags_derived(&self) -> patchula_http::Derived<patchula_http::CacheError> {
+        if self.candidates.unversioned() {
+            OCI_TAGS
+        } else {
+            OCI_VERSION_TAGS
+        }
+    }
+
+    /// A GHCR image's tags. GHCR lists tags in the order they were first
+    /// pushed: pushing an existing tag again leaves it where it was, and a
+    /// tag deleted and pushed again moves to the end. It takes `last` as a
+    /// cursor naming a tag it lists, and answers no tags when `last` names
+    /// one it no longer lists. None of this is documented; it was seen on
+    /// images with hundreds of thousands of tags, whose floating tags,
+    /// pushed many times a day, stay near the start. So a lookup that keeps
+    /// only version tags resumes from the stored [`Cursor`]: it asks for the
+    /// tags after the one listed just before the cursor's last tag, and the
+    /// answer must start with that last tag, which shows both tags are where
+    /// they were. It then keeps what follows. It reads every page when there
+    /// is no cursor, the answer starts with another tag or none (either tag
+    /// deleted, or deleted and pushed again, whatever its manifest), or a
+    /// page lists a tag already known, which means the order is not
+    /// append-only. A listing of one tag has no tag before its last and
+    /// stores no cursor. A tag deleted before the cursor stays listed until
+    /// a full read.
+    async fn ghcr_tags(&self, host: &str, path: &str, first: Url) -> Result<Walked> {
+        let scope = CursorScope {
+            image: format!("{host}/{path}"),
+            share: self.cursor_share(first.as_str()),
+        };
+        let resumed = if self.candidates.unversioned() {
+            None
+        } else {
+            match self.cache.state::<Cursor>(&scope).await? {
+                Some(cursor) => self.resume(host, path, &first, cursor).await?,
+                None => None,
+            }
+        };
+        let walked = match resumed {
+            Some(walked) => walked,
+            None => {
+                self.walk(
+                    host,
+                    path,
+                    first,
+                    self.tags_derived(),
+                    None,
+                    &BTreeSet::new(),
+                )
+                .await?
+            }
+        };
+        // Only a listing read fresh moves the cursor: a page a rate limit
+        // answered from the cache may be older than the cursor it would set.
+        if walked.stale_at.is_none()
+            && let (Some(last), Some(prev)) = (&walked.last, &walked.prev)
+        {
+            let cursor = Cursor {
+                last: last.clone(),
+                prev: prev.clone(),
+                tags: walked
+                    .tags
+                    .iter()
+                    .filter(|tag| versionlike(tag))
+                    .cloned()
+                    .collect(),
+            };
+            self.cache.set_state(&scope, &cursor).await?;
+        }
+        Ok(walked)
+    }
+
+    /// Whom a cursor read from `url` serves: every run when no operator
+    /// entry, with or without credentials, covers it, as a public catalog
+    /// view; else the runs of this credential scope under the entry that
+    /// covers it.
+    fn cursor_share(&self, url: &str) -> CursorShare {
+        if !self.http.operator_covers(url) {
+            return CursorShare::Public;
+        }
+        CursorShare::Scoped {
+            credential_scope: self.github.credential_scope().to_owned(),
+            entry: self
+                .http
+                .credential(url)
+                .map(|entry| entry.scope().to_owned()),
+        }
+    }
+
+    /// The listing `cursor` resumes to: its version tags and every one
+    /// listed after its last tag. `None` when it cannot resume: the page
+    /// after its `prev` does not start with its `last`, or a page lists a
+    /// tag already known.
+    async fn resume(
+        &self,
+        host: &str,
+        path: &str,
+        first: &Url,
+        cursor: Cursor,
+    ) -> Result<Option<Walked>> {
+        let Cursor { last, prev, tags } = cursor;
+        if validate_tag(&last).is_err() || validate_tag(&prev).is_err() {
+            return Ok(None);
+        }
+        let mut url = first.clone();
+        url.query_pairs_mut().append_pair("last", &prev);
+        // The anchor itself is listed first, so it is no repeat.
+        let mut known: BTreeSet<String> = tags.into_iter().collect();
+        known.remove(&last);
+        let mut walked = self
+            .walk(host, path, url, OCI_VERSION_TAGS, Some(&last), &known)
+            .await?;
+        if walked.moved {
+            return Ok(None);
+        }
+        // A listing that is only the anchor has nothing before it to name.
+        walked.prev = walked.prev.or(Some(prev));
+        walked.tags.extend(known);
+        Ok(Some(walked))
+    }
+
+    /// Every `tags/list` page from `url` on, as `derived` keeps them. A
+    /// walk whose first page does not start with `anchor`, when there is
+    /// one, or that meets a tag in `known` stops there, marked `moved`.
+    async fn walk(
+        &self,
+        host: &str,
+        path: &str,
+        mut url: Url,
+        derived: patchula_http::Derived<patchula_http::CacheError>,
+        mut anchor: Option<&str>,
+        known: &BTreeSet<String>,
+    ) -> Result<Walked> {
         let origin = url.origin();
         let mut pages = Pages::starting_at(10000, url.as_str());
-        let mut tags = std::collections::BTreeSet::new();
-        let mut stale_at: Option<i64> = None;
+        let mut walked = Walked::default();
         loop {
             let response = self
-                .registry(&host, &path, url.as_str(), Read::Tags)
+                .registry(host, path, url.as_str(), Read::Tags { derived })
                 .await?;
             if let Some(provenance) = response.stale {
-                stale_at = Some(
-                    stale_at.map_or(provenance.fetched_at, |old| old.min(provenance.fetched_at)),
+                walked.stale_at = Some(
+                    walked
+                        .stale_at
+                        .map_or(provenance.fetched_at, |old| old.min(provenance.fetched_at)),
                 );
             }
-            #[derive(Deserialize)]
-            struct Page {
-                tags: Option<Vec<String>>,
-            }
             let page: Page = serde_json::from_slice(&response.body)?;
-            let before = tags.len();
-            tags.extend(page.tags.unwrap_or_default());
+            if anchor
+                .take()
+                .is_some_and(|anchor| page.first.as_deref() != Some(anchor))
+                || page.tags.iter().any(|tag| known.contains(tag))
+            {
+                walked.moved = true;
+                return Ok(walked);
+            }
+            // A page that lists nothing, or ends where the last one did,
+            // moves the walk nowhere.
+            let progressed = page.last.is_some() && page.last != walked.last;
+            walked.tags.extend(page.tags);
+            if page.last.is_some() {
+                // A page of one tag lists it just after the last page's end.
+                walked.prev = page.prev.or(walked.last.take());
+                walked.last = page.last;
+            }
             // A malformed registry Link header is an invalid payload, not a
             // GitHub pagination failure.
             let next = patchula_github::next_link(&response, &url).map_err(|_| Error::Invalid)?;
             let Some(next) = next else {
                 break;
             };
-            if tags.len() == before {
+            if !progressed {
                 return Err(Error::Invalid);
             }
             if next.origin() != origin
@@ -829,15 +1199,7 @@ impl Client {
             pages.follow(next.as_str())?;
             url = next;
         }
-        // Lexical pages cannot stop at a known tag: new tags may appear anywhere.
-        let mut stale = self.stale_registry.lock().await;
-        let entries = stale.entry(format!("{host}/{path}")).or_default();
-        if let Some(time) = stale_at {
-            entries.insert(StaleKey::CATALOG, time);
-        } else {
-            entries.remove(&StaleKey::CATALOG);
-        }
-        Ok(tags.into_iter().collect())
+        Ok(walked)
     }
 
     pub(super) async fn docker(&self, package: &str) -> Result<Catalog> {
@@ -876,6 +1238,7 @@ impl Client {
 
 #[cfg(test)]
 mod identity_tests {
+    use patchula_versioning::Ecosystem;
     #[test]
     fn oci_orders_semver_tags_where_docker_cannot_parse_them() {
         // `10.0.0_a` is the catalog form of `10.0.0+a`: Docker's parser
@@ -888,6 +1251,141 @@ mod identity_tests {
         let oci = super::oci_catalog(vec!["10.0.0_a".into(), "2.0.0".into()]);
         assert_eq!(oci.versions[0].version, "10.0.0+a");
         assert_eq!(oci.versions[1].version, "2.0.0");
+    }
+
+    /// Every scheme a dependency can name, an image's included: a custom
+    /// extractor may give a Docker or OCI dependency any of them.
+    fn every_scheme() -> [Ecosystem; 12] {
+        // A new ecosystem fails to compile here until it is listed.
+        let listed = |ecosystem: Ecosystem| match ecosystem {
+            Ecosystem::Npm
+            | Ecosystem::Cargo
+            | Ecosystem::Loose
+            | Ecosystem::Go
+            | Ecosystem::Docker
+            | Ecosystem::Pep440
+            | Ecosystem::Poetry
+            | Ecosystem::Maven
+            | Ecosystem::Nuget
+            | Ecosystem::Rubygems
+            | Ecosystem::Composer
+            | Ecosystem::Hashicorp => ecosystem,
+        };
+        [
+            Ecosystem::Npm,
+            Ecosystem::Cargo,
+            Ecosystem::Loose,
+            Ecosystem::Go,
+            Ecosystem::Docker,
+            Ecosystem::Pep440,
+            Ecosystem::Poetry,
+            Ecosystem::Maven,
+            Ecosystem::Nuget,
+            Ecosystem::Rubygems,
+            Ecosystem::Composer,
+            Ecosystem::Hashicorp,
+        ]
+        .map(listed)
+    }
+
+    /// No scheme reads a tag `versionlike` drops: every short string over
+    /// the characters version syntax turns on, and tags registries list.
+    #[test]
+    fn a_dropped_tag_is_no_version_under_any_scheme() {
+        let alphabet = [
+            "", "v", "V", "0", "1", "9", ".", "-", "_", "+", "!", " ", "a", "c", "r", "=",
+        ];
+        let mut texts = vec![
+            "latest",
+            "main",
+            "release",
+            "commit-0570fae7",
+            "pr-123",
+            "pr-123-cuda",
+            "v4-rc",
+            "v1.36.0_55-dev",
+            "V1.0",
+            "vv1.0",
+            "vV1",
+            "Vv1",
+            " 1.0",
+            "1!2.0",
+            "dev-master",
+            "x1.0",
+            "release-1.2.3",
+            "sha256-abc",
+            "2024.01.01",
+            "1.0.0+build",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        for a in alphabet {
+            for b in alphabet {
+                for c in alphabet {
+                    for d in alphabet {
+                        texts.push(format!("{a}{b}{c}{d}"));
+                    }
+                }
+            }
+        }
+        for text in &texts {
+            if super::versionlike(text) {
+                continue;
+            }
+            for scheme in every_scheme() {
+                assert!(
+                    scheme.parse(text).is_err(),
+                    "{scheme:?} reads {text:?}, which versionlike drops"
+                );
+            }
+        }
+        for kept in [
+            "1.0",
+            "v1.0",
+            "vvv2",
+            "V1.0",
+            "v 1",
+            "v4-rc",
+            "1.36.0_55-dev",
+        ] {
+            assert!(super::versionlike(kept), "{kept}");
+        }
+        for dropped in [
+            "latest",
+            "main",
+            "commit-0570fae7",
+            "pr-123",
+            "release-1.2.3",
+        ] {
+            assert!(!super::versionlike(dropped), "{dropped}");
+        }
+    }
+
+    /// A page keeps the tags its derive's filter keeps, and names its last
+    /// listed tag either way; a page with no tags names none.
+    #[test]
+    fn a_version_page_drops_unversioned_tags_and_names_its_end() {
+        let derive = |derived: patchula_http::Derived<patchula_http::CacheError>, body: &str| {
+            let mut body = body.as_bytes();
+            let page: super::Page =
+                serde_json::from_slice(&(derived.derive)(&mut body).unwrap()).unwrap();
+            (page.tags, page.last)
+        };
+        let body = r#"{"name":"a/b","tags":["v1.0","latest","1.1-alpine","commit-abc"]}"#;
+        assert_eq!(
+            derive(super::OCI_VERSION_TAGS, body),
+            (
+                vec!["v1.0".to_owned(), "1.1-alpine".to_owned()],
+                Some("commit-abc".to_owned())
+            )
+        );
+        assert_eq!(derive(super::OCI_TAGS, body).0.len(), 4);
+        for empty in [r#"{"tags":null}"#, r#"{"tags":[]}"#, r#"{"name":"a/b"}"#] {
+            assert_eq!(derive(super::OCI_VERSION_TAGS, empty), (Vec::new(), None));
+        }
+        let mut duplicate = br#"{"tags":["1.0"],"tags":["2.0"]}"#.as_slice();
+        assert!((super::OCI_VERSION_TAGS.derive)(&mut duplicate).is_err());
     }
 
     #[test]

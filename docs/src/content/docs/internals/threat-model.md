@@ -243,7 +243,8 @@ operator entries. OSV listings and advisory records (`osv-listing`,
 `osv-advisory`) follow the same rule over OSV's batch and record URLs, which
 are fixed: a run whose entries cover none of them reads and writes the
 public rows, a request that carried a credential anyway is stored scoped,
-and a run whose entries cover one reads and writes only its own. A registry
+and a run whose entries cover one reads and writes only its own. GHCR tag
+cursors (`ghcr-tag-cursor`) follow it over the image's `tags/list` URL. A registry
 a repository names stays in the package's key,
 so reading a host anonymously gives nothing another repository could not
 get by naming the same host. GitHub releases and tags stay scoped.

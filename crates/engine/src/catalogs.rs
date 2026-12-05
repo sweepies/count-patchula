@@ -55,11 +55,14 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 76;
+    const VERSION: u32 = 77;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
     const CODE_VERSIONED: bool = true;
+    // An image's view can list hundreds of thousands of tags, tens of
+    // megabytes of JSON.
+    const COMPRESSED: bool = true;
     type Scope = CatalogScope;
 }
 pub(super) type Evidence = BTreeMap<LookupKey, CatalogEvidence>;
@@ -471,7 +474,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 76;
+    const VERSION: u32 = 77;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.
