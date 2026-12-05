@@ -484,17 +484,17 @@ impl Runner {
                 },
             );
         }
-        if !held.is_empty() {
-            if files.is_empty() {
-                return Err(Failure::Refused(held.join("; ")));
-            }
-            warnings.extend(held);
-        }
         if let Some(failure) = relock_failure {
             if files.is_empty() {
                 return Err(failure);
             }
             warnings.push(failure.to_string());
+        }
+        if !held.is_empty() {
+            if files.is_empty() {
+                return Err(Failure::Refused(held.join("; ")));
+            }
+            warnings.extend(held);
         }
         Ok(Generated {
             files,
