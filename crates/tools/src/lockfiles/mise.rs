@@ -112,6 +112,57 @@ fn changed(before: &Value, after: &Value) -> Vec<String> {
         .collect()
 }
 
+/// What `mise lock` runs with for its followed tools: the variables, the
+/// credentials they hold, and the files written for the run, removed when
+/// dropped.
+type Followed = (Vec<(String, String)>, credentials::Held, context::Private);
+
+/// The npm user configuration that sends `mise lock` to the registries the
+/// selected tools are `followed` to (lock key to npm package and registry):
+/// the default registry for unscoped packages and each scope's own, with the
+/// credentials among `credentials` a request there would use. Two registries
+/// for the default or one scope fail, since one configuration cannot send
+/// them both. `None` when no selected tool is followed.
+fn followed_npmrc<'a>(
+    credentials: &'a [patchula_http::Credential],
+    selected: &BTreeSet<String>,
+    followed: &BTreeMap<String, (String, String)>,
+) -> Result<Option<(String, Vec<&'a patchula_http::Credential>)>, String> {
+    let mut registries: BTreeMap<Option<&str>, &str> = BTreeMap::new();
+    for (key, (package, url)) in followed.iter().filter(|(key, _)| selected.contains(*key)) {
+        let scope = package
+            .split_once('/')
+            .map(|(scope, _)| scope)
+            .filter(|scope| scope.starts_with('@'));
+        if let Some(other) = registries.insert(scope, url)
+            && other != url
+        {
+            return Err(format!(
+                "mise.lock is not regenerated: {key} and another tool are installed from different registries, {url} and {other}"
+            ));
+        }
+    }
+    if registries.is_empty() {
+        return Ok(None);
+    }
+    let mut entries: Vec<&patchula_http::Credential> = Vec::new();
+    let mut npmrc = String::new();
+    for (scope, url) in &registries {
+        match scope {
+            None => npmrc.push_str(&format!("registry={url}\n")),
+            Some(scope) => npmrc.push_str(&format!("{scope}:registry={url}\n")),
+        }
+        if let Some(entry) = patchula_http::entry_for(credentials, url)
+            && !entries.iter().any(|known| known.scope() == entry.scope())
+        {
+            entries.push(entry);
+        }
+    }
+    let auth: Vec<patchula_http::Credential> = entries.iter().map(|e| (*e).clone()).collect();
+    npmrc.push_str(&super::node::npm_auth(&auth));
+    Ok(Some((npmrc, entries)))
+}
+
 /// The key mise records a tool under in `mise.lock`: its `BackendArg` short
 /// name, which drops the bracketed options and any leading `core:`, and
 /// unaliases `nodejs`, `golang` and `dotnet-core` (`BackendArg::from`,
@@ -608,6 +659,32 @@ fn task_declarations(
 }
 
 impl Runner {
+    /// The user configuration that sends `mise lock` to the registries the
+    /// selected tools are `followed` to (`followed_npmrc`), written for the
+    /// run, as the variable that names it and the credentials it holds.
+    fn followed_registries(
+        &self,
+        driver: &Path,
+        directory: &str,
+        selected: &BTreeSet<String>,
+        followed: &BTreeMap<String, (String, String)>,
+    ) -> Result<Followed, Failure> {
+        let mut written = context::Private::default();
+        let Some((npmrc, entries)) = followed_npmrc(&self.registries, selected, followed)? else {
+            return Ok((Vec::new(), credentials::Held::default(), written));
+        };
+        let config = driver.join(format!("mise-lock-{}.npmrc", hash(directory.as_bytes())));
+        written.write(&config, &npmrc)?;
+        Ok((
+            vec![(
+                "NPM_CONFIG_USERCONFIG".into(),
+                config.to_string_lossy().into_owned(),
+            )],
+            credentials::Held::of(entries),
+            written,
+        ))
+    }
+
     pub(super) async fn mise_lock(
         &self,
         context: context::Context<'_>,
@@ -635,13 +712,35 @@ impl Runner {
         // The selected tools by the key mise records them under in
         // mise.lock; a manifest may spell a tool otherwise (`nodejs`,
         // `x[bin=y]`), and mise is handed the manifest's spelling.
-        let selected: BTreeSet<String> = if maintenance {
+        let mut selected: BTreeSet<String> = if maintenance {
             old_tools.keys().cloned().collect()
         } else {
             jobs.iter()
                 .filter_map(|job| job.package().map(lock_key))
                 .collect()
         };
+        // The registries the project's `[env]` sends npm tools to, which
+        // `mise lock` runs without: each selected tool's, by lock key, with
+        // the npm package it names. A maintenance run leaves a tool whose
+        // registry the Count cannot request as it is locked.
+        let mut followed: BTreeMap<String, (String, String)> = BTreeMap::new();
+        for (name, registry) in jobs.iter().flat_map(|job| &job.registries) {
+            let key = lock_key(name);
+            let usable = reqwest::Url::parse(registry).ok().filter(|url| {
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            });
+            let (Some(url), Some(package)) = (usable, patchula_mise::npm_package(name)) else {
+                if maintenance {
+                    selected.remove(&key);
+                    continue;
+                }
+                return Err(format!(
+                    "mise.lock is not regenerated: {name} is installed from {registry}, where `mise lock` cannot resolve it"
+                )
+                .into());
+            };
+            followed.insert(key, (package.to_owned(), url.to_string()));
+        }
         let work = driver.join(format!("mise-lock-{}", hash(directory.as_bytes())));
         // mise places a lockfile's sidecars by the names of its directory
         // and that directory's parent (`.config`, `.mise`), and the entries
@@ -847,6 +946,11 @@ impl Runner {
             ]);
         }
         args.extend(manifest.values().cloned());
+        // mise's embedded aube reads the followed registries, and the
+        // operator's credentials for them, from a user configuration, as it
+        // reads them from `[env]` where mise exports it.
+        let (env, held, _written) =
+            self.followed_registries(driver, directory, &selected, &followed)?;
         self.tool(
             driver,
             Invocation {
@@ -857,8 +961,8 @@ impl Runner {
                 )],
                 bin: caches::Bin::Mise,
                 cwd: None,
-                env: Vec::new(),
-                held: credentials::Held::default(),
+                env,
+                held,
                 refused: None,
                 public,
                 args,
@@ -1100,6 +1204,73 @@ mod tests {
 
     /// Each declaration and the key mise 2026.11.12 recorded it under in
     /// `mise.lock`, from `mise lock` runs on one-tool configurations.
+    #[test]
+    fn followed_tools_send_mise_lock_to_their_registries() {
+        let followed: BTreeMap<String, (String, String)> = [
+            ("npm:prettier", "prettier", "https://npm.acme.dev/"),
+            ("npm:@acme/cli", "@acme/cli", "https://acme.jfrog.io/npm/"),
+            ("npm:unselected", "unselected", "https://other.acme.dev/"),
+        ]
+        .into_iter()
+        .map(|(key, package, url)| (key.to_owned(), (package.to_owned(), url.to_owned())))
+        .collect();
+        let selected: BTreeSet<String> = ["npm:prettier", "npm:@acme/cli", "node"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let token = patchula_http::Credential::new(
+            "https://npm.acme.dev/",
+            patchula_http::Auth::Bearer {
+                token: "s3cret".into(),
+            },
+        )
+        .unwrap()
+        .for_tools();
+        let elsewhere = patchula_http::Credential::new(
+            "https://npm.elsewhere.dev/",
+            patchula_http::Auth::Bearer {
+                token: "n0pe".into(),
+            },
+        )
+        .unwrap()
+        .for_tools();
+        let credentials = [token, elsewhere];
+        let (npmrc, entries) = followed_npmrc(&credentials, &selected, &followed)
+            .unwrap()
+            .unwrap();
+        assert!(
+            npmrc.contains("registry=https://npm.acme.dev/\n"),
+            "{npmrc}"
+        );
+        assert!(
+            npmrc.contains("@acme:registry=https://acme.jfrog.io/npm/\n"),
+            "{npmrc}"
+        );
+        assert!(!npmrc.contains("other.acme.dev"), "{npmrc}");
+        // Only the credentials a followed registry uses go with the run.
+        assert!(
+            npmrc.contains("s3cret") && !npmrc.contains("n0pe"),
+            "{npmrc}"
+        );
+        assert_eq!(entries.len(), 1);
+        // No followed tool among the selected: nothing to send.
+        let node: BTreeSet<String> = ["node".to_owned()].into();
+        assert!(
+            followed_npmrc(&credentials, &node, &followed)
+                .unwrap()
+                .is_none()
+        );
+        // One configuration cannot send unscoped tools to two registries.
+        let mut split = followed.clone();
+        split.insert(
+            "npm:eslint".into(),
+            ("eslint".into(), "https://mirror.acme.dev/".into()),
+        );
+        let mut both = selected.clone();
+        both.insert("npm:eslint".into());
+        assert!(followed_npmrc(&credentials, &both, &split).is_err());
+    }
+
     #[test]
     fn lock_keys_match_what_mise_records() {
         for (tool, key) in [

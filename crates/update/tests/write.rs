@@ -1461,6 +1461,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
                     exact_version: false,
                     publish_age_allow: false,
                     wait_hours: 0,
+                    registries: Default::default(),
                 })
                 .lockfiles_ready(true);
         }
@@ -5439,6 +5440,7 @@ async fn ungenerated_lockfiles_fail_before_any_github_request() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         }])
         .lockfiles_ready(false)
         .build();

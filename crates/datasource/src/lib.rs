@@ -355,8 +355,9 @@ impl Client {
             .unwrap_or_default()
     }
     /// The versions of `package`, from `registry` when it is given: an https
-    /// URL standing in for the source's public registry. npm and PyPI take one;
-    /// an ambiguous or unusable registry fails without a request.
+    /// URL standing in for the source's public registry. npm and PyPI take
+    /// one, and so does a mise tool mise installs from an npm registry; an
+    /// ambiguous or unusable registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
@@ -372,7 +373,12 @@ impl Client {
                     // A value the manager kept as written (`${VAR}`, a
                     // redacted URL, find-links) is no URL to request, though
                     // a URL parser takes it.
-                    if !matches!(source, Source::Npm | Source::Pypi)
+                    let takes_one = match source {
+                        Source::Npm | Source::Pypi => true,
+                        Source::Mise => patchula_mise::npm_package(package).is_some(),
+                        _ => false,
+                    };
+                    if !takes_one
                         || url.contains([' ', '$', '{', '(', '@', '?', '#'])
                         || patchula_http::url_prefix(url).is_none()
                     {
@@ -404,7 +410,10 @@ impl Client {
                 Some(index) => self.pypi_index(index, package).await,
                 None => self.pypi(package).await,
             },
-            Source::Mise => self.mise(package).await,
+            Source::Mise => match index {
+                Some(index) => self.mise_npm(index, package).await,
+                None => self.mise(package).await,
+            },
             Source::GithubRunners => runners(package),
             Source::Docker => self.docker(package).await,
             Source::Oci => self.oci(package).await,

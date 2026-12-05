@@ -578,6 +578,13 @@ and the pinned mise version. A listing younger than an hour is reused without
 starting mise. A manual retry replaces it, and only successful lookups are
 stored.
 
+An npm tool the project sends to another registry (its package's
+`registry`) starts no mise at all: its packument is read like an npm
+dependency's, so the HTTP cache keys it by URL and by the operator entry it
+was read under, and its `catalog` view stays scoped like every mise tool's,
+with the registry in the package's key. It never shares the public tool's
+`mise-ls-remote` listing or view.
+
 Whom a listing serves follows the token mise was handed (see
 [scoped tokens](/internals/github-client/#app-tokens)). `Sources::mise_access`
 decides it from the tool and the repository the lookup is made for (its name

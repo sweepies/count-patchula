@@ -4512,18 +4512,19 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     for name in ["node", "npm:@acme/cli", "aws-cdk", "cargo:ripgrep"] {
         assert_eq!(lookup(&[("app/mise.toml", tools)], name), None, "{name}");
     }
-    // A project `.npmrc` moves npm tools; a registry variable in `[env]`
-    // does not reach mise's embedded aube, but does reach Cargo installs.
+    // mise's npm installers never read a project `.npmrc`; a registry
+    // variable in `[env]` is followed, even by mise's embedded aube, which
+    // reads it wherever mise exports `[env]`.
     let env = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
     let npmrc = [
         ("app/mise.toml", tools),
         (".npmrc", "@acme:registry=https://npm.acme.dev/\n"),
     ];
     for name in ["npm:@acme/cli", "aws-cdk"] {
-        assert!(fails(lookup(&npmrc, name)), "{name}");
+        assert_eq!(lookup(&npmrc, name), None, "{name}");
         assert_eq!(
-            lookup(&[("app/mise.toml", env.as_str())], name),
-            None,
+            lookup(&[("app/mise.toml", env.as_str())], name).as_deref(),
+            Some("https://npm.acme.dev"),
             "{name}"
         );
     }
@@ -4775,19 +4776,14 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
         assert_eq!(lookup(&pnpm, "npm:@acme/cli"), None, "{variable}");
     }
-    // A registry variable moves npm tools only for an installer that sees it.
-    for variable in [
-        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-        "npm_config_registry = \"https://npm.acme.dev\"",
-        "HOME = \"{{config_root}}\"",
-    ] {
-        let text = format!("{tools}\n[env]\n{variable}\n");
-        assert_eq!(lookup(&text, "npm:@acme/cli"), None, "{variable}");
-        let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
-        assert!(fails(lookup(&pnpm, "npm:@acme/cli")), "{variable}");
-    }
-    // Choosing an npm client whose registry settings the Count checks moves
-    // nothing; other npm settings, and a Bun registry, move npm tools.
+    // A home moves npm tools only for an installer that sees `[env]`.
+    let home = format!("{tools}\n[env]\nHOME = \"{{{{config_root}}}}\"\n");
+    assert_eq!(lookup(&home, "npm:@acme/cli"), None);
+    let pnpm = format!("{home}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+    assert!(fails(lookup(&pnpm, "npm:@acme/cli")));
+    // Choosing an npm client moves nothing; other npm settings move npm
+    // tools, and a Bun registry file, which mise's installs never read,
+    // does not.
     let client = format!("{tools}\n[settings]\nnpm.package_manager = \"aube\"\n");
     assert_eq!(lookup(&client, "npm:@acme/cli"), None);
     let shell_out = format!("{tools}\n[settings]\nnpm.shell_out = true\n");
@@ -4804,7 +4800,7 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         "mise.toml",
         "npm:@acme/cli",
     );
-    assert!(fails(bunfig));
+    assert_eq!(bunfig, None);
     // `MISE_*` and loaded files move every tool.
     for variable in [
         "MISE_NODE_MIRROR_URL = \"https://acme.dev\"",
@@ -5080,49 +5076,280 @@ fn a_deeper_include_chain_fails_saying_the_rounds_ran_out() {
     );
 }
 
-/// Any mention of a registry in an `.npmrc` or `.yarnrc.yml` fails a mise
-/// npm tool, comments included: npm's config parser accepts forms the
-/// Count's reader does not, such as quoted keys and lone `\r` line breaks.
+/// mise installs an npm tool in its own folder (the embedded aube, aube's
+/// binary, Bun) or globally (npm, pnpm), so no `.npmrc`, `.yarnrc.yml` or
+/// `bunfig.toml` of the project moves it, however it names a registry.
 #[test]
-fn a_registry_in_a_settings_file_fails_a_mise_npm_tool() {
-    let mut config = config();
-    config.managers = vec![Manager::Mise];
-    let scan = |extra: &[(&str, &str)]| {
-        let mut files = read_files([(
-            "mise.toml".into(),
-            "# the registry these install from is fine\n[tools]\n\"npm:markdownlint-cli\" = \"1\"\n".into(),
-        )]);
-        files.extend(extra.iter().map(|(p, t)| ((*p).to_owned(), fixture(t))));
-        Scanner::new(&config).unwrap().extract(&files).unwrap()
-    };
-    let registry = |extra: &[(&str, &str)]| {
-        scan(extra)
-            .dependencies
-            .iter()
-            .find(|d| d.name == "npm:markdownlint-cli")
-            .unwrap()
-            .registry
-            .as_ref()
-            .map(|r| r.recorded().to_owned())
-    };
-    assert_eq!(registry(&[(".npmrc", "save-exact=true\n")]), None);
-    for npmrc in [
-        "# our registry is public\n",
-        "registry=https://npm.acme.dev/\n",
-        "\"registry\"=https://npm.acme.dev/\n",
-        "#x\rregistry=https://npm.acme.dev/\n",
+fn npm_settings_files_do_not_move_mise_npm_tools() {
+    for (path, text) in [
+        (".npmrc", "registry=https://npm.acme.dev/\n"),
+        (".npmrc", "\"registry\"=https://npm.acme.dev/\n"),
+        (".yarnrc.yml", "npmRegistryServer: https://npm.acme.dev\n"),
+        (".yarnrc.yml", "npmRegistryServer: [unclosed\n"),
+        (
+            "bunfig.toml",
+            "[install]\nregistry = \"https://npm.acme.dev\"\n",
+        ),
     ] {
-        assert!(fails(registry(&[(".npmrc", npmrc)])), "{npmrc:?}");
+        for client in ["auto", "npm", "pnpm", "bun", "aube_cli"] {
+            let config = format!(
+                "[tools]\n\"npm:markdownlint-cli\" = \"1\"\n\n[settings]\nnpm.package_manager = \"{client}\"\n"
+            );
+            let found = registry_of(
+                Manager::Mise,
+                &[("mise.toml", &config), (path, text)],
+                "mise.toml",
+                "npm:markdownlint-cli",
+            );
+            assert_eq!(found, None, "{client} {path}: {text:?}");
+        }
     }
-    assert!(fails(registry(&[(
-        ".yarnrc.yml",
-        "npmRegistryServer: https://npm.acme.dev\n"
-    )])));
-    // One Yarn cannot parse may say anything.
-    assert!(fails(registry(&[(
-        ".yarnrc.yml",
-        "npmRegistryServer: [unclosed\n"
-    )])));
+}
+
+/// An npm tool is looked up in the registry a key in `[env]` names, in the
+/// spelling the installer mise runs reads: npm's plain `npm_config_registry`
+/// or scoped `npm_config_@scope:registry` for npm, aube (embedded, which
+/// reads what mise exports, or its binary), Bun and pnpm 10, and only
+/// `pnpm_config_registry` for pnpm 11 and later. Anything the Count cannot
+/// reproduce fails, and so do configurations or installers that disagree on
+/// the registry wherever mise runs.
+#[test]
+fn mise_npm_tools_follow_the_registry_their_installer_reads_from_env() {
+    const ACME: &str = "https://npm.acme.dev";
+    // pnpm 10 reads npm's spelling; later majors are tested below.
+    let tools = "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\nmarkdownlint-cli2 = \"0.1.0\"\nbiome = \"1.0.0\"\npnpm = \"10.34.9\"\n";
+    let config = |client: &str, env: &str| {
+        format!("{tools}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"{client}\"\n")
+    };
+    let lookup =
+        |files: &[(&str, &str)], name: &str| registry_of(Manager::Mise, files, "mise.toml", name);
+    let one = |text: &str, name: &str| lookup(&[("mise.toml", text)], name);
+    // A plain registry moves every npm tool, a short name included, for each
+    // installer that sees `[env]`, spelled either way npm and aube read.
+    for env in [
+        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev/\"",
+        "npm_config_registry = \"https://npm.acme.dev\"",
+        "NPM_CONFIG_registry = \"https://npm.acme.dev\"",
+    ] {
+        for client in ["npm", "pnpm", "bun", "aube_cli"] {
+            let text = config(client, env);
+            for name in ["npm:@acme/cli", "npm:prettier", "markdownlint-cli2"] {
+                assert_eq!(
+                    one(&text, name).as_deref(),
+                    Some(ACME),
+                    "{client} {env} {name}"
+                );
+            }
+            // npm is only biome's fallback: its lookup still fails.
+            assert!(fails(one(&text, "biome")), "{client} {env}");
+        }
+        // The embedded aube reads the registry where mise exports `[env]`;
+        // biome, whose npm backend is a fallback, is left alone.
+        let unset = format!("{tools}\n[env]\n{env}\n");
+        for text in [config("auto", env), config("aube", env), unset] {
+            for name in ["npm:@acme/cli", "npm:prettier"] {
+                assert_eq!(one(&text, name).as_deref(), Some(ACME), "{text} {name}");
+            }
+            assert_eq!(one(&text, "biome"), None, "{text}");
+        }
+    }
+    // pnpm 11 and later read only their own unscoped spelling, and no npm
+    // one; a pnpm the Count cannot date may read either, so the two must
+    // agree.
+    let pnpm = |pin: &str, env: &str| {
+        let pin = if pin.is_empty() {
+            String::new()
+        } else {
+            format!("pnpm = {pin}\n")
+        };
+        format!(
+            "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n{pin}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"pnpm\"\n"
+        )
+    };
+    for pin in [
+        "\"11.29.0\"",
+        "\"12\"",
+        "\"latest\"",
+        "{ version = \"prefix:11\" }",
+    ] {
+        for env in [
+            "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
+            "pnpm_config_registry = \"https://npm.acme.dev\"",
+        ] {
+            assert_eq!(
+                one(&pnpm(pin, env), "npm:prettier").as_deref(),
+                Some(ACME),
+                "{pin} {env}"
+            );
+        }
+        for env in [
+            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
+            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
+        ] {
+            assert_eq!(one(&pnpm(pin, env), "npm:@acme/cli"), None, "{pin} {env}");
+        }
+        // A spelling pnpm does not read is still a source variable.
+        assert!(
+            fails(one(
+                &pnpm(pin, "PNPM_CONFIG_registry = \"https://npm.acme.dev\""),
+                "npm:prettier"
+            )),
+            "{pin}"
+        );
+    }
+    // A `.tool-versions` pin counts as a configuration's does.
+    let unpinned = pnpm("", "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
+    let files = [
+        ("mise.toml", unpinned.as_str()),
+        (".tool-versions", "pnpm 11.9.0\n"),
+    ];
+    assert_eq!(lookup(&files, "npm:prettier").as_deref(), Some(ACME));
+    let ten = pnpm("\"10\"", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
+    let files = [
+        ("mise.toml", ten.as_str()),
+        ("app/.tool-versions", "pnpm 11.9.0\n"),
+    ];
+    assert!(fails(lookup(&files, "npm:prettier")));
+    // A sibling folder that shares the name's start is not the tool's.
+    let tools_in_app2 = |file: &str| {
+        registry_of(
+            Manager::Mise,
+            &[
+                ("app2/mise.toml", ten.as_str()),
+                ("app/.tool-versions", "pnpm 11.9.0\n"),
+            ],
+            file,
+            "npm:prettier",
+        )
+    };
+    assert_eq!(tools_in_app2("app2/mise.toml").as_deref(), Some(ACME));
+    for pin in ["", "\"ref:main\""] {
+        assert!(
+            fails(one(
+                &pnpm(pin, "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
+                "npm:prettier"
+            )),
+            "{pin}"
+        );
+        assert!(
+            fails(one(
+                &pnpm(pin, "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
+                "npm:prettier"
+            )),
+            "{pin}"
+        );
+        let both = "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"";
+        assert_eq!(
+            one(&pnpm(pin, both), "npm:prettier").as_deref(),
+            Some(ACME),
+            "{pin}"
+        );
+    }
+    // A scoped registry moves only its scope, and beats the default there.
+    let scoped = config(
+        "pnpm",
+        "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"\nNPM_CONFIG_REGISTRY = \"https://mirror.acme.dev\"",
+    );
+    assert_eq!(one(&scoped, "npm:@acme/cli").as_deref(), Some(ACME));
+    assert_eq!(
+        one(&scoped, "npm:prettier").as_deref(),
+        Some("https://mirror.acme.dev")
+    );
+    let only_scope = config(
+        "npm",
+        "\"NPM_CONFIG_@ACME:REGISTRY\" = \"https://npm.acme.dev\"",
+    );
+    assert_eq!(one(&only_scope, "npm:@acme/cli").as_deref(), Some(ACME));
+    assert_eq!(one(&only_scope, "npm:prettier"), None);
+    // The public registry named outright is the public registry.
+    let public = config(
+        "pnpm",
+        "NPM_CONFIG_REGISTRY = \"https://registry.npmjs.org/\"",
+    );
+    assert_eq!(one(&public, "npm:prettier"), None);
+    // What the Count cannot reproduce fails: a template, a value loaded from
+    // elsewhere or not a plain string, a URL with a variable or over plain
+    // http, a spelling only some installers read, a scope npm would rewrite,
+    // a home or config file pointing elsewhere, and a scoped registry under
+    // Bun.
+    for (client, env) in [
+        ("pnpm", "NPM_CONFIG_REGISTRY = \"{{env.REGISTRY}}\""),
+        (
+            "pnpm",
+            "NPM_CONFIG_REGISTRY = \"https://{{vars.host}}/npm\"",
+        ),
+        ("pnpm", "NPM_CONFIG_REGISTRY = \"https://${HOST}/npm\""),
+        ("pnpm", "NPM_CONFIG_REGISTRY = \"http://npm.acme.dev\""),
+        (
+            "pnpm",
+            "NPM_CONFIG_REGISTRY = { value = \"https://npm.acme.dev\" }",
+        ),
+        (
+            "pnpm",
+            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nnpm_config_registry = \"https://other.acme.dev\"",
+        ),
+        ("pnpm", "Npm_Config_Registry = \"https://npm.acme.dev\""),
+        (
+            "pnpm",
+            "\"npm_config_@ac_me:registry\" = \"https://npm.acme.dev\"",
+        ),
+        ("pnpm", "HOME = \"{{config_root}}\""),
+        ("npm", "XDG_CONFIG_HOME = \"/opt/config\""),
+        ("npm", "USERPROFILE = \"/opt/home\""),
+        ("npm", "NPM_CONFIG_USERCONFIG = \"{{config_root}}/.npmrc\""),
+        ("npm", "NPM_CONFIG_GLOBALCONFIG = \"/opt/npmrc\""),
+        ("npm", "_.file = \".env\""),
+        ("npm", "_.source = \"env.sh\""),
+        (
+            "bun",
+            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
+        ),
+    ] {
+        assert!(
+            fails(one(&config(client, env), "npm:@acme/cli")),
+            "{client} {env}"
+        );
+    }
+    // Configurations that govern the tool must agree wherever mise runs.
+    let root = config("pnpm", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
+    let same = [
+        ("mise.toml", root.as_str()),
+        (
+            "app/mise.toml",
+            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
+        ),
+    ];
+    assert_eq!(lookup(&same, "npm:@acme/cli").as_deref(), Some(ACME));
+    for below in [
+        // Run in `app`, mise installs it from another registry.
+        "[env]\nNPM_CONFIG_REGISTRY = \"https://other.acme.dev\"\n",
+        // Run in `app`, pnpm 11 reads no npm spelling.
+        "[tools]\npnpm = \"11\"\n",
+    ] {
+        let files = [("mise.toml", root.as_str()), ("app/mise.toml", below)];
+        assert!(fails(lookup(&files, "npm:@acme/cli")), "{below}");
+    }
+    // pnpm chosen only below the tool's folder: run at the root, the
+    // embedded aube reads the same registry.
+    let unset = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
+    let files = [
+        ("mise.toml", unset.as_str()),
+        (
+            "app/mise.toml",
+            "[settings]\nnpm.package_manager = \"pnpm\"\n",
+        ),
+    ];
+    assert_eq!(lookup(&files, "npm:@acme/cli").as_deref(), Some(ACME));
+    // A registry set only below the tool's folder, where pnpm runs anywhere.
+    let pnpm = format!("{tools}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
+    let files = [
+        ("mise.toml", pnpm.as_str()),
+        (
+            "app/mise.toml",
+            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
+        ),
+    ];
+    assert!(fails(lookup(&files, "npm:@acme/cli")));
 }
 
 /// A `.npmrc` or `.yarnrc.yml` the Count did not read may set any registry,

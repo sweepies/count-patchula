@@ -257,6 +257,41 @@ impl Client {
         self.cache.set_state(&scope, &saved).await?;
         Ok(saved.releases)
     }
+    /// The catalog of an npm tool the project's installer fetches from
+    /// `registry`: the registry's packument, read the way an npm package's
+    /// is (operator credentials only where an operator entry covers the
+    /// URL, cached under the registry it came from), listed the way mise
+    /// 2026.12.0 lists an npm tool (`npm_registry::list_versions`): without
+    /// deprecated versions unless every version is, each flagged a
+    /// prerelease by its semver, and no channels.
+    pub(super) async fn mise_npm(&self, registry: &str, tool: &str) -> Result<Catalog> {
+        let package = patchula_mise::npm_package(tool).ok_or(Error::Invalid)?;
+        let catalog = self.npm(Some(registry), package).await?;
+        let all_deprecated = catalog.versions.iter().all(|v| v.deprecated);
+        let mut versions: Vec<Version> = catalog
+            .versions
+            .into_iter()
+            .filter(|v| all_deprecated || !v.deprecated)
+            .map(|v| Version {
+                published_at: v.published_at,
+                prerelease: v
+                    .version
+                    .split('+')
+                    .next()
+                    .unwrap_or_default()
+                    .contains('-'),
+                ..Version::new(v.version)
+            })
+            .collect();
+        if versions.is_empty() {
+            return Err(patchula_mise::Error::Empty(tool.into()).into());
+        }
+        sort(&mut versions, Ecosystem::Loose);
+        Ok(Catalog {
+            versions,
+            dist_tags: BTreeMap::new(),
+        })
+    }
     pub(super) async fn mise(&self, tool: &str) -> Result<Catalog> {
         let releases = self.mise_releases(tool, None).await?;
         let mut versions: Vec<Version> = releases

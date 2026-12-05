@@ -39,6 +39,35 @@ pub fn backends(tool: &str) -> &'static [String] {
     REGISTRY.get(tool).map_or(&[], Vec::as_slice)
 }
 
+/// The npm registry package mise installs `tool` from: the name after
+/// `npm:`, or for a short name the package of the first backend the
+/// registry snapshot lists, when that backend is npm. None for any other
+/// backend, and for an npm spec that names no registry package (a git
+/// source or a tarball URL), whose installs no registry setting moves.
+pub fn npm_package(tool: &str) -> Option<&str> {
+    let name = crate::policy::split(tool).0;
+    let package = match name.split_once(':') {
+        Some(("npm", package)) => package,
+        Some(_) => return None,
+        None => backends(name).first()?.strip_prefix("npm:")?,
+    };
+    // `@scope/name` or `name`, in the characters npm allows in a new name.
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '_'])
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~".contains(&b))
+    };
+    let registry_name = match package.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, name)| part(scope) && part(name)),
+        None => part(package),
+    };
+    registry_name.then_some(package)
+}
+
 /// Backends whose listing reads no GitHub repository when the name after
 /// the backend is a plain registry name: no `/` (a path or GitHub
 /// shorthand) and no `:` (a URL or a nested backend). npm's scoped names
@@ -152,6 +181,28 @@ mod tests {
             ("rust[profile=\"minimal\"]", None),
         ] {
             assert_eq!(github_sources(tool), sources, "{tool}");
+        }
+    }
+    #[test]
+    fn npm_packages_are_registry_names_mise_installs_with_npm_first() {
+        for (tool, package) in [
+            ("npm:prettier", Some("prettier")),
+            ("npm:@acme/cli", Some("@acme/cli")),
+            ("npm:@acme/cli[bin=acme]", Some("@acme/cli")),
+            // Short names whose first listed backend is npm.
+            ("prettier", Some("prettier")),
+            ("markdownlint-cli2", Some("markdownlint-cli2")),
+            // npm is only a fallback for biome; aqua installs it.
+            ("biome", None),
+            ("jq", None),
+            ("pipx:black", None),
+            ("npm:github:org/tool", None),
+            ("npm:https://example.com/tool.tgz", None),
+            ("npm:@scope/a/b", None),
+            ("npm:Upper", None),
+            ("npm:", None),
+        ] {
+            assert_eq!(npm_package(tool), package, "{tool}");
         }
     }
     #[test]

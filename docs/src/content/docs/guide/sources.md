@@ -152,10 +152,13 @@ The sandbox lists versions without the project's configuration, but mise
 installs a tool with it. A tool whose backend installs from a package
 registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `dotnet`, explicitly or
 through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails its lookup
-where committed settings could send it elsewhere: the project's own
-`.npmrc`, `.yarnrc.yml` or `bunfig.toml` naming a registry, any `pip.conf`
-or `pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
-other than nuget.org's, in the tool's folder, above it or below it. A
+where committed settings could send it elsewhere: any `pip.conf` or
+`pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
+other than nuget.org's, in the tool's folder, above it or below it. The
+project's `.npmrc`, `.yarnrc.yml` and `bunfig.toml` move no npm tool: mise
+2026.12.0 installs one in the tool's own folder (its embedded aube, aube's
+binary, Bun) or globally (npm, pnpm), and none of them reads the project's
+files there. A
 variable in a mise configuration's `[env]` fails a tool only when it can
 change where that tool comes from, for the installers that see `[env]`:
 `PIP_*`, `UV_*` and `PIPX_*` for pypi and pipx tools, `CARGO_*` for cargo,
@@ -168,18 +171,52 @@ as `LD_PRELOAD`, changes nothing the Count looks up. Any variable fails a
 tool whose backend the Count does not know, including a vfox or asdf plugin
 a short name's registry entry lists first, since the plugin's code can read
 anything. `core:` names, `nodejs` and `golang` count as the core tools they
-are. npm tools fail only when the project picks an installer that runs as
-its own process (`npm.package_manager` set to npm, pnpm, Bun or `aube_cli`)
-and `[env]` sets a variable that chooses where it fetches from:
-`NPM_CONFIG_*` (registries and scopes, in any case), `PNPM_CONFIG_*`,
-`AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, or the homes its user `.npmrc` is
-read from (`HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`). A variable that only
-runs code in the project's own install, such as `LD_PRELOAD` or
-`NODE_OPTIONS`, changes nothing the Count looks up. mise's default, its
-embedded aube, runs inside mise and never sees `[env]`. Choosing the
-installer fails nothing by itself, since the Count checks every installer's
-registry files. mise downloads every other tool itself, out of `[env]`'s
-reach.
+are. mise downloads every other tool itself, out of `[env]`'s reach.
+
+npm tools follow a registry that `[env]` names. npm, pnpm, Bun and
+`aube_cli` run as their own process and see every variable; mise's default,
+its embedded aube, reads `[env]` wherever mise exports it (`mise exec`,
+tasks, an activated shell), though a plain `mise install` leaves it out.
+The Count reads the registry key the way the installer mise runs reads it:
+
+- npm, aube and pnpm 10 or older: `NPM_CONFIG_REGISTRY` or
+  `npm_config_registry` (the rest of the name in any case) for every
+  package, and `"npm_config_@scope:registry"` for a scope, which wins there.
+- Bun: the same keys for every package.
+- pnpm 11 and later: only `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry`,
+  for every package. They read no npm spelling and no scoped registry from
+  the environment.
+
+pnpm's version is the one the governing mise configurations pin pnpm to,
+`latest` counting as 11 or later. Without a pin the Count reads both
+spellings, and the lookup fails unless they name the same registry.
+
+The tool is then looked up in that registry, as an npm dependency from its
+own [package registry](#package-registries) is, and listed as mise lists an
+npm tool: without deprecated versions unless every version is. A short name
+counts when the first backend mise's registry lists for it is npm, as
+`aws-cdk` is `npm:aws-cdk`. A `mise.lock` beside it is regenerated from the
+same registry: `mise lock` runs on a tools-only configuration without the
+project's `[env]`, so the Count hands it the registry, and the operator's
+[credentials](#private-registries) for it, in a user configuration.
+
+The lookup fails instead when the Count cannot reproduce the registry: a
+value that is a template (`{{…}}`), not a plain string, a URL with a `$`
+variable, or anything but `https`; a mise configuration that loads
+variables from files; another spelling of the name, such as
+`Npm_Config_Registry` or `PNPM_CONFIG_registry`; a scope with `_`, which npm
+reads as `-`; a scoped registry under Bun; a registry for a tool whose npm
+backend is only a fallback; any other variable that chooses where an
+installer that runs as its own process fetches from (`NPM_CONFIG_*`,
+`PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, or the homes its
+user `.npmrc` is read from: `HOME`, `USERPROFILE`, `APPDATA`,
+`XDG_CONFIG_HOME`); and configurations or installers that disagree on the
+registry depending on where mise runs, such as a folder below the tool's
+that names another registry, sets none where the tool's own folder sees
+none, or pins a pnpm that reads another spelling. A variable that only runs
+code in the project's own install, such as `LD_PRELOAD` or `NODE_OPTIONS`,
+changes nothing the Count looks up, and choosing the installer moves
+nothing by itself.
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
@@ -351,6 +388,9 @@ dependency's `registry`:
   does not hide one further up. Packages only a lockfile records get the same
   registry as a declared one would. `packageManager` stays on the public
   registry, since Corepack does not read `.npmrc`.
+- A mise npm tool comes from the registry its installer reads from the mise
+  configuration's `[env]`; see
+  [package backends](#package-backends-and-the-projects-settings).
 - Ruby gems come from what `Gemfile.lock` records and what the Gemfile
   says. A Gemfile is Ruby, so the Count reads it only when every line is a
   plain `source`, `gem`, `group`, `platforms`, `gemspec`, `ruby` or `end`

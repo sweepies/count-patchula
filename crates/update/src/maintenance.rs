@@ -27,6 +27,22 @@ pub fn maintenance(
     if jobs.is_empty() {
         return Ok(None);
     }
+    // `mise lock` relocks every tool, so each mise job names the registries
+    // the project's `[env]` sends its npm tools to, as an update's job does.
+    for job in &mut jobs {
+        if job.ecosystem == Ecosystem::Mise {
+            job.registries = dependencies
+                .iter()
+                .filter(|dep| patchula_lockfiles::mise_root(dep) == Some(job.directory.as_str()))
+                .filter_map(|dep| {
+                    Some((
+                        dep.name.clone(),
+                        dep.registry.as_ref()?.recorded().to_owned(),
+                    ))
+                })
+                .collect();
+        }
+    }
     // `waitHours` reaches Cargo for crates a refresh newly locks that no
     // update names — which is every crate: a maintenance job has no single
     // dependency, so its directory waits the strictest effective wait the
