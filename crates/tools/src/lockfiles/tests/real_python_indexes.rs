@@ -448,12 +448,18 @@ fn expected(
         );
         return Some(Expect::NotFromIndex);
     };
+    // The local indexes are served over plain http, which the Count records
+    // as a bracketed note it will not request; the index it chose is still
+    // the one inside the brackets.
     match dependency.registry.as_ref().map(|r| r.recorded()) {
         None => Some(Expect::PyPi),
-        Some(url) if url.starts_with("http") && !url.contains(' ') => {
-            Some(Expect::Index(url.to_owned()))
+        Some(recorded) => {
+            let url = recorded
+                .strip_prefix('[')
+                .and_then(|r| r.strip_suffix(']'))
+                .unwrap_or(recorded);
+            (url.starts_with("http") && !url.contains(' ')).then(|| Expect::Index(url.to_owned()))
         }
-        Some(_) => None,
     }
 }
 
