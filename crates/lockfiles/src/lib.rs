@@ -65,6 +65,11 @@ pub struct Job {
     /// transitive crates and whole-directory work wait like direct updates.
     /// Non-Cargo ecosystems ignore it.
     pub wait_hours: u32,
+    /// The registry mise installs each of the job's npm tools from, by the
+    /// package name its dependency has, where the project's `[env]` names one
+    /// the Count follows: `mise lock` must resolve the tool there too. Only
+    /// mise jobs carry any.
+    pub registries: BTreeMap<String, String>,
 }
 impl Job {
     /// A job that asks `ecosystem`'s tool to move `scope` in `directory`,
@@ -77,6 +82,7 @@ impl Job {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: BTreeMap::new(),
         }
     }
     /// The package a targeted job moves.
@@ -103,7 +109,8 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash.
+// feeds the Patchula-Plan hash. `registries` appears only when a job has
+// any, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -119,7 +126,7 @@ impl Serialize for Job {
                 target.as_deref(),
             ),
         };
-        let mut state = serializer.serialize_struct("Job", 8)?;
+        let mut state = serializer.serialize_struct("Job", 9)?;
         state.serialize_field("ecosystem", &self.ecosystem)?;
         state.serialize_field("directory", &self.directory)?;
         state.serialize_field("package", &package)?;
@@ -128,6 +135,11 @@ impl Serialize for Job {
         state.serialize_field("lock_only", &self.exact_version)?;
         state.serialize_field("publish_age_allow", &self.publish_age_allow)?;
         state.serialize_field("wait_hours", &self.wait_hours)?;
+        if self.registries.is_empty() {
+            state.skip_field("registries")?;
+        } else {
+            state.serialize_field("registries", &self.registries)?;
+        }
         state.end()
     }
 }
@@ -201,6 +213,18 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
         .map(|path| self::directory(path))
 }
 
+/// The directory whose `mise.lock` records `dep`, when it is a mise tool: a
+/// lockfile records the configuration beside it and above it, never below,
+/// so a nested mise.toml is locked by a mise.lock of its own, and a task
+/// file is locked with the config that includes it.
+pub fn mise_root(dep: &Dependency) -> Option<&str> {
+    (dep.manager == Manager::Mise).then(|| {
+        dep.included_by
+            .as_deref()
+            .map_or_else(|| directory(&dep.file), directory)
+    })
+}
+
 /// The lockfile work `update` asks of `dep`'s manager, or an error when a
 /// lockfile it cannot regenerate would go stale. `paths` is every path the
 /// snapshot holds, selected lockfiles included.
@@ -211,13 +235,7 @@ pub fn job(
 ) -> Result<Option<Job>, String> {
     let root = match dep.manager {
         Manager::Mise => {
-            // A lockfile records the configuration beside it and above it, never
-            // below: a nested mise.toml is locked by a mise.lock of its own.
-            // A task file is locked with the config that includes it.
-            let root = dep
-                .included_by
-                .as_deref()
-                .map_or_else(|| directory(&dep.file), directory);
+            let root = mise_root(dep).expect("a mise dependency");
             if !lock_names(Manager::Mise)
                 .supported
                 .iter()
@@ -225,7 +243,7 @@ pub fn job(
             {
                 return Ok(None);
             }
-            return Ok(Some(Job::new(
+            let mut job = Job::new(
                 Ecosystem::Mise,
                 root,
                 Scope::Package {
@@ -233,7 +251,14 @@ pub fn job(
                     current: Some(dep.current.clone()),
                     target: update.new_version.clone().or(update.new_value.clone()),
                 },
-            )));
+            );
+            // `mise lock` runs on a tools-only configuration, without the
+            // `[env]` that sends the tool to its registry: the job names it.
+            if let Some(registry) = &dep.registry {
+                job.registries
+                    .insert(dep.name.clone(), registry.recorded().to_owned());
+            }
+            return Ok(Some(job));
         }
         // Node version files pin the runtime, which no lockfile records.
         Manager::Npm | Manager::Bun if matches!(leaf(&dep.file), ".nvmrc" | ".node-version") => {
@@ -482,6 +507,7 @@ pub fn job(
         // Cargo reads it, and the planner derives Cargo's from the rules;
         // the others still carry it into the plan fingerprint.
         wait_hours: update.policy.as_ref().map_or(0, |policy| policy.wait_hours),
+        registries: BTreeMap::new(),
     }))
 }
 

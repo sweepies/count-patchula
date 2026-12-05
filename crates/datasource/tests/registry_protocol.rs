@@ -1601,6 +1601,89 @@ async fn an_npm_package_is_read_from_its_own_registry_with_its_credentials() {
     }
 }
 
+/// A mise npm tool the project's installer fetches from another registry is
+/// read from that registry the way an npm package is: an operator entry's
+/// credentials go only to the registry it covers, a registry the repository
+/// chose gets an anonymous request that fails when the registry is private,
+/// and a credentialed answer never serves an anonymous read. Its versions
+/// are listed as mise lists an npm tool.
+#[tokio::test]
+async fn a_mise_npm_tool_is_read_from_the_registry_its_installer_uses() {
+    let packument = r#"{"name":"@acme/cli","dist-tags":{"latest":"1.0.0"},
+        "versions":{"1.0.0":{"version":"1.0.0"},"1.1.0-beta.1":{"version":"1.1.0-beta.1"},
+            "1.2.0":{"version":"1.2.0","deprecated":"broken"}},
+        "time":{"1.0.0":"2026-01-01T00:00:00.000Z","1.1.0-beta.1":"2026-02-01T00:00:00.000Z",
+            "1.2.0":"2026-03-01T00:00:00.000Z"}}"#;
+    let operator = "https://npm.acme.dev/repo";
+    let chosen = "https://npm.elsewhere.dev";
+    let steps = Arc::new(AuthSteps(Mutex::new(VecDeque::from([
+        (
+            format!("{operator}/@acme%2fcli"),
+            Some("Basic Y2k6aHVudGVyMg==".to_owned()),
+            response(200, packument, &[]),
+        ),
+        (
+            format!("{chosen}/@acme%2fcli"),
+            None,
+            response(401, "", &[]),
+        ),
+    ]))));
+    let dir = tempfile::tempdir().unwrap();
+    let client = auth_client_with(
+        steps.clone(),
+        dir.path(),
+        vec![basic("https://npm.acme.dev", "ci", "hunter2")],
+    )
+    .await;
+    let tool = |registry: &str| {
+        patchula_config::PackageId::new(Source::Mise, Some(registry.into()), "npm:@acme/cli")
+    };
+    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(operator))).await;
+    let catalog = catalog.unwrap();
+    assert!(sent.credentials);
+    let listed: Vec<_> = catalog
+        .versions
+        .iter()
+        .map(|v| (v.version.as_str(), v.prerelease, v.published_at.is_some()))
+        .collect();
+    assert_eq!(
+        listed,
+        [("1.1.0-beta.1", true, true), ("1.0.0", false, true)]
+    );
+    assert!(catalog.dist_tags.is_empty());
+    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(chosen))).await;
+    assert!(catalog.is_err());
+    assert!(!sent.credentials);
+    assert!(steps.0.lock().unwrap().is_empty());
+    // The same cache read without the operator's entry asks again,
+    // anonymously, rather than reuse the credentialed answer.
+    let anonymous = Arc::new(AuthSteps(Mutex::new(VecDeque::from([(
+        format!("{operator}/@acme%2fcli"),
+        None,
+        response(401, "", &[]),
+    )]))));
+    let reader = auth_client_with(anonymous.clone(), dir.path(), Vec::new()).await;
+    assert!(reader.lookup(&tool(operator)).await.is_err());
+    assert!(anonymous.0.lock().unwrap().is_empty());
+    // A tool mise installs with another backend takes no registry, and is
+    // never sent to one.
+    for name in [
+        "cargo:ripgrep",
+        "aqua:jqlang/jq",
+        "biome",
+        "npm:github:acme/cli",
+    ] {
+        let id = patchula_config::PackageId::new(Source::Mise, Some(operator.into()), name);
+        assert!(
+            matches!(
+                client.lookup(&id).await,
+                Err(patchula_datasource::Error::Registry(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn escaped_npm_names_are_refused_and_mirrored_reads_count_as_credentialed() {
     let dir = tempfile::tempdir().unwrap();

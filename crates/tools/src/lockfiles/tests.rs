@@ -2206,6 +2206,7 @@ async fn cargo_jobs_address_the_lock_as_it_stands() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         };
         runner
             .cargo_update(
@@ -4255,6 +4256,7 @@ async fn python_locks_use_uv_and_poetry_with_the_project_interpreter() {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
+                registries: Default::default(),
             }])
             .content(
                 "pyproject.toml",
@@ -4310,6 +4312,7 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         }])
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -5059,6 +5062,7 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
             exact_version: true,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         }]
     );
     assert_eq!(plan.changes()[0].advisories[0].id, "RUSTSEC-2023-0071");
@@ -5271,6 +5275,7 @@ async fn cargo_jobs_move_only_the_crates_io_entry_of_their_package() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         };
         runner
             .cargo_update(
@@ -6133,6 +6138,7 @@ fn an_in_range_release_moves_a_direct_crate_through_its_lockfile_alone() {
             exact_version: true,
             publish_age_allow: false,
             wait_hours: 24,
+            registries: Default::default(),
         }]
     );
     assert_eq!(plan.changes()[0].value, None);
@@ -6316,6 +6322,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     exact_version: true,
                     publish_age_allow: false,
                     wait_hours: 0,
+                    registries: Default::default(),
                 }])
                 .changes(vec![patchula_update::Change {
                     registry: None,
@@ -8065,6 +8072,7 @@ async fn cargo_package_job_with_unparseable_versions_still_updates() {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
+        registries: Default::default(),
     }])
     .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -8358,6 +8366,7 @@ async fn a_flake_job_for_an_input_the_lock_lacks_fails() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
+            registries: Default::default(),
         }])
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -8710,6 +8719,7 @@ async fn a_gradle_wrapper_job_takes_the_wrapper_path() {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
+        registries: Default::default(),
     }])
     .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -8775,6 +8785,7 @@ fn actions_job() -> Job {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
+        registries: Default::default(),
     }
 }
 
