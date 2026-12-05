@@ -9,8 +9,11 @@
 //!    public package of the name may be someone else's.
 //!
 //! Settings the Count cannot read or check make every lookup fail, locked or
-//! not. The Count never works out which registry a tool would pick from its
-//! configuration: the tool's lockfile already says.
+//! not. Where a tool's choice follows from its configuration by rules the
+//! Count reproduces (Composer's repository order, NuGet's merged sources, a
+//! plain Gemfile's sources), the declarations record that choice: a list of
+//! registries the lookup reads as the tool does (`patchula_config::COMPOSER`,
+//! `patchula_config::MERGED`). Elsewhere the tool's lockfile says.
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +48,8 @@ pub(crate) enum Named {
     Public,
     Url(String),
     /// A value the Count cannot read from, such as `${VAR}` or plain http,
-    /// kept as written (without secrets) so its packages' lookups fail.
+    /// or why it cannot read the setting, kept (without secrets) so its
+    /// packages' lookups fail.
     Unusable(String),
 }
 
@@ -66,10 +70,14 @@ impl Named {
             .map(|registry| registry.recorded().to_owned())
     }
     /// The registry a dependency records, typed: none for the public one.
+    /// An unusable value is recorded in brackets, so no note, whatever text
+    /// a path or setting puts in it, reads as a URL or as a `composer: ` or
+    /// `merged: ` list the lookup would request.
     pub(crate) fn registry(&self) -> Option<Registry> {
         match self {
             Self::Public => None,
-            Self::Url(value) | Self::Unusable(value) => Some(Registry::Named(value.clone())),
+            Self::Url(value) => Some(Registry::Named(value.clone())),
+            Self::Unusable(value) => Some(Registry::Named(format!("[{value}]"))),
         }
     }
     fn label(&self, public: &Public) -> String {

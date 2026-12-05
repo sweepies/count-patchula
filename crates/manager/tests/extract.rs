@@ -2566,15 +2566,15 @@ fn npm_dependencies_take_their_registry_from_the_nearest_npmrc_or_yarnrc() {
         Some("https://npm.acme.dev")
     );
     assert_eq!(registry("package.json", "@acme/ui"), acme);
-    // Values the Count cannot read from are kept as written, so those
+    // Values the Count cannot read from are kept, in brackets, so those
     // lookups fail instead of reading the public package of the name.
     assert_eq!(
         registry("package.json", "@env/x").as_deref(),
-        Some("${PRIVATE_REGISTRY}")
+        Some("[${PRIVATE_REGISTRY}]")
     );
     assert_eq!(
         registry("package.json", "@plain/y").as_deref(),
-        Some("http://insecure.acme.dev")
+        Some("[http://insecure.acme.dev]")
     );
     // Yarn's registry serves the public packages.
     assert_eq!(registry("berry/package.json", "left-pad"), None);
@@ -2651,7 +2651,7 @@ fn extractors_can_name_a_registry_from_a_capture() {
     // instead of the whole extraction.
     assert_eq!(
         registry("@acme/old").as_deref(),
-        Some("http://old.acme.dev")
+        Some("[http://old.acme.dev]")
     );
 }
 
@@ -3318,7 +3318,7 @@ fn gems_come_from_their_gemfile_when_it_is_plain_else_their_lockfile() {
 }
 
 #[test]
-fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
+fn composer_packages_come_from_their_lockfile_or_their_repositories_in_order() {
     let manifest = |extra: &str| {
         format!(
             "{{\n  \"require\": {{\n    \"psr/log\": \"^3.0\",\n    \"acme/a\": \"^1.0\",\n    \"acme/b\": \"^1.0\",\n    \"acme/c\": \"^1.0\",\n    \"acme/d\": \"^1.0\"\n  }}{extra}\n}}\n"
@@ -3346,9 +3346,60 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
     let private = ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://bot:s3cr3t@repo.acme.dev\"}]";
     let files = read_files([
         ("plain/composer.json".into(), manifest("")),
+        // Composer's schema refuses an entry without a type.
         (
             "enabled/composer.json".into(),
             manifest(",\n  \"repositories\": [{\"packagist.org\": true}]"),
+        ),
+        // An object's repositories in the file's order, whatever their keys.
+        (
+            "keyed/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": {\"zeta\": {\"type\": \"composer\", \"url\": \"https://z.acme.dev\"}, \"alpha\": {\"type\": \"composer\", \"url\": \"https://a.acme.dev\"}}",
+            ),
+        ),
+        // `"name": false` turns off only an entry of that name after it.
+        (
+            "disabled-after/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": {\"off\": {\"zeta\": false}, \"zeta\": {\"type\": \"composer\", \"url\": \"https://z.acme.dev\"}, \"alpha\": {\"type\": \"composer\", \"url\": \"https://a.acme.dev\"}}",
+            ),
+        ),
+        (
+            "disabled-before/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": {\"zeta\": {\"type\": \"composer\", \"url\": \"https://z.acme.dev\"}, \"off\": {\"zeta\": false}}",
+            ),
+        ),
+        // Of a field given twice the last counts, as `json_decode` reads it;
+        // Composer's schema refuses a field that is not a list or an object.
+        (
+            "repeated/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": null,\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://z.acme.dev\"}]",
+            ),
+        ),
+        (
+            "repeated-null/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://z.acme.dev\"}],\n  \"repositories\": null",
+            ),
+        ),
+        (
+            "scalar/composer.json".into(),
+            manifest(",\n  \"repositories\": \"https://z.acme.dev\""),
+        ),
+        // A repository on a packagist.org subdomain turns the default off.
+        (
+            "subdomain/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://mirror.packagist.org\"}]",
+            ),
+        ),
+        // A note naming a path never reads as a list of repositories.
+        (
+            "composer: https:/repo.acme.dev/composer.json".into(),
+            manifest(",\n  // a comment\n  \"name\": \"acme/app\""),
         ),
         ("private/composer.json".into(), manifest(private)),
         ("private/composer.lock".into(), lock.clone()),
@@ -3392,8 +3443,8 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
                 ),
             ),
         ),
-        // Packagist with a filter, a Composer plugin and the merge plugin
-        // leave unrecorded packages to the lock.
+        // Packagist with a filter takes the default's place; a Composer
+        // plugin and the merge plugin leave unrecorded packages to the lock.
         (
             "filtered/composer.json".into(),
             manifest(
@@ -3417,6 +3468,65 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
                 ",\n  \"extra\": {\"merge-plugin\": {\"include\": [\"modules/*/composer.json\"]}}",
             ),
         ),
+        // Repositories in order, filtered, canonical or not.
+        (
+            "only/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://repo.acme.dev/\", \"only\": [\"acme/*\"]}]",
+            ),
+        ),
+        (
+            "merging/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://repo.acme.dev\", \"canonical\": false}]",
+            ),
+        ),
+        (
+            "alone/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": {\"acme\": {\"type\": \"composer\", \"url\": \"https://repo.acme.dev\"}, \"packagist.org\": false}",
+            ),
+        ),
+        (
+            "packagist-first/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://repo.packagist.org\"}, {\"type\": \"composer\", \"url\": \"https://repo.acme.dev\"}]",
+            ),
+        ),
+        // A VCS repository may provide any package the filters let it.
+        (
+            "vcs/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"vcs\", \"url\": \"https://github.com/acme/a\", \"only\": [\"acme/a\"]}]",
+            ),
+        ),
+        // A path repository provides the packages its folders name.
+        (
+            "path/composer.json".into(),
+            manifest(",\n  \"repositories\": [{\"type\": \"path\", \"url\": \"packages/*\"}]"),
+        ),
+        (
+            "path/packages/d/composer.json".into(),
+            "{\"name\": \"Acme/D\"}\n".into(),
+        ),
+        // A package the lock records from another registry is looked up in
+        // the project's repositories, Packagist left out.
+        (
+            "recorded/composer.json".into(),
+            manifest(
+                ",\n  \"repositories\": [{\"type\": \"composer\", \"url\": \"https://repo.acme.dev\"}]",
+            ),
+        ),
+        (
+            "recorded/composer.lock".into(),
+            format!(
+                "{{\"packages\": [{}]}}",
+                package(
+                    "acme/a",
+                    ", \"notification-url\": \"https://repo.acme.dev/downloads/\""
+                )
+            ),
+        ),
         // Composer ignores a lock its config turns off.
         (
             "lockoff/composer.json".into(),
@@ -3436,16 +3546,50 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
     };
     let registry =
         |file: &str, name: &str| found(file, name).unwrap_or_else(|| panic!("{file} {name}"));
-    let ambiguous = |found: Option<String>| found.is_some_and(|r| r.starts_with("ambiguous: "));
     for name in ["psr/log", "acme/a", "acme/b"] {
         assert_eq!(registry("plain/composer.json", name), None, "{name}");
-        assert_eq!(registry("enabled/composer.json", name), None, "{name}");
+        assert!(fails(registry("enabled/composer.json", name)), "{name}");
     }
+    let packagist = "https://repo.packagist.org";
+    assert_eq!(
+        registry("keyed/composer.json", "psr/log").as_deref(),
+        Some(format!("composer: https://z.acme.dev, https://a.acme.dev, {packagist}").as_str())
+    );
+    assert_eq!(
+        registry("disabled-after/composer.json", "psr/log").as_deref(),
+        Some(format!("composer: https://a.acme.dev, {packagist}").as_str())
+    );
+    assert_eq!(
+        registry("disabled-before/composer.json", "psr/log").as_deref(),
+        Some(format!("composer: https://z.acme.dev, {packagist}").as_str())
+    );
+    assert_eq!(
+        registry("repeated/composer.json", "psr/log").as_deref(),
+        Some(format!("composer: https://z.acme.dev, {packagist}").as_str())
+    );
+    for file in ["repeated-null/composer.json", "scalar/composer.json"] {
+        assert!(fails(registry(file, "psr/log")), "{file}");
+    }
+    assert_eq!(
+        registry("subdomain/composer.json", "psr/log").as_deref(),
+        Some("https://mirror.packagist.org")
+    );
+    let note = registry("composer: https:/repo.acme.dev/composer.json", "psr/log").unwrap();
+    assert!(
+        !note.starts_with(patchula_config::COMPOSER) && fails(Some(note.clone())),
+        "{note}"
+    );
     for file in ["private/composer.json", "off/composer.json"] {
+        // The lock says Packagist.
         assert_eq!(registry(file, "psr/log"), None, "{file}");
-        let a = registry(file, "acme/a").unwrap();
-        assert!(fails(Some(a.clone())) && !a.contains("s3cr3t"), "{a}");
-        assert!(ambiguous(registry(file, "acme/b")), "{file}");
+        // A repository the Count cannot read comes first.
+        for name in ["acme/a", "acme/b"] {
+            let found = registry(file, name).unwrap();
+            assert!(
+                fails(Some(found.clone())) && !found.contains("s3cr3t"),
+                "{found}"
+            );
+        }
         for name in ["acme/c", "acme/d"] {
             assert!(found(file, name).is_none(), "{file} {name}");
             assert!(
@@ -3457,19 +3601,47 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
             );
         }
     }
-    let secret = registry("private/composer.json", "acme/b").unwrap();
-    assert!(!secret.contains("s3cr3t"), "{secret}");
     assert_eq!(registry("nodev/composer.json", "psr/log"), None);
     for name in ["acme/a", "acme/b"] {
         assert!(found("inline/composer.json", name).is_none(), "{name}");
     }
-    for file in [
-        "filtered/composer.json",
-        "plugin/composer.json",
-        "merge/composer.json",
-    ] {
-        assert!(ambiguous(registry(file, "acme/a")), "{file}");
+    // Packagist excludes it, and nothing else may provide it.
+    assert_eq!(registry("filtered/composer.json", "psr/log"), None);
+    assert!(fails(registry("filtered/composer.json", "acme/a")));
+    for file in ["plugin/composer.json", "merge/composer.json"] {
+        assert!(fails(registry(file, "acme/a")), "{file}");
     }
+    let acme = "https://repo.acme.dev";
+    assert_eq!(registry("only/composer.json", "psr/log"), None);
+    assert_eq!(
+        registry("only/composer.json", "acme/a").as_deref(),
+        Some(format!("composer: {acme}, https://repo.packagist.org").as_str())
+    );
+    assert_eq!(
+        registry("merging/composer.json", "psr/log").as_deref(),
+        Some(format!("composer: {acme} (not canonical), https://repo.packagist.org").as_str())
+    );
+    assert_eq!(
+        registry("alone/composer.json", "psr/log").as_deref(),
+        Some(acme)
+    );
+    // The packagist.org repository replaces the default one, in its place.
+    assert_eq!(
+        registry("packagist-first/composer.json", "acme/a").as_deref(),
+        Some(format!("composer: https://repo.packagist.org, {acme}").as_str())
+    );
+    assert!(fails(registry("vcs/composer.json", "acme/a")));
+    assert_eq!(registry("vcs/composer.json", "acme/b"), None);
+    assert!(found("path/composer.json", "acme/d").is_none());
+    assert_eq!(registry("path/composer.json", "acme/a"), None);
+    assert_eq!(
+        registry("recorded/composer.json", "acme/a").as_deref(),
+        Some(acme)
+    );
+    assert_eq!(
+        registry("recorded/composer.json", "acme/b").as_deref(),
+        Some(format!("composer: {acme}, https://repo.packagist.org").as_str())
+    );
     assert_eq!(registry("lockoff/composer.json", "acme/a"), None);
     for file in ["comments/composer.json", "broken/composer.json"] {
         for name in ["psr/log", "acme/a"] {
@@ -3482,7 +3654,7 @@ fn composer_packages_come_from_their_lockfile_or_packagist_alone() {
 }
 
 #[test]
-fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
+fn nuget_packages_come_from_every_enabled_source_or_as_source_mapping_says() {
     let project = |packages: &[&str]| {
         let items: String = packages
             .iter()
@@ -3502,7 +3674,7 @@ fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
             "<packageSources>\n<clear />\n<add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />\n{extra}</packageSources>"
         )
     };
-    let acme = "<add key=\"Acme\" value=\"https://bot:s3cr3t@nuget.acme.dev/v3/index.json\" />\n";
+    let acme = "<add key=\"Acme\" value=\"https://nuget.acme.dev/v3/index.json\" />\n";
     let mapping = "<packageSourceMapping>\n<packageSource key=\"nuget.org\"><package pattern=\"*\" /><package pattern=\"Acme.Public\" /></packageSource>\n<packageSource key=\"Acme\"><package pattern=\"Acme.*\" /></packageSource>\n</packageSourceMapping>";
     let packages = ["Newtonsoft.Json", "Acme.Lib", "Acme.Public"];
     let files = read_files([
@@ -3516,7 +3688,9 @@ fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
             nuget_config(&format!("{}\n{mapping}", sources(acme))),
         ),
         ("mapped/App.csproj".into(), project(&packages)),
-        // A source a closer config clears or disables still counts.
+        // A closer config's clear drops the sources above it; the mapping
+        // above still holds, so a package mapped to a dropped source has
+        // none.
         ("mapped/cleared/nuget.config".into(), nuget_config(&sources(""))),
         ("mapped/cleared/App.csproj".into(), project(&packages)),
         (
@@ -3610,6 +3784,36 @@ fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
             )),
         ),
         ("collision/App.csproj".into(), project(&packages)),
+        // A source with credentials in its URL, a v2 feed, and a v3 feed
+        // its protocol version marks.
+        (
+            "secret/nuget.config".into(),
+            nuget_config(&sources(
+                "<add key=\"Acme\" value=\"https://bot:s3cr3t@nuget.acme.dev/v3/index.json\" />\n",
+            )),
+        ),
+        ("secret/App.csproj".into(), project(&packages)),
+        (
+            "v2/nuget.config".into(),
+            nuget_config(&sources("<add key=\"Acme\" value=\"https://nuget.acme.dev/api/v2\" />\n")),
+        ),
+        ("v2/App.csproj".into(), project(&packages)),
+        (
+            "v3/nuget.config".into(),
+            nuget_config(
+                "<packageSources>\n<clear />\n<add key=\"Acme\" value=\"https://nuget.acme.dev/feed\" protocolVersion=\"3\" />\n</packageSources>",
+            ),
+        ),
+        ("v3/App.csproj".into(), project(&packages)),
+        // A key added again in a closer config takes its value.
+        ("rekeyed/nuget.config".into(), nuget_config(&sources(acme))),
+        (
+            "rekeyed/app/nuget.config".into(),
+            nuget_config(
+                "<packageSources><add key=\"acme\" value=\"https://nuget.acme.dev/other/index.json\" /></packageSources>",
+            ),
+        ),
+        ("rekeyed/app/App.csproj".into(), project(&packages)),
         // A tool manifest restores from any folder below its own.
         (
             "tools/.config/dotnet-tools.json".into(),
@@ -3635,23 +3839,66 @@ fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
             assert_eq!(registry(file, name), None, "{file} {name}");
         }
     }
+    let org = "https://api.nuget.org/v3/index.json";
+    let feed = "https://nuget.acme.dev/v3/index.json";
+    let merged = format!("merged: {org}, {feed}");
     for name in packages {
-        let found = registry("unmapped/App.csproj", name);
-        assert!(
-            found
-                .as_deref()
-                .is_some_and(|r| r.contains("packageSourceMapping")),
-            "{found:?}"
+        assert_eq!(
+            registry("unmapped/App.csproj", name).as_deref(),
+            Some(merged.as_str()),
+            "{name}"
         );
+        // The disabled source does not count.
+        assert_eq!(registry("disabled/App.csproj", name), None, "{name}");
+        assert_eq!(
+            registry("v3/App.csproj", name).as_deref(),
+            Some("https://nuget.acme.dev/feed"),
+            "{name}"
+        );
+        assert_eq!(
+            registry("rekeyed/app/App.csproj", name).as_deref(),
+            Some(format!("merged: {org}, https://nuget.acme.dev/other/index.json").as_str()),
+            "{name}"
+        );
+        for file in [
+            "secret/App.csproj",
+            "v2/App.csproj",
+            "two-mappings/app/App.csproj",
+            "mapping-clear/app/App.csproj",
+            "removed/App.csproj",
+            "star/App.csproj",
+            "collision/App.csproj",
+        ] {
+            let found = registry(file, name);
+            assert!(
+                fails(found.clone()) && !found.as_deref().unwrap().contains("s3cr3t"),
+                "{file} {name} {found:?}"
+            );
+        }
     }
     assert_eq!(registry("mapped/App.csproj", "Newtonsoft.Json"), None);
     assert_eq!(registry("mapped/App.csproj", "Acme.Public"), None);
-    let lib = registry("mapped/App.csproj", "Acme.Lib").unwrap();
-    assert!(
-        fails(Some(lib.clone())) || lib.starts_with("https://nuget.acme.dev"),
-        "{lib}"
+    assert_eq!(
+        registry("mapped/App.csproj", "Acme.Lib").as_deref(),
+        Some(feed)
     );
-    assert!(!lib.contains("s3cr3t"), "{lib}");
+    assert_eq!(
+        registry("mapped/cleared/App.csproj", "Newtonsoft.Json"),
+        None
+    );
+    assert!(fails(registry("mapped/cleared/App.csproj", "Acme.Lib")));
+    assert_eq!(
+        registry("private-default/App.csproj", "Newtonsoft.Json"),
+        None
+    );
+    for name in ["Acme.Lib", "Acme.Public"] {
+        assert_eq!(
+            registry("private-default/App.csproj", name).as_deref(),
+            Some(feed),
+            "{name}"
+        );
+    }
+    // A shared file or tool manifest restores where the sources differ.
     assert!(fails(registry(
         "central/Directory.Packages.props",
         "Newtonsoft.Json"
@@ -3660,6 +3907,10 @@ fn nuget_packages_come_from_nuget_org_alone_or_as_source_mapping_says() {
     assert!(fails(registry(
         "opted/Directory.Packages.props",
         "Newtonsoft.Json"
+    )));
+    assert!(fails(registry(
+        "tools/.config/dotnet-tools.json",
+        "dotnet-ef"
     )));
     for file in ["fallback/App.csproj", "spelled/App.csproj"] {
         assert!(fails(registry(file, "Newtonsoft.Json")), "{file}");
@@ -4702,7 +4953,12 @@ os = "linux"
     ] {
         let found = extract(text);
         let recorded = found[0].3.as_deref().unwrap_or_default();
-        assert!(recorded.starts_with(reason), "{text}: {recorded}");
+        assert!(
+            recorded
+                .strip_prefix('[')
+                .is_some_and(|r| r.starts_with(reason)),
+            "{text}: {recorded}"
+        );
         assert!(!recorded.contains("user@host") && !recorded.contains("api url"));
         // The tool is looked up by its name, and fails for the reason.
         assert_eq!(found[0].1, found[0].0, "{text}");
@@ -4719,7 +4975,7 @@ os = "linux"
             "node"
         )
         .as_deref(),
-        Some("settings in mise.toml may move where mise installs it from")
+        Some("[settings in mise.toml may move where mise installs it from]")
     );
 }
 
@@ -4944,9 +5200,9 @@ tools = { jq = "1.7.1", node = { version = "24.2.0", os = ["linux"] }, "github:o
             .clone()
     };
     let task = Some(
-        "mise layers the options of a task's tool over those of its [tools] entry in a way the \
+        "[mise layers the options of a task's tool over those of its [tools] entry in a way the \
          Count does not reproduce, so a task's tool is looked up only when neither has options in \
-         a table"
+         a table]"
             .to_owned(),
     );
     assert_eq!(refused("mise.toml", "node"), task);
@@ -6506,4 +6762,66 @@ fn yarn_catalogs_come_from_the_project_root_and_above() {
             ),
         ]
     );
+}
+
+#[test]
+fn terraform_addresses_on_other_hosts_are_looked_up_in_that_hosts_registry() {
+    let main = r#"terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "5.0.0" }
+    cloud = { source = "App.Terraform.io/acme/cloud", version = "1.0.0" }
+    tofu = { source = "registry.opentofu.org/acme/tofu", version = "2.0.0" }
+  }
+}
+module "network" {
+  source  = "app.terraform.io/acme/network/aws"
+  version = "3.0.0"
+}
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws//modules/vpc-endpoints"
+  version = "5.0.0"
+}
+module "forge" {
+  source  = "github.com/acme/modules/aws"
+  version = "1.0.0"
+}
+"#;
+    let lock = r#"provider "registry.terraform.io/hashicorp/aws" {
+  version = "5.0.1"
+}
+provider "app.terraform.io/acme/cloud" {
+  version = "1.0.2"
+}
+"#;
+    let files = read_files([
+        ("main.tf".into(), main.into()),
+        (".terraform.lock.hcl".into(), lock.into()),
+    ]);
+    let mut config = config();
+    config.managers = vec![Manager::Terraform];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let dep = |name: &str| {
+        extraction
+            .dependencies
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let host = Some(patchula_config::Registry::Named(
+        "https://app.terraform.io".into(),
+    ));
+    for (name, registry, package, resolved) in [
+        ("aws", None, "hashicorp/aws", Some("5.0.1")),
+        ("cloud", host.clone(), "acme/cloud", Some("1.0.2")),
+        ("tofu", None, "acme/tofu", None),
+        ("network", host.clone(), "acme/network/aws", None),
+        ("vpc", None, "terraform-aws-modules/vpc/aws", None),
+    ] {
+        let dep = dep(name);
+        assert_eq!(dep.registry, registry, "{name}");
+        assert_eq!(dep.package, package, "{name}");
+        assert_eq!(dep.resolved.as_deref(), resolved, "{name}");
+    }
+    // A forge address is a Git repository, not a registry module.
+    assert!(extraction.dependencies.iter().all(|d| d.name != "forge"));
 }

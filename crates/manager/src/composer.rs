@@ -2,12 +2,19 @@
 //! Platform packages (`php`, `ext-*`, `lib-*`, Composer's APIs) are not
 //! updated.
 //!
-//! Where each package comes from follows `crate::origins`: what
-//! `composer.lock` records, else Packagist only when `composer.json`
-//! configures no other repository. `composer.json` cannot say which
-//! repository holds a package, so its repositories only decide whether an
-//! unrecorded package can be Packagist's. A stale lock is Composer's to
-//! catch: the update stage resolves with the real `composer.json`.
+//! Where each package comes from follows `crate::origins`. What
+//! `composer.lock` records wins: Packagist's download notifications mark a
+//! package from Packagist, and a package from another Composer registry is
+//! looked up in the project's repositories without Packagist. An unrecorded
+//! package is looked up as Composer would find it: in the repositories
+//! `composer.json` configures, in order, then Packagist unless it is turned
+//! off, skipping those whose `only` or `exclude` filters leave it out. The
+//! first canonical repository that has it is the last one asked
+//! (`patchula_config::COMPOSER`). A path or inline `package` repository that
+//! provides the package first leaves it alone; a VCS or artifact repository,
+//! which may provide any package, fails the lookup when Composer would ask
+//! it. A stale lock is Composer's to catch: the update stage resolves with
+//! the real `composer.json`.
 use crate::origins::{Named, Origin, Origins, Public};
 use crate::*;
 use jsonc_parser::common::Ranged;
@@ -58,28 +65,46 @@ pub(super) fn extract(
     );
     let mut origins = Origins::default();
     let mut lock_text = files.get(&lock_path);
-    match manifest(path, text) {
+    let manifest = match manifest(path, text, files) {
         Ok(manifest) => {
-            origins.configured = manifest.configured;
-            origins.outside = manifest.inline;
             if manifest.unlocked {
                 lock_text = None;
             }
+            Some(manifest)
         }
-        Err(unread) => origins.uncertain.push(unread),
-    }
+        Err(unread) => {
+            origins.uncertain.push(unread);
+            None
+        }
+    };
     let lock_versions = locked(lock_text.and_then(|l| l.read().ok()));
+    // Repositories the Count cannot see, which the merge plugin or a
+    // Composer plugin can add: a package the lock does not record could come
+    // from one.
+    let mut open = manifest.as_ref().and_then(|m| m.merged.clone());
     // An unread lock reads as one the Count cannot parse: lookups it could
     // steer fail.
     match lock_text.map(|l| l.read().ok().and_then(lock)) {
         None => {}
-        Some(Some(Lock { recorded, plugins })) => {
-            origins.locks.push(recorded);
+        Some(Some(Lock {
+            mut recorded,
+            plugins,
+        })) => {
             if plugins {
-                origins.configured.push(Named::Unusable(format!(
+                open.get_or_insert(Named::Unusable(format!(
                     "Composer plugins in {lock_path}, which can add repositories"
                 )));
             }
+            // A package from a Composer registry other than Packagist is
+            // looked up where Composer would find it, Packagist left out.
+            if let Some(manifest) = manifest.as_ref().filter(|_| open.is_none()) {
+                for (name, origin) in &mut recorded {
+                    if matches!(origin, Origin::Index(Named::Unusable(_))) {
+                        *origin = manifest.origin(name, false);
+                    }
+                }
+            }
+            origins.locks.push(recorded);
         }
         Some(None) => origins.uncertain.push(Named::Unusable(format!(
             "{lock_path}, which the Count cannot read"
@@ -132,6 +157,27 @@ pub(super) fn extract(
             });
         }
     }
+    // A package the lock does not record is found the way Composer finds
+    // it. One a path or inline repository provides first is never looked
+    // up, whatever the lock says: inline data can claim any origin.
+    if let Some(manifest) = &manifest {
+        for dep in &out {
+            if manifest.origin(&dep.package, true) == Origin::Other {
+                origins.outside.insert(dep.package.clone());
+            }
+            let recorded = origins
+                .locks
+                .iter()
+                .any(|lock| lock.contains_key(&dep.package));
+            if !recorded {
+                let origin = match &open {
+                    Some(open) => Origin::Index(open.clone()),
+                    None => manifest.origin(&dep.package, true),
+                };
+                origins.declared.insert(dep.package.clone(), origin);
+            }
+        }
+    }
     skipped.extend(origins::skipped(
         Manager::Composer,
         origins.assign(&mut out, &PACKAGIST),
@@ -148,102 +194,447 @@ pub(crate) const PACKAGIST: Public = Public {
 };
 
 /// Why a package not from a Composer registry is skipped.
-const NOT_FROM_PACKAGIST: &str = "comes from a repository composer.lock does not record as a Composer registry (a path, VCS, inline package or artifact repository, or a registry without download notifications), so it is not looked up on Packagist";
+const NOT_FROM_PACKAGIST: &str = "comes from a path or inline package repository, or from one composer.lock records as no Composer registry (a VCS or artifact repository, or a registry without download notifications), so it is not looked up";
 
 /// What `composer.json` says about repositories.
-#[derive(Default)]
 struct Manifest {
-    /// The repositories it configures besides Packagist, for
-    /// `Origins::configured`.
-    configured: Vec<Named>,
-    /// Packages its inline `package` repositories define.
-    inline: BTreeSet<String>,
+    /// The repositories Composer asks, in its order, Packagist included
+    /// unless it is turned off.
+    repositories: Vec<Repository>,
     /// `config.lock` is false, so Composer ignores `composer.lock`.
     unlocked: bool,
+    /// The merge plugin's files, which can add repositories.
+    merged: Option<Named>,
 }
+
+/// One repository Composer asks, with the filters on what it may provide.
+struct Repository {
+    kind: Kind,
+    /// Whether Composer stops at it for a package it has.
+    canonical: bool,
+    /// `only`: the packages it may provide, as Composer patterns.
+    only: Option<Vec<String>>,
+    /// `exclude`: the packages it may not provide.
+    exclude: Vec<String>,
+}
+
+enum Kind {
+    /// A Composer repository: Packagist, a URL, or one the Count cannot
+    /// read.
+    Composer(Named),
+    /// A path or inline `package` repository and the packages it provides.
+    Local(BTreeSet<String>),
+    /// A repository that may provide any package, which the Count cannot
+    /// read (VCS, artifact, a path it cannot follow, an unknown type), by
+    /// how a report names it.
+    Opaque(String),
+}
+
+impl Repository {
+    /// Whether its filters let it provide `package`.
+    fn allows(&self, package: &str) -> bool {
+        let matches = |patterns: &[String]| {
+            patterns
+                .iter()
+                .any(|p| patchula_config::composer_pattern(p, package))
+        };
+        self.only.as_deref().is_none_or(matches) && !matches(&self.exclude)
+    }
+}
+
+impl Manifest {
+    /// Where Composer would find `package`: the repositories it would ask,
+    /// in order (Packagist only when `packagist` is set), or none at all
+    /// when a local repository provides it first.
+    fn origin(&self, package: &str, packagist: bool) -> Origin {
+        let mut entries: Vec<(String, bool)> = Vec::new();
+        let mut public = true;
+        for repository in self.repositories.iter().filter(|r| r.allows(package)) {
+            let entry = match &repository.kind {
+                Kind::Composer(Named::Public) if !packagist => continue,
+                Kind::Composer(Named::Public) => PACKAGIST_REPOSITORY.to_owned(),
+                Kind::Composer(Named::Url(url)) => {
+                    public = false;
+                    url.clone()
+                }
+                Kind::Composer(Named::Unusable(url)) => {
+                    public = false;
+                    format!("[the Composer repository {}]", url.replace(", ", ","))
+                }
+                Kind::Opaque(label) => {
+                    public = false;
+                    format!("[{}]", label.replace(", ", ","))
+                }
+                Kind::Local(provided) if provided.contains(package) => {
+                    if entries.is_empty() {
+                        return Origin::Other;
+                    }
+                    public = false;
+                    format!("[a local repository that provides {package}]")
+                }
+                Kind::Local(_) => continue,
+            };
+            entries.push((entry, repository.canonical));
+        }
+        // What comes after a canonical repository is still asked when it
+        // does not have the package; the last one's flag changes nothing.
+        if let Some(last) = entries.last_mut() {
+            last.1 = true;
+        }
+        match entries.as_slice() {
+            [] => Origin::Index(Named::Unusable(format!(
+                "no repository in composer.json may provide {package}"
+            ))),
+            _ if public => Origin::Index(Named::Public),
+            [(entry, _)] if entry.starts_with('[') => {
+                Origin::Index(Named::Unusable(entry.trim_matches(['[', ']']).to_owned()))
+            }
+            [(entry, _)] => Origin::Index(Named::Url(entry.clone())),
+            entries => Origin::Index(Named::Url(format!(
+                "{}{}",
+                patchula_config::COMPOSER,
+                entries
+                    .iter()
+                    .map(|(entry, canonical)| if *canonical {
+                        entry.clone()
+                    } else {
+                        format!("{entry}{}", patchula_config::NOT_CANONICAL)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+}
+
+/// Packagist's repository, as a lookup names it.
+const PACKAGIST_REPOSITORY: &str = "https://repo.packagist.org";
 
 /// Read `composer.json` as Composer does, as strict JSON: a file only a
-/// JSON-with-comments parser takes is unreadable. Every repository entry
-/// counts as configured but one that only turns Packagist on or names
-/// Packagist plainly, and so does the merge plugin, which adds repositories
-/// from other files.
-fn manifest(path: &str, text: &str) -> Result<Manifest, Named> {
+/// JSON-with-comments parser takes is unreadable. Its repositories come in
+/// the order Composer asks them, which `merge` works out.
+fn manifest(path: &str, text: &str, files: &Files) -> Result<Manifest, Named> {
     let unread = || Named::Unusable(format!("{path}, which the Count cannot read as JSON"));
     let json = serde_json::from_str::<serde_json::Value>(text).map_err(|_| unread())?;
-    let mut out = Manifest {
-        unlocked: json.pointer("/config/lock") == Some(&serde_json::Value::Bool(false)),
-        ..Manifest::default()
-    };
-    if json.pointer("/extra/merge-plugin").is_some() {
-        out.configured.push(Named::Unusable(format!(
-            "the merge plugin's files in {path}"
-        )));
-    }
-    for (key, entry) in repositories(&json).ok_or_else(unread)? {
-        match packagist_switch(key, entry) {
-            Some(true) => continue,
-            Some(false) => {
-                out.configured
-                    .push(Named::Unusable(format!("Packagist turned off in {path}")));
-                continue;
-            }
-            None => {}
-        }
-        let map = entry.as_object();
-        // Packagist named plainly, without filters such as `only` or
-        // `exclude` that change which packages it serves.
-        let plain =
-            map.is_some_and(|map| map.keys().all(|key| matches!(key.as_str(), "type" | "url")));
-        let named = match entry.get("url").and_then(|url| url.as_str()) {
-            Some(url) => Named::parse(url, &PACKAGIST),
-            None => Named::Unusable(format!("a repository in {path}")),
-        };
-        if named == Named::Public && plain {
-            continue;
-        }
-        out.configured.push(match named {
-            Named::Public => Named::Unusable(format!("Packagist with filters in {path}")),
-            named => named,
+    let merged = json
+        .pointer("/extra/merge-plugin")
+        .map(|_| Named::Unusable(format!("the merge plugin's files in {path}")));
+    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    let mut ordered = Vec::new();
+    for entry in merge(repositories(text).ok_or_else(unread)?) {
+        ordered.push(match entry {
+            Merged::Packagist => Repository {
+                kind: Kind::Composer(Named::Public),
+                canonical: true,
+                only: None,
+                exclude: Vec::new(),
+            },
+            Merged::Declared(entry) => repository(&entry, dir, files).ok_or_else(unread)?,
         });
-        if entry.get("type").and_then(|t| t.as_str()) == Some("package") {
-            let packages = match entry.get("package") {
-                Some(serde_json::Value::Array(packages)) => packages.iter().collect(),
-                Some(package) => vec![package],
-                None => Vec::new(),
-            };
-            for package in packages {
-                match package.get("name").and_then(|n| n.as_str()) {
-                    Some(name) => {
-                        out.inline.insert(name.to_ascii_lowercase());
-                    }
-                    None => return Err(unread()),
-                }
-            }
-        }
     }
-    Ok(out)
+    Ok(Manifest {
+        repositories: ordered,
+        unlocked: json.pointer("/config/lock") == Some(&serde_json::Value::Bool(false)),
+        merged,
+    })
 }
 
-/// A `composer.json`'s `repositories` entries, each with its key when the
-/// field is an object, as the lookup origin, the public verdict and the
-/// credential scan all read them. Empty when the field is absent; `None`
-/// when it is neither a list nor an object.
-pub(crate) fn repositories(
-    json: &serde_json::Value,
-) -> Option<Vec<(Option<&str>, &serde_json::Value)>> {
-    match json.get("repositories") {
-        None => Some(Vec::new()),
-        Some(serde_json::Value::Array(entries)) => {
-            Some(entries.iter().map(|e| (None, e)).collect())
+/// One repository `merge` leaves in Composer's list.
+#[derive(Debug, PartialEq)]
+enum Merged {
+    /// The default Packagist.
+    Packagist,
+    /// An entry `composer.json` declares.
+    Declared(serde_json::Value),
+}
+
+/// The repositories Composer asks, in its order, from `composer.json`'s
+/// `repositories` entries, the way Composer's `Config::merge` lays them
+/// over its default list (Packagist, keyed `packagist.org`). A list entry
+/// is keyed by its index, as in PHP. It walks the entries from the last to
+/// the first, so each lands before the ones after it and the default ends
+/// up last:
+///
+/// - `false` under a key, or an object holding only `"name": false`,
+///   removes the repository of that key or name (`packagist` names
+///   Packagist) from what is already laid down: entries after it in the
+///   file, and the default.
+/// - A Composer repository whose URL matches
+///   `^https?://(?:[a-z0-9-.]+\.)?packagist.org(/|$)` removes the default.
+/// - An entry whose key is already laid down replaces that entry where it
+///   stands: keyed `packagist.org` or `packagist`, it takes the default's
+///   place at the end.
+fn merge(entries: Vec<(Option<String>, serde_json::Value)>) -> Vec<Merged> {
+    static PACKAGIST_URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // PCRE's `$` also matches before a final newline.
+        regex::Regex::new(r"^https?://(?:[a-z0-9-.]+\.)?packagist.org(?:/|\n?\z)")
+            .expect("valid regex")
+    });
+    // Laid down from the last entry to the first, as Composer reverses its
+    // list while merging.
+    let mut laid: Vec<(String, Merged)> = vec![("packagist.org".to_owned(), Merged::Packagist)];
+    // PHP's `isset` misses a key whose value is null, so such an entry stays.
+    let disable = |laid: &mut Vec<(String, Merged)>, name: &str| {
+        let set = |laid: &[(String, Merged)], name: &str| {
+            laid.iter().any(|(key, entry)| {
+                key == name && entry != &Merged::Declared(serde_json::Value::Null)
+            })
+        };
+        let name = if !set(laid, name) && name == "packagist" {
+            "packagist.org"
+        } else {
+            name
+        };
+        if set(laid, name) {
+            laid.retain(|(key, _)| key != name);
         }
-        Some(serde_json::Value::Object(entries)) => Some(
-            entries
-                .iter()
-                .map(|(key, e)| (Some(key.as_str()), e))
-                .collect(),
-        ),
-        Some(_) => None,
+    };
+    let keyed: Vec<(String, serde_json::Value)> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, entry))| (key.unwrap_or_else(|| index.to_string()), entry))
+        .collect();
+    for (key, entry) in keyed.into_iter().rev() {
+        if entry == serde_json::Value::Bool(false) {
+            disable(&mut laid, &key);
+            continue;
+        }
+        if let serde_json::Value::Object(map) = &entry
+            && map.len() == 1
+            && let Some((name, serde_json::Value::Bool(false))) = map.iter().next()
+        {
+            disable(&mut laid, name);
+            continue;
+        }
+        if entry.get("type").and_then(|t| t.as_str()) == Some("composer")
+            && entry
+                .get("url")
+                .and_then(|u| u.as_str())
+                .is_some_and(|url| PACKAGIST_URL.is_match(url))
+        {
+            disable(&mut laid, "packagist.org");
+        }
+        let key = match key.as_str() {
+            "packagist" => "packagist.org".to_owned(),
+            _ => key,
+        };
+        match laid.iter_mut().find(|(laid, _)| laid == &key) {
+            Some((_, slot)) => *slot = Merged::Declared(entry),
+            None => laid.push((key, Merged::Declared(entry))),
+        }
     }
+    laid.into_iter().rev().map(|(_, entry)| entry).collect()
+}
+
+/// Composer repository keys that do not change which packages it provides
+/// or how they are fetched.
+const COMPOSER_KEYS: [&str; 7] = [
+    "type",
+    "url",
+    "canonical",
+    "only",
+    "exclude",
+    "security-advisories",
+    "name",
+];
+
+/// One `repositories` entry as Composer reads it; none when it is not one
+/// Composer would take.
+fn repository(entry: &serde_json::Value, dir: &str, files: &Files) -> Option<Repository> {
+    let map = entry.as_object()?;
+    let patterns = |key: &str| -> Option<Option<Vec<String>>> {
+        match map.get(key) {
+            None => Some(None),
+            Some(serde_json::Value::Array(values)) => values
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .map(Some),
+            Some(_) => None,
+        }
+    };
+    let only = patterns("only")?;
+    let exclude = patterns("exclude")?;
+    // Composer refuses a repository with both.
+    if only.is_some() && exclude.is_some() {
+        return None;
+    }
+    let canonical = match map.get("canonical") {
+        None => true,
+        Some(value) => value.as_bool()?,
+    };
+    let url = map.get("url").and_then(|url| url.as_str());
+    let kind = match map.get("type").and_then(|t| t.as_str()) {
+        Some("composer") => match url {
+            // Stream options (headers, TLS settings) are fetches the Count
+            // does not reproduce.
+            Some(_) if map.keys().any(|key| !COMPOSER_KEYS.contains(&key.as_str())) => {
+                Kind::Opaque("a Composer repository with options the Count does not follow".into())
+            }
+            Some(url) => Kind::Composer(Named::parse(url, &PACKAGIST)),
+            None => return None,
+        },
+        Some("path") => match url.and_then(|url| path_packages(dir, url, files)) {
+            Some(provided) => Kind::Local(provided),
+            None => Kind::Opaque("a path repository the Count cannot follow".into()),
+        },
+        Some("package") => {
+            let packages = match map.get("package")? {
+                serde_json::Value::Array(packages) => packages.iter().collect(),
+                package => vec![package],
+            };
+            let names = packages
+                .into_iter()
+                .map(|p| Some(p.get("name")?.as_str()?.to_ascii_lowercase()))
+                .collect::<Option<BTreeSet<_>>>()?;
+            Kind::Local(names)
+        }
+        Some("artifact") => Kind::Opaque("an artifact repository".into()),
+        // Composer's schema requires a type.
+        None => return None,
+        Some(
+            "vcs" | "git" | "github" | "gitlab" | "bitbucket" | "git-bitbucket" | "hg" | "fossil"
+            | "svn" | "perforce",
+        ) => Kind::Opaque("a VCS repository".into()),
+        Some(_) => Kind::Opaque("a repository of a type the Count does not read".into()),
+    };
+    Some(Repository {
+        kind,
+        canonical,
+        only,
+        exclude: exclude.unwrap_or_default(),
+    })
+}
+
+/// The packages a path repository at `url`, relative to `dir`, provides:
+/// the name in each `composer.json` its path or `*` pattern reaches in the
+/// checkout. None when the path leaves the repository, uses other glob
+/// syntax, reaches nothing the Count read, or reaches a `composer.json` the
+/// Count cannot read.
+fn path_packages(dir: &str, url: &str, files: &Files) -> Option<BTreeSet<String>> {
+    if url.starts_with('/') || url.contains(['?', '[', '{', '\\', ':']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in url.trim_end_matches('/').split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    let glob = parts.iter().any(|p| p.contains('*'));
+    let mut provided = BTreeSet::new();
+    let mut reached = false;
+    for (file, text) in files {
+        let Some(folder) = file.strip_suffix("composer.json") else {
+            continue;
+        };
+        let folder: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+        if folder.len() != parts.len()
+            || !folder
+                .iter()
+                .zip(&parts)
+                .all(|(name, pattern)| patchula_config::wildcard(pattern, name))
+        {
+            continue;
+        }
+        reached = true;
+        let json: serde_json::Value = serde_json::from_str(text.read().ok()?).ok()?;
+        provided.insert(json.get("name")?.as_str()?.to_ascii_lowercase());
+    }
+    (reached || glob).then_some(provided)
+}
+
+/// A `composer.json`'s `repositories` entries in the file's order, each
+/// with its key when the field is an object, as the lookup origin, the
+/// public verdict and the credential scan all read them. A key given twice
+/// keeps its first place and its last value, as PHP's `json_decode` reads
+/// it, and of the field given twice the last one counts. Empty when the
+/// field is absent; `None` when the text is not a JSON object or the field
+/// is neither a list nor an object, which Composer's schema refuses.
+pub(crate) fn repositories(text: &str) -> Option<Vec<(Option<String>, serde_json::Value)>> {
+    use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    type Entries = Vec<(Option<String>, serde_json::Value)>;
+    struct Document(Entries);
+    /// The field's entries, or none when it is not a list or an object.
+    struct Field(Option<Entries>);
+    impl<'de> serde::Deserialize<'de> for Document {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Fields;
+            impl<'de> Visitor<'de> for Fields {
+                type Value = Document;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Document, A::Error> {
+                    let mut field = Field(Some(Vec::new()));
+                    while let Some(key) = map.next_key::<String>()? {
+                        if key == "repositories" {
+                            field = map.next_value::<Field>()?;
+                        } else {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    field
+                        .0
+                        .map(Document)
+                        .ok_or_else(|| A::Error::custom("repositories is not a list or an object"))
+                }
+            }
+            deserializer.deserialize_map(Fields)
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Field {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Repositories;
+            impl<'de> Visitor<'de> for Repositories {
+                type Value = Field;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a list or object of repositories")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Field, A::Error> {
+                    let mut entries = Vec::new();
+                    while let Some(entry) = seq.next_element()? {
+                        entries.push((None, entry));
+                    }
+                    Ok(Field(Some(entries)))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Field, A::Error> {
+                    let mut entries: Entries = Vec::new();
+                    while let Some((key, entry)) = map.next_entry::<String, serde_json::Value>()? {
+                        match entries.iter_mut().find(|(k, _)| k.as_ref() == Some(&key)) {
+                            Some((_, slot)) => *slot = entry,
+                            None => entries.push((Some(key), entry)),
+                        }
+                    }
+                    Ok(Field(Some(entries)))
+                }
+                fn visit_unit<E: Error>(self) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+                fn visit_bool<E: Error>(self, _: bool) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+                fn visit_i64<E: Error>(self, _: i64) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+                fn visit_u64<E: Error>(self, _: u64) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+                fn visit_f64<E: Error>(self, _: f64) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+                fn visit_str<E: Error>(self, _: &str) -> Result<Field, E> {
+                    Ok(Field(None))
+                }
+            }
+            deserializer.deserialize_any(Repositories)
+        }
+    }
+    serde_json::from_str::<Document>(text).ok().map(|d| d.0)
 }
 
 /// The Packagist switch a `repositories` entry is, if it is one:

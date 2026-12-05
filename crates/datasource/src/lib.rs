@@ -36,6 +36,7 @@ pub mod upstream;
 pub use registries::HelmChart;
 mod rubygems;
 mod rules;
+mod terraform;
 use patchula_cache::{Cache, Release, State};
 use patchula_config::{PackageId, Registry};
 use patchula_github::Error as GithubError;
@@ -251,6 +252,38 @@ fn oci_tag(tag: &str) -> String {
     tag.replace('+', "_")
 }
 
+/// Whether a registry the repository names is a URL the Count requests: a
+/// value the manager could not read (`${VAR}`, a redacted URL, find-links,
+/// which its readers record in brackets) is none, though a URL parser may
+/// take it.
+pub(crate) fn requestable(url: &str) -> bool {
+    !url.contains([' ', '$', '{', '(', '@', '?', '#']) && patchula_http::url_prefix(url).is_some()
+}
+
+/// The error for a registry the Count cannot look `package` up in.
+pub(crate) fn unreachable_registry(package: &str, url: &str) -> Error {
+    Error::Registry(format!(
+        "cannot look up {package} where the repository says it comes from: {url}"
+    ))
+}
+
+/// The entries of a `merged: ` list, or the one registry `registry` names.
+pub(crate) fn merged_entries(registry: &str) -> Vec<&str> {
+    match registry.strip_prefix(patchula_config::MERGED) {
+        Some(list) => list.split(", ").collect(),
+        None => vec![registry],
+    }
+}
+
+/// Whether a lookup error means the registry does not have the package, so
+/// a tool that asks several goes on to the next.
+pub(crate) fn not_there(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Http(patchula_http::CacheError::Status(404 | 410))
+    )
+}
+
 /// A package name that cannot escape its place in a registry URL path: no
 /// query, fragment or backslash, and no `.` or `..` path segment.
 pub fn package_name_safe(package: &str) -> bool {
@@ -355,9 +388,12 @@ impl Client {
             .cloned()
             .unwrap_or_default()
     }
-    /// The versions of `package`, from `registry` when it is given: an https
-    /// URL standing in for the source's public registry. npm and PyPI take
-    /// one, and so does a mise tool mise installs from an npm registry; an
+    /// The versions of `package`, from `registry` when it is given: what
+    /// stands in for the source's public registry. npm and PyPI take an
+    /// https URL, and so does a mise tool mise installs from an npm registry;
+    /// Composer a repository or a `composer: ` list of them; NuGet a v3 feed
+    /// or a `merged: ` list of feeds; RubyGems a gem source; Terraform a
+    /// registry host (`patchula_config::takes_registry`). An
     /// ambiguous or unusable registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
@@ -371,21 +407,29 @@ impl Client {
                     )));
                 }
                 Registry::Named(url) => {
-                    // A value the manager kept as written (`${VAR}`, a
-                    // redacted URL, find-links) is no URL to request, though
-                    // a URL parser takes it.
                     let takes_one = match source {
-                        Source::Npm | Source::Pypi => true,
-                        Source::Mise => patchula_mise::npm_package(package).is_some(),
+                        Source::Npm | Source::Pypi | Source::Rubygems | Source::Terraform => {
+                            requestable(url)
+                        }
+                        // Lists are checked entry by entry as they are read.
+                        Source::Packagist => {
+                            url.starts_with(patchula_config::COMPOSER) || requestable(url)
+                        }
+                        Source::Nuget => {
+                            url.starts_with(patchula_config::MERGED) || requestable(url)
+                        }
+                        Source::Mise => {
+                            patchula_mise::npm_package(package).is_some() && requestable(url)
+                        }
                         _ => false,
                     };
-                    if !takes_one
-                        || url.contains([' ', '$', '{', '(', '@', '?', '#'])
-                        || patchula_http::url_prefix(url).is_none()
-                    {
-                        return Err(Error::Registry(format!(
-                            "cannot look up {package} where the repository says it comes from: {url}"
-                        )));
+                    debug_assert!(
+                        !takes_one
+                            || source == Source::Mise
+                            || patchula_config::takes_registry(source)
+                    );
+                    if !takes_one {
+                        return Err(unreachable_registry(package, url));
                     }
                     index = Some(url.as_str());
                 }
@@ -418,13 +462,25 @@ impl Client {
             Source::GithubRunners => runners(package),
             Source::Docker => self.docker(package).await,
             Source::Oci => self.oci(package).await,
-            Source::Terraform => self.terraform(package).await,
+            Source::Terraform => match index {
+                Some(registry) => self.terraform_registry(registry, package).await,
+                None => self.terraform(package).await,
+            },
             Source::Helm => self.helm(package).await,
             Source::ForgeTags => self.forge_tags(package).await,
             Source::Maven => self.maven(package).await,
-            Source::Nuget => self.nuget(package).await,
-            Source::Rubygems => self.rubygems(package).await,
-            Source::Packagist => self.packagist(package).await,
+            Source::Nuget => match index {
+                Some(feeds) => self.nuget_feeds(feeds, package).await,
+                None => self.nuget(package).await,
+            },
+            Source::Rubygems => match index {
+                Some(source) => self.rubygems_source(source, package).await,
+                None => self.rubygems(package).await,
+            },
+            Source::Packagist => match index {
+                Some(repositories) => self.composer_repositories(repositories, package).await,
+                None => self.packagist(package).await,
+            },
             Source::Nix => self.nix(package).await,
             Source::Pkl => Err(Error::PklDerived),
         }

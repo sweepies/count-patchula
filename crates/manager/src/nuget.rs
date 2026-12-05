@@ -2,12 +2,14 @@
 //! (projects, `Directory.Packages.props`, `Directory.Build.props`), local
 //! tools in `.config/dotnet-tools.json` and the SDK in `global.json`.
 //!
-//! NuGet's lockfile does not record which source a package came from, and
-//! with several sources NuGet takes a package from whichever answers. So a
-//! package comes from nuget.org only when the `nuget.config` files that
-//! apply name no other source, or when their `packageSourceMapping`, NuGet's
-//! own statement of which source serves which packages, maps it there
-//! alone. Anything else fails its lookup, through `crate::origins`.
+//! NuGet's lockfile does not record which source a package came from. A
+//! restore takes a version from any enabled package source that has it, or,
+//! with `packageSourceMapping`, from any source the most specific pattern
+//! matching the package maps it to. So a package's versions are those every
+//! such source lists together, read from the `nuget.config` files that apply
+//! the way NuGet merges them: nuget.org from NuGet's default user config,
+//! then each config from the repository root down, `<clear />` dropping the
+//! sources (or disabled sources) before it.
 use crate::origins::{Named, Origin, Origins, Public};
 use crate::*;
 use jsonc_parser::common::Ranged;
@@ -438,14 +440,38 @@ pub(crate) fn decoded(text: &str) -> String {
 /// What one `nuget.config` says about package sources.
 #[derive(Clone, Debug, Default)]
 struct Config {
-    /// Every source it adds, as `(key, value)`.
-    sources: Vec<(String, String)>,
+    /// Whether its `packageSources` starts with `<clear />`.
+    clear_sources: bool,
+    /// Every source it adds, as `(key, source)`.
+    sources: Vec<(String, Named)>,
+    /// Whether its `disabledPackageSources` starts with `<clear />`.
+    clear_disabled: bool,
+    /// The sources it disables (`true`) or enables again, by key.
+    disabled: Vec<(String, bool)>,
     /// Its `packageSourceMapping`, as `(source key, pattern)`, when it has one.
     mapping: Option<Mapping>,
 }
 
 /// One config's `packageSourceMapping`, as `(source key, pattern)`.
 type Mapping = Vec<(String, String)>;
+
+/// A package source as NuGet reads its value: a v3 feed by its service
+/// index (`protocolVersion="3"`, or a value ending in `.json`), nuget.org,
+/// or something the Count does not read (a v2 feed, a local folder).
+fn package_source(value: &str, protocol: Option<&str>) -> Named {
+    let named = Named::parse(value, &NUGET_ORG);
+    let v3 = protocol == Some("3") || value.to_ascii_lowercase().ends_with(".json");
+    match named {
+        Named::Url(_) if !v3 => Named::Unusable(format!(
+            "the NuGet v2 feed {}, which the Count does not read",
+            crate::redacted(value)
+        )),
+        Named::Unusable(value) => Named::Unusable(format!(
+            "the package source {value}, which the Count cannot read"
+        )),
+        named => named,
+    }
+}
 
 /// Sections of a `nuget.config` that do not say where packages come from.
 /// `fallbackPackageFolders`, which can supply packages, is not among them.
@@ -519,17 +545,23 @@ fn config(text: &str) -> Result<Config, ()> {
         return Err(());
     }
     let mut out = Config::default();
+    let mut seen = BTreeSet::new();
     for section in elements(root)? {
         match section.tag_name().name() {
-            // Sources a closer config clears or disables still count, so
-            // `clear` and `disabledPackageSources` change nothing here.
+            // NuGet drops a repeated section or source key in one file, and
+            // reads a `clear` anywhere but first in ways the Count does not
+            // follow; none is read here.
             "packageSources" => {
-                for child in elements(section)? {
+                if !seen.insert("packageSources") {
+                    return Err(());
+                }
+                let mut keys = BTreeSet::new();
+                for (index, child) in elements(section)?.into_iter().enumerate() {
                     match child.tag_name().name() {
-                        "clear" => {}
+                        "clear" if index == 0 => out.clear_sources = true,
                         "add" => {
                             let key = attribute(child, "key")?;
-                            if !plain_key(&key) {
+                            if !plain_key(&key) || !keys.insert(key.to_ascii_lowercase()) {
                                 return Err(());
                             }
                             // NuGet keeps quotes the Count would trim.
@@ -537,21 +569,34 @@ fn config(text: &str) -> Result<Config, ()> {
                             if value.trim() != value || value.contains(['"', '\'']) {
                                 return Err(());
                             }
-                            out.sources.push((key, value));
+                            let source = package_source(&value, child.attribute("protocolVersion"));
+                            out.sources.push((key, source));
                         }
                         _ => return Err(()),
                     }
                 }
             }
             "disabledPackageSources" => {
-                for child in elements(section)? {
-                    if !matches!(child.tag_name().name(), "clear" | "add") {
-                        return Err(());
+                if !seen.insert("disabledPackageSources") {
+                    return Err(());
+                }
+                let mut keys = BTreeSet::new();
+                for (index, child) in elements(section)?.into_iter().enumerate() {
+                    match child.tag_name().name() {
+                        "clear" if index == 0 => out.clear_disabled = true,
+                        "add" => {
+                            let key = attribute(child, "key")?;
+                            if !plain_key(&key) || !keys.insert(key.to_ascii_lowercase()) {
+                                return Err(());
+                            }
+                            let value = attribute(child, "value")?;
+                            out.disabled
+                                .push((key, value.trim().eq_ignore_ascii_case("true")));
+                        }
+                        _ => return Err(()),
                     }
                 }
             }
-            // NuGet drops a repeated section or source key in one file, and
-            // a `clear` after mappings in it; none is read here.
             "packageSourceMapping" => {
                 if out.mapping.is_some() {
                     return Err(());
@@ -616,12 +661,14 @@ pub(crate) struct Feeds {
     overridden: Option<String>,
 }
 
-/// What the configs from the root down to a folder say. Every source any of
-/// them adds counts, with the nuget.org source NuGet's default user config
-/// adds, so a source NuGet would drop only ever makes a lookup fail.
+/// What the configs from the root down to a folder say, merged as NuGet
+/// merges them over its default user config, which adds nuget.org.
 #[derive(Clone, Debug)]
 struct Chain {
+    /// The sources, in order, each key once.
     sources: Vec<(String, Named)>,
+    /// The keys of disabled sources, lowercased.
+    disabled: BTreeSet<String>,
     mappings: Vec<Mapping>,
 }
 
@@ -629,8 +676,43 @@ impl Default for Chain {
     fn default() -> Self {
         Self {
             sources: vec![("nuget.org".into(), Named::Public)],
+            disabled: BTreeSet::new(),
             mappings: Vec::new(),
         }
+    }
+}
+
+impl Chain {
+    /// This chain with a closer `config` applied: a `clear` drops what came
+    /// before, and a key added again takes the closer value in its place.
+    fn with(&self, config: &Config) -> Self {
+        let mut chain = self.clone();
+        if config.clear_sources {
+            chain.sources.clear();
+        }
+        for (key, named) in &config.sources {
+            match chain
+                .sources
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            {
+                Some(entry) => entry.1 = named.clone(),
+                None => chain.sources.push((key.clone(), named.clone())),
+            }
+        }
+        if config.clear_disabled {
+            chain.disabled.clear();
+        }
+        for (key, disabled) in &config.disabled {
+            let key = key.to_ascii_lowercase();
+            if *disabled {
+                chain.disabled.insert(key);
+            } else {
+                chain.disabled.remove(&key);
+            }
+        }
+        chain.mappings.extend(config.mapping.clone());
+        chain
     }
 }
 
@@ -667,17 +749,7 @@ impl Feeds {
             let chain = match (above, config) {
                 (Err(reason), _) => Err(reason),
                 (_, Err(reason)) => Err(reason.clone()),
-                (Ok(above), Ok(config)) => {
-                    let mut chain = above.clone();
-                    chain.sources.extend(
-                        config
-                            .sources
-                            .iter()
-                            .map(|(key, value)| (key.clone(), Named::parse(value, &NUGET_ORG))),
-                    );
-                    chain.mappings.extend(config.mapping.clone());
-                    Ok(chain)
-                }
+                (Ok(above), Ok(config)) => Ok(above.with(config)),
             };
             chains.insert(dir.clone(), chain);
         }
@@ -761,43 +833,80 @@ impl Feeds {
         Origin::of(origins).expect("one folder at least")
     }
 
-    /// Where `package` comes from for a restore that sees `chain`.
+    /// Where `package` comes from for a restore that sees `chain`: every
+    /// enabled source, or with `packageSourceMapping`, the enabled sources
+    /// its most specific matching pattern maps it to.
     fn origin_in(chain: &Chain, package: &str) -> Origin {
         let unusable = |reason: &str| Origin::Index(Named::Unusable(reason.to_owned()));
-        if chain
+        let enabled: Vec<&(String, Named)> = chain
             .sources
             .iter()
-            .all(|(_, named)| *named == Named::Public)
-        {
-            return Origin::Index(Named::Public);
-        }
-        let mappings = &chain.mappings;
-        if mappings.is_empty() {
-            return unusable(
-                "several package sources and no packageSourceMapping in nuget.config to say which serves it",
-            );
-        }
-        // NuGet merges mappings from several configs, replacing, dropping
-        // and clearing in ways the Count does not follow, so only a mapping
-        // that one config alone holds is read.
-        let [mapping] = mappings.as_slice() else {
-            return unusable(
-                "packageSourceMapping in several nuget.config files, which the Count does not merge",
-            );
+            .filter(|(key, _)| !chain.disabled.contains(&key.to_ascii_lowercase()))
+            .collect();
+        let candidates: Vec<&Named> = match chain.mappings.as_slice() {
+            [] => enabled.iter().map(|(_, named)| named).collect(),
+            [mapping] => match Self::mapped(mapping, package) {
+                Ok(keys) => enabled
+                    .iter()
+                    .filter(|(key, _)| keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
+                    .map(|(_, named)| named)
+                    .collect(),
+                Err(reason) => return unusable(reason),
+            },
+            // NuGet merges mappings from several configs, replacing,
+            // dropping and clearing in ways the Count does not follow, so
+            // only a mapping that one config alone holds is read.
+            _ => {
+                return unusable(
+                    "packageSourceMapping in several nuget.config files, which the Count does not merge",
+                );
+            }
         };
-        let patterns: Vec<&(String, String)> = mapping.iter().collect();
+        if candidates.is_empty() {
+            return unusable("no enabled package source in nuget.config serves it");
+        }
+        if let Some(unread) = candidates
+            .iter()
+            .find(|named| matches!(named, Named::Unusable(_)))
+        {
+            return Origin::Index((*unread).clone());
+        }
+        let mut feeds: Vec<String> = Vec::new();
+        for named in &candidates {
+            let feed = match named {
+                Named::Url(url) => url.clone(),
+                _ => NUGET_ORG.label.to_owned(),
+            };
+            if !feeds.contains(&feed) {
+                feeds.push(feed);
+            }
+        }
+        match feeds.as_slice() {
+            [one] if one == NUGET_ORG.label => Origin::Index(Named::Public),
+            [one] => Origin::Index(Named::Url(one.clone())),
+            _ => Origin::Index(Named::Url(format!(
+                "{}{}",
+                patchula_config::MERGED,
+                feeds.join(", ")
+            ))),
+        }
+    }
+
+    /// The source keys `mapping` sends `package` to: those of the most
+    /// specific patterns that match it.
+    fn mapped<'a>(mapping: &'a Mapping, package: &str) -> Result<Vec<&'a str>, &'static str> {
         // NuGet applies an exact ID's sources to a prefix of the same text
         // too; the Count does not, so such a pair fails.
-        let exact: BTreeSet<String> = patterns
+        let exact: BTreeSet<String> = mapping
             .iter()
             .filter(|(_, p)| !p.ends_with('*'))
             .map(|(_, p)| p.to_ascii_lowercase())
             .collect();
-        if patterns.iter().any(|(_, p)| {
+        if mapping.iter().any(|(_, p)| {
             p.strip_suffix('*')
                 .is_some_and(|prefix| exact.contains(&prefix.to_ascii_lowercase()))
         }) {
-            return unusable("packageSourceMapping patterns NuGet reads differently");
+            return Err("packageSourceMapping patterns NuGet reads differently");
         }
         let specificity = |pattern: &str| match pattern.strip_suffix('*') {
             Some(prefix) => package
@@ -806,20 +915,14 @@ impl Feeds {
                 .then_some(prefix.len()),
             None => pattern.eq_ignore_ascii_case(package).then_some(usize::MAX),
         };
-        let best = patterns.iter().filter_map(|(_, p)| specificity(p)).max();
-        let keys: Vec<&str> = patterns
+        let Some(best) = mapping.iter().filter_map(|(_, p)| specificity(p)).max() else {
+            return Err("no package source in nuget.config's packageSourceMapping for it");
+        };
+        Ok(mapping
             .iter()
-            .filter(|(_, p)| best.is_some() && specificity(p) == best)
+            .filter(|(_, p)| specificity(p) == Some(best))
             .map(|(key, _)| key.as_str())
-            .collect();
-        let candidates = chain
-            .sources
-            .iter()
-            .filter(|(key, _)| keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
-            .map(|(_, named)| Origin::Index(named.clone()));
-        Origin::of(candidates).unwrap_or_else(|| {
-            unusable("no package source in nuget.config's packageSourceMapping for it")
-        })
+            .collect())
     }
 
     /// Give each NuGet package among `deps` its registry.

@@ -198,8 +198,10 @@ class Extractor {
   /// Optional tag regex with a required named `version` capture.
   extract: String? = null
   /// The https URL of the registry to look the package up in, or a template
-  /// such as "{registry}", when it is not the source's public one. Only npm
-  /// and pypi take a registry.
+  /// such as "{registry}", when it is not the source's public one: an npm or
+  /// PyPI registry, a Composer repository, a NuGet v3 service index, a gem
+  /// source, or a Terraform registry's host as "https://host". Only npm,
+  /// pypi, packagist, nuget, rubygems and terraform take a registry.
   registry: String? = null
 }
 

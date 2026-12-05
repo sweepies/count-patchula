@@ -178,9 +178,12 @@ impl Config {
                 if let Some(registry) = &extractor.registry {
                     template(&format!("{field}.registry"), registry, capture)?;
                     if !extractor.source.contains('{')
-                        && !matches!(extractor.source.as_str(), "npm" | "pypi")
+                        && extractor
+                            .source
+                            .parse::<Source>()
+                            .is_ok_and(|source| !crate::takes_registry(source))
                     {
-                        return fail(&field, "only npm and pypi extractors take a registry");
+                        return fail(&field, "its datasource does not take a registry");
                     }
                 }
                 if !extractor.source.contains('{') && extractor.source.parse::<Source>().is_err() {
