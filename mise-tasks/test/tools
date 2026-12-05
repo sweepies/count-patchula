@@ -3,10 +3,13 @@
 #USAGE flag "--lock" help="Rewrite crates/tools/src/lockfiles/mise.lock for the sandbox config instead of running the tests"
 #USAGE flag "--check" help="With --lock, fail when the lock is out of date instead of rewriting it"
 
+# mise.lock here stays at lockfile revision 1, which mise keeps when it
+# relocks: it records PyPI tools by version alone, so `mise install` puts
+# them in installs/<tool>/<version> with `uv tool install`, as the runner
+# does. A dependency graph (revision 2 and later) would install them in a
+# directory named after the graph, which the runner neither installs to nor
+# seeds from.
 const LOCKFILES = "crates/tools/src/lockfiles"
-# Where mise keeps the dependency graphs of a lockfile's npm and pipx tools,
-# beside the lockfile.
-const SIDECARS = ".mise/locks"
 
 # The sandbox config's tools: each one test-tools.toml lists, by the spec the
 # runner installs it with, at its defaults.toml pin.
@@ -27,8 +30,9 @@ def sandbox-tools [] {
 }
 
 # Run mise in `dir` alone: no global, system or repository configuration, and
-# none of the variables the repository's [env] sets.
-def --wrapped sandboxed-mise [dir: path, ...args: string] {
+# none of the variables the repository's [env] sets. `store` is the mise
+# store it uses: the developer's when null.
+def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
   let repository_env = open mise.toml | get --optional env | default {} | columns
   let isolation = {
     MISE_GLOBAL_CONFIG_FILE: ($dir | path join "global.toml")
@@ -36,28 +40,20 @@ def --wrapped sandboxed-mise [dir: path, ...args: string] {
     MISE_CEILING_PATHS: ($dir | path dirname)
     MISE_TRUSTED_CONFIG_PATHS: $dir
   }
-  hide-env --ignore-errors ...$repository_env
-  with-env $isolation { ^mise --cd $dir ...$args }
-}
-
-# Copy the lock's dependency graphs from the directory `from` to `to`, in
-# place of any `to` holds.
-def copy-sidecars [from: path, to: path] {
-  rm --recursive --force ($to | path join $SIDECARS)
-  let graphs = $from | path join $SIDECARS
-  if ($graphs | path exists) {
-    mkdir ($to | path join $SIDECARS | path dirname)
-    cp --recursive $graphs ($to | path join $SIDECARS)
+  let store_env = if $store == null {
+    {}
+  } else {
+    {MISE_DATA_DIR: ($store | path join "data"), MISE_CACHE_DIR: ($store | path join "cache")}
   }
+  hide-env --ignore-errors ...$repository_env
+  with-env ($isolation | merge $store_env) { ^mise --cd $dir ...$args }
 }
 
-# A sandbox outside the repository holding the config and a copy of the lock
-# with its dependency graphs.
+# A sandbox outside the repository holding the config and a copy of the lock.
 def sandbox [] {
   let dir = mktemp --directory --tmpdir
   {tools: (sandbox-tools)} | to toml | save ($dir | path join "mise.toml")
   cp $"($LOCKFILES)/mise.lock" ($dir | path join "mise.lock")
-  copy-sidecars $LOCKFILES $dir
   $dir
 }
 
@@ -66,20 +62,23 @@ def main [--lock, --check] {
     error make {msg: "--check goes with --lock"}
   }
   let dir = sandbox
+  # Locking in a store of its own: the developer's store remembers the
+  # backend each tool was last installed with, which would decide the lock
+  # in place of the registry the runner installs from.
+  let store = if $lock { mktemp --directory --tmpdir } else { null }
   if $lock and $check {
-    let changes = sandboxed-mise $dir lock --dry-run --json | from json
-    rm --recursive $dir
+    let changes = sandboxed-mise $dir $store lock --dry-run --json | from json
+    rm --recursive $dir $store
     if ($changes | is-not-empty) {
       error make {msg: $"($LOCKFILES)/mise.lock is out of date; run `mise run test:tools --lock`"}
     }
   } else if $lock {
-    sandboxed-mise $dir lock
+    sandboxed-mise $dir $store lock
     cp ($dir | path join "mise.lock") $"($LOCKFILES)/mise.lock"
-    copy-sidecars $dir $LOCKFILES
-    rm --recursive $dir
+    rm --recursive $dir $store
   } else {
     # Locked: every download is the one the lock records, with its checksum.
-    with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir install }
+    with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir null install }
     rm --recursive $dir
     # The runner's own mise, which the tests drive, runs unlocked.
     hide-env --ignore-errors MISE_LOCKED

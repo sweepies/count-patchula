@@ -5471,7 +5471,7 @@ fn mise_settings_and_variables_skip_files_mise_never_loads() {
             .unwrap_or_else(|| panic!("{file} {name}"))
             .3
     };
-    let moved = Some("settings in mise.toml may move where mise installs it from".to_owned());
+    let moved = Some("[settings in mise.toml may move where mise installs it from]".to_owned());
     for name in ["yarn", "poetry"] {
         let files = [
             ("mise.toml", root),

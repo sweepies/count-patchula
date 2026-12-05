@@ -54,7 +54,6 @@ local linters = new Mapping<String, Step> {
         "crates/tools/src/lockfiles/defaults.toml",
         "crates/tools/src/lockfiles/test-tools.toml",
         "crates/tools/src/lockfiles/mise.lock",
-        "crates/tools/src/lockfiles/.mise/**",
         "mise-tasks/test/tools",
       )
     check = "mise run test:tools --lock --check"
