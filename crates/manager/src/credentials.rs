@@ -239,8 +239,8 @@ fn composer(text: &str) -> Option<String> {
         return Some(found);
     }
     credentialed(
-        crate::composer::repositories(&value)?
-            .into_iter()
+        crate::composer::repositories(text)?
+            .iter()
             .filter_map(|(_, entry)| entry.get("url").and_then(|url| url.as_str())),
     )
 }

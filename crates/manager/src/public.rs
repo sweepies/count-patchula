@@ -823,7 +823,7 @@ fn composer_json_public(text: &str) -> bool {
         return false;
     };
     json.pointer("/extra/merge-plugin").is_none()
-        && composer_repositories_public(&json)
+        && composer_repositories_public(text)
         && json_public(text, false, &crate::composer::PACKAGIST, composer_rule)
 }
 
@@ -833,17 +833,17 @@ fn composer_json_public(text: &str) -> bool {
 /// — `vcs`, `git`, `package` and the rest — or a value the Count cannot
 /// rule on, such as a scheme-less URL Composer would prepend a scheme to,
 /// is not.
-fn composer_repositories_public(json: &serde_json::Value) -> bool {
-    let Some(entries) = crate::composer::repositories(json) else {
+fn composer_repositories_public(text: &str) -> bool {
+    let Some(entries) = crate::composer::repositories(text) else {
         return false;
     };
-    for (key, entry) in entries {
+    for (key, entry) in &entries {
         if let Some(key) = key
             && !string_ok(key, &crate::composer::PACKAGIST)
         {
             return false;
         }
-        if crate::composer::packagist_switch(key, entry).is_some() {
+        if crate::composer::packagist_switch(key.as_deref(), entry).is_some() {
             continue;
         }
         let Some(map) = entry.as_object() else {

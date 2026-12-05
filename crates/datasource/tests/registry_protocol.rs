@@ -1583,7 +1583,7 @@ async fn an_npm_package_is_read_from_its_own_registry_with_its_credentials() {
     assert!(catalog.versions.iter().any(|v| v.version == "1.1.0"));
     assert!(steps.0.lock().unwrap().is_empty());
     assert!(credentialed.credentials);
-    // Only npm and PyPI take a registry, and only an https one.
+    // Crates takes no registry, and npm only an https one.
     for (source, registry) in [
         (Source::Crates, "https://npm.acme.dev/repo"),
         (Source::Npm, "http://npm.acme.dev/repo"),

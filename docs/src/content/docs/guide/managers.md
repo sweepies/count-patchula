@@ -311,7 +311,11 @@ all three of Go's forms (`v0.0.0-20240101120000-abcdef123456`,
 `v1.0.0-rc.1.0.20240101120000-abcdef123456`).
 
 Terraform reads providers, registry modules and the provider lock with a real
-HCL parser; `.terraform-version` pins Terraform itself.
+HCL parser; `.terraform-version` pins Terraform itself. A provider source or
+module address on another host, such as `app.terraform.io/acme/cloud`, is
+looked up in that host's registry
+([package registries](/guide/sources/#package-registries)); a module's
+`//subdirectory` is part of where it is used, not of what is looked up.
 
 ## Woodpecker
 
@@ -651,8 +655,9 @@ items, local tools and the SDK in `global.json` (feature-band releases only).
 management a `PackageReference` with no version refers to the nearest
 `Directory.Packages.props` entry, matched without regard to case, and
 [moves with it](#declarations-kept-at-a-root); one that file does not list
-declares nothing. Where each package comes
-from is in [package registries](/guide/sources/#package-registries). A `packages.lock.json`
+declares nothing. Each package is looked up in every package source
+`nuget.config` gives a restore, or the ones `packageSourceMapping` maps it to;
+see [package registries](/guide/sources/#package-registries). A `packages.lock.json`
 is not regenerated, because `dotnet restore` evaluates MSBuild code from the
 repository and its packages: an update to a project with one is skipped with
 that reason (see [what is refused](/guide/lockfiles/#what-is-refused)).
@@ -673,9 +678,13 @@ section, is skipped with the reason; see
 [lockfiles](/guide/lockfiles/#uv-poetry-and-bundler-run-no-repository-or-package-code).
 
 `composer` reads `require` and `require-dev`, skipping platform packages
-(`php`, `ext-*`, `lib-*`), `dev-` branches and `*`. Packages from path, VCS
-and other non-registry repositories are listed as skipped; where each
-package comes from is in [package registries](/guide/sources/#package-registries). `composer update` runs with
+(`php`, `ext-*`, `lib-*`), `dev-` branches and `*`. A package is looked up in
+the Composer repositories `composer.json` configures, in Composer's order and
+with their `canonical`, `only` and `exclude` settings, then Packagist, unless
+`composer.lock` records where it came from. Packages a path or inline
+repository provides, or the lock records from a VCS or other non-registry
+repository, are listed as skipped; see
+[package registries](/guide/sources/#package-registries). `composer update` runs with
 `--no-install --no-scripts --no-plugins`, so no repository code runs. The PHP
 version constrains resolution; extension requirements do not, since they
 describe where the app is deployed, not the runner.

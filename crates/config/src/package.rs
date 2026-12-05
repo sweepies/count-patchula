@@ -24,9 +24,10 @@ pub struct PackageId {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Registry {
     /// The registry the repository names: an https URL standing in for the
-    /// source's public registry, or a value the Count cannot read from, kept
-    /// as written (without secrets). The lookup decides which it is and fails
-    /// for anything it cannot request.
+    /// source's public registry, a [`COMPOSER`] or [`MERGED`] list of them,
+    /// or a value the Count cannot read from, which the Count's own readers
+    /// record in brackets (without secrets). The lookup decides which it is
+    /// and fails for anything it cannot request.
     Named(String),
     /// Any of these registries, which the Count does not choose between.
     Ambiguous {
@@ -35,6 +36,66 @@ pub enum Registry {
         /// The registries the package could come from, as recorded.
         indexes: Vec<String>,
     },
+}
+
+/// Whether a package of `source` can be looked up in a registry the
+/// repository names: npm and PyPI registries, Composer repositories, NuGet v3
+/// feeds, RubyGems sources and Terraform registries. Any other source takes
+/// no registry, and a lookup that names one fails.
+pub fn takes_registry(source: Source) -> bool {
+    matches!(
+        source,
+        Source::Npm
+            | Source::Pypi
+            | Source::Packagist
+            | Source::Nuget
+            | Source::Rubygems
+            | Source::Terraform
+    )
+}
+
+/// How a package several registries could serve records them when its tool
+/// takes every version any of them lists: `merged: ` and the registries
+/// joined by `, `. A registry that fails fails the lookup; one that does not
+/// have the package (404 or 410) adds nothing. A version two of them list
+/// is the earlier one's.
+pub const MERGED: &str = "merged: ";
+
+/// How a Composer package records the repositories Composer would ask for
+/// it, in Composer's order: `composer: ` and the entries joined by `, `. Each
+/// entry is a Composer repository's URL, followed by ` (not canonical)` when
+/// Composer goes on to later repositories after it, or a bracketed note for
+/// a repository the Count cannot read, which fails the lookup when it is
+/// reached.
+pub const COMPOSER: &str = "composer: ";
+/// The mark after a non-canonical repository in a [`COMPOSER`] list.
+pub const NOT_CANONICAL: &str = " (not canonical)";
+
+/// Whether `name` matches a Composer package pattern, where `*` stands for
+/// any text and case does not count.
+pub fn composer_pattern(pattern: &str, name: &str) -> bool {
+    wildcard(&pattern.to_ascii_lowercase(), &name.to_ascii_lowercase())
+}
+
+/// Whether `text` matches `pattern`, where each `*` stands for any text,
+/// none included, and everything else stands for itself.
+pub fn wildcard(pattern: &str, text: &str) -> bool {
+    let mut pieces = pattern.split('*');
+    let first = pieces.next().unwrap_or_default();
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let pieces: Vec<&str> = pieces.collect();
+    let Some((last, middle)) = pieces.split_last() else {
+        return rest.is_empty();
+    };
+    for piece in middle {
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
 }
 
 /// How a package that could come from several registries records its
@@ -216,5 +277,21 @@ mod tests {
         assert_eq!(named.cmp(&ambiguous), Ordering::Less);
         let same = Registry::ambiguous(&["https://a.dev/".to_owned()]);
         assert_eq!(ambiguous.cmp(&same), Ordering::Equal);
+    }
+
+    #[test]
+    fn patterns_match_as_composer_matches_them() {
+        for (pattern, name, matches) in [
+            ("acme/*", "acme/ui", true),
+            ("acme/*", "ACME/UI", true),
+            ("acme/*", "acmecorp/ui", false),
+            ("*/ui", "acme/ui", true),
+            ("acme/ui", "acme/ui", true),
+            ("acme/ui", "acme/uikit", false),
+            ("a*e/*-bundle", "acme/x-bundle", true),
+            ("a*e/*-bundle", "acme/x-bundles", false),
+        ] {
+            assert_eq!(composer_pattern(pattern, name), matches, "{pattern} {name}");
+        }
     }
 }

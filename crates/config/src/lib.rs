@@ -10,7 +10,10 @@ mod package;
 mod pkl_package;
 pub use pkl_package::{PklPackage, VERSION_PLACEHOLDER, github_segment, pkl_semver};
 pub mod settings;
-pub use package::{PackageId, Registry, join_package, split_package};
+pub use package::{
+    COMPOSER, MERGED, NOT_CANONICAL, PackageId, Registry, composer_pattern, join_package,
+    split_package, takes_registry, wildcard,
+};
 mod validate;
 mod virtual_files;
 pub use model::*;

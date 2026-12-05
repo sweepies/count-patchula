@@ -1,3 +1,9 @@
+//! Terraform: `required_version`, `required_providers` and registry module
+//! versions, with providers resolved from `.terraform.lock.hcl`.
+//!
+//! A provider source or module address that names a host other than the
+//! public registry (`app.terraform.io/acme/aws`) is looked up in that host's
+//! registry, as Terraform finds it through the host's service discovery.
 use crate::*;
 use hcl_edit::{
     Span,
@@ -52,8 +58,8 @@ pub(super) fn extract(
                     let package = field(object, "source")
                         .and_then(Expression::as_str)
                         .map_or_else(|| format!("hashicorp/{name}"), str::to_owned);
-                    if let Some(version) = field(object, "version") {
-                        add(
+                    if let Some(version) = field(object, "version")
+                        && let Some(dep) = add(
                             path,
                             text,
                             name,
@@ -61,7 +67,11 @@ pub(super) fn extract(
                             version,
                             DependencyKind::Provider,
                             &mut out,
-                        );
+                        )
+                    {
+                        let (registry, package) = provider_address(&package);
+                        dep.registry = registry;
+                        dep.package = package;
                     }
                 } else if attribute.value.as_str().is_some() {
                     add(
@@ -84,11 +94,10 @@ pub(super) fn extract(
             .and_then(|a| a.value.as_str());
         let version = module.body.get_attribute("version");
         if let (Some(source), Some(version)) = (source, version)
-            && !source.starts_with(['.', '/'])
-            && !source.contains("::")
+            && let Some((registry, package)) = module_address(source)
         {
             let name = module.labels.first().map(|v| v.as_str()).unwrap_or(source);
-            add(
+            if let Some(dep) = add(
                 path,
                 text,
                 name,
@@ -96,7 +105,10 @@ pub(super) fn extract(
                 &version.value,
                 DependencyKind::Module,
                 &mut out,
-            );
+            ) {
+                dep.registry = registry;
+                dep.package = package;
+            }
         }
     }
     let base = path.rsplit_once('/').map_or("", |(p, _)| p);
@@ -107,10 +119,10 @@ pub(super) fn extract(
     };
     if let Some(lock) = files.get(lock_path.as_str()) {
         for provider in lock.get_blocks("provider") {
-            let Some(package) = provider
+            let Some(address) = provider
                 .labels
                 .first()
-                .map(|v| provider_package(v.as_str()))
+                .map(|v| provider_address(v.as_str()))
             else {
                 continue;
             };
@@ -122,7 +134,8 @@ pub(super) fn extract(
                 continue;
             };
             for dep in &mut out {
-                if dep.kind == DependencyKind::Provider && provider_package(&dep.package) == package
+                if dep.kind == DependencyKind::Provider
+                    && (&dep.registry, &dep.package) == (&address.0, &address.1)
                 {
                     dep.resolved = Some(version.into());
                 }
@@ -164,7 +177,7 @@ fn add<'a>(
         ),
         form: EditForm::Scalar(Syntax::Json),
         name: name.into(),
-        package: provider_package(package).into(),
+        package: package.into(),
         kind,
         current: current.into(),
         resolved: None,
@@ -178,11 +191,70 @@ fn add<'a>(
     out.last_mut()
 }
 
-fn provider_package(package: &str) -> &str {
-    package
-        .strip_prefix("registry.terraform.io/")
-        .or_else(|| package.strip_prefix("registry.opentofu.org/"))
-        .unwrap_or(package)
+/// The registry hosts whose providers and modules are the public ones.
+const PUBLIC_HOSTS: [&str; 2] = ["registry.terraform.io", "registry.opentofu.org"];
+
+/// The registry a provider or module address's host names, and its address
+/// on that registry: none for the public registry. A host Terraform would
+/// read differently from the Count (anything but a plain lowercase-able
+/// ASCII name with an optional port) is kept as written, so its lookup
+/// fails.
+fn hosted(host: &str, rest: &str) -> (Option<Registry>, String) {
+    let host = host.to_ascii_lowercase();
+    if PUBLIC_HOSTS.contains(&host.as_str()) {
+        return (None, rest.to_owned());
+    }
+    let (name, port) = host.split_once(':').unwrap_or((&host, ""));
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        && !name.starts_with(['-', '.'])
+        && port.bytes().all(|b| b.is_ascii_digit());
+    let registry = if plain {
+        format!("https://{host}")
+    } else {
+        crate::redacted(&host)
+    };
+    (Some(Registry::Named(registry)), rest.to_owned())
+}
+
+/// A provider source address, `[host/]namespace/type`, as its registry and
+/// its address there.
+fn provider_address(source: &str) -> (Option<Registry>, String) {
+    match source.splitn(3, '/').collect::<Vec<_>>().as_slice() {
+        [host, namespace, kind] => hosted(host, &format!("{namespace}/{kind}")),
+        _ => (None, source.to_owned()),
+    }
+}
+
+/// A module source that is a registry address, `[host/]namespace/name/
+/// system[//subdirectory]`, as its registry and its address there.
+/// Anything else (a local path, a URL, a forge or `::` getter address) is
+/// no registry module. github.com and bitbucket.org are never registry
+/// hosts: Terraform reads such addresses as Git repositories.
+fn module_address(source: &str) -> Option<(Option<Registry>, String)> {
+    if source.starts_with(['.', '/']) || source.contains("::") {
+        return None;
+    }
+    let address = source.split("//").next().unwrap_or(source);
+    let part = |part: &&str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    match address.split('/').collect::<Vec<_>>().as_slice() {
+        parts @ [_, _, _] if parts.iter().all(part) => Some((None, address.to_owned())),
+        [host, parts @ ..] if parts.len() == 3 && parts.iter().all(part) => {
+            let lower = host.to_ascii_lowercase();
+            if matches!(lower.as_str(), "github.com" | "bitbucket.org") {
+                return None;
+            }
+            Some(hosted(host, &parts.join("/")))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) static DESCRIPTOR: Descriptor = Descriptor;

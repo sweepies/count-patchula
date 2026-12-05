@@ -14,15 +14,15 @@ manager, and rules can select by it.
 | `docker` | image | registry v2 tags and manifests on Docker Hub, GHCR and other registries |
 | `oci` | `registry/chart` | OCI registry tags for Helm charts |
 | `helm` | `https://repo\|chart` | the repository's `index.yaml` |
-| `terraform` | `namespace/provider` or `namespace/module/system` | the public Terraform registry |
+| `terraform` | `namespace/provider` or `namespace/module/system` | the public Terraform registry, or the registry on the host a source address names, found through its `.well-known/terraform.json` |
 | `github-releases`, `github-tags` | `owner/repo` | GitHub, through mise-versions when it can |
 | `github-runners` | runner family | a catalog of GitHub-hosted runner labels |
 | `forge-tags` | `host/path` | GitLab and Gitea/Forgejo tags, for pre-commit hooks and GitLab CI includes and components |
 | `mise` | tool name, as written in `mise.toml` | `mise ls-remote --json`, run by the Count's pinned mise ([mise lookups](#mise-lookups)) |
 | `maven` | `group:artifact` | `maven-metadata.xml` on Maven Central, Google Maven or the Gradle plugin portal; each candidate's POM `Last-Modified`, read once per version, dates it |
-| `nuget` | package ID | the nuget.org flat container and the registration pages that may hold a candidate, for dates and unlisted and deprecated flags |
-| `rubygems` | gem name | the RubyGems versions API |
-| `packagist` | `vendor/name` | Packagist's p2 metadata |
+| `nuget` | package ID | the nuget.org flat container and the registration pages that may hold a candidate, for dates and unlisted and deprecated flags; any other v3 feed's, from its service index |
+| `rubygems` | gem name | the RubyGems versions API; any other gem source's compact index (`info/<gem>`) |
+| `packagist` | `vendor/name` | Packagist's p2 metadata; any other Composer repository's `metadata-url`, or the packages its `packages.json` lists and includes |
 | `nix` | the flake input's root URL, such as `https://github.com/NixOS/nixpkgs` | `nix flake prefetch` on the reference it was written with, run by the Count's pinned nix ([Nix](/guide/managers/#nix)) |
 | `pkl` | the package URI without `package://` and the version, such as `pkg.pkl-lang.org/pkl-pantry/pkl.toml` | the GitHub releases of the repository that publishes it, only those tagged as this package; each repository is read once per run ([Pkl](/guide/managers/#pkl)) |
 
@@ -419,47 +419,96 @@ dependency's `registry`:
   its lookup, saying it could come from several sources: commit
   `Gemfile.lock`. A project `.bundle/config` with a setting that could move
   gems, such as a mirror or `BUNDLE_GEMFILE`, fails every lookup. Gems from
-  git, a path or GitHub are listed as skipped. Private gem sources are not
-  read yet, so their gems' lookups fail rather than read RubyGems.
-- PHP packages come from what `composer.lock` records. Composer marks a
-  package from a Composer registry with the registry's `notification-url`,
-  Packagist's being `https://packagist.org/downloads/`; a package with
-  another registry's mark fails its lookup, since private Composer
-  repositories are not read yet. Packages from a `path`, VCS, inline
-  `package` or artifact repository are listed as skipped. A package the
-  lock does not record comes from Packagist only when `composer.json`
-  configures no other repository, leaves Packagist on without filters such
-  as `exclude`, and uses no merge plugin, and the lock holds no Composer
-  plugin, since plugins can add repositories; otherwise its lookup fails:
-  commit `composer.lock`. With `config.lock` set to false, Composer and the
-  Count ignore the lock. A `composer.json` with
-  comments, which Composer does not read, or a lock the Count cannot read,
-  fails every lookup.
-- NuGet packages come from nuget.org only when NuGet could not take them
-  from anywhere else. `packages.lock.json` does not record a package's
-  source, and with several sources NuGet takes a package from whichever
-  answers, so the `nuget.config` files from the project's folder up to the
-  repository root decide. Every source they add counts, even one a closer
-  config clears or disables, along with the nuget.org source NuGet adds by
-  default. With nuget.org alone, every package comes from it. With another
-  source, `packageSourceMapping` must say which source serves each
-  package, from one config alone: its most specific pattern (an exact ID,
-  else the longest prefix) decides. Mappings in several configs, which
-  NuGet merges in ways the Count does not follow, fail every lookup. A package mapped to
-  nuget.org alone comes from there; any other fails its lookup, since
-  private NuGet feeds are not read yet. A `dotnet-tools.json` manifest
-  counts every folder below it with a config of its own, and a shared
-  MSBuild file such as `Directory.Packages.props`, which can be imported
-  from anywhere, counts every folder with one. Anything NuGet could read
-  differently fails every lookup it could affect: a config the Count
-  cannot read, with a section it does not know such as
-  `fallbackPackageFolders`, with `remove`, or with a pattern other than an
-  ID or a prefix ending in its only `*`; a config spelled other than
+  git, a path or GitHub are listed as skipped. A gem source other than
+  RubyGems is read through the compact index Bundler reads
+  (`info/<gem>`); a server without one fails the lookup.
+- PHP packages come from what `composer.lock` records, else from where
+  Composer would find them. Composer marks a package from a Composer
+  registry with the registry's `notification-url`, Packagist's being
+  `https://packagist.org/downloads/`: a package with Packagist's mark comes
+  from Packagist, and one with another registry's mark is looked up in the
+  repositories `composer.json` configures, as below but without Packagist.
+  A package the lock does not record is looked up as Composer looks it up:
+  in the `repositories` in the order they are listed (an object's keys in
+  their order in the file), then Packagist, unless `"packagist.org": false`
+  turns it off or a Composer repository on packagist.org or one of its
+  subdomains takes its place. An entry keyed `packagist.org` replaces
+  Packagist at the end, and `"name": false` turns off only an entry of that
+  name that comes after it in the file, as Composer merges them. A
+  repository whose `only` or `exclude` patterns leave the package out is
+  skipped. The first canonical repository (`canonical` is true unless set
+  to false) that has the package is the last one asked; a non-canonical
+  one adds its versions and the search goes on, an earlier repository's
+  version winning over a later one's. A Composer repository is read the way
+  Composer 2 reads it: its `packages.json`, then its `metadata-url` for the
+  package when it has one (asked only for the packages its
+  `available-packages` and `available-package-patterns` list, when either
+  list is not empty), else the versions it and every file it `includes`
+  list, together, as Satis writes them. An included file's own includes are
+  read too. Only the metadata document's entry for the package counts; a
+  document without one, or one that is not there, means the repository
+  does not have the package. A `packages.json` or included file that cannot
+  be fetched, even one that is not there, fails the lookup, as it fails
+  `composer update`.
+  Composer fetches every include from the repository's URL, less a
+  trailing `/<file>.json`, then a `/` and the name as written, even one
+  that is a URL of its own, and so does the Count. Composer 1's provider
+  protocol, a root that lists a package beside a `metadata-url`, and
+  includes that include each other, which Composer reads without end, fail
+  the lookup. A package a `path` or
+  inline `package` repository provides before any other repository is
+  listed as skipped; the Count reads the `name` in each `composer.json`
+  a path or its `*` pattern reaches. A VCS or artifact repository, a path
+  that leaves the repository or reaches nothing the Count read, a
+  repository with `options`, and one of a type the Count does not know may
+  provide any package, so a lookup that reaches one fails: give it `only`
+  patterns, or commit `composer.lock`. A Composer plugin in the lock and
+  the merge plugin can add repositories the Count does not see, so a
+  package the lock does not record fails its lookup. With `config.lock` set
+  to false, Composer and the Count ignore the lock. A `composer.json` with
+  comments, which Composer does not read, one whose `repositories` is
+  neither a list nor an object, which Composer's schema refuses, or a lock
+  the Count cannot read, fails every lookup.
+- NuGet packages come from every package source a restore would read, since
+  `packages.lock.json` does not record a package's source and NuGet takes a
+  version from any source that has it. The sources are the ones NuGet
+  merges from the `nuget.config` files that apply, over nuget.org from its
+  default user config: each config from the repository root down to the
+  project's folder adds its sources, a key added again takes the closer
+  value, `<clear />` drops the sources (or disabled sources) above it, and
+  `disabledPackageSources` turns sources off. A package's versions are those
+  every enabled source lists together, the first source's entry winning for
+  a version two list; a source that fails fails the lookup, and one that
+  does not have the package adds nothing. With `packageSourceMapping`, from
+  one config alone, only the enabled sources its most specific pattern (an
+  exact ID, else the longest prefix) maps the package to count, and a
+  package it maps nowhere fails its lookup. Mappings in several configs,
+  which NuGet merges in ways the Count does not follow, fail every lookup.
+  A source is a v3 feed when it says `protocolVersion="3"` or its URL ends
+  in `.json`; the Count reads its service index, the flat container it
+  names, and its registrations when it has them, for dates and unlisted and
+  deprecated flags. A v2 feed or a local folder fails the lookups that
+  would read it. A `dotnet-tools.json` manifest counts every folder below
+  it with a config of its own, and a shared MSBuild file such as
+  `Directory.Packages.props`, which can be imported from anywhere, counts
+  every folder with one; where those folders' sources differ, the lookup
+  fails. Anything NuGet could read differently fails every lookup it could
+  affect: a config the Count cannot read, with a section it does not know
+  such as `fallbackPackageFolders`, with `remove`, a `clear` anywhere but
+  first, a key twice in one section, or a pattern other than an ID or a
+  prefix ending in its only `*`; a config spelled other than
   `nuget.config`, `NuGet.config` or `NuGet.Config`; a source or mapping
   key with spaces around it or outside ASCII; and an MSBuild file that sets
   `RestoreSources`, `RestoreAdditionalProjectSources`, `RestoreConfigFile`,
   `RestoreFallbackFolders`, `RestoreRootConfigDirectory` or
   `RestoreSolutionDirectory`, or that the Count cannot read.
+- Terraform providers and registry modules come from the host their
+  address names: `app.terraform.io/acme/cloud` from `app.terraform.io`'s
+  registry, which the Count finds as Terraform does, through the host's
+  `.well-known/terraform.json`. An address without a host, or on
+  `registry.terraform.io` or `registry.opentofu.org`, is the public
+  registry's. A module address on `github.com` or `bitbucket.org` is a Git
+  repository to Terraform and is not looked up.
 - Crates come from crates.io unless a dependency names another registry,
   since Cargo never looks a crate up anywhere else; one from an alternate
   registry, git or a path is listed as skipped. A `.cargo/config.toml` or
@@ -566,9 +615,12 @@ dependency's `registry`:
 
   pip requirements files are not maintained at all; see
   [managers](/guide/managers/#python).
-- An npm or PyPI [custom extractor](/guide/configuration/#custom-extractors) can set
-  `registry`, a template such as `"{registry}"`; an empty or unmatched capture
-  means the public registry. Without it, npm packages follow `.npmrc` like a
+- An npm, PyPI, Packagist, NuGet, RubyGems or Terraform [custom
+  extractor](/guide/configuration/#custom-extractors) can set `registry`, a
+  template such as `"{registry}"`: the registry's https URL (a Composer
+  repository, a NuGet v3 service index, a gem source, or a Terraform
+  registry's host as `https://host`). An empty or unmatched capture means
+  the public registry. Without it, npm packages follow `.npmrc` like a
   `package.json` beside them.
 
 `.npmrc`, `.yarnrc.yml` and `bunfig.toml` are read whenever npm, Bun or an
@@ -652,7 +704,9 @@ only about the versions it adds.
 Go dates each candidate once through the proxy's `.info` documents and keeps
 the answer, so a warm lookup asks only about versions it has not seen;
 versions the proxy lists but cannot describe are dropped. npm, crates, PyPI,
-RubyGems and Packagist report dates directly. NuGet reads them from the
+RubyGems and Packagist report dates directly; a gem source's compact index
+dates a version where the server records when it was pushed, and a Composer
+repository where it records a `time`. NuGet reads them from the
 registration pages, skipping a page whose versions all sit at or below the
 version every dependency on the package is on. Maven Central's search API lags
 by months, so Maven dates each candidate once by its POM's `Last-Modified`

@@ -81,11 +81,11 @@ See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-depend
 - **The Count:** Skips repositories without a config. In a local checkout with no config, the CLI offers its defaults or a starter `patchula.pkl` at a terminal, and `--default-config` uses the defaults without asking
 - **Why:** Repositories opt in deliberately
 
-### NuGet sources need a source mapping {#nuget-sources}
+### Composer VCS repositories are not read {#composer-vcs-repositories}
 
-- **Renovate:** Looks a NuGet package up in every source `nuget.config` lists
-- **The Count:** Looks it up on nuget.org only when nuget.org is the only source, or when `packageSourceMapping` maps the package there; with another source and no mapping, every NuGet lookup fails. See [package registries](/guide/sources/#package-registries)
-- **Why:** NuGet takes a package from whichever source answers, and its lockfile does not say which, so without a mapping a private package's name could be looked up on nuget.org, where it may be someone else's. Source mapping is also NuGet's own advice against dependency confusion
+- **Renovate:** Looks a package from a `vcs` or forge repository up in its Git tags
+- **The Count:** Reads Composer repositories, path and inline repositories itself, but not VCS or artifact repositories: a package Composer would look for in one fails its lookup, unless `composer.lock` records it from a Composer registry or an `only` or `exclude` filter keeps the repository away from it. See [package registries](/guide/sources/#package-registries)
+- **Why:** A VCS repository serves whatever package its `composer.json` names, so the Count cannot tell which packages it shadows without reading its Git history, which he does not do yet
 
 ### One other Maven repository fails every lookup {#maven-repositories}
 
@@ -101,9 +101,9 @@ See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-depend
 
 ### Packages come from their lockfile {#lockfile-registries}
 
-- **Renovate:** Looks a Python package up in every index the project names, `--extra-index-url` included, a gem in the sources its Gemfile names, and a PHP package in the repositories `composer.json` lists
-- **The Count:** Takes each Python package's index from what `uv.lock` or `poetry.lock` records, each gem's source from `Gemfile.lock`, or from a Gemfile made only of a few plain forms, and each PHP package's registry from `composer.lock`. A package neither settles fails its lookup, with a message to commit a lockfile, in a project that configures any registry besides the public one, or whose settings the Count does not know; for gems, that includes a Gemfile line such as a condition or a `git_source`. See [package registries](/guide/sources/#package-registries)
-- **Why:** With several registries, the same name can be a private package in one and anyone's package on the public one. The lockfile is the tool's own answer; predicting it from the settings, or from a Gemfile, which is Ruby, would mean re-implementing each tool's resolution, and a wrong guess is how dependency confusion happens
+- **Renovate:** Looks a Python package up in every index the project names, `--extra-index-url` included, and a gem in the sources its Gemfile names
+- **The Count:** Takes each Python package's index from what `uv.lock` or `poetry.lock` records, and each gem's source from `Gemfile.lock`, or from a Gemfile made only of a few plain forms. A package neither settles fails its lookup, with a message to commit a lockfile, in a project that configures any registry besides the public one, or whose settings the Count does not know; for gems, that includes a Gemfile line such as a condition or a `git_source`. A PHP package's registry also comes from `composer.lock` when it records one, before the repositories `composer.json` lists. See [package registries](/guide/sources/#package-registries)
+- **Why:** With several registries, the same name can be a private package in one and anyone's package on the public one. The lockfile is the tool's own answer; a Gemfile is Ruby, and uv and Poetry pick indexes by rules the Count has not reproduced, so a guess there is how dependency confusion happens
 
 ### pip requirements files are not maintained {#pip-requirements}
 
