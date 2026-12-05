@@ -376,8 +376,6 @@ def mise-effect [before: record, after: record]: nothing -> record {
 
 def tasks-effect [before: record, after: record]: nothing -> record {
   changed-keys $before $after | each {|task|
-    let old = $before | get --optional $task | default {}
-    let new = $after | get --optional $task | default {}
     if $task in $DOCS_TASKS {
       {docs: true} | effect
     } else {

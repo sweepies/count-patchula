@@ -5477,7 +5477,10 @@ fn mise_settings_and_variables_skip_files_mise_never_loads() {
             ("mise.toml", root),
             ("crates/x/defaults.toml", tools),
             ("crates/x/mise.toml", tools),
-            ("tasks.toml", "[test.tools]\nyarn = \"4.19.0\"\npoetry = \"2.5.2\"\n"),
+            (
+                "tasks.toml",
+                "[test.tools]\nyarn = \"4.19.0\"\npoetry = \"2.5.2\"\n",
+            ),
         ];
         assert_eq!(registry(&files, "crates/x/defaults.toml", name), None);
         assert_eq!(registry(&files, "crates/x/mise.toml", name), moved);
