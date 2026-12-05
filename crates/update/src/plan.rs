@@ -2,7 +2,7 @@ use crate::error::PlanError;
 use futures_util::StreamExt;
 use patchula_config::{Config, PackageId, Registry, split_package};
 use patchula_lockfiles as contract;
-use patchula_manager::{Dependency, Edit, Edits, hash};
+use patchula_manager::{Dependency, Edit, EditForm, Edits, hash};
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository, Update};
 use patchula_words::{Source, Update as UpdateKind};
 use serde::{Deserialize, Serialize};
@@ -844,15 +844,18 @@ pub fn plan(
                 dep.registry.clone(),
             ));
     }
+    let inheritors = inheritors(dependencies);
     let mut groups = BTreeMap::<String, (String, Vec<Item<'_>>)>::new();
     for file in &repo.package_files {
         for reported in &file.dependencies {
             let declared = crate::identity::declaration(&file.path, reported);
             for update in &reported.updates {
-                for dep in dependencies
-                    .iter()
-                    .filter(|d| declared.equivalent(&d.declaration()))
-                {
+                // An inherited reference plans nothing of its own: it rides
+                // its root entry's update, whatever lookup proposed for it.
+                for dep in dependencies.iter().filter(|d| {
+                    declared.equivalent(&d.declaration())
+                        && !matches!(d.form, EditForm::Inherited { .. })
+                }) {
                     // One best proposal per occurrence and track avoids overlapping edits.
                     let track = |u: &Update| match u.update_type {
                         UpdateKind::Pin => "pin",
@@ -898,7 +901,7 @@ pub fn plan(
     }
     let mut named = Vec::new();
     for (identity, (mut label, items)) in groups {
-        let items = superseding(items);
+        let items = inheriting(superseding(items), &inheritors);
         if labels[&label] > 1 {
             let managers: BTreeSet<_> = items.iter().map(|i| manager_slug(i.dep)).collect();
             label = format!(
@@ -1065,7 +1068,18 @@ fn build(
                 keep(&mut hold, Hold::Window);
             }
         }
-        match contract::job(dep, update, &snapshot.paths) {
+        // An inherited reference changes through its root entry's edit, and
+        // the root entry's lock job covers it: a member's own lockfile, its
+        // rules' Cargo wait or their errors never reach the shared branch.
+        // One without its entry in the plan reaches `edits`, which refuses
+        // it.
+        let rides = rides_its_root(dep, items.iter().map(|item| item.dep));
+        let job = if rides {
+            Ok(None)
+        } else {
+            contract::job(dep, update, &snapshot.paths)
+        };
+        match job {
             Ok(Some(mut job)) => {
                 // A Cargo job's wait for unnamed crates is the effective
                 // wait the dependency's rules give the update's own kind,
@@ -1098,6 +1112,7 @@ fn build(
             // a listed workflow that calls it with `$/`; when that cannot
             // be told, the update is held rather than publishing a lock
             // the runner would reject.
+            Ok(None) if rides => {}
             Ok(None) => match contract::actions_composite_job(dep, &snapshot.paths, &read) {
                 Ok(Some(job)) => {
                     lock_jobs.insert(job);
@@ -1126,7 +1141,7 @@ fn build(
                 .unwrap_or(value)
         ));
         // A lockfile-only package changes through its lockfile tool alone.
-        if no_manifest_edit(dep, update) {
+        if no_manifest_edit(dep, update) || rides {
             continue;
         }
         let Some(blob) = snapshot.files.get(&dep.file) else {
@@ -1249,8 +1264,7 @@ fn build(
         keep(
             &mut hold,
             Hold::Blocked(
-                "no editable manifest change: the declaration already allows the target, or is inherited from its workspace root"
-                    .into(),
+                "no editable manifest change: the declaration already allows the target".into(),
             ),
         );
     }
@@ -1461,6 +1475,47 @@ fn superseded(dep: &Dependency, target: &Change) -> bool {
         .chain(declared)
         .filter_map(|current| scheme.parse(current).ok())
         .any(|current| scheme.order(&wanted, &current).is_lt())
+}
+/// The references that inherit each root entry, by the entry's file and
+/// pointer.
+type Inheritors<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a Dependency>>;
+fn inheritors(dependencies: &[Dependency]) -> Inheritors<'_> {
+    let mut out = Inheritors::new();
+    for dep in dependencies {
+        if let EditForm::Inherited { file, pointer } = &dep.form {
+            out.entry((file.as_str(), pointer.as_str()))
+                .or_default()
+                .push(dep);
+        }
+    }
+    out
+}
+/// `items`, each root entry followed by the references that inherit it,
+/// carrying the entry's update: one edit to the entry moves them all, so
+/// they share its branch, its target and its policy, and the PR names
+/// each of them. A reference never plans on its own.
+fn inheriting<'a>(items: Vec<Item<'a>>, inheritors: &Inheritors<'a>) -> Vec<Item<'a>> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let members = inheritors
+            .get(&(item.dep.file.as_str(), item.dep.location.pointer.as_str()))
+            .map_or(&[][..], Vec::as_slice);
+        let (update, current_version, advisories) =
+            (item.update, item.current_version, item.advisories);
+        out.push(item);
+        out.extend(members.iter().map(|dep| Item {
+            dep,
+            update,
+            current_version,
+            advisories,
+        }));
+    }
+    out
+}
+/// Whether `dep` is a reference whose root entry is among `planned`, which
+/// edits the entry for it.
+fn rides_its_root<'a>(dep: &Dependency, mut planned: impl Iterator<Item = &'a Dependency>) -> bool {
+    planned.any(|root| dep.inherits_from(root))
 }
 /// One update per occurrence of a dependency. A `0.x` crate's in-range release
 /// and its next minor share a branch line, so both can reach one branch; only
@@ -1754,6 +1809,13 @@ pub fn batch_plan(
             ));
         }
     }
+    // An inherited reference moves only through its root entry: when the
+    // entry's target left the batch, such as for declarations that now
+    // disagree in the root file, the reference leaves with it.
+    let deps: Vec<&Dependency> = pending.iter().map(|(dep, ..)| *dep).collect();
+    pending.retain(|(dep, ..)| {
+        !matches!(dep.form, EditForm::Inherited { .. }) || rides_its_root(dep, deps.iter().copied())
+    });
     if pending.is_empty() {
         return Ok(None);
     }

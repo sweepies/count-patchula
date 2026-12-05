@@ -21,13 +21,17 @@ pub fn edits(
         Edits::Relock | Edits::Regenerate => return Ok(Vec::new()),
         Edits::Manifest => {}
     }
+    // The version lives in the root entry, which is edited in its place.
+    if let EditForm::Inherited { file, .. } = &dep.form {
+        return Err(format!(
+            "{} is inherited from {file}, and moves only with that declaration",
+            dep.name
+        ));
+    }
     let descriptor = ecosystem(dep.manager);
     let raw = text
         .get(dep.location.start..dep.location.end)
         .ok_or("invalid UTF-8 edit range")?;
-    if descriptor.inventory_only(dep, raw) {
-        return Ok(Vec::new());
-    }
     let replacement = if dep.proposing().pin.commit {
         if value.is_empty()
             || value.contains([' ', '\t', '\r', '\n', '\0', '\'', '"', '#', '@', '\\'])
@@ -66,8 +70,11 @@ pub fn edits(
     }])
 }
 
+/// Why a value cannot be read or written at an inherited reference.
+const INHERITED: &str = "an inherited reference holds no value of its own";
+
 fn scalar(dep: &Dependency, raw: &str) -> Result<String, String> {
-    let syntax = dep.form.syntax();
+    let syntax = dep.form.syntax().ok_or(INHERITED)?;
     if syntax == Syntax::Json {
         serde_json::from_str(raw).map_err(|e| e.to_string())
     } else if syntax == Syntax::Yaml {
@@ -96,7 +103,7 @@ fn quote(dep: &Dependency, raw: &str, target: &str) -> Result<String, String> {
     if target.contains(['\n', '\r', '\0']) {
         return Err("multiline or NUL update is not supported".into());
     }
-    let syntax = dep.form.syntax();
+    let syntax = dep.form.syntax().ok_or(INHERITED)?;
     if syntax == Syntax::InnerToken && target.contains(['"', '\'', '\\']) {
         return Err("unsafe replacement inside a TOML string".into());
     }

@@ -215,7 +215,15 @@ pub fn plan(local: &Local, updates: &[&Update]) -> Result<Plan, String> {
             ));
             continue;
         }
-        let targets: Vec<_> = dependencies.iter().filter(|d| occurrence(d)).collect();
+        let occurrences: Vec<_> = dependencies.iter().filter(|d| occurrence(d)).collect();
+        // A reference whose root entry is among the occurrences moves with
+        // that entry's edit, as on the Count's branch. One whose root lies
+        // elsewhere stays, and `edits` refuses it with its reason.
+        let targets: Vec<_> = occurrences
+            .iter()
+            .copied()
+            .filter(|d| !occurrences.iter().any(|root| d.inherits_from(root)))
+            .collect();
         if let Some(other) = targets
             .iter()
             .find_map(|d| claimed.get(&(d.file.as_str(), d.location.start)))
@@ -426,8 +434,13 @@ mod tests {
 
     /// A tree holding `manifest` as package.json and the bundled config.
     fn tree(manifest: &str) -> (tempfile::TempDir, Local) {
+        tree_of("package.json", manifest)
+    }
+
+    /// A tree holding `manifest` at `file` and the bundled config.
+    fn tree_of(file: &str, manifest: &str) -> (tempfile::TempDir, Local) {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("package.json"), manifest).unwrap();
+        std::fs::write(dir.path().join(file), manifest).unwrap();
         std::fs::write(
             dir.path().join("patchula.pkl"),
             "amends \"PatchulaConfig.pkl\"\n",
@@ -435,6 +448,73 @@ mod tests {
         .unwrap();
         let local = local(dir.path(), None).unwrap();
         (dir, local)
+    }
+
+    /// The update the lookup reports for `name` in `file`, moving to
+    /// `target`: one entry holding every occurrence the tree declares at
+    /// the same current value, as the report merges them.
+    fn reported(local: &Local, file: &str, name: &str, target: &str) -> Update {
+        let scanner = patchula_manager::Scanner::new(&local.config).unwrap();
+        let view = futures_executor::block_on(patchula_engine::repository::local_view(
+            &local.dir,
+            &scanner,
+            &local.config,
+        ))
+        .unwrap();
+        let found: Vec<_> = scanner
+            .extract(&view.files)
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .filter(|d| d.file == file && d.name == name)
+            .collect();
+        let first = &found[0];
+        assert!(found.iter().all(|d| d.current == first.current));
+        let mut update = npm_update(name, &first.current, target);
+        update.file = file.into();
+        update.manager = first.manager;
+        update.package = first.package.clone();
+        update.starts = found.iter().map(|d| d.location.start).collect();
+        update
+    }
+
+    /// A file that holds both a workspace root's entry and a reference that
+    /// inherits it moves through the entry's edit alone, which carries the
+    /// reference with it.
+    #[test]
+    fn a_reference_moves_with_its_root_entry_in_the_same_file() {
+        let cargo = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                     [workspace]\n\n[workspace.dependencies]\nserde = \"1.0\"\n\n\
+                     [dependencies]\nserde.workspace = true\n";
+        let bun = r#"{"workspaces":{"packages":["packages/*"],"catalog":{"is-number":"^7.0.0"}},"dependencies":{"is-number":"catalog:"}}"#;
+        for (file, manifest, name, target, from, to) in [
+            ("Cargo.toml", cargo, "serde", "1.1", "\"1.0\"", "\"1.1\""),
+            (
+                "package.json",
+                bun,
+                "is-number",
+                "^7.1.0",
+                "\"^7.0.0\"",
+                "\"^7.1.0\"",
+            ),
+        ] {
+            let (dir, local) = tree_of(file, manifest);
+            let update = reported(&local, file, name, target);
+            assert_eq!(
+                update.starts.len(),
+                2,
+                "{file}: the entry and its reference"
+            );
+            let plan = plan(&local, &[&update]).unwrap();
+            assert_eq!(plan.skipped, [], "{file}");
+            assert_eq!(plan.applied, [0], "{file}");
+            plan.write(dir.path()).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(file)).unwrap(),
+                manifest.replace(from, to),
+                "{file}"
+            );
+        }
     }
 
     /// The manifest offset of `dep`'s quoted current version, which is what

@@ -217,13 +217,21 @@ pub enum EditForm {
     /// when the whole file is regenerated, never on its own. `regenerated`
     /// says whether the run regenerates the file at all.
     Generated { syntax: Syntax, regenerated: bool },
+    /// A reference that takes its version from another declaration, the
+    /// root entry at `pointer` in `file`: a Cargo `workspace = true`
+    /// member, a `catalog:` specifier, a project under NuGet central
+    /// package management. It has no value of its own and moves only when
+    /// that entry does; the location is the reference itself.
+    Inherited { file: String, pointer: String },
 }
 impl EditForm {
-    /// The syntax the located value is spelled in.
-    pub fn syntax(&self) -> Syntax {
+    /// The syntax the located value is spelled in; `None` for an
+    /// inherited reference, which locates no value.
+    pub fn syntax(&self) -> Option<Syntax> {
         match self {
-            Self::Scalar(syntax) | Self::Generated { syntax, .. } => *syntax,
-            Self::Image { syntax, .. } => *syntax,
+            Self::Scalar(syntax) | Self::Generated { syntax, .. } => Some(*syntax),
+            Self::Image { syntax, .. } => Some(*syntax),
+            Self::Inherited { .. } => None,
         }
     }
 }
@@ -322,6 +330,19 @@ pub enum CargoCooldown {
     /// A committed cooldown the Count cannot read.
     Unread(String),
 }
+/// A workspace member glob, read as a path the way Cargo, pnpm, Yarn and
+/// Bun read theirs: `*` and `?` stop at a `/`, `**` crosses directories,
+/// and `[abc]` picks a character. globset compiles it to an automaton, so a
+/// hostile pattern costs time linear in the path, not exponential. A
+/// pattern that does not compile matches nothing.
+pub(crate) fn path_glob(pattern: &str) -> Option<globset::GlobMatcher> {
+    let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|glob| glob.compile_matcher())
+}
 /// A key as one token of a JSON Pointer, which escapes `~` and `/`.
 pub(crate) fn pointer_token(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
@@ -404,6 +425,16 @@ impl Dependency {
             kinds.push(DependencyKind::ReferenceData);
         }
         kinds
+    }
+    /// Whether this is a reference that takes its version from `root`, so
+    /// that editing `root` moves it.
+    pub fn inherits_from(&self, root: &Dependency) -> bool {
+        let EditForm::Inherited { file, pointer } = &self.form else {
+            return false;
+        };
+        root.file == *file
+            && root.location.pointer == *pointer
+            && !matches!(root.form, EditForm::Inherited { .. })
     }
     /// The declaration this dependency is, for identity keys and comparisons.
     pub fn declaration(&self) -> Declaration<'_> {
@@ -643,10 +674,6 @@ pub(crate) trait Ecosystem {
     /// this ecosystem's lockfile readers emit `Locked` entries.
     fn locked_source(&self) -> Option<Source> {
         None
-    }
-    /// Whether `dep` is inventory the Count records but never edits.
-    fn inventory_only(&self, _dep: &Dependency, _raw: &str) -> bool {
-        false
     }
     /// The replacement `value` takes in `dep`'s declared form, when the
     /// ecosystem wraps versions, or `None` for the plain scalar.

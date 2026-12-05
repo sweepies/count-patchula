@@ -30,6 +30,12 @@ short hash of what the branch updates, such as
 `patchula/go-go-github-com-sirupsen-logrus-1.x-3f2a9c01`. The hash stays
 the same from run to run.
 
+A member that refers to a [root
+entry](/guide/managers/#declarations-kept-at-a-root), such as a Cargo
+`workspace = true` or a `catalog:` specifier, has no branch of its own: it
+moves on the root entry's branch, so several members on one entry make one
+update, not one each.
+
 `prs.branch` may be at most 200 characters, so every branch name stays within
 Git's limits; a longer prefix is refused when the config loads.
 

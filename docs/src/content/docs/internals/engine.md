@@ -209,7 +209,11 @@ the plan or leaves the evidence unknown, as for a file the run never fetched.
 
 **Edits.** The updater derives branches and scalar edits from proposals and
 extracted locations, with explicit renderers for forms such as npm aliases,
-Cargo inheritance, action refs and comments, and Go directive prefixes. Edits
+action refs and comments, and Go directive prefixes. A reference that
+inherits its version from a root entry (Cargo `workspace = true`, a
+`catalog:` specifier, a versionless NuGet reference under central package
+management) is never edited: planning puts it on its root entry's branch,
+with the entry's update, and the entry's edit moves it. Edits
 apply in descending byte order after overlap and UTF-8 boundary checks, so all
 surrounding text is preserved. A location that cannot be edited safely, such
 as a generated Flux bundle or an expanded Docker `ARG`, is reported as skipped.

@@ -557,7 +557,14 @@ fn hk_plans(config: &Config, tool: &str, package: &str, release: &str) -> Vec<Pl
     };
     let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
     for dep in &dependencies {
-        let updates = evaluator.propose(dep, &catalog).unwrap();
+        // An inherited reference rides its root entry whatever lookup
+        // proposed for it, so a rule only it selects may fail to evaluate.
+        let updates = match &dep.form {
+            patchula_manager::EditForm::Inherited { .. } => {
+                evaluator.propose(dep, &catalog).unwrap_or_default()
+            }
+            _ => evaluator.propose(dep, &catalog).unwrap(),
+        };
         assert_eq!(updates.len(), 1, "{updates:?}");
         package_files
             .entry(&dep.file)
@@ -2963,4 +2970,553 @@ fn a_rule_error_holds_lockfile_maintenance() {
     assert_eq!(plan.action().status, BranchStatus::Skipped);
     let reason = plan.action().reason.as_deref().unwrap_or_default();
     assert_eq!(reason, "tokio: invalid version or requirement: >>1");
+}
+
+/// Plans for `files`, each extracted dependency, inherited references
+/// included, proposed by lookup against a catalog of `versions`.
+fn proposed_plans(
+    config: &Config,
+    files: &BTreeMap<String, String>,
+    versions: &[&str],
+) -> Vec<Plan> {
+    let dependencies = patchula_manager::Scanner::new(config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(files))
+        .unwrap()
+        .dependencies;
+    let evaluator = patchula_lookup::Evaluator::new(
+        config,
+        patchula_lookup::Context {
+            dependencies: dependencies.iter().collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let catalog = patchula_datasource::Catalog {
+        versions: versions
+            .iter()
+            .map(|v| patchula_datasource::Version {
+                version: (*v).into(),
+                published_at: None,
+                digest: None,
+                deprecated: false,
+                yanked: false,
+                prerelease: false,
+                unchecked: false,
+            })
+            .collect(),
+        dist_tags: Default::default(),
+    };
+    let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
+    for dep in &dependencies {
+        // An inherited reference rides its root entry whatever lookup
+        // proposed for it, so a rule only it selects may fail to evaluate.
+        let updates = match &dep.form {
+            patchula_manager::EditForm::Inherited { .. } => {
+                evaluator.propose(dep, &catalog).unwrap_or_default()
+            }
+            _ => evaluator.propose(dep, &catalog).unwrap(),
+        };
+        package_files
+            .entry(&dep.file)
+            .or_default()
+            .push(serde_json::json!({
+                "manager": dep.manager, "name": dep.name, "package": dep.package,
+                "current": {"value": dep.current, "version": dep.resolved.as_deref().unwrap_or(&dep.current), "digest": null},
+                "updates": updates,
+            }));
+    }
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::Value::Array(
+        package_files
+            .into_iter()
+            .map(|(path, dependencies)| serde_json::json!({"path": path, "dependencies": dependencies}))
+            .collect(),
+    ))
+    .unwrap();
+    crate::plan(
+        &repository,
+        config,
+        &dependencies,
+        &snapshot(files),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap()
+}
+/// A Cargo workspace whose root declares `serde = "1.0"`: `a` inherits it,
+/// `b` inherits it as a dev-dependency, and `c` declares its own.
+fn cargo_workspace() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "Cargo.toml".into(),
+            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\nserde = \"1.0\"\n".into(),
+        ),
+        (
+            "crates/a/Cargo.toml".into(),
+            "[package]\nname = \"a\"\n[dependencies]\nserde.workspace = true\n".into(),
+        ),
+        (
+            "crates/b/Cargo.toml".into(),
+            "[package]\nname = \"b\"\n[dev-dependencies]\nserde = { workspace = true, features = [\"derive\"] }\n".into(),
+        ),
+        (
+            "crates/c/Cargo.toml".into(),
+            "[package]\nname = \"c\"\n[dependencies]\nserde = \"1.0.5\"\n".into(),
+        ),
+        (
+            "Cargo.lock".into(),
+            "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n\n[[package]]\nname = \"b\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n\n[[package]]\nname = \"c\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.5\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n".into(),
+        ),
+    ])
+}
+/// Only a major release: no in-range lock-only branch beside it.
+const SERDE: [&str; 3] = ["1.0.0", "1.0.5", "2.0.0"];
+/// The files each plan's changes name, sorted.
+fn changed_files(plan: &Plan) -> BTreeSet<&str> {
+    plan.changes().iter().map(|c| c.file.as_str()).collect()
+}
+fn rule(files: &str, apply: serde_json::Value) -> patchula_config::Rule {
+    serde_json::from_value(serde_json::json!({
+        "note": "test",
+        "select": {"packages": [], "dependencies": [], "managers": [], "files": [files],
+            "updates": [], "sources": [], "kinds": [], "current": null},
+        "apply": apply,
+    }))
+    .unwrap()
+}
+
+/// One edit to the workspace root moves every member that inherits the
+/// entry: one branch writes the root and the member with its own
+/// requirement, names every member, and leaves the inheriting manifests
+/// as they are.
+#[test]
+fn a_workspace_root_entry_moves_its_members_on_one_branch() {
+    let files = cargo_workspace();
+    let plans = proposed_plans(&config(), &files, &SERDE);
+    assert_eq!(
+        plans.len(),
+        1,
+        "{:#?}",
+        plans.iter().map(Plan::action).collect::<Vec<_>>()
+    );
+    let plan = &plans[0];
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Cargo.toml", "crates/c/Cargo.toml"]
+    );
+    assert!(plan.contents()["Cargo.toml"].contains("serde = \"2.0\""));
+    assert_eq!(
+        changed_files(plan),
+        BTreeSet::from([
+            "Cargo.toml",
+            "crates/a/Cargo.toml",
+            "crates/b/Cargo.toml",
+            "crates/c/Cargo.toml"
+        ])
+    );
+    // Every member moves to the root entry's target.
+    for change in plan.changes() {
+        assert_eq!(change.version.as_deref(), Some("2.0.0"), "{change:?}");
+    }
+    assert!(plan.lock_jobs().iter().all(|job| job.directory.is_empty()));
+    assert!(!plan.lock_jobs().is_empty());
+}
+
+/// A rule that selects only a member's manifest does not split its
+/// inherited reference from the root entry: the reference rides the
+/// root's branch, and no branch is held for want of an edit.
+#[test]
+fn a_member_rule_never_splits_an_inherited_reference_from_its_root() {
+    let files = cargo_workspace();
+    let mut config = config();
+    config
+        .rules
+        .push(rule("crates/a/**", serde_json::json!({"group": "a-stack"})));
+    let plans = proposed_plans(&config, &files, &SERDE);
+    assert_eq!(
+        plans.len(),
+        1,
+        "{:#?}",
+        plans.iter().map(Plan::action).collect::<Vec<_>>()
+    );
+    assert_eq!(plans[0].action().status, BranchStatus::Planned);
+    assert!(changed_files(&plans[0]).contains("crates/a/Cargo.toml"));
+    assert!(plans[0].contents().contains_key("Cargo.toml"));
+}
+
+/// The root entry decides: when its rules leave it alone, no branch claims
+/// to move the members that inherit it.
+#[test]
+fn an_inactive_root_entry_moves_no_member() {
+    let files = cargo_workspace();
+    let mut config = config();
+    config
+        .rules
+        .push(rule("Cargo.toml", serde_json::json!({"active": false})));
+    let plans = proposed_plans(&config, &files, &SERDE);
+    for plan in &plans {
+        assert_eq!(
+            plan.action().status,
+            BranchStatus::Planned,
+            "{:?}",
+            plan.action()
+        );
+        let named = changed_files(plan);
+        assert!(!named.contains("crates/a/Cargo.toml"), "{named:?}");
+        assert!(!named.contains("crates/b/Cargo.toml"), "{named:?}");
+        assert!(!plan.contents().contains_key("Cargo.toml"));
+    }
+    assert!(
+        plans
+            .iter()
+            .any(|plan| plan.contents().contains_key("crates/c/Cargo.toml"))
+    );
+}
+
+/// A pnpm catalog entry moves once, in `pnpm-workspace.yaml`, on one branch
+/// that names every member using it and regenerates the workspace lock.
+#[test]
+fn a_catalog_entry_moves_its_members_on_one_branch() {
+    let files = BTreeMap::from([
+        (
+            "pnpm-workspace.yaml".to_string(),
+            "packages: [packages/*]\ncatalog:\n  zod: 3.23.8\n".to_string(),
+        ),
+        ("package.json".into(), "{\"private\":true}".into()),
+        (
+            "packages/a/package.json".into(),
+            "{\"dependencies\":{\"zod\":\"catalog:\"}}".into(),
+        ),
+        (
+            "packages/b/package.json".into(),
+            "{\"devDependencies\":{\"zod\":\"catalog:default\"}}".into(),
+        ),
+        ("pnpm-lock.yaml".into(), "lockfileVersion: '9.0'\n".into()),
+    ]);
+    let plans = proposed_plans(&config(), &files, &["3.23.8", "3.24.0"]);
+    assert_eq!(
+        plans.len(),
+        1,
+        "{:#?}",
+        plans.iter().map(Plan::action).collect::<Vec<_>>()
+    );
+    let plan = &plans[0];
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["pnpm-workspace.yaml"]
+    );
+    assert!(plan.contents()["pnpm-workspace.yaml"].contains("zod: 3.24.0"));
+    assert_eq!(
+        changed_files(plan),
+        BTreeSet::from([
+            "packages/a/package.json",
+            "packages/b/package.json",
+            "pnpm-workspace.yaml"
+        ])
+    );
+    assert!(!plan.lock_jobs().is_empty());
+    assert!(plan.lock_jobs().iter().all(|job| job.directory.is_empty()));
+}
+
+/// Under NuGet central package management the version moves in
+/// `Directory.Packages.props`, and the branch names each project that
+/// inherits it.
+#[test]
+fn a_central_package_version_moves_its_projects_on_one_branch() {
+    let files = BTreeMap::from([
+        (
+            "Directory.Packages.props".to_string(),
+            "<Project><ItemGroup><PackageVersion Include=\"Serilog\" Version=\"4.0.0\" /></ItemGroup></Project>\n".to_string(),
+        ),
+        (
+            "src/App/App.csproj".into(),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Serilog\" /></ItemGroup></Project>\n".into(),
+        ),
+        (
+            "src/Lib/Lib.csproj".into(),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Serilog\" /></ItemGroup></Project>\n".into(),
+        ),
+    ]);
+    let plans = proposed_plans(&config(), &files, &["4.0.0", "4.1.0"]);
+    assert_eq!(
+        plans.len(),
+        1,
+        "{:#?}",
+        plans.iter().map(Plan::action).collect::<Vec<_>>()
+    );
+    let plan = &plans[0];
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Directory.Packages.props"]
+    );
+    assert!(plan.contents()["Directory.Packages.props"].contains("Version=\"4.1.0\""));
+    assert_eq!(
+        changed_files(plan),
+        BTreeSet::from([
+            "Directory.Packages.props",
+            "src/App/App.csproj",
+            "src/Lib/Lib.csproj"
+        ])
+    );
+}
+
+/// A batch that carries a workspace PR's targets moves the root entry once
+/// for the root and its members alike.
+#[test]
+fn a_batch_moves_an_inherited_reference_through_its_root_entry() {
+    let files = cargo_workspace();
+    let config = config();
+    let dependencies = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies;
+    let target = |file: &str| crate::plan::Change {
+        file: file.into(),
+        current: "1.0".into(),
+        value: Some("2.0".into()),
+        version: Some("2.0.0".into()),
+        kind: patchula_words::Update::Major,
+        ..cargo_change("serde", "1.0", "2.0.0")
+    };
+    let plan = crate::plan::batch_plan(
+        &repo(),
+        &config,
+        &dependencies,
+        &snapshot(&files),
+        batched(vec![target("Cargo.toml"), target("crates/a/Cargo.toml")]),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap()
+    .expect("a batch plan");
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Cargo.toml"]
+    );
+    assert!(plan.contents()["Cargo.toml"].contains("serde = \"2.0\""));
+    assert!(changed_files(&plan).contains("crates/a/Cargo.toml"));
+}
+
+/// The one plan `files` give, which must be planned.
+fn single_planned(config: &Config, files: &BTreeMap<String, String>, versions: &[&str]) -> Plan {
+    let mut plans = proposed_plans(config, files, versions);
+    assert_eq!(
+        plans.len(),
+        1,
+        "{:#?}",
+        plans.iter().map(Plan::action).collect::<Vec<_>>()
+    );
+    let plan = plans.remove(0);
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    plan
+}
+
+/// A member that rides its root entry adds no lock job of its own: the
+/// root entry's job covers it. A stray lock beside a member, one the Count
+/// cannot run or one it can, neither holds nor widens the shared branch.
+#[test]
+fn a_member_lockfile_adds_no_lock_job_to_its_root_branch() {
+    let files = BTreeMap::from([
+        (
+            "pnpm-workspace.yaml".to_string(),
+            "packages: [packages/*]\ncatalog:\n  zod: 3.23.8\n".to_string(),
+        ),
+        ("package.json".into(), "{\"private\":true}".into()),
+        ("pnpm-lock.yaml".into(), "lockfileVersion: '9.0'\n".into()),
+        (
+            "packages/a/package.json".into(),
+            "{\"dependencies\":{\"zod\":\"catalog:\"}}".into(),
+        ),
+        ("packages/a/bun.lockb".into(), String::new()),
+        (
+            "packages/b/package.json".into(),
+            "{\"devDependencies\":{\"zod\":\"catalog:\"}}".into(),
+        ),
+        (
+            "packages/b/package-lock.json".into(),
+            "{\"lockfileVersion\":3,\"packages\":{}}".into(),
+        ),
+    ]);
+    let plan = single_planned(&config(), &files, &["3.23.8", "3.24.0"]);
+    assert_eq!(
+        changed_files(&plan),
+        BTreeSet::from([
+            "packages/a/package.json",
+            "packages/b/package.json",
+            "pnpm-workspace.yaml"
+        ])
+    );
+    assert!(!plan.lock_jobs().is_empty());
+    assert!(
+        plan.lock_jobs().iter().all(|job| job.directory.is_empty()),
+        "{:?}",
+        plan.lock_jobs()
+    );
+}
+
+/// A Cargo member with a stray `Cargo.lock` of its own still relocks only
+/// the workspace lock.
+#[test]
+fn a_cargo_member_lockfile_is_not_relocked() {
+    let mut files = cargo_workspace();
+    files.insert("crates/a/Cargo.lock".into(), files["Cargo.lock"].clone());
+    let plan = single_planned(&config(), &files, &SERDE);
+    assert!(!plan.lock_jobs().is_empty());
+    assert!(
+        plan.lock_jobs().iter().all(|job| job.directory.is_empty()),
+        "{:?}",
+        plan.lock_jobs()
+    );
+}
+
+/// The shared lock waits as the root entry's rules say: a member-scoped
+/// `waitHours` changes nothing, and a member rule that cannot be evaluated
+/// does not hold the shared branch.
+#[test]
+fn member_rules_do_not_change_the_shared_cargo_wait() {
+    let files = cargo_workspace();
+    let cargo_waits = |plan: &Plan| -> Vec<u32> {
+        plan.lock_jobs()
+            .iter()
+            .filter(|job| job.ecosystem == Ecosystem::Cargo)
+            .map(|job| job.wait_hours)
+            .collect()
+    };
+    let root_only = cargo_waits(&single_planned(&config(), &files, &SERDE));
+    assert_eq!(root_only.len(), 1, "{root_only:?}");
+
+    let mut lowered = config();
+    lowered
+        .rules
+        .push(rule("crates/a/**", serde_json::json!({"waitHours": 0})));
+    lowered
+        .rules
+        .push(rule("crates/b/**", serde_json::json!({"waitHours": 9000})));
+    assert_eq!(
+        cargo_waits(&single_planned(&lowered, &files, &SERDE)),
+        root_only
+    );
+
+    let mut broken = config();
+    broken.rules.push(
+        serde_json::from_value(serde_json::json!({
+            "note": "test",
+            "select": {"packages": [], "dependencies": [], "managers": [], "files": ["crates/a/**"],
+                "updates": [], "sources": [], "kinds": [], "current": "semver:>>1"},
+            "apply": {"waitHours": 72},
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        cargo_waits(&single_planned(&broken, &files, &SERDE)),
+        root_only
+    );
+}
+
+/// A batch drops an inherited reference whose root entry's target left it:
+/// here the root file moved on and now declares the crate twice with
+/// different requirements, so the root target cannot be told apart. The
+/// member leaves with it rather than holding the batch, and the rest of the
+/// batch still moves.
+#[test]
+fn a_batch_drops_a_member_whose_root_target_left() {
+    let files = BTreeMap::from([
+        (
+            "Cargo.toml".to_string(),
+            "[package]\nname = \"root\"\n[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\nserde = \"1.1\"\n[dev-dependencies]\nserde = \"1.0.5\"\n".to_string(),
+        ),
+        (
+            "crates/a/Cargo.toml".into(),
+            "[package]\nname = \"a\"\n[dependencies]\nserde.workspace = true\n".into(),
+        ),
+        (
+            "crates/c/Cargo.toml".into(),
+            "[package]\nname = \"c\"\n[dependencies]\nserde = \"1.0.5\"\n".into(),
+        ),
+    ]);
+    let config = config();
+    let dependencies = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies;
+    let target = |file: &str, current: &str| crate::plan::Change {
+        file: file.into(),
+        current: current.into(),
+        value: Some("2.0".into()),
+        version: Some("2.0.0".into()),
+        kind: patchula_words::Update::Major,
+        ..cargo_change("serde", current, "2.0.0")
+    };
+    let plan = crate::plan::batch_plan(
+        &repo(),
+        &config,
+        &dependencies,
+        &snapshot(&files),
+        batched(vec![
+            target("Cargo.toml", "1.0"),
+            target("crates/a/Cargo.toml", "1.0"),
+            target("crates/c/Cargo.toml", "1.0.5"),
+        ]),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap()
+    .expect("a batch plan");
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        changed_files(&plan),
+        BTreeSet::from(["crates/c/Cargo.toml"])
+    );
 }

@@ -29,7 +29,9 @@ one item each, and taking one out leaves the others in.
 There is one batch per repository and base branch. It applies every item's edit
 to the current base, and regenerates lockfiles once for the whole set, so a batch
 of eight npm updates runs aube once, not eight times. Items whose targets the
-base already meets, or has since moved past, drop out.
+base already meets, or has since moved past, drop out. A member that refers
+to a [root entry](/guide/managers/#declarations-kept-at-a-root) moves only
+through it, so when the root entry's target drops out, the member does too.
 
 A reviewed version that has since been yanked or deprecated holds the whole
 batch: the batch is left as it is, with the reason in the report, until that

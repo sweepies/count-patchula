@@ -53,21 +53,25 @@ fn registry(value: &str) -> bool {
     !source && !tarball
 }
 
+/// The fields of a manifest that declare dependencies, with their kinds.
+const DEPENDENCY_FIELDS: [(&str, DependencyKind); 4] = [
+    ("dependencies", DependencyKind::Production),
+    ("devDependencies", DependencyKind::Development),
+    ("peerDependencies", DependencyKind::Peer),
+    ("optionalDependencies", DependencyKind::Optional),
+];
+
 pub(super) fn extract(
     path: &str,
     text: &Lines<'_>,
     manager: Manager,
     files: &BTreeMap<&str, Resolution>,
+    catalogs: &Catalogs,
 ) -> Result<Vec<Dependency>, String> {
     let root = ast(text, false)?;
     let object = root.as_object().ok_or("package.json must be an object")?;
     let mut deps = Vec::new();
-    for (field, kind) in [
-        ("dependencies", DependencyKind::Production),
-        ("devDependencies", DependencyKind::Development),
-        ("peerDependencies", DependencyKind::Peer),
-        ("optionalDependencies", DependencyKind::Optional),
-    ] {
+    for (field, kind) in DEPENDENCY_FIELDS {
         if let Some(values) = object.get_object(field) {
             collect(
                 path,
@@ -79,6 +83,45 @@ pub(super) fn extract(
                 false,
                 &mut deps,
             );
+            // A `catalog:` specifier inherits the catalog entry's range.
+            for prop in &values.properties {
+                let name = prop.name.as_str();
+                let Some(value) = prop.value.as_string_lit() else {
+                    continue;
+                };
+                let Some(catalog) = value.value.strip_prefix("catalog:") else {
+                    continue;
+                };
+                let Some(entry) = catalogs.entry(path, catalog, name) else {
+                    continue;
+                };
+                deps.push(Dependency {
+                    cooldown: None,
+                    manager,
+                    file: path.into(),
+                    location: Location::new(
+                        text,
+                        value.start(),
+                        value.end(),
+                        format!("/{field}/{}", escape(name)),
+                    ),
+                    form: EditForm::Inherited {
+                        file: entry.file.clone(),
+                        pointer: entry.pointer.clone(),
+                    },
+                    name: name.into(),
+                    package: entry.package.clone(),
+                    kind,
+                    current: entry.current.clone(),
+                    resolved: None,
+                    digest: None,
+                    source: Source::Npm,
+                    scheme: Scheme::Semver,
+                    extract: None,
+                    included_by: None,
+                    registry: None,
+                });
+            }
         }
     }
     for field in ["overrides", "resolutions"] {
@@ -364,6 +407,268 @@ fn resolved(
         directory = directory.rsplit_once('/').map_or("", |(p, _)| p);
     }
     Ok(None)
+}
+
+/// A catalog entry a `catalog:` specifier inherits from: the file and
+/// pointer of its range, and the package and range it names.
+pub(super) struct CatalogEntry {
+    file: String,
+    pointer: String,
+    package: String,
+    current: String,
+}
+/// The folders a workspace definition makes members: its `packages` or
+/// `workspaces` globs, relative to its own folder, `!` negating.
+struct Members {
+    include: Vec<globset::GlobMatcher>,
+    exclude: Vec<globset::GlobMatcher>,
+}
+impl Members {
+    fn new<'a>(patterns: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut include, mut exclude) = (Vec::new(), Vec::new());
+        for pattern in patterns {
+            match pattern.strip_prefix('!') {
+                Some(pattern) => exclude.extend(path_glob(pattern)),
+                None => include.extend(path_glob(pattern)),
+            }
+        }
+        Self { include, exclude }
+    }
+    /// Whether the folder `dir`, relative to the definition, is a member.
+    fn covers(&self, dir: &str) -> bool {
+        self.include.iter().any(|glob| glob.is_match(dir))
+            && !self.exclude.iter().any(|glob| glob.is_match(dir))
+    }
+}
+/// Workspace definitions by folder; `None` for one whose file the Count
+/// could not read or parse, which may cover any folder.
+type Workspaces = BTreeMap<String, Option<Members>>;
+
+/// The folder holding `dir`, or `None` for the repository root.
+fn parent(dir: &str) -> Option<&str> {
+    (!dir.is_empty()).then(|| dir.rsplit_once('/').map_or("", |(dir, _)| dir))
+}
+fn join(dir: &str, leaf: &str) -> String {
+    if dir.is_empty() {
+        leaf.to_owned()
+    } else {
+        format!("{dir}/{leaf}")
+    }
+}
+/// The workspace root of the folder `dir`: the outermost folder above it
+/// whose own globs make it a member, or `dir` itself when none does. pnpm
+/// and Bun hold only the folders a root's own globs match, so a member's
+/// definition neither applies (pnpm warns that its settings do not) nor
+/// makes the folders it lists members of the root. Yarn's workspaces add
+/// the folders their own `workspaces` list (`transitive`), so for Yarn the
+/// search climbs again from the root it found until no definition covers
+/// it. `None` when an unread definition could change the answer.
+fn workspace_root<'a>(definitions: &Workspaces, dir: &'a str, transitive: bool) -> Option<&'a str> {
+    let mut root = dir;
+    loop {
+        let mut outer = None;
+        let mut up = root;
+        while let Some(next) = parent(up) {
+            up = next;
+            let relative = if up.is_empty() {
+                root
+            } else {
+                &root[up.len() + 1..]
+            };
+            match definitions.get(up) {
+                Some(None) => return None,
+                Some(Some(members)) if members.covers(relative) => outer = Some(up),
+                _ => {}
+            }
+        }
+        match outer {
+            Some(outer) if transitive => root = outer,
+            Some(outer) => return Some(outer),
+            None => return Some(root),
+        }
+    }
+}
+
+/// Every catalog the repository declares, and the workspace definitions
+/// that decide which one a `catalog:` specifier reads. pnpm reads catalogs
+/// only from the root `pnpm-workspace.yaml`, Bun only from the root
+/// `package.json`, and Yarn from the `.yarnrc.yml` at the project root and
+/// those above it, the nearest listing a package winning. A catalog file
+/// inside a member is never read.
+#[derive(Default)]
+pub(super) struct Catalogs {
+    /// Each entry by its file, its catalog's name (`default` for the
+    /// default catalog) and the package key.
+    entries: BTreeMap<(String, String, String), Vec<CatalogEntry>>,
+    /// pnpm's `pnpm-workspace.yaml` definitions.
+    pnpm: Workspaces,
+    /// The `workspaces` of each `package.json` declaring them, which Yarn
+    /// and Bun share.
+    workspaces: Workspaces,
+    /// Each `.yarnrc.yml` by folder, and whether the Count read it.
+    yarnrc: BTreeMap<String, bool>,
+}
+impl Catalogs {
+    pub(super) fn new(files: &Files, manager: Manager) -> Self {
+        let none = Self::default();
+        let mut out = Self::default();
+        for (path, text) in files {
+            let leaf = crate::roles::leaf(path);
+            let dir = parent(path).unwrap_or_default().to_owned();
+            let text = text.read().ok();
+            let lines = text.map(Lines::new);
+            let deps = match leaf {
+                // A file whose catalogs the Count cannot parse or locate is
+                // unread: it could decide any reference below it.
+                "pnpm-workspace.yaml" => {
+                    let deps = lines
+                        .as_ref()
+                        .and_then(|lines| catalogs(path, lines, manager).ok());
+                    let packages = lines.as_ref().filter(|_| deps.is_some()).and_then(|lines| {
+                        let documents = lines.yaml_documents().ok()?;
+                        let packages = documents
+                            .first()
+                            .and_then(|document| document.get("packages"))
+                            .and_then(serde_yaml_ng::Value::as_sequence)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(serde_yaml_ng::Value::as_str);
+                        Some(Members::new(packages))
+                    });
+                    out.pnpm.insert(dir, packages);
+                    deps
+                }
+                ".yarnrc.yml" => {
+                    let deps = lines
+                        .as_ref()
+                        .and_then(|lines| catalogs(path, lines, manager).ok());
+                    out.yarnrc.insert(dir, deps.is_some());
+                    deps
+                }
+                "package.json" => {
+                    match text {
+                        None => {
+                            out.workspaces.insert(dir, None);
+                        }
+                        Some(text) if text.contains("workspaces") => match workspaces(text) {
+                            Ok(Some(members)) => {
+                                out.workspaces.insert(dir, Some(members));
+                            }
+                            Ok(None) => {}
+                            Err(()) => {
+                                out.workspaces.insert(dir, None);
+                            }
+                        },
+                        Some(_) => {}
+                    }
+                    lines
+                        .filter(|_| text.is_some_and(|text| text.contains("catalog")))
+                        .map(|lines| {
+                            extract(path, &lines, manager, &BTreeMap::new(), &none)
+                                .unwrap_or_default()
+                        })
+                }
+                _ => continue,
+            };
+            for dep in deps.into_iter().flatten() {
+                let tokens: Vec<&str> = dep.location.pointer.split('/').skip(1).collect();
+                // pnpm reads `catalogs.default` as the default catalog.
+                let catalog = match tokens.as_slice() {
+                    ["0" | "workspaces", "catalog", _] | ["catalog", _] => "default".to_owned(),
+                    ["0" | "workspaces", "catalogs", name, _] | ["catalogs", name, _] => {
+                        name.replace("~1", "/").replace("~0", "~")
+                    }
+                    _ => continue,
+                };
+                out.entries
+                    .entry((dep.file.clone(), catalog, dep.name.clone()))
+                    .or_default()
+                    .push(CatalogEntry {
+                        file: dep.file,
+                        pointer: dep.location.pointer,
+                        package: dep.package,
+                        current: dep.current,
+                    });
+            }
+        }
+        out
+    }
+    /// The entries `file`'s `catalog` lists for `name`.
+    fn listed(&self, file: String, catalog: &str, name: &str) -> &[CatalogEntry] {
+        self.entries
+            .get(&(file, catalog.to_owned(), name.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+    /// The entry the `catalog:` specifier naming `catalog` gives `name` in
+    /// the manifest at `path`, read from its workspace root as each tool
+    /// reads it. Two entries that could both apply, or an unread file that
+    /// could decide, leave the specifier unlinked rather than guessed at.
+    fn entry(&self, path: &str, catalog: &str, name: &str) -> Option<&CatalogEntry> {
+        let catalog = if catalog.is_empty() {
+            "default"
+        } else {
+            catalog
+        };
+        let dir = parent(path).unwrap_or_default();
+        let mut found = Vec::new();
+        let root = workspace_root(&self.pnpm, dir, false)?;
+        match self.pnpm.get(root) {
+            Some(None) => return None,
+            Some(Some(_)) => {
+                found.extend(self.listed(join(root, "pnpm-workspace.yaml"), catalog, name))
+            }
+            None => {}
+        }
+        let root = workspace_root(&self.workspaces, dir, false)?;
+        match self.workspaces.get(root) {
+            Some(None) => return None,
+            // Bun reads catalogs only from a root that declares workspaces.
+            Some(Some(_)) => found.extend(self.listed(join(root, "package.json"), catalog, name)),
+            None => {}
+        }
+        let root = workspace_root(&self.workspaces, dir, true)?;
+        let mut up = Some(root);
+        while let Some(dir) = up {
+            match self.yarnrc.get(dir) {
+                Some(false) => return None,
+                Some(true) => {
+                    let listed = self.listed(join(dir, ".yarnrc.yml"), catalog, name);
+                    if !listed.is_empty() {
+                        found.extend(listed);
+                        break;
+                    }
+                }
+                None => {}
+            }
+            up = parent(dir);
+        }
+        match found.as_slice() {
+            [entry] => Some(entry),
+            _ => None,
+        }
+    }
+}
+/// The member globs of a `package.json`'s `workspaces`, an array or an
+/// object's `packages` array: `Ok(None)` when it declares none, `Err` when
+/// the manifest does not parse.
+fn workspaces(text: &str) -> Result<Option<Members>, ()> {
+    let root = ast(text, false).map_err(|_| ())?;
+    let object = root.as_object().ok_or(())?;
+    let Some(prop) = object.get("workspaces") else {
+        return Ok(None);
+    };
+    let patterns = match &prop.value {
+        Value::Array(array) => Some(array),
+        Value::Object(object) => object.get_array("packages"),
+        _ => None,
+    };
+    Ok(Some(Members::new(
+        patterns
+            .into_iter()
+            .flat_map(|array| &array.elements)
+            .filter_map(|value| value.as_string_lit())
+            .map(|value| value.value.as_ref()),
+    )))
 }
 
 /// pnpm (`pnpm-workspace.yaml`) and Yarn (`.yarnrc.yml`) declare a default
@@ -884,10 +1189,11 @@ impl crate::Ecosystem for Descriptor {
         let npm = manager == Manager::Npm;
         let extract_locks = resolutions(&lock_files);
         let finish_locks = lock_files;
+        let entries = Catalogs::new(files, manager);
         Ok(Prepared {
             extract: Some(Box::new(move |path, text, out| {
                 let result = if path.ends_with("package.json") {
-                    extract(path, text, manager, &extract_locks)
+                    extract(path, text, manager, &extract_locks, &entries)
                 } else if path.ends_with("pnpm-workspace.yaml") || path.ends_with(".yarnrc.yml") {
                     catalogs(path, text, manager)
                 } else if path.ends_with(".nvmrc") || path.ends_with(".node-version") {

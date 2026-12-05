@@ -71,10 +71,10 @@ pub(super) fn extract(
         return Ok(Vec::new());
     };
     let base = path.strip_suffix("Cargo.toml").expect("manifest suffix");
-    let mut workspace = BTreeMap::new();
     // The nearest ancestor workspace supplies inherited declarations. Their
-    // editable version location belongs to the workspace root, scanned once.
-    if let Some(deps) = files
+    // version belongs to the workspace root's entry, scanned once there; a
+    // member's reference moves only with it.
+    let workspace = files
         .documents()
         .filter(|(p, _)| {
             roles::leaf(p) == "Cargo.toml"
@@ -84,20 +84,19 @@ pub(super) fn extract(
             root.get("workspace")
                 .and_then(|v| v.get("dependencies"))
                 .and_then(Item::as_table_like)
-                .map(|deps| (p.len(), deps))
+                .map(|deps| Workspace {
+                    file: p,
+                    dependencies: deps.iter().collect(),
+                })
         })
-        .max_by_key(|(length, _)| *length)
-        .map(|(_, deps)| deps)
-    {
-        workspace.extend(deps.iter());
-    }
+        .max_by_key(|workspace| workspace.file.len());
     let mut out = Vec::new();
     walk(
         path,
         text,
         doc.as_table(),
         "",
-        &workspace,
+        workspace.as_ref(),
         &mut out,
         skipped,
     );
@@ -176,7 +175,7 @@ fn declaring_packages<'a>(
                 [Some(pattern), pattern.strip_suffix("/**")]
             })
             .flatten()
-            .filter_map(glob)
+            .filter_map(path_glob)
             .collect()
     };
     let (members, excluded) = (compile("members"), compile("exclude"));
@@ -195,18 +194,6 @@ fn declaring_packages<'a>(
         }
     }
     names
-}
-/// Cargo's member globs, which it reads as paths: `*` and `?` stop at a `/`, `**`
-/// crosses directories, and `[abc]` picks a character. globset compiles them to
-/// an automaton, so a hostile pattern in `members` costs time linear in the
-/// path, not exponential. A pattern that does not compile matches nothing.
-fn glob(pattern: &str) -> Option<globset::GlobMatcher> {
-    let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-    globset::GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()
-        .ok()
-        .map(|glob| glob.compile_matcher())
 }
 /// The locked version a dependency edge names, when it is a crates.io release
 /// of `package`. An edge is `name`, `name version` or `name version (source)`;
@@ -251,12 +238,22 @@ fn registry(p: &toml_edit::Table) -> bool {
         .and_then(Item::as_str)
         .is_some_and(crates_io)
 }
+/// The workspace root a manifest inherits declarations from: its path and
+/// its `[workspace.dependencies]`.
+struct Workspace<'a> {
+    file: &'a str,
+    dependencies: BTreeMap<&'a str, &'a Item>,
+}
+/// The pointer of a workspace root's entry for `name`, as `walk` locates it.
+fn workspace_pointer(name: &str) -> String {
+    format!("/workspace/dependencies/{name}")
+}
 fn walk(
     path: &str,
     text: &Lines<'_>,
     table: &dyn toml_edit::TableLike,
     pointer: &str,
-    workspace: &BTreeMap<&str, &Item>,
+    workspace: Option<&Workspace<'_>>,
     out: &mut Vec<Dependency>,
     skipped: &mut Vec<Skipped>,
 ) {
@@ -271,17 +268,22 @@ fn walk(
             };
             for (name, value) in deps.iter() {
                 let inherited = value.get("workspace").and_then(Item::as_bool) == Some(true);
-                let location = if inherited {
-                    value.get("workspace").and_then(Item::span)
+                let declared = value;
+                // A reference names its root entry; without one (no
+                // workspace above, or no entry of that name) Cargo refuses
+                // the manifest, and nothing is extracted.
+                let root = if inherited {
+                    let Some((workspace, root)) =
+                        workspace.and_then(|w| w.dependencies.get(name).map(|root| (w, *root)))
+                    else {
+                        continue;
+                    };
+                    Some((workspace.file, root))
                 } else {
                     None
                 };
-                let declared = value;
-                let value = if inherited {
-                    workspace.get(name).copied().unwrap_or(value)
-                } else {
-                    value
-                };
+                let location = root.and_then(|_| value.get("workspace").and_then(Item::span));
+                let value = root.map_or(value, |(_, root)| root);
                 let skip = |reason: String| Skipped {
                     manager: Manager::Cargo,
                     file: path.into(),
@@ -344,7 +346,13 @@ fn walk(
                     manager: Manager::Cargo,
                     file: path.into(),
                     location: Location::new(text, span.start, span.end, format!("{next}/{name}")),
-                    form: EditForm::Scalar(Syntax::Toml),
+                    form: match root {
+                        Some((file, _)) => EditForm::Inherited {
+                            file: file.into(),
+                            pointer: workspace_pointer(name),
+                        },
+                        None => EditForm::Scalar(Syntax::Toml),
+                    },
                     name: name.into(),
                     package: package.into(),
                     kind: match key {
@@ -763,10 +771,6 @@ impl crate::Ecosystem for Descriptor {
     fn locked_source(&self) -> Option<Source> {
         Some(Source::Crates)
     }
-    fn inventory_only(&self, _dep: &Dependency, raw: &str) -> bool {
-        // workspace=true is inventory; the root declaration owns its version.
-        raw == "true"
-    }
     fn more<'a>(&self, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         // The manifests above a crate's, which can patch it as its
         // workspace, whatever `exclude` leaves out.
@@ -887,7 +891,7 @@ impl crate::Ecosystem for Descriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::glob;
+    use crate::path_glob;
 
     /// Cargo reads `members` as path globs: `*` and `?` stop at `/`, `**`
     /// crosses directories.
@@ -910,10 +914,10 @@ mod tests {
             ("app", "app", true),
             ("app", "application", false),
         ] {
-            let matched = glob(pattern).is_some_and(|glob| glob.is_match(path));
+            let matched = path_glob(pattern).is_some_and(|glob| glob.is_match(path));
             assert_eq!(matched, expected, "{pattern} against {path}");
         }
-        assert!(glob("crates/[").is_none());
+        assert!(path_glob("crates/[").is_none());
     }
 
     /// The repository controls `members`, so matching must not take exponential
@@ -925,7 +929,7 @@ mod tests {
         let path = "a".repeat(200);
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let matched = glob(&pattern).is_some_and(|glob| glob.is_match(&path));
+            let matched = path_glob(&pattern).is_some_and(|glob| glob.is_match(&path));
             let _ = sender.send(matched);
         });
         let matched = receiver

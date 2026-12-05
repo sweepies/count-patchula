@@ -39,8 +39,10 @@ fn replace(manager: Manager, path: &str, text: &str, value: &str, digest: Option
         .unwrap()
         .dependencies;
     assert!(!dependencies.is_empty());
+    // An inherited reference moves only through its root entry's edit.
     let changes = dependencies
         .iter()
+        .filter(|dep| !matches!(dep.form, patchula_manager::EditForm::Inherited { .. }))
         .flat_map(|dep| edits(dep, text, value, digest).unwrap())
         .collect();
     apply(text, changes).unwrap()
@@ -60,6 +62,22 @@ fn cargo_preserves_inline_dotted_target_workspace_and_table_forms() {
         old.replace("'1.0'", "'=2.0.0'")
             .replace("\"1.0\"", "\"=2.0.0\"")
     );
+}
+/// A reference that inherits its version holds none to edit: whatever
+/// would move it moves its root entry instead.
+#[test]
+fn an_inherited_reference_is_never_edited_in_place() {
+    let text = "[workspace.dependencies]\na = '1.0'\n[dependencies]\na.workspace = true\n";
+    let dependencies = Scanner::new(&config(Manager::Cargo))
+        .unwrap()
+        .extract(&read_files([("Cargo.toml".into(), text.into())]))
+        .unwrap()
+        .dependencies;
+    let member = dependencies
+        .iter()
+        .find(|dep| dep.location.pointer == "/dependencies/a")
+        .expect("the member reference");
+    assert!(edits(member, text, "2.0", None).is_err());
 }
 #[test]
 fn mise_preserves_arrays_inline_tables_subtables_and_tool_version_spacing() {

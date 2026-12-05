@@ -410,9 +410,11 @@ pub(super) fn extract(
         // manager reads it: the controller images move only with the bundle,
         // and never on their own even when `flux` doesn't regenerate it.
         for dep in &mut scan.out {
-            if !is_flux_version(dep) {
+            if !is_flux_version(dep)
+                && let Some(syntax) = dep.form.syntax()
+            {
                 dep.form = EditForm::Generated {
-                    syntax: dep.form.syntax(),
+                    syntax,
                     regenerated,
                 };
             }
