@@ -37,6 +37,7 @@ fn validate_targets(
 
 mod flux_bundles;
 mod real_actions_lock;
+mod real_mise_download_store;
 mod real_node_sources;
 mod real_python_indexes;
 mod real_sparse_registry;
@@ -3767,6 +3768,116 @@ async fn mise_lock_ignores_configuration_below_the_lockfile() {
         *spy.configs.lock().unwrap(),
         ["[tools]\nnode = '24.0.0'\n".to_string()]
     );
+}
+
+/// Records, for each `mise lock`, where the download store under the run's
+/// HOME points and whether its partition's serial lock was held then.
+struct StoreSpy {
+    inner: Arc<MiseFixture>,
+    stores: Mutex<Vec<(PathBuf, bool)>>,
+}
+impl Executor for StoreSpy {
+    fn run(
+        &self,
+        spec: CommandSpec,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
+        if spec.args.iter().any(|arg| arg == "lock") {
+            let home = Path::new(&spec.env[std::ffi::OsStr::new("HOME")]);
+            assert_eq!(
+                Path::new(&spec.env[std::ffi::OsStr::new("XDG_CACHE_HOME")]),
+                home.join("cache")
+            );
+            let store = std::fs::read_link(home.join("cache/mise/downloads-cas")).unwrap();
+            let partition = store.parent().unwrap().parent().unwrap();
+            let serial = std::fs::File::open(partition.join("mise.lock"))
+                .unwrap()
+                .try_lock()
+                .is_err();
+            self.stores.lock().unwrap().push((store, serial));
+        }
+        self.inner.run(spec)
+    }
+}
+
+/// `mise lock` keeps mise's download store in the `public` partition when
+/// every tool it locks fetches from the source its name picks, and in the
+/// installation's own otherwise, one run at a time. An option that changes
+/// only how mise installs the tool keeps it public; one that can change what
+/// mise fetches does not.
+#[tokio::test]
+async fn mise_lock_shares_its_download_store_only_for_tools_the_name_sources() {
+    for (declaration, partition) in [
+        ("node = '22.0.0'", "public"),
+        ("node = { version = '22.0.0', os = ['linux'] }", "public"),
+        (
+            "node = { version = '22.0.0', version_prefix = 'v' }",
+            "installation-local",
+        ),
+    ] {
+        let old = format!("[tools]\n{declaration}\nbun = '1.4.3'\n");
+        let files = BTreeMap::from([
+            ("mise.toml".to_string(), old.clone()),
+            (
+                "mise.lock".into(),
+                include_str!("fixtures/mise.lock").into(),
+            ),
+        ]);
+        let spy = Arc::new(StoreSpy {
+            inner: Arc::new(MiseFixture {
+                git: fixture(files.clone(), false, false),
+                fault: "",
+                calls: Mutex::new(Vec::new()),
+                tomls: Mutex::new(Vec::new()),
+            }),
+            stores: Mutex::new(Vec::new()),
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runner = test_runner(temp.path(), spy.clone());
+        let mut snapshot = snapshot(&files);
+        let config = config();
+        let dep = patchula_manager::Scanner::new(&config)
+            .unwrap()
+            .extract(&patchula_manager::all_read(&files))
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .find(|d| d.name == "node")
+            .unwrap();
+        let update = Update {
+            new_version: Some("24.0.0".into()),
+            new_value: Some("24.0.0".into()),
+            ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
+        };
+        let job = job(&dep, &update, &snapshot).unwrap().unwrap();
+        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        p = Draft::from(p)
+            .update()
+            .lock_jobs(vec![job])
+            .edit(
+                "mise.toml",
+                old.replace("22.0.0", "24.0.0"),
+                FileAction {
+                    path: "mise.toml".into(),
+                    blob_sha: blob_sha(&old),
+                    diff: String::new(),
+                },
+            )
+            .build();
+        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+        assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+        let store = temp
+            .path()
+            .join("worktrees/tool-caches")
+            .join(partition)
+            .join("mise/downloads-cas");
+        assert_eq!(
+            *spy.stores.lock().unwrap(),
+            [(store, true)],
+            "{declaration}"
+        );
+    }
 }
 
 /// A mise.toml in a subdirectory is locked by the mise.lock beside it, and that

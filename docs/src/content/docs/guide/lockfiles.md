@@ -540,6 +540,24 @@ internal module the proxy cannot serve, is rerun in the installation
 partition with Go's default environment, so repositories with internal
 modules keep working.
 
+`mise lock` downloads some tools' archives to checksum or verify them, for
+every platform the lockfile records, and keeps only mise's download store
+(`downloads-cas`) in its partition. mise keys a stored download by its URL
+and request headers, asking the server whether it changed before reusing it,
+or by a checksum together with the URL that served it, and hashes it again
+before use, so a download one repository caused cannot stand in for another
+URL's. The rest of mise's cache — version listings and release metadata,
+which mise keys by tool name and not by every option that steers them —
+stays in the run. The store is `public` when every tool the run locks fetches
+from the source its name picks: a core tool, an `aqua:` package, a `github:`
+repository, or a shorthand whose every backend in mise's registry is one of
+those, with no option but the ones that change only how mise installs it
+(`os`, `depends`, `postinstall`, `lazy`, `lazy_bins`, and Rust's toolchain
+options). A URL or a checksum in the committed `mise.lock` does not count:
+mise resolves an entry it has to complete from the tool's own source. Any
+other tool — an `http:` URL, an `api_url`, an npm or PyPI package — puts the
+run in its installation's partition.
+
 Partitions keep each repository's private packages apart. No lockfile tool
 runs repository or package code, so what a run can reach is what its tool
 fetches: a run reads only the partition it chose, and a package it caches
@@ -547,7 +565,7 @@ there is never served to a run that could not have fetched it.
 
 A partition a run uses is held shared, so eviction never removes one in use,
 and tools whose caches are not documented for concurrent use — aube, Bun,
-Yarn, Composer, Poetry and Bundler — run one at a time in it.
+Yarn, Composer, Poetry, Bundler and mise — run one at a time in it.
 Partitions unused for 14 days are pruned, and `lockfiles.cacheGiB` (default
 20, minimum 1) caps their size: the least recently used private partitions
 go first, `public` last.
@@ -555,8 +573,11 @@ go first, `public` last.
 ## Private registries in lockfile tools
 
 Lockfile tools get a [registry entry's](/guide/sources/#private-registries)
-credentials only when the entry sets `tools = true`; APM, Nix, `mise lock` and
-the Gradle wrapper read no private registries and get none. In the server,
+credentials only when the entry sets `tools = true`; APM, Nix and the Gradle
+wrapper read no private registries and get none. `mise lock` gets them only
+for a registry, index or proxy it relocks a [followed tool](#tools-by-lockfile)
+from: a user `.npmrc` for npm, and a `.netrc` for Python indexes and Go
+proxies. In the server,
 `allowedInstallations` decides which installations' tools are given them,
 and the CLI gives them to every repository it runs on. Any repository given
 an entry's credentials can fetch through them by naming that registry, so
