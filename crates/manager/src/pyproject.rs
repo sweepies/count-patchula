@@ -46,10 +46,11 @@ type LockIndex = std::collections::HashMap<String, Option<String>>;
 fn lock_index(text: &str) -> Result<LockIndex, String> {
     let lock = Document::parse(text).map_err(|e| toml_error(text, &e))?;
     let mut index = LockIndex::new();
-    for package in lock
-        .get("package")
-        .and_then(Item::as_array_of_tables)
+    // uv, Poetry and PDM list `[[package]]`; a PEP 751 `pylock.toml` lists
+    // `[[packages]]`.
+    for package in ["package", "packages"]
         .into_iter()
+        .filter_map(|key| lock.get(key).and_then(Item::as_array_of_tables))
         .flat_map(|packages| packages.iter())
     {
         if let Some(name) = package.get("name").and_then(Item::as_str) {

@@ -984,8 +984,12 @@ fn pypi_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
         "uv.toml" => toml_public(text, &crate::pypi::PYPI, uv_rule),
         "poetry.toml" => toml_public(text, &crate::pypi::PYPI, poetry_rule),
         "pdm.toml" => toml_public(text, &crate::pypi::PYPI, pdm_rule),
+        // The Count does not read PDM's legacy configuration.
+        ".pdm.toml" => false,
         "pixi.toml" => toml_public(text, &crate::pypi::PYPI, pixi_rule),
-        "hatch.toml" | "uv.lock" | "poetry.lock" => toml_public(text, &crate::pypi::PYPI, no_rules),
+        "hatch.toml" | "uv.lock" | "poetry.lock" | "pdm.lock" | "pylock.toml" => {
+            toml_public(text, &crate::pypi::PYPI, no_rules)
+        }
         _ => return None,
     };
     Some(flag)
@@ -1221,6 +1225,7 @@ mod tests {
             "uv.toml",
             "poetry.toml",
             "pdm.toml",
+            ".pdm.toml",
             "pixi.toml",
             "hatch.toml",
             "pip.conf",

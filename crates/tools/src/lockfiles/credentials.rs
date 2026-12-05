@@ -8,7 +8,9 @@
 //! widen to the whole host, and another entry there, for any installation,
 //! would have its URLs given this one's credentials. Cargo and Poetry
 //! match them by the name the repository gives a registry, so a name gets
-//! the entry its URL falls under, as a lookup would.
+//! the entry its URL falls under, as a lookup would. Helm matches them by
+//! host and port, so it gets an entry whose prefix is a bare host, with
+//! its port when it names one, and that is the only entry there.
 use super::Runner;
 use patchula_http::{Auth, Credential};
 use std::collections::BTreeMap;
@@ -280,6 +282,183 @@ impl Runner {
             _ => None,
         })
         .fold((Vec::new(), Vec::new()), fold_env)
+    }
+}
+
+impl Runner {
+    /// Tools entries Helm can use: a prefix that is a bare host, with its
+    /// port when it names one, and the only entry on that host and port.
+    /// Helm sends a repository's credentials to every URL with the
+    /// repository's scheme, host and port, whatever the path, and never to
+    /// another port.
+    fn by_origin(&self) -> impl Iterator<Item = &Credential> {
+        self.registries.iter().filter(|entry| {
+            entry
+                .prefix()
+                .strip_prefix("https://")
+                .is_some_and(|rest| !rest.contains('/'))
+                && self
+                    .entries
+                    .iter()
+                    .filter(|other| other.host() == entry.host())
+                    .count()
+                    == 1
+        })
+    }
+
+    /// Helm's credentials for the chart repositories `repositories` names
+    /// (each a dependency's `repository` in `Chart.yaml`), from the entries
+    /// `by_origin` gives: a `repositories.yaml` entry with the basic
+    /// credentials of each https repository, matched by its URL, and a
+    /// registry `config.json` with each OCI registry's, basic as `auth` and
+    /// bearer as `registrytoken`, keyed by the registry's host and port as
+    /// the repository writes them. The entries used come back too.
+    pub(super) fn helm_credentials(&self, repositories: &[String]) -> HelmCredentials<'_> {
+        use base64::Engine;
+        let mut credentials = HelmCredentials::default();
+        let mut auths = serde_json::Map::new();
+        for entry in self.by_origin() {
+            let mut used = false;
+            for repository in repositories {
+                if let Some(rest) = repository.strip_prefix("https://")
+                    && helm_origin(entry, rest)
+                    && let Auth::Basic { username, password } = &entry.auth
+                {
+                    credentials.repositories.push(HelmRepository {
+                        url: repository.clone(),
+                        username: username.clone(),
+                        password: password.clone(),
+                    });
+                    used = true;
+                }
+                if let Some(rest) = repository.strip_prefix("oci://")
+                    && helm_origin(entry, rest)
+                {
+                    let authority = registry_key(authority(rest));
+                    if auths.contains_key(authority) {
+                        continue;
+                    }
+                    let auth = match &entry.auth {
+                        Auth::Basic { username, password } => serde_json::json!({
+                            "auth": base64::engine::general_purpose::STANDARD
+                                .encode(format!("{username}:{password}")),
+                        }),
+                        Auth::Bearer { token } => serde_json::json!({ "registrytoken": token }),
+                        Auth::Withheld | Auth::Anonymous => continue,
+                    };
+                    auths.insert(authority.to_owned(), auth);
+                    used = true;
+                }
+            }
+            if used {
+                credentials.entries.push(entry);
+            }
+        }
+        credentials.registry =
+            (!auths.is_empty()).then(|| serde_json::json!({ "auths": auths }).to_string());
+        credentials
+    }
+}
+
+/// The host and port of a repository URL after its scheme, as written.
+fn authority(rest: &str) -> &str {
+    rest.split('/').next().unwrap_or_default()
+}
+
+/// The `auths` key Helm's registry client looks a registry's credentials up
+/// by: its host and port, except Docker Hub's. The client sends `docker.io`
+/// to `registry-1.docker.io` and looks that up as Docker's own key.
+fn registry_key(authority: &str) -> &str {
+    match authority {
+        "docker.io" | "registry-1.docker.io" => "https://index.docker.io/v1/",
+        authority => authority,
+    }
+}
+
+/// Whether the repository URL whose text after the scheme is `rest` names
+/// `entry`'s host and port. Helm compares a URL's host and port as written
+/// (Go's `URL.Host`), and keys a registry's credentials the same way, so
+/// the authority is matched as text: the bare host for an entry on https's
+/// own port, written with `:443` or without, and `host:port` for an entry
+/// that names a port. Anything else in the authority, such as a user, a
+/// query or another case, matches no entry.
+fn helm_origin(entry: &Credential, rest: &str) -> bool {
+    let authority = authority(rest);
+    match entry.host() {
+        (host, None) => authority == host || authority.strip_suffix(":443") == Some(host),
+        (host, Some(port)) => {
+            authority
+                .strip_prefix(host)
+                .and_then(|port_text| port_text.strip_prefix(':'))
+                == Some(port.to_string().as_str())
+        }
+    }
+}
+
+/// What `helm_credentials` gives one Helm run.
+#[derive(Default)]
+pub(super) struct HelmCredentials<'a> {
+    /// The https repositories with basic credentials, for
+    /// `repositories.yaml`.
+    pub repositories: Vec<HelmRepository>,
+    /// The registry `config.json`, when an OCI registry has credentials.
+    pub registry: Option<String>,
+    pub entries: Vec<&'a Credential>,
+}
+
+/// One https chart repository's basic credentials.
+pub(super) struct HelmRepository {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl Runner {
+    /// PDM's configuration for the basic entries the URLs of the indexes it
+    /// searches fall under (`sources`, by the name PDM gives each): a
+    /// `[pypi.<name>]` table with the username and password, or `[pypi]`
+    /// for the default index, which PDM fills each source of that name
+    /// from. A name with a dot, which PDM's configuration reads as a nested
+    /// key, or one that is a `pypi` setting of its own, gets nothing. The
+    /// entries used come back too.
+    pub(super) fn pdm_config<'a>(
+        &'a self,
+        sources: &[Definitions],
+    ) -> (String, Vec<&'a Credential>) {
+        let mut config = toml_edit::DocumentMut::new();
+        let mut entries = Vec::new();
+        for (name, _, _, entry) in self.named(
+            sources,
+            str::to_owned,
+            |name| {
+                plain(name, &['-', '_']) && !patchula_manager::known::PDM_PYPI_KEYS.contains(&name)
+            },
+            |url: &str| Some(url),
+        ) {
+            let Auth::Basic { username, password } = &entry.auth else {
+                continue;
+            };
+            let mut table = toml_edit::Table::new();
+            table["username"] = toml_edit::value(username.as_str());
+            table["password"] = toml_edit::value(password.as_str());
+            if name == "pypi" {
+                let pypi = config["pypi"].or_insert(toml_edit::table());
+                if let Some(pypi) = pypi.as_table_mut() {
+                    pypi.set_implicit(true);
+                    for (key, value) in table.iter() {
+                        pypi[key] = value.clone();
+                    }
+                }
+            } else {
+                let pypi = config["pypi"].or_insert(toml_edit::table());
+                if let Some(pypi) = pypi.as_table_mut() {
+                    pypi.set_implicit(true);
+                    pypi.insert(&name, toml_edit::Item::Table(table));
+                }
+            }
+            entries.push(entry);
+        }
+        (config.to_string(), entries)
     }
 }
 
@@ -695,5 +874,137 @@ mod tests {
             "[tool.poetry]\nsource = [{ name = \"acme\", url = \"https://py.acme.dev/simple/\" }]\n",
         );
         assert_eq!(runner.poetry_env(&[inline]).0.len(), 2);
+    }
+
+    /// Helm gets an https repository's basic credentials by its URL and an
+    /// OCI registry's by host and port, only from an entry alone on its
+    /// host and port with no path: Helm sends them to every chart URL
+    /// there. An entry on https's own port matches the bare host, written
+    /// with `:443` or without; one with a port matches only that port.
+    #[test]
+    fn helm_gets_repository_and_registry_credentials_by_host_and_port() {
+        let runner = runner(vec![
+            entry("https://charts.acme.dev", basic("ci", "pw")).for_tools(),
+            entry("https://oci.acme.dev", bearer("tok")).for_tools(),
+            entry("https://basic-oci.acme.dev", basic("u", "p")).for_tools(),
+            entry("https://path.acme.dev/helm", basic("ci", "pw")).for_tools(),
+            entry("https://other.acme.dev", basic("ci", "pw")),
+            entry("https://nexus.acme.dev:8443", basic("nx", "pw")).for_tools(),
+            entry("https://harbor.acme.dev:5000", basic("hb", "pw")).for_tools(),
+            entry("https://explicit.acme.dev:443", basic("ex", "pw")).for_tools(),
+            // Shares its host and port with an entry that is not for tools.
+            entry("https://shared.acme.dev:8443", basic("sh", "pw")).for_tools(),
+            entry("https://shared.acme.dev:8443/team", basic("tm", "pw")),
+        ]);
+        let repositories = [
+            "https://charts.acme.dev/stable",
+            "https://charts.acme.dev:443/explicit",
+            "http://charts.acme.dev/plain",
+            "https://charts.acme.dev:8443/port",
+            "oci://oci.acme.dev/team/charts",
+            "oci://basic-oci.acme.dev/charts",
+            "https://path.acme.dev/helm",
+            "https://other.acme.dev/charts",
+            "file://../local",
+            "https://nexus.acme.dev:8443/repository/helm",
+            "https://nexus.acme.dev/repository/helm",
+            "https://nexus.acme.dev:18443/repository/helm",
+            "https://ci@nexus.acme.dev:8443/repository/helm",
+            "oci://harbor.acme.dev:5000/charts",
+            "oci://harbor.acme.dev/charts",
+            "https://explicit.acme.dev/charts",
+            "https://shared.acme.dev:8443/charts",
+        ]
+        .map(str::to_owned);
+        let credentials = runner.helm_credentials(&repositories);
+        let urls: Vec<_> = credentials
+            .repositories
+            .iter()
+            .map(|r| (r.url.as_str(), r.username.as_str(), r.password.as_str()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("https://charts.acme.dev/stable", "ci", "pw"),
+                ("https://charts.acme.dev:443/explicit", "ci", "pw"),
+                ("https://nexus.acme.dev:8443/repository/helm", "nx", "pw"),
+                ("https://explicit.acme.dev/charts", "ex", "pw"),
+            ]
+        );
+        let registry: serde_json::Value =
+            serde_json::from_str(credentials.registry.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            registry,
+            serde_json::json!({ "auths": {
+                "oci.acme.dev": { "registrytoken": "tok" },
+                "basic-oci.acme.dev": { "auth": "dTpw" },
+                "harbor.acme.dev:5000": { "auth": "aGI6cHc=" },
+            }})
+        );
+        assert_eq!(credentials.entries.len(), 6);
+        assert!(runner.helm_credentials(&[]).registry.is_none());
+    }
+
+    /// Helm's registry client looks Docker Hub's credentials up by Docker's
+    /// own key, whichever of its hosts the repository names.
+    #[test]
+    fn helm_gets_docker_hub_registry_credentials_by_dockers_key() {
+        let runner = runner(vec![
+            entry("https://docker.io", basic("hub", "pw")).for_tools(),
+            entry("https://index.docker.io", basic("idx", "pw")).for_tools(),
+        ]);
+        let registry = |repository: &str| -> serde_json::Value {
+            let credentials = runner.helm_credentials(&[repository.to_owned()]);
+            serde_json::from_str(credentials.registry.as_deref().unwrap()).unwrap()
+        };
+        assert_eq!(
+            registry("oci://docker.io/team/charts"),
+            serde_json::json!({ "auths": {
+                "https://index.docker.io/v1/": { "auth": "aHViOnB3" },
+            }})
+        );
+        assert_eq!(
+            registry("oci://index.docker.io/team/charts"),
+            serde_json::json!({ "auths": {
+                "index.docker.io": { "auth": "aWR4OnB3" },
+            }})
+        );
+    }
+
+    /// PDM gets basic credentials by the name of each index it searches,
+    /// in its configuration's `pypi` tables.
+    #[test]
+    fn pdm_gets_basic_credentials_by_index_name() {
+        let runner = runner(vec![
+            entry("https://py.acme.dev", basic("ci", "pw")).for_tools(),
+            entry("https://token.acme.dev", bearer("tok")).for_tools(),
+        ]);
+        let sources = vec![
+            ("pypi".to_string(), "https://py.acme.dev/simple".to_string()),
+            (
+                "acme-x".to_string(),
+                "https://py.acme.dev/extra".to_string(),
+            ),
+            (
+                "acme.y".to_string(),
+                "https://py.acme.dev/dotted".to_string(),
+            ),
+            ("url".to_string(), "https://py.acme.dev/setting".to_string()),
+            (
+                "token".to_string(),
+                "https://token.acme.dev/simple".to_string(),
+            ),
+            ("public".to_string(), "https://pypi.org/simple".to_string()),
+        ];
+        let (config, entries) = runner.pdm_config(&[sources]);
+        let config: toml_edit::DocumentMut = config.parse().unwrap();
+        assert_eq!(config["pypi"]["username"].as_str(), Some("ci"));
+        assert_eq!(config["pypi"]["password"].as_str(), Some("pw"));
+        assert_eq!(config["pypi"]["acme-x"]["username"].as_str(), Some("ci"));
+        assert!(config["pypi"].get("acme.y").is_none());
+        assert!(config["pypi"].get("url").is_none());
+        assert!(config["pypi"].get("token").is_none());
+        assert!(config["pypi"].get("public").is_none());
+        assert_eq!(entries.len(), 2);
     }
 }

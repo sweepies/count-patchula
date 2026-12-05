@@ -102,7 +102,7 @@ See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-depend
 ### Packages come from their lockfile {#lockfile-registries}
 
 - **Renovate:** Looks a Python package up in every index the project names, `--extra-index-url` included, and a gem in the sources its Gemfile names
-- **The Count:** Takes each Python package's index from what `uv.lock` or `poetry.lock` records, and each gem's source from `Gemfile.lock`, or from a Gemfile made only of a few plain forms. A package neither settles fails its lookup, with a message to commit a lockfile, in a project that configures any registry besides the public one, or whose settings the Count does not know; for gems, that includes a Gemfile line such as a condition or a `git_source`. A PHP package's registry also comes from `composer.lock` when it records one, before the repositories `composer.json` lists. See [package registries](/guide/sources/#package-registries)
+- **The Count:** Takes each Python package's index from what `uv.lock`, `poetry.lock` or `pylock.toml` records (for a project PDM locks, from the indexes PDM searches, since `pdm.lock` records none), and each gem's source from `Gemfile.lock`, or from a Gemfile made only of a few plain forms. A package neither settles fails its lookup, with a message to commit a lockfile, in a project that configures any registry besides the public one, or whose settings the Count does not know; for gems, that includes a Gemfile line such as a condition or a `git_source`. A PHP package's registry also comes from `composer.lock` when it records one, before the repositories `composer.json` lists. See [package registries](/guide/sources/#package-registries)
 - **Why:** With several registries, the same name can be a private package in one and anyone's package on the public one. The lockfile is the tool's own answer; a Gemfile is Ruby, and uv and Poetry pick indexes by rules the Count has not reproduced, so a guess there is how dependency confusion happens
 
 ### pip requirements files are not maintained {#pip-requirements}
@@ -261,9 +261,15 @@ See [container image rebuilds](/guide/security/#container-image-rebuilds).
 
 ### Lockfiles that need repository or package code are refused {#refused-lockfiles}
 
-- **Renovate:** Runs each lockfile tool as the tool runs, so regenerating a lock may run code from the repository and its dependencies: `bundle lock` evaluates the Gemfile and gemspecs, `dotnet restore` evaluates MSBuild projects and package targets, uv and Poetry build source distributions for their metadata, and npm and Yarn pack git dependencies, running their scripts
-- **The Count:** Never runs code a repository or one of its packages chose. An update whose lock cannot be regenerated without it is skipped with the reason, and lockfile maintenance is held the same way: `packages.lock.json` is never regenerated; npm (native) and Yarn Berry locks are refused when a manifest, override, catalog or the lock names a git, forge or `exec:` source; uv locks without building, Poetry only through a launcher that disables its build backends, and Bundler only from a Gemfile the Count renders, with `gemspec`, `path:`, `git:` and other forms he does not render refused. See [what is refused](/guide/lockfiles/#what-is-refused)
+- **Renovate:** Runs each lockfile tool as the tool runs, so regenerating a lock may run code from the repository and its dependencies: `bundle lock` evaluates the Gemfile and gemspecs, `dotnet restore` evaluates MSBuild projects and package targets, uv, Poetry, PDM and pipenv build source distributions and path dependencies for their metadata, PDM runs lock hooks, and npm and Yarn pack git dependencies, running their scripts
+- **The Count:** Never runs code a repository or one of its packages chose. An update whose lock cannot be regenerated without it is skipped with the reason, and lockfile maintenance is held the same way: `packages.lock.json` and `Pipfile.lock` are never regenerated; npm (native) and Yarn Berry locks are refused when a manifest, override, catalog or the lock names a git, forge or `exec:` source; uv locks without building, Poetry and PDM only through launchers that disable their build backends (and PDM's scripts and plugins), a `pylock.toml` only when uv exported it, and Bundler only from a Gemfile the Count renders, with `gemspec`, `path:`, `git:` and other forms he does not render refused. See [what is refused](/guide/lockfiles/#what-is-refused)
 - **Why:** The Count runs as one user for every repository, with its credentials and cache; code one repository's dependency runs there reaches all of them. See the [threat model](/internals/threat-model/)
+
+### Binary lockfiles and chart archives {#binary-lockfiles}
+
+- **Renovate:** Regenerates a binary `bun.lockb`, and with `postUpdateOptions: ["helmUpdateSubChartArchives"]`, the chart archives a chart vendors under `charts/`
+- **The Count:** Holds the update as lockfile-pending beside a `bun.lockb`, and holds a `Chart.lock` update when the chart commits its archives; `Chart.lock` itself is regenerated and the archives Helm downloads are not kept
+- **Why:** The Count writes text files only. Switch to text `bun.lock`, and leave chart archives out of the repository (`helm dependency build` fetches them from `Chart.lock`)
 
 ### actions.lock {#actions-lock}
 

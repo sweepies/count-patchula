@@ -57,6 +57,7 @@ pub(super) enum Bin {
     Composer,
     Uv,
     Poetry,
+    Pdm,
     Bundle,
     Terraform,
     Nix,
@@ -64,6 +65,7 @@ pub(super) enum Bin {
     ActionsLock,
     Mise,
     Flux,
+    Helm,
 }
 
 /// One binary's cache wiring, or `None` for a tool with no cache to keep.
@@ -92,6 +94,7 @@ impl Bin {
             Self::Composer => "composer",
             Self::Uv => "uv",
             Self::Poetry => "poetry",
+            Self::Pdm => "pdm",
             Self::Bundle => "bundle",
             Self::Terraform => "terraform",
             Self::Nix => "nix",
@@ -99,13 +102,15 @@ impl Bin {
             Self::ActionsLock => "gh-actions-lock",
             Self::Mise => "mise",
             Self::Flux => "flux",
+            Self::Helm => "helm",
         }
     }
-    /// The program `Run::Direct` starts: the binary itself, except Poetry,
-    /// which only ever runs under the Count's launcher, through Python.
+    /// The program `Run::Direct` starts: the binary itself, except Poetry
+    /// and PDM, which only ever run under the Count's launchers, through
+    /// Python.
     pub(super) fn program(self) -> &'static str {
         match self {
-            Self::Poetry => "python",
+            Self::Poetry | Self::Pdm => "python",
             other => other.name(),
         }
     }
@@ -140,7 +145,10 @@ impl Bin {
             Self::Yarn => cache(&[("YARN_GLOBAL_FOLDER", "yarn")], true),
             Self::Composer => cache(&[("COMPOSER_CACHE_DIR", "composer")], true),
             Self::Poetry => cache(&[("POETRY_CACHE_DIR", "poetry")], true),
+            Self::Pdm => cache(&[("PDM_CACHE_DIR", "pdm")], true),
             Self::Bundle => cache(&[("BUNDLE_USER_CACHE", "bundler")], true),
+            // Chart repository indexes and downloaded charts.
+            Self::Helm => cache(&[("HELM_CACHE_HOME", "helm")], true),
             // Only mise's download store, `$MISE_CACHE_DIR/downloads-cas`,
             // which mise keys by URL and request headers (revalidated with
             // the server) or by a checksum together with the URL that served

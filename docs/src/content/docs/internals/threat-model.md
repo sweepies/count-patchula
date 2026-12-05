@@ -144,9 +144,32 @@ On top of that, each tool keeps the rule like this:
   builder and metadata build, the installer's Chef) and plugin loading with
   an immediate exit, and that refuses to start when the installed Poetry is
   not the version the Count asked for or an entry point it replaces is
-  missing. The Count runs it only on Poetry 2.5.1, the default its canary
+  missing. The Count runs it only on Poetry 2.5.2, the default its canary
   test covers; a repository that pins another Poetry is refused, and so is
   a lock the launcher stopped.
+- **PDM**: PDM builds a package to read metadata that is not static (a
+  dependency with only a source distribution, a path, URL or VCS dependency
+  with dynamic metadata), runs `pre_lock` and `post_lock` scripts, and loads
+  plugins, and no setting stops the builds while locking. It runs only under
+  a Count-owned launcher (`python -I pdm_guard.py`) that replaces every
+  build entry point (the PEP 517 hook call, PDM's isolated build
+  environment, a candidate's metadata build and its build) and script
+  runner with an immediate exit, makes plugin loading do nothing, and
+  refuses to start when the installed PDM is not the version the Count
+  asked for or an entry point it replaces is missing. Hooks are skipped
+  with `--skip :all` besides. The Count runs it only on PDM 2.29.8, the
+  default its canary test covers; a repository that pins another PDM is
+  refused, and so is a lock the launcher stopped.
+- **`pylock.toml`**: regenerated only when uv wrote it, by repeating the
+  `uv export` its header records with `--no-build` and only options that
+  choose what the export includes, so it runs under uv's guards above. One
+  pip wrote is refused: pip records neither its inputs nor its options, and
+  `pip lock` runs a project's build backend to lock it.
+- **pipenv**: `Pipfile.lock` is not regenerated at all. `pipenv lock` builds
+  path, editable and VCS dependencies, the project itself included, to read
+  their metadata, and nothing in pipenv stops it (`PIP_ONLY_BINARY` covers
+  only index packages), so every update a `Pipfile.lock` would follow is
+  held.
 - **Bundler**: a Gemfile is Ruby, so Bundler never reads the repository's.
   The Count renders a Gemfile from his own parsed model and runs Bundler on
   it, beside a copy of `Gemfile.lock`, in a scratch directory outside the
@@ -163,7 +186,28 @@ On top of that, each tool keeps the rule like this:
   refused.
 - **Composer**: `--no-scripts --no-plugins --no-install`.
 - **Cargo**, **Go**, **Terraform**, **APM** and **gh-actions-lock** resolve
-  from metadata and checksums and run nothing they fetch. **nix** locks
+  from metadata and checksums and run nothing they fetch. **Helm**
+  (`helm dependency update`) downloads chart archives and repository
+  indexes and renders nothing: a chart's templates and hooks run only at
+  install. It runs with an empty plugin directory, so no downloader plugin
+  handles a repository, and only the chart's lock comes back: `Chart.lock`,
+  or `requirements.lock` for an `apiVersion: v1` chart. A `file://`
+  dependency must name a chart directory inside the checkout, lexically and
+  through no symlink, or the update is refused: Helm would otherwise read
+  a chart from anywhere on the server and record it in the lock. The
+  dependencies checked are every one Helm may read: `Chart.yaml`'s and the
+  deprecated `requirements.yaml`'s, which Helm decodes over them for any
+  chart, with field names matched in any case as Helm's decoder matches
+  them. Either file must be one the Count reads exactly as Helm does, or the
+  update is refused: no parse error, one document, no duplicate or merge
+  key, anchor, alias or tag, and ASCII field keys. A parse that fails or
+  differs never counts as "no dependencies". A chart that holds the lock
+  Helm does not write for it beside the one it does is refused, since Helm
+  reads either to decide whether its new lock is written. As a backstop, every `file://` repository the lock Helm wrote
+  records is checked the same way, and a lock recording one outside the
+  checkout is discarded. The backstop only keeps an outside read out of a
+  commit, since Helm has read the chart by then; the check before the run
+  is what prevents the read. **nix** locks
   inputs without evaluating the flake's outputs, with `max-jobs = 0` and the
   flake's `nixConfig` ignored. The Gradle wrapper is checked against Gradle's
   published checksum, not run.

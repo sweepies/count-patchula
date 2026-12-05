@@ -20,9 +20,13 @@ commit. If the tool fails, nothing is published.
 | `go.sum` | Go | `go get <module>@<target>`, then `go mod download` or `go mod tidy` |
 | `.terraform.lock.hcl` | Terraform | `terraform providers lock` |
 | `uv.lock` | uv | `uv lock --no-build --upgrade-package <package>`, or `<package>==<target>` for a [lockfile-only update](#in-range-updates) |
-| `poetry.lock` | Poetry | `poetry lock --no-plugins`, under the Count's [launcher](#uv-poetry-and-bundler-run-no-repository-or-package-code) |
+| `poetry.lock` | Poetry | `poetry lock --no-plugins`, under the Count's [launcher](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
+| `pdm.lock` | PDM | `pdm update --no-sync --update-reuse <packages>`, or `pdm lock --update-reuse`, with `--skip :all`, under the Count's [launcher](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
+| `pylock.toml` | uv | the `uv export` its header records, again with `--no-build`, after `uv.lock`; see [pylock.toml](#pylocktoml) |
+| `Pipfile.lock` | none | not regenerated; see [what is refused](#what-is-refused) |
+| `Chart.lock`, `requirements.lock` | Helm | `helm dependency update`; see [Helm](#helm) |
 | `packages.lock.json` | none | not regenerated; see [what is refused](#what-is-refused) |
-| `Gemfile.lock` | Bundler | `bundle lock --update <gems>`, on a Gemfile the Count [renders](#uv-poetry-and-bundler-run-no-repository-or-package-code) |
+| `Gemfile.lock` | Bundler | `bundle lock --update <gems>`, on a Gemfile the Count [renders](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
 | `composer.lock` | Composer | `composer update <packages> --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins`, plus `--with <package>:<target>` for a lockfile-only update |
 | `mise.lock` | mise | `mise lock` with the lockfile's recorded platforms |
 | `flake.lock` | nix | `nix flake update <input>`, or `nix flake update` for maintenance |
@@ -122,9 +126,9 @@ its packages; a lock that cannot be regenerated without it is refused (see
 changed recorded dependencies fails the branch, so a tool that says "up to date"
 without re-resolving cannot publish a stale lock. An edit that cannot affect the
 lock, such as a description, is not a failure. Where the Count can read the
-lock back (npm, `aube-lock.yaml`, Bun, Cargo, uv, Poetry, Bundler, Composer,
-Terraform providers), the requested version must be the one the new lock
-records. `pnpm-lock.yaml` and `yarn.lock` are not read back.
+lock back (npm, `aube-lock.yaml`, Bun, Cargo, uv, Poetry, PDM,
+`pylock.toml`, Bundler, Composer, Terraform providers, `Chart.lock`), the
+requested version must be the one the new lock records. `pnpm-lock.yaml` and `yarn.lock` are not read back.
 
 ## Lockfile-only packages {#lockfile-only-packages}
 
@@ -160,11 +164,12 @@ as npm wrote them. Another lockfile in the same directory, such as a
 the Count sets it aside while npm runs, and Yarn regenerates it.
 
 :::caution[Not supported]
-Binary `bun.lockb` is not supported, and neither is regenerating `Chart.lock`,
-`gradle.lockfile` or the Python locks `pdm.lock`, `pylock.toml` and
-`Pipfile.lock`. An update to a manifest with one of those beside it holds as
+Binary `bun.lockb` and `gradle.lockfile` are not regenerated. Bun 1.4
+rewrites a committed `bun.lockb` in place, but the Count writes text files
+only. An update to a manifest with one of those beside it holds as
 lockfile-pending, with the lockfile named in the reason, rather than opening a
-PR whose lock disagrees with the manifest.
+PR whose lock disagrees with the manifest. `Pipfile.lock` holds its updates
+too, for the reason under [what is refused](#what-is-refused).
 :::
 
 aube keeps its own `aube-lock.yaml`, in pnpm's v9 format, beside the manifest.
@@ -249,7 +254,8 @@ defaults apply:
 | Rust | 1.100.0 |
 | Go | 1.27.3 |
 | Terraform | 1.17.1 |
-| Python, uv, Poetry | 3.15.2, 0.13.6, 2.5.1 |
+| Python, uv, Poetry, PDM | 3.15.2, 0.13.12, 2.5.2, 2.29.8 |
+| Helm | 4.3.2 |
 | Ruby | 4.0.9 |
 | PHP, Composer | 8.5.8, 2.10.3 |
 | APM | 0.35.0 |
@@ -290,6 +296,82 @@ lookup and its release-age wait: if the branch moved in between, the update
 fails and is retried with the newer revision. Inputs that an upstream flake
 declares for itself are fetched by nix before the lock can be checked; a lock
 that reaches outside is still never published.
+
+### Helm
+
+`helm dependency update` resolves every dependency in `Chart.yaml`, and in a
+deprecated `requirements.yaml` beside it, against its chart repository,
+downloads the chart archives into `charts/` and writes the chart's lock:
+`Chart.lock`, or `requirements.lock` for a chart of `apiVersion: v1`. Only
+the lock is kept; the archives are deleted after the run, and the run fails
+if Helm changed or removed any other file in the chart. Helm resolves each dependency again on every run, so a dependency
+declared as a range moves to its newest matching release along with the one
+the update names. A run that resolves exactly what the lock records changes
+only its `generated` timestamp, which is not published.
+
+Helm runs nothing it downloads to do this: a chart's templates and hooks run
+only when it is installed. It runs with its own configuration, data and
+cache directories and an empty plugin directory, so no downloader plugin
+handles a repository scheme. HTTP and OCI chart repositories work as Helm
+reads them, without `helm repo add`; a dependency that names a repository
+by alias (`@name` or `alias:name`) fails, since the run has no repository
+list of the repository's own. A chart that commits its archives under
+`charts/` holds the update: the archives would go stale beside the new
+lock, and the Count writes text files only.
+
+A `file://` dependency is followed only when it names a chart directory
+inside the repository, resolved against the chart's directory the way Helm
+resolves it, with no symbolic link on the way or inside. An absolute path,
+one that climbs above the repository root, one with no `Chart.yaml`, or a
+repository with anything but printable ASCII in it (whitespace or a control
+character, which Helm rewrites or drops before it reads the path) holds the
+update with the reason: Helm would read that chart, and record its name and
+version in the lock, from wherever the path points on the Count's
+server. These are Helm 4.3.2's rules, so a repository that pins another
+Helm version is refused.
+
+Helm still reads a chart's `requirements.yaml` whatever its `apiVersion`,
+and decodes it over `Chart.yaml`: its dependencies, and its `apiVersion` if
+it sets one. So the Count updates the dependencies of both files, checks the
+`file://` repositories of both and finds credentials for the repositories of
+both. A chart of `apiVersion: v1` (or with none) keeps `requirements.lock`;
+any other keeps `Chart.lock`. Helm reads either lock, for a chart of any
+`apiVersion`, to decide whether the one it resolved is new, so a chart that
+holds the lock it does not keep beside the one it does holds the update. The
+Count reads both files
+the way Helm does, matching field names such as `repository` in any case,
+and holds the update with the reason when either is one it cannot read
+exactly as Helm does: a file that does not parse, or that holds more than
+one YAML document, a duplicate key, a merge key (`<<`), an anchor, an alias
+or a tag, or a key with anything but ASCII where Helm matches field names.
+Helm reads such a file differently from a plain YAML reader (the first
+document, the last of duplicate keys, merge keys merged), so a dependency
+the Count missed could name a chart outside the repository.
+
+After Helm runs, every `file://` repository the new lock records is
+checked again the same way, and a lock that records a chart outside the
+repository is discarded and the update held. That check keeps such a chart
+out of a commit; Helm has already read it by then. The check before the run
+is what keeps Helm from reading it.
+
+### pylock.toml
+
+A `pylock.toml` is regenerated only when uv wrote it with `uv export`. Its
+`created-by` must be `uv`, and its header must record the command, which uv
+writes unless `--no-header` was given. The run repeats that command after
+`uv.lock` is regenerated, with `--no-build`, keeping only `--format
+pylock.toml`, `-o pylock.toml` and the options that choose what the export
+includes: `--extra`, `--no-extra`, `--all-extras`, `--group`, `--no-group`,
+`--only-group`, `--all-groups`, `--no-default-groups`, `--dev`, `--no-dev`,
+`--only-dev`, `--package`, `--all-packages`, `--prune`, `--no-emit-package`,
+`--no-emit-project`, `--no-emit-workspace`, `--no-hashes`, `--no-annotate`
+and `--no-editable`. Any other option, another command such as `uv pip
+compile`, or a missing header holds the update with the reason. With no
+committed `uv.lock`, uv locks from scratch as the command would, and the
+`uv.lock` it writes is not kept. A `pylock.toml` pip wrote is refused: pip
+records neither the requirements nor the options it locked, and `pip lock`
+builds a project directory to read its metadata. Only `pylock.toml` itself
+is read, not a named `pylock.<name>.toml`.
 
 ### APM
 
@@ -441,10 +523,10 @@ Install scripts are skipped wherever a tool allows it (npm, aube, which also
 writes Yarn Classic locks, Bun, Yarn, and Composer with plugins off too),
 because a lockfile needs none of them.
 
-### uv, Poetry and Bundler run no repository or package code
+### uv, Poetry, PDM and Bundler run no repository or package code
 
-Python and Ruby tools can only answer some questions by running code: uv and
-Poetry build a package whose metadata is not static to read it, which runs
+Python and Ruby tools can only answer some questions by running code: uv,
+Poetry and PDM build a package whose metadata is not static to read it, which runs
 its build backend, and Bundler evaluates the Gemfile, which is Ruby, and the
 gemspecs it names. The Count never lets them, for any repository. What can
 be locked without running code is locked; an update whose lock cannot be is
@@ -467,8 +549,25 @@ written with a stale lock, and lockfile maintenance is skipped the same way.
   builder and its metadata build) or loads a plugin with one that stops the
   process, then starts Poetry. An update whose lock would need a build is
   refused, and so is one in a repository that pins a Poetry version other
-  than the Count's default (2.5.1), which is the version the launcher is
+  than the Count's default (2.5.2), which is the version the launcher is
   tested against.
+- **PDM** has no setting that stops builds while locking either. It runs
+  only under the Count's own launcher, which replaces every entry point
+  that builds a package (the PEP 517 hook call, PDM's isolated build
+  environment, a candidate's metadata build) or runs a script with one that
+  stops the process, and keeps plugins from loading. Lock hooks are skipped
+  with `--skip :all`. PDM reads the static metadata of a path dependency
+  without building it, so only one whose metadata is dynamic, a package
+  with only a source distribution, or a URL or VCS dependency needs a
+  build, and the update that needs one is refused. So is one in a
+  repository that pins a PDM version other than the Count's default
+  (2.29.8). PDM runs with `PDM_USE_VENV=false`, reads the project's
+  `pdm.toml` for its indexes, and the `.pdm-python` it records is not kept.
+  A project with PDM's legacy `.pdm.toml` is refused: PDM reads it over
+  `pdm.toml`, and the Count does not, so PDM could search an index other
+  than the one the Count gave credentials for.
+  `pdm update --no-sync` moves only the lock; a run that changed
+  `pyproject.toml` fails.
 - **Bundler** never sees the repository's Gemfile. The Count renders one
   from its own reading of it, with only `source`, `gem`, `group`,
   `platforms` and `ruby` lines rebuilt from their parsed values, and runs
@@ -529,9 +628,17 @@ with a stale lock.
   props and targets, the repository's and those of every package it
   restores, so no NuGet lock is regenerated. An update to a project with a
   `packages.lock.json` is skipped.
-- **uv, Poetry and Bundler** projects whose lock needs a build or a Gemfile
-  form the Count does not render: uv metadata it would have to build, a
-  Poetry version without a canary-covered launcher, and a Gemfile with
+- **`Pipfile.lock`.** `pipenv lock` builds every path, editable and VCS
+  dependency, the project itself included, to read its metadata, which
+  runs its build backend. `PIP_ONLY_BINARY` keeps it from building index
+  packages, but not those, and pipenv has no setting that stops it, so no
+  `Pipfile.lock` is regenerated. An update to a project with a
+  `Pipfile.lock` beside it holds as lockfile-pending.
+- **uv, Poetry, PDM and Bundler** projects whose lock needs a build or a
+  Gemfile form the Count does not render: uv metadata it would have to
+  build, a Poetry or PDM version without a canary-covered launcher, a PDM
+  dependency only a build describes, a legacy `.pdm.toml`, a `pylock.toml` uv's header does not
+  describe or pip wrote, and a Gemfile with
   `gemspec`, `path:`, `git:`, `github:` and other forge keys, `git_source`,
   `plugin`, `eval_gemfile`, `install_if` or a line the Count does not read, or
   a `Gemfile.lock` with `GIT`, `PATH` or `PLUGIN SOURCE` sections.
@@ -598,7 +705,7 @@ there is never served to a run that could not have fetched it.
 
 A partition a run uses is held shared, so eviction never removes one in use,
 and tools whose caches are not documented for concurrent use — aube, Bun,
-Yarn, Composer, Poetry, Bundler and mise — run one at a time in it.
+Yarn, Composer, Poetry, PDM, Bundler, Helm and mise — run one at a time in it.
 Partitions unused for 14 days are pruned, and `lockfiles.cacheGiB` (default
 20, minimum 1) caps their size: the least recently used private partitions
 go first, `public` last.
@@ -624,6 +731,8 @@ Each tool gets the credentials in the form it reads, only for its own run:
 | Yarn (Berry locks) | `npmRegistries` in its user configuration | bearer, basic | the registry URL, exactly |
 | Cargo | `CARGO_REGISTRIES_<NAME>_INDEX` and `_TOKEN` | bearer, basic | the sparse index URL of each registry `.cargo/config.toml` or `.cargo/config` names |
 | Poetry | `POETRY_HTTP_BASIC_<NAME>_USERNAME` and `_PASSWORD`, and `~/.netrc` | basic | the URL of each `[[tool.poetry.source]]`; host |
+| PDM | `[pypi.<name>]` (`[pypi]` for the default index) in its user configuration | basic | the URL of each index PDM searches, from `[[tool.pdm.source]]` and `pdm.toml` |
+| Helm | `repositories.yaml` for an https chart repository, the registry `config.json` for an OCI registry (`auth`, or `registrytoken` for a bearer token) | basic; bearer for OCI | host and port; Docker Hub (`docker.io`, `registry-1.docker.io`) by Docker's own key, as Helm looks it up |
 | Bundler | `BUNDLE_<HOST>` | basic | host |
 | Composer | `COMPOSER_AUTH` | bearer, basic | host |
 | Go | `~/.netrc`, with the host in `GOPRIVATE` | basic | host |
@@ -664,15 +773,24 @@ user, escapes or backslashes). Go fetches the modules under a credentialed
 host from the host itself, never through the public module proxy or checksum
 database.
 
-Bundler, Composer, Go, uv and Terraform send credentials to every URL on the
-host, so they only get an entry whose prefix is a bare host, with no path or
-port, and that is the only entry on its host, for any installation. A
+Bundler, Composer, Go, uv and Terraform send credentials to every URL
+on the host, so they only get an entry whose prefix is a bare host, with no
+path or port, and that is the only entry on its host, for any installation.
+Helm sends them to every URL on the repository's host and port, and to no
+other port, so it gets an entry whose prefix is a bare host, with its port
+when it names one (`https://harbor.example:5000`), and that is the only
+entry on that host and port. An entry with a port reaches only a repository
+written with that exact host and port (`oci://harbor.example:5000/charts`);
+an entry without one reaches only a repository on https's own port, written
+without a port or with `:443`. Helm gets an https repository's credentials
+over https only. A
 credential a tool cannot take is left out without a warning, and the tool
 then fails on the registry: a bearer entry for Bundler, Go, Poetry or
 uv, a basic one for Terraform, a `.netrc` user or password with whitespace,
 quotes, a backslash or `#`, a source or
 registry name outside ASCII letters, digits, `-`, `_` and (for
-Poetry) `.`, a Bundler or Terraform host with `_`, a Bundler host without a
+Poetry) `.`, a PDM index named like one of PDM's own `pypi` settings (such
+as `url`), a Bundler or Terraform host with `_`, a Bundler host without a
 dot, a Bundler user or password with characters other than letters, digits
 and `-._~!$&'()*,;=` (and `:` in a password),
 and a Cargo registry whose index is not `sparse+`. Composer puts basic credentials in the URL of the Git

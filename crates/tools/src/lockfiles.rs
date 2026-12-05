@@ -9,6 +9,7 @@ mod credentials;
 mod dotnet;
 mod flux;
 mod go;
+mod helm;
 mod mise;
 mod nix;
 mod node;
@@ -399,6 +400,7 @@ impl Runner {
                 }
                 Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
                 Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
+                Ecosystem::Helm => self.helm_lock(context).await?,
             }
         }
         // Only manifests and lockfiles can enter the API commit. Reject links,
@@ -801,6 +803,32 @@ fn validate_targets(
                 "the Count cannot read {} back to prove {} moved",
                 target.file, target.package
             ));
+        }
+        // A chart's lock must record the version the update asked for.
+        let chart_locks = if manifest_names(Manager::Helm).contains(&leaf) {
+            lock_names(Manager::Helm).supported
+        } else {
+            &[]
+        };
+        for lock in chart_locks
+            .iter()
+            .filter_map(|lock| files.get(&context::join(directory(target.file), lock)))
+        {
+            let requested = target.version.or(target.value);
+            let locked = patchula_manager::helm::locked(lock).unwrap_or_default();
+            if let Some(requested) = requested
+                && !locked.iter().any(|(package, version)| {
+                    package == target.package
+                        && (version == requested
+                            || version.strip_prefix('v') == Some(requested)
+                            || requested.strip_prefix('v') == Some(version.as_str()))
+                })
+            {
+                return Err(format!(
+                    "lockfile did not resolve {} to requested version {requested}",
+                    target.package
+                ));
+            }
         }
         // A manifest proves its declared target only for managers whose
         // ecosystem's descriptor says `validate_targets` reads declarations
