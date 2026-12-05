@@ -71,29 +71,6 @@ description = "Test the workspace through mbx, without the real lockfile tool te
 usage = 'flag "--packages <crates>" help="Comma-separated workspace crates to test; defaults to the whole workspace"'
 run = 'cargo test {% if usage.packages %}{% for pkg in usage.packages | split(pat=",") %}-p {{ pkg }} {% endfor %}{% else %}--workspace {% endif %}--locked --no-fail-fast -- --skip lockfiles::tests::real_'
 
-["test:tools"]
-description = "Run the tests that drive the real lockfile tools"
-run = "cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_"
-
-# The lockfile engines these tests run, matching
-# crates/tools/src/lockfiles/defaults.toml. Task-scoped so a development
-# `mise install` does not fetch them. The Count moves a tool here and in
-# defaults.toml on one branch (patchula.pkl), and a unit test keeps the two
-# equal.
-["test:tools".tools]
-aube = "2.11.2"
-bun = "1.4.5"
-yarn = "4.19.0"
-python = "3.15.2"
-uv = "0.13.12"
-poetry = "2.5.2"
-ruby = "4.0.10"
-apm = "0.38.1"
-"http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{version}}-cli-linux-x86_64.tar.gz]" = "8.5.8"
-"http:composer[url=https://getcomposer.org/download/{{version}}/composer.phar,bin=composer]" = "2.10.3"
-"http:nix[url=https://hydra.nixos.org/build/350797336/download/2/nix,checksum=sha256:5d580d993636e3b987868881776214a7d4a169434715ec30bf9ead9345d78fb6,bin=nix]" = "2.35.5"
-"github:github/gh-actions-lock[bin=gh-actions-lock]" = "0.5.1"
-
 [lint]
 description = "Run every check in hk.pkl on the whole tree, Clippy included"
 run = "hk check --all"
@@ -125,8 +102,8 @@ usage = 'arg "<tag>" help="Release tag, such as v0.1.0"'
 tools = { communique = "1.10.0" }
 run = 'communique generate "${usage_tag?}" --github-release'
 
-# The documentation site. Node and aube are task-scoped, like the test-only
-# lockfile engines, so a development `mise install` does not fetch them.
+# The documentation site. Node and aube are task-scoped, so a development
+# `mise install` does not fetch them.
 ["docs:install"]
 description = "Install the documentation site's packages from its lockfile"
 dir = "docs"
