@@ -646,19 +646,24 @@ mod tests {
 
     /// `due` stays true while `prune.lock` is held — the skipped prune
     /// never ran, so it records nothing — and goes false after a prune
-    /// that ran.
+    /// that ran. The prune that runs works on a root no guard has locked:
+    /// a child another test forks shares a just-released lock's
+    /// description until it execs, and would hold the same root a moment
+    /// longer.
     #[test]
     fn a_prune_marks_due_only_when_it_ran() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("tool-caches-due-test");
-        std::fs::create_dir_all(&root).unwrap();
-        assert!(due(&root));
-        let guard = std::fs::File::create(root.join("prune.lock")).unwrap();
+        let held = temp.path().join("tool-caches-due-test");
+        std::fs::create_dir_all(&held).unwrap();
+        assert!(due(&held));
+        let guard = std::fs::File::create(held.join("prune.lock")).unwrap();
         guard.lock().unwrap();
-        prune(&root, 0, SystemTime::now()).unwrap();
-        assert!(due(&root), "a skipped prune still counts as due");
-        drop(guard);
-        prune(&root, 0, SystemTime::now()).unwrap();
-        assert!(!due(&root), "a real prune marks itself done");
+        prune(&held, 0, SystemTime::now()).unwrap();
+        assert!(due(&held), "a skipped prune still counts as due");
+        let free = temp.path().join("tool-caches-due-test-free");
+        std::fs::create_dir_all(&free).unwrap();
+        assert!(due(&free));
+        prune(&free, 0, SystemTime::now()).unwrap();
+        assert!(!due(&free), "a real prune marks itself done");
     }
 }
