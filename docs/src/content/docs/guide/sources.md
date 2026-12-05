@@ -274,6 +274,38 @@ cesanta/docker_auth on `:5001`, which therefore does not work. Docker Hub and
 GHCR anonymous tokens are fetched before the first read of an image, rather
 than after the registry refuses it. Docker Hub lists an image's tags in one
 request of up to 50,000; other registries are read 1,000 tags a page.
+
+An image or OCI catalog keeps only the tags some versioning scheme could read:
+past any leading `v`, `V` or whitespace, the tag starts with a digit. Tags
+such as `latest`, `main`, `pr-123` or `commit-<sha>` are dropped as each page
+is read, so an image with hundreds of thousands of CI tags costs no more
+memory than its releases. No scheme reads them as versions, whatever a custom
+extractor sets, and floating tags like `latest` are still pinned and
+followed through their manifests. A dependency whose extractor has an
+`extract` pattern is the exception: the pattern may turn any tag into a
+version (`release-1.2.3` into `1.2.3`), so its lookup keeps every tag.
+
+GHCR lists an image's tags in the order they were first pushed. Pushing a
+tag again leaves it where it was, so floating tags like `main` stay near the
+start, but a tag deleted and pushed again moves to the end. After the first
+full read the Count remembers the last tag listed, the tag listed just
+before it, and the version tags read so far. The next lookup asks for the
+tags after that earlier tag and checks that the answer starts with the
+remembered last tag, which shows neither has moved, then keeps the tags
+after it. That is usually a single request where a full read of a large
+image is hundreds. It reads every page again when the answer starts with
+any other tag or none (either tag deleted, or deleted and pushed again,
+whatever its manifest), and when a page repeats a tag already known, which
+would mean GHCR no longer lists in that order. An image with a single tag
+is read in full each time. There is no periodic full read: a tag deleted before the remembered
+one stays in the catalog until the next full read, and a pull request
+proposing it fails visibly when its digest is fetched. One sequence goes
+unseen: if both remembered tags are deleted and pushed again, the earlier
+one first and nothing in between, they end up adjacent at the end again,
+and a tag pushed before that is skipped until something else forces a
+full read. A lookup with an
+`extract` pattern always reads every page.
+
 Authenticated pulls, Docker Hub's included, use a [private
 registry](#private-registries) entry. When Docker Hub's pull quota runs out,
 manifest reads wait out its window; tag lists and HEAD requests carry on. A

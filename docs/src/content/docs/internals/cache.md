@@ -71,7 +71,30 @@ The mise-versions mirror's documents are stored as `mise-versions`, which
 lookups and release notes share, so each URL is cached once.
 A Helm repository's `index.yaml` is one request per repository but is stored
 chart by chart: a table of each chart's byte range, then each chart's own
-document, so a lookup parses the table and its own chart and never the rest.
+document, so a lookup parses the table and its own chart and never the rest. An OCI
+`tags/list` page is stored as its kept tags and, kept or not, the first tag
+it listed, the last, which names the page's end, and the one before the
+last: `oci-version-tags` keeps only the tags a versioning
+scheme could read and serves every lookup without an `extract` pattern,
+`oci-tags` keeps every tag for those with one. The two never share an entry.
+A GHCR listing that keeps only version tags resumes from `ghcr-tag-cursor`
+state: the last tag the last full or resumed read listed, the tag listed
+just before it (`prev`), and the version tags read up to it. A resume asks
+for `tags/list?last=<prev>` and needs the answer's first tag, kept or not,
+to be the cursor's last tag. `last` naming a deleted tag answers no tags, and a tag
+deleted and pushed again is listed at the end, whatever its digest, so
+either tag deleted, or re-created after other tags were pushed, shows as
+another first tag or none. That, or a page after the cursor that lists a
+known tag, is a full read. A forward-only cursor cannot see tags that
+end up before `prev`: re-creating `prev` and then `last` with nothing
+between leaves them adjacent at the end, the check passes, and a tag
+pushed before the re-creation is skipped. There is no periodic full read
+to catch it, by design. No manifest is read. Only a read with no page
+answered stale from the cache moves the cursor, and a listing of one tag
+stores none. The cursor is public when no operator entry, with or
+without credentials, covers the image's `tags/list` URL, the catalog views'
+rule, and otherwise scoped to the credential scope and the entry that covers
+it.
 Derivation runs on `spawn_blocking`; a successful derived response streams
 straight into its derive worker, so the raw document is never held whole.
 The request's host permit is held until its body is read, so in-flight bodies
@@ -172,7 +195,11 @@ repositories keep their own tables, indexed (migration 018) by the times
 their prunes read and by the claim, priority and availability the next-work
 pick orders by. The [watch and input rows](#watch-and-input-rows) have their
 own tables and indexes (migration 020). A state row is one value, keyed by a
-namespace and a canonical-JSON scope. A `State` implementation names its
+namespace and a canonical-JSON scope. The value is JSON; a type that sets
+`COMPRESSED` (catalog views, which for an image with hundreds of thousands of
+tags run to tens of megabytes) keeps it zstd-compressed, serialized through
+the encoder and parsed through the decoder, so no run holds the whole JSON
+document in memory. A `State` implementation names its
 `NAMESPACE` and `VERSION`, forming `name@v{VERSION}` (with a dependency
 fingerprint for a code-versioned state, below), and declares the `Scope` struct
 whose named fields say what the entry is about.
@@ -474,7 +501,10 @@ the repository public with a token that reads nothing private, so they stay
 scoped; within one installation they are shared as before. A view records the candidates its lookup
 described and serves only a lookup whose candidates those cover, so a
 dependency on an older version than the view was read for reads the catalog
-again rather than find its candidates unchecked. A
+again rather than find its candidates unchecked. The candidates also say
+whether the lookup lists names no versioning scheme reads, which only an
+`extract` pattern asks for: an image view read without them never serves a
+dependency with one. A
 dependency with a positive effective `waitHours`
 reuses a catalog younger than `clamp(waitHours - 1, 1, 24)` hours, 23 hours
 for the default 24-hour wait. Zero keeps the usual HTTP freshness. Dependencies

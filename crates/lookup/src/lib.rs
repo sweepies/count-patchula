@@ -305,25 +305,31 @@ impl Evaluator {
     /// ask for them, is set. Every version when the baseline cannot be told
     /// without the catalog: an `extract` pattern, a runtime toolchain's
     /// resolved range, or a current value that is no version (a dist-tag or
-    /// a floating `latest`, whose target may sit below any baseline).
+    /// a floating `latest`, whose target may sit below any baseline). Only
+    /// an `extract` pattern reads names no version scheme reads, such as an
+    /// image's `latest` or `commit-<sha>` tags, so only its lookup lists
+    /// them.
     pub fn candidates(&self, dep: &Dependency) -> Candidates {
         let scheme = Ecosystem::of(dep.scheme, dep.source);
-        if dep.extract.is_some() || dep.proposing().runtime_toolchain || dep.source == Source::Nix {
+        if dep.extract.is_some() {
             return Candidates::all();
+        }
+        if dep.proposing().runtime_toolchain || dep.source == Source::Nix {
+            return Candidates::versions();
         }
         if scheme.parse(&dep.current).is_err() && scheme.floor(&dep.current, &dep.current).is_none()
         {
-            return Candidates::all();
+            return Candidates::versions();
         }
         let current = dep.resolved.as_deref().unwrap_or(&dep.current);
         let Some((floor, baseline)) = floor_text(scheme, &dep.current, current) else {
-            return Candidates::all();
+            return Candidates::versions();
         };
         // A lockfile-only package's fix may be a prerelease.
         let mut prereleases = !baseline.0.pre.is_empty() || dep.kind == DependencyKind::Transitive;
         for kind in [Update::Major, Update::Minor, Update::Patch, Update::Pin] {
             let Ok(effective) = self.effective(dep, kind) else {
-                return Candidates::all();
+                return Candidates::versions();
             };
             prereleases |=
                 effective.permitted.is_some() || self.secured(effective).permitted.is_some();

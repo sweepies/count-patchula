@@ -45,3 +45,4 @@ tag-catalog	19	crates/datasource/src/github.rs,crates/datasource/src/catalog.rs,
 tag-object	19	crates/datasource/src/github.rs,crates/datasource/src/catalog.rs,crates/github/src/	serde,serde_json	0fcfd46ae3f377e25531bd9397d6f752e623dbf4529f80997af9ebe11afef53b
 osv-advisory	17	crates/datasource/src/advisories.rs,crates/words/src/,crates/http/src/cached.rs,crates/http/src/tracked.rs	cvss,serde,serde_json	aa4b213bcc7b1b075d3f8f861b859054ea51831fa71c5fd3914929b2feb50922
 release-notes	14	crates/notes/src/releases.rs,crates/github/src/	serde,serde_json	6921f769631e7b0de13224ff1bb79ee253c03690ed827dc1d34c94941791e299
+ghcr-tag-cursor	1	crates/datasource/src/docker.rs	serde,serde_json	94797c043962ad6a4385bbf506dbfc2508e6ee165023d6efdf958dd944bd8d8a

@@ -2474,8 +2474,9 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
     assert!(candidates.describes("v1.2.4") && candidates.describes("v2.0.0"));
     assert!(!candidates.describes("v1.2.3") && !candidates.describes("v1.0.0"));
     assert!(!candidates.describes("v2.0.0-rc.1"));
-    // A current value that is no version describes every version.
-    assert_eq!(eval.candidates(&go("latest")), Candidates::all());
+    // A current value that is no version describes every version, but no
+    // name a version scheme cannot read.
+    assert_eq!(eval.candidates(&go("latest")), Candidates::versions());
 }
 
 #[test]

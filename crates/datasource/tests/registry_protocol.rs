@@ -496,8 +496,67 @@ async fn validator_free_tags_are_compact_and_survive_a_new_client() {
     let entry = cache.http_get(&key).await.unwrap().unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&entry.body).unwrap(),
-        serde_json::json!({"tags":["2.0","1.0"]})
+        serde_json::json!({"tags":["2.0","1.0"],"first":"2.0","prev":"2.0","last":"1.0"})
     );
+}
+
+/// A lookup that lists no unversioned names keeps only the tags a version
+/// scheme could read, across pages that hold none of them; an `extract`
+/// lookup (every name) reads the pages again under its own representation
+/// and keeps every tag.
+#[tokio::test]
+async fn unversioned_tags_are_dropped_unless_the_lookup_lists_them() {
+    let first = "https://registry.example/v2/spec/image/tags/list?n=1000";
+    let second = "https://registry.example/v2/spec/image/tags/list?n=1000&last=1.0";
+    let third = "https://registry.example/v2/spec/image/tags/list?n=1000&last=pr-1";
+    let pages = || {
+        [
+            (
+                first,
+                r#"{"tags":["latest","commit-a","1.0"]}"#,
+                Some("</v2/spec/image/tags/list?n=1000&last=1.0>; rel=\"next\""),
+            ),
+            (
+                second,
+                r#"{"tags":["commit-b","pr-1"]}"#,
+                Some("</v2/spec/image/tags/list?n=1000&last=pr-1>; rel=\"next\""),
+            ),
+            (third, r#"{"tags":["v2.0","main"]}"#, None),
+        ]
+        .map(|(url, body, link)| {
+            let headers: Vec<(&str, &str)> = link.map(|link| ("link", link)).into_iter().collect();
+            (url.to_owned(), response(200, body, &headers))
+        })
+    };
+    let steps = Arc::new(Steps(Mutex::new(
+        pages().into_iter().chain(pages()).collect(),
+    )));
+    let dir = tempfile::tempdir().unwrap();
+    let id = patchula_config::PackageId::public(Source::Docker, "registry.example/spec/image");
+    let names = |catalog: patchula_datasource::Catalog| -> Vec<String> {
+        let mut names: Vec<_> = catalog.versions.into_iter().map(|v| v.version).collect();
+        names.sort();
+        names
+    };
+    let versions = client(steps.clone(), dir.path())
+        .await
+        .with_candidates(patchula_datasource::Candidates::versions());
+    assert_eq!(names(versions.lookup(&id).await.unwrap()), ["1.0", "v2.0"]);
+    // Warm, the filtered pages answer from the cache.
+    assert_eq!(names(versions.lookup(&id).await.unwrap()), ["1.0", "v2.0"]);
+    assert_eq!(
+        steps.0.lock().unwrap().len(),
+        3,
+        "only the filtered pages were read"
+    );
+    let every = client(steps.clone(), dir.path()).await;
+    assert_eq!(
+        names(every.lookup(&id).await.unwrap()),
+        [
+            "1.0", "commit-a", "commit-b", "latest", "main", "pr-1", "v2.0"
+        ]
+    );
+    assert!(steps.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1921,6 +1980,13 @@ impl Logged {
     fn log(&self) -> Vec<(String, String, Option<String>)> {
         self.log.lock().unwrap().clone()
     }
+    /// Queue more answers, for a later phase of a test.
+    fn answer(&self, answers: impl IntoIterator<Item = (String, Response)>) {
+        let mut queued = self.answers.lock().unwrap();
+        for (url, response) in answers {
+            queued.entry(url).or_default().push_back(response);
+        }
+    }
     fn finished(&self) -> bool {
         self.answers
             .lock()
@@ -3214,4 +3280,291 @@ async fn tag_reads_and_tag_lists_never_go_to_the_mirror() {
         DIGEST
     );
     assert!(logged.finished());
+}
+
+const GHCR_IMAGE: &str = "ghcr.io/spec/image";
+const GHCR_TAGS: &str = "https://ghcr.io/v2/spec/image/tags/list?n=1000";
+fn ghcr_token() -> (String, Response) {
+    (
+        "https://ghcr.io/token?service=ghcr.io&scope=repository%3Aspec%2Fimage%3Apull".into(),
+        response(
+            200,
+            r#"{"token":"anonymous-fixture","expires_in":300}"#,
+            &[],
+        ),
+    )
+}
+/// A `tags/list` page no cache keeps, so every read of it reaches the
+/// transport, followed by the page after `next` when there is one.
+fn ghcr_page(url: &str, tags: &str, next: Option<&str>) -> (String, Response) {
+    let link =
+        next.map(|last| format!("</v2/spec/image/tags/list?last={last}&n=1000>; rel=\"next\""));
+    let mut headers = vec![("cache-control", "no-store")];
+    if let Some(link) = &link {
+        headers.push(("link", link));
+    }
+    (
+        url.to_owned(),
+        response(200, &format!(r#"{{"tags":{tags}}}"#), &headers),
+    )
+}
+/// The page GHCR answers after `last`.
+fn ghcr_after(last: &str) -> String {
+    format!("{GHCR_TAGS}&last={last}")
+}
+/// A full listing over two pages, `second` being the tags of the last.
+fn ghcr_listing(second: &str) -> [(String, Response); 2] {
+    [
+        ghcr_page(GHCR_TAGS, r#"["1.0","commit-a"]"#, Some("commit-a")),
+        ghcr_page(
+            "https://ghcr.io/v2/spec/image/tags/list?last=commit-a&n=1000",
+            second,
+            None,
+        ),
+    ]
+}
+async fn ghcr_client(
+    logged: &Arc<Logged>,
+    dir: &std::path::Path,
+    credentials: Vec<patchula_http::Credential>,
+) -> Client {
+    hub_client(logged.clone(), dir, credentials, 0)
+        .await
+        .with_candidates(patchula_datasource::Candidates::versions())
+}
+/// The image's catalog, sorted.
+async fn ghcr_versions(client: &Client) -> Vec<String> {
+    let catalog = client
+        .lookup(&patchula_config::PackageId::public(
+            Source::Docker,
+            GHCR_IMAGE,
+        ))
+        .await
+        .unwrap();
+    let mut versions: Vec<_> = catalog.versions.into_iter().map(|v| v.version).collect();
+    versions.sort();
+    versions
+}
+/// How many times the full listing's first page was read.
+fn full_reads(logged: &Logged) -> usize {
+    logged
+        .log()
+        .iter()
+        .filter(|(_, url, _)| url == GHCR_TAGS)
+        .count()
+}
+
+/// GHCR lists tags oldest first and only appends, so a listing resumes from
+/// the tag before its last one once the answer starts with that last tag,
+/// and appends only the version tags after it.
+#[tokio::test]
+async fn a_ghcr_listing_resumes_after_its_last_tag() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    // The resumed listing runs over two pages, the last listing one tag.
+    logged.answer([
+        ghcr_page(
+            &ghcr_after("1.1"),
+            r#"["commit-b","commit-c"]"#,
+            Some("commit-c"),
+        ),
+        ghcr_page(
+            "https://ghcr.io/v2/spec/image/tags/list?last=commit-c&n=1000",
+            r#"["2.0"]"#,
+            None,
+        ),
+    ]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    // Nothing after the cursor: the answer is its last tag alone.
+    logged.answer([ghcr_page(&ghcr_after("commit-c"), r#"["2.0"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    // A new client reads the same stored cursor.
+    logged.answer([ghcr_page(&ghcr_after("commit-c"), r#"["2.0"]"#, None)]);
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 1);
+}
+
+/// A cursor tag deleted and pushed again with the same manifest is listed
+/// at the end, after every tag pushed in between. The answer after the tag
+/// before it starts with one of those, so the listing is read in full and
+/// none is lost.
+#[tokio::test]
+async fn a_ghcr_cursor_tag_pushed_again_reads_every_page() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    // `2.0` was pushed before `commit-b` came back after it.
+    logged.answer([ghcr_page(&ghcr_after("1.1"), r#"["2.0","commit-b"]"#, None)]);
+    logged.answer(ghcr_listing(r#"["1.1","2.0","commit-b"]"#));
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    // The cursor moved to that read's end.
+    logged.answer([ghcr_page(&ghcr_after("2.0"), r#"["commit-b"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// `last` naming a deleted tag answers no tags, so a cursor whose earlier
+/// tag is gone is a full read, which drops the deleted tag.
+#[tokio::test]
+async fn a_ghcr_cursor_whose_earlier_tag_is_gone_reads_every_page() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(&ghcr_after("1.1"), "null", None)]);
+    logged.answer(ghcr_listing(r#"["commit-b","2.0"]"#));
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "2.0"]);
+    logged.answer([ghcr_page(&ghcr_after("commit-b"), r#"["2.0"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "2.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// An answer that starts with another tag than the cursor's last, here
+/// because that tag was deleted, is a full read.
+#[tokio::test]
+async fn a_ghcr_answer_starting_elsewhere_reads_every_page() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(&ghcr_after("1.1"), r#"["commit-c","2.0"]"#, None)]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-c","2.0"]"#));
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// A page after the cursor that lists a tag already known means the order
+/// is not append-only, so the listing is read again in full.
+#[tokio::test]
+async fn a_ghcr_page_out_of_order_reads_every_page() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(
+        &ghcr_after("1.1"),
+        r#"["commit-b","1.0","3.0"]"#,
+        None,
+    )]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b","3.0"]"#));
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "3.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// A listing of one tag has no tag before its last to resume from, so it
+/// is read in full each time until it lists two.
+#[tokio::test]
+async fn a_ghcr_listing_of_one_tag_reads_every_page() {
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer([ghcr_page(GHCR_TAGS, r#"["1.0"]"#, None)]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0"]);
+    logged.answer([ghcr_page(GHCR_TAGS, r#"["1.0","1.1"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(&ghcr_after("1.0"), r#"["1.1","1.2"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "1.2"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// A cursor read with no operator entry serves only runs whose entries
+/// cover none of the image's tag list; a run with an entry over it, even one
+/// without credentials, keeps its own.
+#[tokio::test]
+async fn a_ghcr_cursor_is_public_or_scoped_like_a_catalog_view() {
+    let entry =
+        patchula_http::Credential::new("https://ghcr.io/v2/spec", patchula_http::Auth::Anonymous)
+            .unwrap();
+    let logged = Logged::new([ghcr_token()]);
+    let dir = tempfile::tempdir().unwrap();
+    let public = ghcr_client(&logged, dir.path(), vec![]).await;
+    let scoped = ghcr_client(&logged, dir.path(), vec![entry]).await;
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    assert_eq!(ghcr_versions(&public).await, ["1.0", "1.1"]);
+    // The public cursor is not the scoped run's: it reads every page.
+    logged.answer(ghcr_listing(r#"["1.1","commit-b","commit-c"]"#));
+    assert_eq!(ghcr_versions(&scoped).await, ["1.0", "1.1"]);
+    assert_eq!(full_reads(&logged), 2);
+    // Each resumes from its own cursor.
+    logged.answer([ghcr_page(&ghcr_after("commit-b"), r#"["commit-c"]"#, None)]);
+    assert_eq!(ghcr_versions(&scoped).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(
+        &ghcr_after("1.1"),
+        r#"["commit-b","commit-c"]"#,
+        None,
+    )]);
+    assert_eq!(ghcr_versions(&public).await, ["1.0", "1.1"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 2);
+}
+
+/// An operator entry scoped to the image's tag list alone covers every
+/// request a resume makes, since it reads no manifest.
+#[tokio::test]
+async fn a_ghcr_cursor_resumes_under_an_entry_scoped_to_the_tag_list() {
+    let entry = patchula_http::Credential::new(
+        "https://ghcr.io/v2/spec/image/tags/list",
+        patchula_http::Auth::Anonymous,
+    )
+    .unwrap();
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![entry]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([ghcr_page(&ghcr_after("1.1"), r#"["commit-b","2.0"]"#, None)]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 1);
+}
+
+/// A rate-limited page after the cursor answers from the cache and marks
+/// the catalog stale, and leaves the cursor where it was; the next fresh
+/// read clears the mark.
+#[tokio::test]
+async fn a_rate_limited_ghcr_resume_is_stale_and_keeps_its_cursor() {
+    let revalidated = |tags: &str| {
+        response(
+            200,
+            &format!(r#"{{"tags":{tags}}}"#),
+            &[("etag", "\"tags\""), ("cache-control", "no-cache")],
+        )
+    };
+    let after = ghcr_after("1.1");
+    let logged = Logged::new([ghcr_token()]);
+    logged.answer(ghcr_listing(r#"["1.1","commit-b"]"#));
+    let dir = tempfile::tempdir().unwrap();
+    let client = ghcr_client(&logged, dir.path(), vec![]).await;
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([(after.clone(), revalidated(r#"["commit-b"]"#))]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    logged.answer([(after.clone(), response(429, "", &[("retry-after", "0")]))]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1"]);
+    assert!(
+        client
+            .registry_stale(GHCR_IMAGE)
+            .await
+            .contains_key(&StaleKey::CATALOG)
+    );
+    // The cursor stayed at `commit-b`.
+    logged.answer([(after.clone(), revalidated(r#"["commit-b","2.0"]"#))]);
+    assert_eq!(ghcr_versions(&client).await, ["1.0", "1.1", "2.0"]);
+    assert!(client.registry_stale(GHCR_IMAGE).await.is_empty());
+    assert!(logged.finished());
+    assert_eq!(full_reads(&logged), 1);
 }

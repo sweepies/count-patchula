@@ -63,3 +63,4 @@ notes-source-npm	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,
 notes-source-crates	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	cec443ebdc26ae9a6c696d738070761d169eb0cd0722e218819fd3136ddeee05
 notes-source-pypi	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	cec443ebdc26ae9a6c696d738070761d169eb0cd0722e218819fd3136ddeee05
 git-tree	1	crates/github/src/compact_tree.rs,crates/http/src/derive.rs	serde,serde_json	b6d9f69a7dd7d0310907addd60039a59df31f71ec13035578f2116a47d7f90b0
+oci-version-tags	1	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	2a5526330cc1261848245a1b7abb2ccb18959143545765b384a7573f529219a4
