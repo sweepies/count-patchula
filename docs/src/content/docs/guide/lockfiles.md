@@ -634,6 +634,20 @@ with a stale lock.
   packages, but not those, and pipenv has no setting that stops it, so no
   `Pipfile.lock` is regenerated. An update to a project with a
   `Pipfile.lock` beside it holds as lockfile-pending.
+- **Links the run would read.** The Count checks a lockfile run's files out
+  of the base commit, and a symbolic link or submodule among them is never
+  followed: it stays out of the tool's tree. One no tool of the run reads
+  changes nothing, such as another project's lockfile or a file of another
+  ecosystem. One a tool does read holds that directory's lockfiles, with a
+  reason that names the link. A tool reads its own ecosystem's manifests
+  and settings anywhere in the repository, since a workspace or path
+  dependency can reach them, the mise configurations its version comes
+  from at and above its directory, and its lockfile at or above its
+  directory; a Go `go.sum`, a Nix `flake.lock`, a Helm, mise or APM lock
+  and an npm `package-lock.json` or `npm-shrinkwrap.json` count anywhere. An
+  update whose directory is held is skipped. Lockfile maintenance skips
+  only the held directories, names them in its warnings, and is held whole
+  when nothing else changed.
 - **uv, Poetry, PDM and Bundler** projects whose lock needs a build or a
   Gemfile form the Count does not render: uv metadata it would have to
   build, a Poetry or PDM version without a canary-covered launcher, a PDM

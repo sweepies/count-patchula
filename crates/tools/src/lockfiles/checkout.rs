@@ -20,6 +20,30 @@ const SYMLINK_MODE: &str = "120000";
 /// be used.
 pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 
+/// A work's base tree as the checkout left it.
+pub(super) struct Checkout {
+    /// The files checked out, as the base commit holds them.
+    pub baseline: BTreeMap<String, BaseFile>,
+    /// The Cargo configurations read for their registries.
+    pub cargo_configs: CargoConfigs,
+    /// The workflows and action files only the Actions tool reads that
+    /// were left out for not being regular files.
+    pub unread: BTreeSet<String>,
+    /// Every other file the run may need that was left out for not being
+    /// a regular file, with its Git tree mode.
+    pub linked: BTreeMap<String, String>,
+}
+
+/// `path`, of Git tree mode `mode`, as something the Count does not follow.
+pub(super) fn unfollowed(path: &str, mode: &str) -> String {
+    let what = match mode {
+        SYMLINK_MODE => "a symbolic link",
+        "160000" => "a submodule",
+        _ => "not a regular file",
+    };
+    format!("{path} is {what}, which the Count does not follow")
+}
+
 /// The values `git config --list -z` printed for each key. Git prints the
 /// section and variable names in lower case and keeps a subsection's case;
 /// the keys the checkout sets have lower-case subsections, so the key
@@ -83,16 +107,16 @@ impl Runner {
                 failure,
             })
     }
-    /// Check `work`'s base tree out into `root`: the baseline files, the
-    /// Cargo configurations read for their registries, and the workflows
-    /// and action files only the Actions tool reads that the checkout left
-    /// out for not being regular files.
+    /// Check `work`'s base tree out into `root`. Every file the run may
+    /// need that is not a regular file — a symlink or a submodule — stays
+    /// out of the tree, so no tool follows a link anywhere; which jobs it
+    /// holds is the run's to decide from [`Checkout::linked`].
     pub(super) async fn checkout(
         &self,
         work: &Work<'_>,
         root: &Path,
         driver: &Path,
-    ) -> Result<(BTreeMap<String, BaseFile>, CargoConfigs, BTreeSet<String>), Failure> {
+    ) -> Result<Checkout, Failure> {
         let clones = self.cache.join("clones");
         std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
         let name = hash(work.repository.as_bytes());
@@ -224,6 +248,7 @@ impl Runner {
         // Cargo configurations a Cargo job reads that cannot be used, and why.
         let mut unusable = BTreeMap::new();
         let mut unread = BTreeSet::new();
+        let mut linked = BTreeMap::new();
         // The Actions tool reads every workflow the lock may list and every
         // in-repository action definition; nothing checks them out unless
         // the work holds an Actions job.
@@ -275,7 +300,15 @@ impl Runner {
                     unread.insert(path.to_owned());
                     continue;
                 }
-                return Err(format!("unsupported checkout mode for {path}").into());
+                // The plan's own edit would replace the link with a file.
+                if work.edits.contains_key(path) || work.extracted.iter().any(|(p, _)| *p == path) {
+                    return Err(Failure::Refused(format!(
+                        "{}, so the update to it is not written",
+                        unfollowed(path, mode)
+                    )));
+                }
+                linked.insert(path.to_owned(), mode.to_owned());
+                continue;
             }
             entries.insert(path.to_owned(), (oid.to_owned(), mode.to_owned()));
         }
@@ -323,7 +356,12 @@ impl Runner {
                 .into_iter()
                 .map(|(path, reason)| (path, Err(reason))),
         );
-        Ok((baseline, cargo_configs, unread))
+        Ok(Checkout {
+            baseline,
+            cargo_configs,
+            unread,
+            linked,
+        })
     }
 
     /// Check `paths` out of `clone` at `base` into `tree`, 64 to a `git`
