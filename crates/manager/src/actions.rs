@@ -710,6 +710,7 @@ impl crate::Ecosystem for Descriptor {
                         | DependencyKind::ContainerImage
                 ),
                 from_catalog: true,
+                checksum: false,
             },
             advisories: if matches!(
                 dep.kind,

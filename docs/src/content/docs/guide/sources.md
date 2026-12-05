@@ -24,7 +24,7 @@ manager, and rules can select by it.
 | `rubygems` | gem name | the RubyGems versions API; any other gem source's compact index (`info/<gem>`) |
 | `packagist` | `vendor/name` | Packagist's p2 metadata; any other Composer repository's `metadata-url`, or the packages its `packages.json` lists and includes |
 | `nix` | the flake input's root URL, such as `https://github.com/NixOS/nixpkgs` | `nix flake prefetch` on the reference it was written with, run by the Count's pinned nix ([Nix](/guide/managers/#nix)) |
-| `pkl` | the package URI without `package://` and the version, such as `pkg.pkl-lang.org/pkl-pantry/pkl.toml` | the GitHub releases of the repository that publishes it, only those tagged as this package; each repository is read once per run ([Pkl](/guide/managers/#pkl)) |
+| `pkl` | the package URI without `package://` and the version, such as `pkg.pkl-lang.org/pkl-pantry/pkl.toml` | the GitHub releases of the repository that publishes it, only those tagged as this package; each repository is read once per run. A package on any other host, or a URI that pins a checksum, keeps only the newer releases whose metadata the host serves, each with that metadata's checksum ([Pkl](/guide/managers/#pkl)) |
 
 ## Fetching less
 

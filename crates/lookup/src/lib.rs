@@ -453,16 +453,20 @@ impl Evaluator {
                 .is_ok_and(|effective| effective.policy.active && effective.digest))
         .then_some(reason)
     }
+    /// Whether a proposal for `dep` needs the target's digest: when digests
+    /// are on for it, or always for a checksum the declaration pins.
     pub fn needs_digest(&self, dep: &Dependency, proposal: &Proposal) -> bool {
         let update = proposal.update_type;
-        dep.proposing().pin.needs_digest
+        let pin = dep.proposing().pin;
+        pin.needs_digest
             && !self.pin_suppressed(dep)
-            && self
-                .effective(dep, update)
-                .map(|effective| effective.digest)
-                // A policy that cannot be evaluated still gets its digest
-                // looked up, so the evaluation reports the error.
-                .unwrap_or(true)
+            && (pin.checksum
+                || self
+                    .effective(dep, update)
+                    .map(|effective| effective.digest)
+                    // A policy that cannot be evaluated still gets its digest
+                    // looked up, so the evaluation reports the error.
+                    .unwrap_or(true))
     }
     /// Put an image rebuild under `security.apply` once its SBOMs show it
     /// fixes an advisory. Like a package fix, it is refused, and the proposal
@@ -1276,7 +1280,7 @@ impl Evaluator {
                 let mut update = proposal(
                     (!lock_only).then_some(new_value),
                     Some(normalized),
-                    if effective.digest && proposing.pin.from_catalog {
+                    if (effective.digest || proposing.pin.checksum) && proposing.pin.from_catalog {
                         version.digest.clone()
                     } else {
                         None

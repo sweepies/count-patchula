@@ -806,3 +806,44 @@ async fn registries_the_count_cannot_use_make_no_request() {
     }
     server.done();
 }
+
+/// A Pkl package's metadata is read from the host its URI names, with the
+/// operator's credentials only where an operator entry covers that host. A
+/// package whose metadata downloads from no GitHub release has no versions
+/// to list, and its lookup fails rather than guess.
+#[tokio::test]
+async fn pkl_metadata_carries_operator_credentials_only_to_covered_hosts() {
+    let metadata = |zip: &str| {
+        lasting(&format!(
+            r#"{{"name": "lib", "version": "1.0.0", "packageZipUrl": "{zip}"}}"#
+        ))
+    };
+    let server = Server::new(vec![
+        (
+            "https://pkl.corp.example/pkgs/lib@1.0.0",
+            Some(BASIC),
+            metadata("https://github.com/corp/lib/releases/download/v1.0.0/lib@1.0.0.zip"),
+        ),
+        (
+            "https://pkl.elsewhere.example/pkgs/lib@1.0.0",
+            None,
+            metadata("https://pkl.elsewhere.example/pkgs/lib@1.0.0.zip"),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = client(server.clone(), dir.path(), "https://pkl.corp.example/").await;
+    let stream = client
+        .pkl_released("pkl.corp.example/pkgs/lib", "1.0.0")
+        .await
+        .unwrap();
+    assert_eq!(
+        (stream.repository.as_str(), stream.prefix.as_str()),
+        ("corp/lib", "v")
+    );
+    let error = client
+        .pkl_released("pkl.elsewhere.example/pkgs/lib", "1.0.0")
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), patchula_words::LookupErrorKind::Other);
+    server.done();
+}

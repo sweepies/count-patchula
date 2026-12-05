@@ -47,6 +47,8 @@ pub fn edits(
         actions::runner_replacement(dep, text, value)?
     } else if matches!(dep.form, EditForm::Image { .. }) {
         return image_edits(dep, text, raw, value, digest);
+    } else if dep.proposing().pin.checksum {
+        quote(dep, raw, &crate::pkl::replacement(dep, raw, value, digest)?)?
     } else {
         let current = scalar(dep, raw)?;
         let target = match descriptor.declared_form(dep, &current, value)? {

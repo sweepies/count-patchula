@@ -55,6 +55,7 @@ impl Proposing {
             commit: false,
             needs_digest: false,
             from_catalog: false,
+            checksum: false,
         },
         lock: Lock {
             keeps_ranges: false,
@@ -125,6 +126,11 @@ pub struct Pin {
     pub needs_digest: bool,
     /// The catalog's digest travels with the version.
     pub from_catalog: bool,
+    /// The declaration pins its content by a checksum that changes with
+    /// every version: a Pkl package URI written `@<version>::sha256:<hex>`.
+    /// The catalog's digest travels with the version whatever the digest
+    /// policy says, and no proposal goes without it.
+    pub checksum: bool,
 }
 
 /// How a dependency's committed lockfile applies to a proposal.

@@ -215,6 +215,7 @@ impl crate::Ecosystem for Descriptor {
                 commit: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
                 needs_digest: true,
                 from_catalog: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
+                checksum: false,
             },
             ..Proposing::BASE
         }

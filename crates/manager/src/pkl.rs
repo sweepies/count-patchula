@@ -1,35 +1,47 @@
 //! Pkl modules: the `package://` URIs their `amends`, `extends` and
 //! `import` clauses name, looked up in the `pkl` source.
 //!
-//! A package URI names a GitHub release asset, directly or through the
-//! `pkg.pkl-lang.org` redirector:
+//! Pkl reads `package://<host>/<path>@<version>` from any host, fetching
+//! its metadata from `https://<host>/<path>@<version>`, and so does the
+//! Count. The package is the URI without its scheme and version, which
+//! `PklPackage` reads back; three forms name the GitHub releases that list
+//! the package's versions themselves:
 //!
 //! - `package://github.com/<owner>/<repo>/releases/download/<tag>/<name>@<version>`
 //! - `package://pkg.pkl-lang.org/github.com/<owner>/<repo>/<name>@<version>`
 //! - `package://pkg.pkl-lang.org/<project>/<name>@<version>`
 //!
-//! The package is the URI without its scheme and version, which
-//! `PklPackage` reads back. A release URI writes the version twice, in the
-//! tag and after the `@`: each is an occurrence of the one declaration, so
-//! the report merges them and one update edits both.
+//! A release URI writes the version twice, in the tag and after the `@`:
+//! each is an occurrence of the one declaration, so the report merges them
+//! and one update edits both. A URI that pins a checksum,
+//! `@<version>::sha256:<hex>`, records it as the dependency's digest, and
+//! the occurrence after the `@` covers the checksum too, so an update
+//! writes the new version's.
 use crate::*;
-use patchula_config::{PklPackage, VERSION_PLACEHOLDER, pkl_semver};
+use patchula_config::{PklPackage, VERSION_PLACEHOLDER, pkl_authority, pkl_package, pkl_semver};
 
-const UNSUPPORTED_HOST: &str = "only github.com and pkg.pkl-lang.org package URIs are supported";
-const UNSUPPORTED_PATH: &str = "package URI does not name a GitHub release";
-const CHECKSUM: &str = "package URIs that pin a checksum are not supported yet";
+const HOST: &str = "package URI host is not a DNS name, with an optional port";
+const PATH: &str = "package URI path is not plain segments of letters, digits and `._+@-`";
+const CHECKSUM: &str = "package URI checksum is not `sha256:` and 64 lowercase hex digits";
 const ESCAPED: &str = "package URIs written with escapes or as a text block are not supported";
-const TAG_VERSION: &str = "release tag does not hold the package version exactly once";
 const VERSION: &str = "package version is not a semantic version";
 
-/// A package URI read: the package, its name and version, and the byte
-/// ranges of each copy of the version within the URI.
+/// A package URI read: the package, its name, version and checksum, and the
+/// byte ranges of each copy of the version within the URI, the one after
+/// the `@` running through the checksum.
 #[derive(Debug)]
 struct Read {
     package: String,
     name: String,
     version: String,
+    checksum: Option<String>,
     spans: Vec<std::ops::Range<usize>>,
+}
+
+/// Whether `hex` is a SHA-256 as Pkl writes and compares it: 64 lowercase
+/// hex digits.
+fn sha256(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The package `uri` imports, or why it is skipped. `None` for an import
@@ -38,17 +50,26 @@ fn read(uri: &str) -> Option<Result<Read, &'static str>> {
     let rest = uri.strip_prefix("package://")?;
     Some((|| {
         let base = &rest[..rest.find('#').unwrap_or(rest.len())];
-        let (host, path) = base.split_once('/').ok_or(UNSUPPORTED_HOST)?;
-        if !matches!(host, "github.com" | "pkg.pkl-lang.org") {
-            return Err(UNSUPPORTED_HOST);
+        let (host, path) = base.split_once('/').ok_or(HOST)?;
+        if !pkl_authority(host) {
+            return Err(HOST);
         }
         if path.contains('?') {
-            return Err(UNSUPPORTED_PATH);
+            return Err(PATH);
         }
-        if path.contains("::") {
-            return Err(CHECKSUM);
-        }
-        let (path_base, version) = path.rsplit_once('@').ok_or(UNSUPPORTED_PATH)?;
+        let (path, checksum) = match path.split_once("::") {
+            Some((path, checksum)) => (path, Some(checksum)),
+            None => (path, None),
+        };
+        let checksum = checksum
+            .map(|checksum| {
+                checksum
+                    .strip_prefix("sha256:")
+                    .filter(|hex| sha256(hex))
+                    .ok_or(CHECKSUM)
+            })
+            .transpose()?;
+        let (path_base, version) = path.rsplit_once('@').ok_or(PATH)?;
         if !pkl_semver(version) {
             return Err(VERSION);
         }
@@ -57,52 +78,62 @@ fn read(uri: &str) -> Option<Result<Read, &'static str>> {
         let version_at = path_at + path_base.len() + 1;
         let parts: Vec<&str> = path_base.split('/').collect();
         let name = parts.last().copied().unwrap_or_default();
+        let version_end =
+            version_at + version.len() + checksum.map_or(0, |hex| "::sha256:".len() + hex.len());
         let mut spans = Vec::with_capacity(2);
-        spans.push(version_at..version_at + version.len());
-        let package = match (host, parts.as_slice()) {
+        spans.push(version_at..version_end);
+        let released = match (host, parts.as_slice()) {
             ("github.com", [owner, repo, "releases", "download", tag, _]) => {
-                // Every start, overlapping ones included: `1.1.1.1.1` holds
-                // `1.1.1` three times, and no single one is the version.
-                let mut found = tag
-                    .char_indices()
-                    .filter(|(at, _)| tag[*at..].starts_with(version))
-                    .map(|(at, _)| at);
-                let (Some(at), None) = (found.next(), found.next()) else {
-                    return Err(TAG_VERSION);
-                };
-                let tag_at = path_at + path_base.len() - name.len() - 1 - tag.len();
-                spans.insert(0, tag_at + at..tag_at + at + version.len());
-                let (prefix, suffix) = (&tag[..at], &tag[at + version.len()..]);
-                format!(
-                    "github.com/{owner}/{repo}/releases/download/{prefix}{VERSION_PLACEHOLDER}{suffix}/{name}"
-                )
+                patchula_config::tag_affixes(tag, version).and_then(|(prefix, suffix)| {
+                    let package = format!(
+                        "github.com/{owner}/{repo}/releases/download/{prefix}{VERSION_PLACEHOLDER}{suffix}/{name}"
+                    );
+                    PklPackage::parse(&package)?;
+                    let tag_at = path_at + path_base.len() - name.len() - 1 - tag.len();
+                    let at = tag_at + prefix.len();
+                    Some((package, at..at + version.len()))
+                })
             }
-            // `PklPackage::parse` below owns which shapes are packages.
-            ("pkg.pkl-lang.org", _) => format!("pkg.pkl-lang.org/{path_base}"),
-            _ => return Err(UNSUPPORTED_PATH),
+            _ => None,
         };
-        if PklPackage::parse(&package).is_none() {
-            return Err(UNSUPPORTED_PATH);
+        let package = match released {
+            Some((package, tag_span)) => {
+                spans.insert(0, tag_span);
+                package
+            }
+            // Any other path is the package as written, on whatever host:
+            // `pkg.pkl-lang.org`'s own forms included.
+            None => format!("{host}/{path_base}"),
+        };
+        if !pkl_package(&package) {
+            return Err(PATH);
         }
         Ok(Read {
             package,
             name: name.into(),
             version: version.into(),
+            checksum: checksum.map(|hex| format!("sha256:{hex}")),
             spans,
         })
     })())
 }
 
 /// A skipped package URI as a report shows it: without its query, fragment
-/// and checksum, and hidden when it could hold a credential (a `:` anywhere
-/// or an `@` in the authority; every package path has an `@`) or anything
-/// but printable ASCII.
+/// and checksum, and hidden when it could hold a credential (user
+/// information or a `:` anywhere but before a port; every package path has
+/// an `@`) or anything but printable ASCII.
 fn shown(uri: &str) -> String {
     let rest = uri.strip_prefix("package://").unwrap_or(uri);
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let path = path.split("::").next().unwrap_or(path);
-    if authority.contains([':', '@'])
+    let port = |authority: &str| {
+        authority
+            .split_once(':')
+            .is_none_or(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if authority.contains('@')
+        || !port(authority)
         || path.contains(':')
         || !rest.bytes().all(|b| b.is_ascii_graphic())
     {
@@ -112,6 +143,52 @@ fn shown(uri: &str) -> String {
     } else {
         format!("package://{authority}")
     }
+}
+
+/// The text an update writes over `raw`, an occurrence of `dep`'s version:
+/// `value` alone in a release tag, and `value::<digest>` where the URI pins
+/// a checksum. A checksummed URI never moves without the new version's
+/// checksum, which Pkl checks the metadata it downloads against.
+pub(crate) fn replacement(
+    dep: &Dependency,
+    raw: &str,
+    value: &str,
+    digest: Option<&str>,
+) -> Result<String, String> {
+    let current = dep
+        .digest
+        .as_deref()
+        .ok_or("package URI pins no checksum")?;
+    let checksummed = raw.contains("::");
+    let written = if checksummed {
+        format!("{}::{current}", dep.current)
+    } else {
+        dep.current.clone()
+    };
+    if raw != written {
+        return Err(format!(
+            "extracted package URI does not match {} at {}",
+            dep.name, dep.location.pointer
+        ));
+    }
+    let digest = match digest {
+        Some(digest) => digest,
+        None if value == dep.current => current,
+        None => {
+            return Err(
+                "cannot move a package URI that pins a checksum without the new version's checksum"
+                    .into(),
+            );
+        }
+    };
+    if !digest.strip_prefix("sha256:").is_some_and(sha256) {
+        return Err("invalid package checksum".into());
+    }
+    Ok(if checksummed {
+        format!("{value}::{digest}")
+    } else {
+        value.into()
+    })
 }
 
 /// The package URIs `text` imports; one this manager cannot read is
@@ -175,7 +252,7 @@ pub(super) fn extract(
                 kind: DependencyKind::Production,
                 current: found.version.clone(),
                 resolved: Some(found.version.clone()),
-                digest: None,
+                digest: found.checksum.clone(),
                 source: Source::Pkl,
                 scheme: Scheme::Semver,
                 extract: None,
@@ -195,9 +272,19 @@ impl crate::Ecosystem for Descriptor {
     /// A package URI names one exact version, so an update writes the
     /// release's version as the catalog lists it, never a range: `widen`
     /// would otherwise write `2.9.0 || 2.13.0` into the URI.
-    fn proposing(&self, _dep: &Dependency) -> Proposing {
+    ///
+    /// A URI that pins a checksum takes the new version's from the catalog,
+    /// which the lookup reads from the metadata the host serves.
+    fn proposing(&self, dep: &Dependency) -> Proposing {
+        let checksum = dep.digest.is_some();
         Proposing {
             written: Written::Tag,
+            pin: Pin {
+                needs_digest: checksum,
+                from_catalog: checksum,
+                checksum,
+                ..Proposing::BASE.pin
+            },
             ..Proposing::BASE
         }
     }

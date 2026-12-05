@@ -20,7 +20,7 @@ pub use write::{recheck_changes, rechecked};
 
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
-use patchula_config::{Config, PackageId};
+use patchula_config::{Config, PackageId, PklPackage};
 use patchula_datasource::{Client as Sources, Failure, MiseAccess, MiseRepository};
 use patchula_github::{Client as Github, Options as GithubOptions, model};
 use patchula_http::{Cached, MAX_CONCURRENCY, PhaseTrace, Transport};
@@ -602,13 +602,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 64;
+    const VERSION: u32 = 65;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 67;
+    const VERSION: u32 = 68;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -617,14 +617,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 67;
+    const VERSION: u32 = 68;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 64;
+    const VERSION: u32 = 65;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -998,6 +998,16 @@ impl Engine {
         if dep.source == Source::Nix {
             id.name.clone_from(&dep.current);
         }
+        // A Pkl package whose name gives no repository, or a URI that pins a
+        // checksum, is looked up from its declared version: its metadata
+        // names the repository, and each newer version needs its own
+        // metadata's checksum.
+        if dep.source == Source::Pkl
+            && id.is_public()
+            && (dep.digest.is_some() || PklPackage::parse(&dep.package).is_none())
+        {
+            id.name = patchula_config::pkl_pinned_name(&dep.package, &dep.current);
+        }
         (enabled, id, self.mise_access(repo, dep))
     }
     /// The catalog for `key`, and what the requests made for it sent.
@@ -1329,10 +1339,13 @@ impl Engine {
     }
 
     /// The catalogs for `keys`, and what each key's lookup sent. A Pkl
-    /// package's catalog is its repository's release
-    /// catalog narrowed to its own tags, so each repository is fetched once,
-    /// in the release batches, however many of its packages the run holds:
-    /// `apple/pkl-pantry` publishes dozens.
+    /// package's catalog is its repository's release catalog narrowed to
+    /// its own tags, so each repository is fetched once, in the release
+    /// batches, however many of its packages the run holds:
+    /// `apple/pkl-pantry` publishes dozens. A pinned Pkl key (see
+    /// [`patchula_config::pkl_pinned_name`]) finds its repository through
+    /// its declared version's metadata when its name does not give it, and
+    /// keeps only the releases its host serves, each with its checksum.
     async fn catalogs(
         &self,
         keys: BTreeSet<LookupKey>,
@@ -1340,18 +1353,51 @@ impl Engine {
         vias: &MiseVias,
         candidates: &CatalogCandidates,
     ) -> (Catalogs, Sends) {
+        /// Pkl metadata lookups run this many at once.
+        const PKL_FAN_OUT: usize = 32;
         let (pkl, mut keys): (BTreeSet<_>, BTreeSet<_>) = keys
             .into_iter()
             // A Pkl key with a registry (a templated extractor can attach
             // one) is no public repository's: it goes to the client, which
             // refuses it, and is never read from public GitHub.
             .partition(|(_, id, _)| id.source == Source::Pkl && id.is_public());
+        let merge = |into: &mut patchula_http::Sent, sent: &patchula_http::Sent| {
+            into.credentials |= sent.credentials;
+            into.urls.extend(sent.urls.iter().cloned());
+        };
+        // Each key's package, the version a pinned key starts from, and its
+        // release stream, with what finding the stream sent.
+        let streams = stream::iter(pkl)
+            .map(|key| async move {
+                let (package, declared) = match patchula_config::pkl_pinned(&key.1.name) {
+                    Some((package, version)) => (package.to_owned(), Some(version.to_owned())),
+                    None => (key.1.name.clone(), None),
+                };
+                let (stream, sent) = match (PklPackage::parse(&package), &declared) {
+                    (Some(stream), _) => (Ok(stream), patchula_http::Sent::default()),
+                    (None, Some(version)) => {
+                        let (stream, sent) = patchula_http::tracked(Box::pin(
+                            sources.pkl_released(&package, version),
+                        ))
+                        .await;
+                        (stream.map_err(Failure::from), sent)
+                    }
+                    (None, None) => (
+                        Err(Failure::from(patchula_datasource::Error::Invalid)),
+                        patchula_http::Sent::default(),
+                    ),
+                };
+                (key, package, declared, stream, sent)
+            })
+            .buffer_unordered(PKL_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await;
         // Repository keys only Pkl packages asked for, dropped from the answer.
         let mut borrowed = BTreeSet::new();
-        let packages: Vec<_> = pkl
+        let packages: Vec<_> = streams
             .into_iter()
-            .map(|key| {
-                let stream = patchula_config::PklPackage::parse(&key.1.name).map(|stream| {
+            .map(|(key, package, declared, stream, sent)| {
+                let stream = stream.map(|stream| {
                     let repository = (
                         key.0,
                         PackageId::public(Source::GithubReleases, &stream.repository),
@@ -1362,29 +1408,49 @@ impl Engine {
                     }
                     (repository, stream)
                 });
-                (key, stream)
+                (key, package, declared, stream, sent)
             })
             .collect();
         let (mut results, mut sends) = self.fetch_catalogs(keys, sources, vias, candidates).await;
         // A borrowed repository's fetch stands in for its packages' progress.
-        self.progress.advance(packages.len() - borrowed.len());
-        for (key, stream) in packages {
-            let fetched = stream
-                .as_ref()
-                .and_then(|(repository, stream)| Some((results.get(repository)?, stream)));
-            let result = match fetched {
-                Some((Ok(releases), stream)) => {
-                    Ok(patchula_datasource::pkl_catalog(stream, releases.clone()))
-                }
-                Some((Err(failure), _)) => Err(failure.clone()),
-                None => Err(Failure::from(patchula_datasource::Error::Invalid)),
-            };
-            if let Some(sent) = stream
-                .as_ref()
-                .and_then(|(repository, _)| sends.get(repository))
-            {
-                sends.insert(key.clone(), sent.clone());
-            }
+        self.progress
+            .advance(packages.len().saturating_sub(borrowed.len()));
+        let (fetched, sent_for) = (&results, &sends);
+        let derived = stream::iter(packages)
+            .map(|(key, package, declared, stream, mut sent)| async move {
+                let narrowed = stream.and_then(|(repository, stream)| {
+                    if let Some(fetch) = sent_for.get(&repository) {
+                        merge(&mut sent, fetch);
+                    }
+                    match fetched.get(&repository) {
+                        Some(Ok(releases)) => {
+                            Ok(patchula_datasource::pkl_catalog(&stream, releases.clone()))
+                        }
+                        Some(Err(failure)) => Err(failure.clone()),
+                        None => Err(Failure::from(patchula_datasource::Error::Invalid)),
+                    }
+                });
+                let result = match (narrowed, declared) {
+                    (Ok(releases), Some(declared)) => {
+                        let client = sources
+                            .clone()
+                            .with_candidates(candidates.get(&key).cloned().unwrap_or_default());
+                        let (served, checked) = patchula_http::tracked(Box::pin(
+                            client.pkl_served(&package, &declared, releases),
+                        ))
+                        .await;
+                        merge(&mut sent, &checked);
+                        served.map_err(Failure::from)
+                    }
+                    (narrowed, _) => narrowed,
+                };
+                (key, result, sent)
+            })
+            .buffer_unordered(PKL_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await;
+        for (key, result, sent) in derived {
+            sends.insert(key.clone(), sent);
             results.insert(key, result);
         }
         for repository in &borrowed {
