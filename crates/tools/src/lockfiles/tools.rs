@@ -221,6 +221,20 @@ pub(super) async fn lock_installs(
 /// The usage record, empty when there is none. A record that cannot be
 /// read or parsed also reads as empty, which makes every tool unproven, so
 /// it is logged.
+/// Whether mise installed `tool` in the store `dir` through a plugin
+/// backend (`patchula_mise::plugin_backend`), which no mise of the Count
+/// runs: such an install may not work without its plugin (a vfox Yarn
+/// leaves its binary where only the plugin's hook finds it), so it counts
+/// as missing. Only a registry shorthand, never a `backend:tool`, has one.
+fn plugin_installed(dir: &Path, tool: &str) -> bool {
+    !tool.contains(':')
+        && std::fs::read_to_string(dir.join("installs").join(tool).join(".mise.backend.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+            .and_then(|doc| doc.get("full")?.as_str().map(patchula_mise::plugin_backend))
+            .unwrap_or(false)
+}
+
 fn read_usage(dir: &Path) -> BTreeMap<String, i64> {
     let path = dir.join(USAGE);
     let bytes = match std::fs::read(&path) {
@@ -315,7 +329,10 @@ impl Runner {
         let mut changed = false;
         for (tool, version) in tools {
             let spec = format!("{tool}@{version}");
-            if !SEEDABLE.contains(&tool.as_str()) || seeded.contains(&spec) {
+            if !SEEDABLE.contains(&tool.as_str())
+                || seeded.contains(&spec)
+                || plugin_installed(source, tool)
+            {
                 continue;
             }
             let installs = source.join("installs").join(tool);
@@ -374,9 +391,40 @@ impl Runner {
     /// them.
     pub(super) fn installed(&self, tools: &[(String, String)]) -> bool {
         let usage = read_usage(&self.mise_data);
-        tools
-            .iter()
-            .all(|(tool, version)| usage.contains_key(&format!("{tool}@{version}")))
+        tools.iter().all(|(tool, version)| {
+            usage.contains_key(&format!("{tool}@{version}"))
+                && !plugin_installed(&self.mise_data, tool)
+        })
+    }
+    /// Remove every install of a tool mise installed through a plugin
+    /// backend, and forget its versions' use, so mise installs it again from
+    /// the next backend. The caller holds the store exclusively.
+    fn clear_plugin_installs(&self, tools: &[(String, String)]) {
+        for (tool, _) in tools {
+            if !plugin_installed(&self.mise_data, tool) {
+                continue;
+            }
+            let dir = self.mise_data.join("installs").join(tool);
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                tracing::warn!(%error, %tool, "plugin backend install was not removed");
+                continue;
+            }
+            tracing::info!(%tool, "removed an install made through a plugin backend");
+            let _file = match lock_file(&self.mise_data, USAGE_LOCK)
+                .and_then(|file| file.lock().map(|()| file).map_err(|e| e.to_string()))
+            {
+                Ok(file) => file,
+                Err(error) => {
+                    tracing::warn!(%error, "tool usage was not updated");
+                    continue;
+                }
+            };
+            let mut usage = read_usage(&self.mise_data);
+            usage.retain(|spec, _| spec.rsplit_once('@').map(|(name, _)| name) != Some(tool));
+            if let Err(error) = write_usage(&self.mise_data, &usage) {
+                tracing::warn!(%error, "tool usage was not updated");
+            }
+        }
     }
     /// Uninstall versions never recorded. An install cut short (a timeout, a
     /// crash) can leave a directory mise treats as installed but that holds
@@ -450,10 +498,14 @@ impl Runner {
             .map(|_| ())
             .map_err(|e| format!("mise: {e}"))
     }
-    /// Ready `tools` for a first use: clear what an unfinished install left
-    /// and seed from the user's store. The caller holds the store
+    /// Ready `tools` for a first use: clear installs made through a plugin
+    /// backend and what an unfinished install left, and seed from the
+    /// user's store. The caller holds the store
     /// exclusively, so no run loses a tool.
     pub(super) async fn first_use(&self, tools: &[(String, String)]) -> Result<(), String> {
+        let cleared = tools.to_vec();
+        self.off_runtime(move |runner| runner.clear_plugin_installs(&cleared))
+            .await?;
         self.clear_unproven(tools).await;
         let tools = tools.to_vec();
         self.off_runtime(move |runner| runner.seed(&tools)).await

@@ -18,7 +18,7 @@ pub use registry::{
     DEFAULT_GOPROXY, Followed, INDEX_STRATEGIES, PYPI_SIMPLE, backends, followed, github_sources,
     go_module_candidates, listed_github_repository, npm_package, public_source, python_indexes,
 };
-pub use sandbox::{sandbox_env, without_plugins};
+pub use sandbox::{plugin_backend, sandbox_env};
 
 /// Refuses a tool argument the Count does not hand mise: a name or options
 /// `check` refuses, or options that point mise at a cloud instance-metadata

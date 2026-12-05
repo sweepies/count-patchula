@@ -1,5 +1,5 @@
 //! Version lists from the pinned mise, run in a sandbox.
-use crate::{Binary, Error, policy, sandbox_env, without_plugins};
+use crate::{Binary, Error, policy, sandbox_env};
 use patchula_process::{CommandSpec, Executor, Failure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -141,7 +141,6 @@ impl Lookup {
         versions_host: bool,
     ) -> CommandSpec {
         let mut env = sandbox_env(home, &self.data);
-        without_plugins(&mut env);
         // Nothing installs while looking up: the pinned mise is installed first
         // and a lookup never needs another tool.
         env.insert("MISE_AUTO_INSTALL".into(), "0".into());

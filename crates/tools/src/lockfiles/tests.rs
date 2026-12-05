@@ -5645,6 +5645,50 @@ async fn tool_store_prunes_unused_versions_and_prewarms_defaults() {
     assert!(installed.contains(&format!("aqua:jdx/mise@{}", default_version("mise"))));
 }
 
+/// A tool mise installed through a plugin backend, before every mise of
+/// the Count ran without them, counts as missing: its first use removes
+/// every version of it and forgets their use, so mise installs it again from
+/// the registry's next backend. A tool from another backend stays, and the
+/// user's plugin install is never seeded.
+#[cfg(unix)]
+#[tokio::test]
+async fn plugin_backend_installs_count_as_missing_and_are_cleared() {
+    let temp = tempfile::tempdir().unwrap();
+    let install = |root: &Path, tool: &str, version: &str, backend: &str| {
+        let bin = root.join("installs").join(tool).join(version).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(tool), "binary").unwrap();
+        std::fs::write(
+            root.join("installs").join(tool).join(".mise.backend.toml"),
+            format!("short = \"{tool}\"\nfull = \"{backend}\"\nexplicit_backend = false\n"),
+        )
+        .unwrap();
+    };
+    let user = temp.path().join("user-mise");
+    install(&user, "yarn", "4.19.0", "vfox:jdx/vfox-yarn");
+    let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let runner = Runner::new(temp.path().join("worktrees"), "x")
+        .with_executor(recorder.clone())
+        .with_seed(user.clone());
+    let store = runner.tools().to_path_buf();
+    install(&store, "yarn", "4.19.0", "vfox:jdx/vfox-yarn");
+    install(&store, "yarn", "3.6.4", "vfox:jdx/vfox-yarn");
+    install(&store, "node", "24.0.0", "core:node");
+    let yarn = ("yarn".to_string(), "4.19.0".to_string());
+    let node = ("node".to_string(), "24.0.0".to_string());
+    runner.record_use(&[yarn.clone(), ("yarn".into(), "3.6.4".into()), node.clone()]);
+    assert!(!runner.installed(&[yarn.clone(), node.clone()]));
+    assert!(runner.installed(std::slice::from_ref(&node)));
+    runner
+        .first_use(&[yarn.clone(), node.clone()])
+        .await
+        .unwrap();
+    assert!(!store.join("installs/yarn").exists(), "every version goes");
+    assert!(store.join("installs/node/24.0.0/bin/node").is_file());
+    assert!(runner.installed(std::slice::from_ref(&node)));
+    assert!(!runner.installed(&[("yarn".into(), "3.6.4".into())]));
+}
+
 /// A version the user already has is hard-linked into the store instead of
 /// downloaded, once; tools whose installs embed their path are left to mise.
 #[cfg(unix)]

@@ -702,9 +702,6 @@ impl Runner {
             }
             Run::Direct => spec.args.push(call.bin.program().into()),
             Run::Mise => {
-                // The inner mise reads the repository's tools, so it runs
-                // no plugin backend, as a lookup does not.
-                patchula_mise::without_plugins(&mut spec.env);
                 spec.args.extend([
                     "env".into(),
                     "-u".into(),
