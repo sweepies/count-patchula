@@ -41,10 +41,23 @@ local linters = new Mapping<String, Step> {
   // mise.lock does not record, so a version edit must come with its lock.
   ["mise-lock"] {
     glob = List("mise.toml", "tasks.toml", "mise-tasks/**", "mise.lock")
-    // CI's lint job installs no nu, so the check compares the output as is:
     // `[]` when nothing would change.
     check = #"test "$(mise lock --dry-run --json)" = "[]""#
     fix = "mise lock"
+  }
+  // The lockfile tools the real-tool tests install, from defaults.toml and
+  // test-tools.toml, lock in their own mise.lock, which `test:tools` installs
+  // against in a sandbox outside the repository's configuration.
+  ["mise-lock-tools"] {
+    glob =
+      List(
+        "crates/tools/src/lockfiles/defaults.toml",
+        "crates/tools/src/lockfiles/test-tools.toml",
+        "crates/tools/src/lockfiles/mise.lock",
+        "mise-tasks/test/tools",
+      )
+    check = "mise run test:tools --lock --check"
+    fix = "mise run test:tools --lock"
   }
   ["pkl-format"] = Builtins.pkl_format
   ["secrets"] = (Builtins.betterleaks) {

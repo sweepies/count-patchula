@@ -5455,6 +5455,75 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     assert!(fails(lookup(spinel, "spinel:acme/tool")));
 }
 
+/// A file mise never loads as configuration, which a FileSet gives the mise
+/// manager, is looked up whatever the configurations around it set: no
+/// `mise install` reads its tools with them. A configuration, a task file
+/// one includes, and any file a `.miserc.toml` could rename into a
+/// configuration still answer to the settings and variables around them.
+#[test]
+fn mise_settings_and_variables_skip_files_mise_never_loads() {
+    let root = "[tools]\nnode = \"22.0.0\"\n\n[env]\nMBX_DISPLAY = \"plain\"\n\n[task_config]\nincludes = [\"tasks.toml\"]\n";
+    let tools = "[tools]\nyarn = \"4.19.0\"\npoetry = \"2.5.2\"\n";
+    let registry = |files: &[(&str, &str)], file: &str, name: &str| {
+        mise_extract(files)
+            .into_iter()
+            .find(|(f, n, ..)| f == file && n == name)
+            .unwrap_or_else(|| panic!("{file} {name}"))
+            .3
+    };
+    let moved = Some("[settings in mise.toml may move where mise installs it from]".to_owned());
+    for name in ["yarn", "poetry"] {
+        let files = [
+            ("mise.toml", root),
+            ("crates/x/defaults.toml", tools),
+            ("crates/x/mise.toml", tools),
+            (
+                "tasks.toml",
+                "[test.tools]\nyarn = \"4.19.0\"\npoetry = \"2.5.2\"\n",
+            ),
+        ];
+        assert_eq!(registry(&files, "crates/x/defaults.toml", name), None);
+        assert_eq!(registry(&files, "crates/x/mise.toml", name), moved);
+        assert_eq!(registry(&files, "tasks.toml", name), moved);
+        let renamed = [
+            ("mise.toml", root),
+            (".miserc.toml", "env = [\"ci\"]\n"),
+            ("crates/x/defaults.toml", tools),
+        ];
+        assert!(
+            registry(&renamed, "crates/x/defaults.toml", name).is_some(),
+            "{name}"
+        );
+    }
+}
+
+/// The Count's own repository: the lockfile tools his runner installs,
+/// listed in `defaults.toml`, are looked up although the root `mise.toml`
+/// sets variables a plugin could read.
+#[test]
+fn the_counts_lockfile_tool_defaults_are_looked_up() {
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let (root, tasks, defaults) = (
+        read("mise.toml"),
+        read("tasks.toml"),
+        read("crates/tools/src/lockfiles/defaults.toml"),
+    );
+    let found = mise_extract(&[
+        ("mise.toml", &root),
+        ("tasks.toml", &tasks),
+        ("crates/tools/src/lockfiles/defaults.toml", &defaults),
+    ]);
+    for name in ["yarn", "poetry"] {
+        let (_, _, _, registry) = found
+            .iter()
+            .find(|(f, n, ..)| f == "crates/tools/src/lockfiles/defaults.toml" && n == name)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(registry, &None, "{name}");
+    }
+}
+
 /// The full extraction of `files`, as (file, name, package, registry).
 fn mise_extract(files: &[(&str, &str)]) -> Vec<(String, String, String, Option<String>)> {
     let files: Files = files
