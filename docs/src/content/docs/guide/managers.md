@@ -135,15 +135,25 @@ line in it that looks like a step, expressions and local `./` actions are
 ignored.
 Actions and images are pinned to digests by default, keeping the version in a
 comment. A SHA pin with a version comment (`@8e5e7e5... # v4.2.2`) upgrades
-both; one without a comment cannot safely pick a replacement tag, so it stays
-put with a warning. Branch refs keep the branch and only refresh the digest.
+both. One without a comment is named by the version tags pointing at its
+commit in the action's tag catalog, the most specific when several do (`v4.2.2`
+over `v4.2` and `v4`), and upgrades the same way, gaining the comment. When
+the tags there name it in different forms, such as `v4.2.2` and `2024.06.01`,
+the form most of the repository's tags have wins, since that is the scheme it
+releases under; when no form leads, the pin stays put with a warning. A
+commit no version tag points at, such as a branch commit, stays put with a
+warning. Branch refs keep the branch and only refresh the digest.
 A short tag such as `v4` keeps its precision when it moves to a release
 (`v5`), but a prerelease target is written whole (`v5.0.0-rc.1`), since no
 short alias points at it.
 Hosted runner labels in `runs-on`, such as `ubuntu-24.04`, upgrade within
 their OS and architecture family; `ubuntu-latest` floats and is left alone.
-Flow-style YAML and YAML aliases at a version location are not editable yet
-and report an error.
+A ref, image or runner label reached through a YAML alias is one dependency,
+edited at its anchor; an anchor whose aliases use it with different meanings,
+such as a reusable workflow and a step, is skipped with the reason. One inside
+a flow collection (`- {uses: actions/checkout@v4}`) is edited in place, and a
+pin there gains no version comment, which would swallow the closing bracket;
+the tag at its commit names it on the next run.
 
 ### Tool versions in action inputs {#version-inputs}
 
@@ -503,9 +513,56 @@ reads each service's `image`. Kubernetes reads workload images, Kustomize its
 `images` and `helmCharts` transforms, Flux its repositories and releases (including
 `OCIRepository` `spec.ref.digest`, updating an existing digest or adding one beside
 `spec.ref.tag` when `imageDigests` is enabled), and
-Helm values files their `repository`/`tag`/`digest` maps. ConfigMaps, Secrets
+Helm values files their `repository`/`tag`/`digest` maps. A pinned Kustomize
+image without a `digest` gains one beside its tag, since `digest` is
+Kustomize's own field. A Helm values map's `digest` key is filled or replaced
+when it is there, empty or not. One is added only when the chart those values
+belong to sits beside them in the repository (its `Chart.yaml` in the same
+directory) and reads the field: its own `values.yaml` or its
+`values.schema.json` declares it, a template action names it as
+`.Values.image.digest`, a template passes the image map to a helper as a
+`dict` key (`include "common.images.image" (dict "imageRoot" .Values.image)`)
+and the helper reads `.imageRoot.digest`, or a template runs a helper with
+its own `.` or `$` (`include "app.image" .`) and the helper reads
+`.Values.image.digest`. A `{{ block "app.image" . }}…{{ end }}` counts as a
+definition of `app.image` and a call of it in place, so its body reads the
+values it is given. Helm parses every template in the chart and its
+subcharts into one set, and when a helper is defined more than once, only
+the definition Helm parses last runs: the one closest to the top chart, and
+at one depth the one whose path, by chart name or dependency alias, sorts
+first. That definition is the one whose reads count, which also decides
+whether a later `define` replaces a `block`'s body. Comments, text outside
+`{{ }}`, `NOTES.txt`, and reads under a `with` or `range` that moves `.` do
+not count; their `{{ else }}` branches see the outer `.` again and do. A map
+reached only through a function's result, such as `with (merge …)`, or
+handed to a helper any way other than as a `dict` key or the whole `.`, does
+not count either. A map under a subchart's values key, such as
+`prometheus-node-exporter.image`, is the subchart's `image`: it gains the
+field when the subchart, unpacked under `charts/`, reads it by the same
+rules in its own templates, `values.yaml` or `values.schema.json`. The key is
+the dependency's `alias` in `Chart.yaml` (or `requirements.yaml`), or else
+the subchart's own `name`. A field under `global` counts when any subchart
+reads it there. A vendored subchart's own values file, such as
+`app/charts/web/values.yaml`, gains the field when the subchart's templates
+read it, using helpers from anywhere in the tree of the outermost chart that
+vendors it, such as a Bitnami-style `charts/common`. A packaged subchart
+(`charts/*.tgz`) is not read, and neither is a directory under `charts/`
+whose name starts with `_` or `.`, which Helm skips. A chart whose schema allows no
+unlisted keys would refuse `helm install` over a field it does not list, so
+the field is not added either when the schema reaches it through a keyword
+the Count does not evaluate, such as `allOf`, `anyOf`, `oneOf`, `if`,
+`patternProperties` or a `$ref` outside the file (a `#/…` one is followed), and
+one whose templates never read it would deploy the tag alone. Otherwise,
+including every `HelmRelease`'s inline values, the image is not pinned: its
+updates move the tag, and the report lists the pin as skipped with the
+reason. To pin it, add an empty `digest:` key where the chart reads one. ConfigMaps, Secrets
 and annotations are not dependencies. Templated images need concrete values;
-Helm templates are not rendered. Image updates keep the tag's
+Helm templates are not rendered. A version or image reached through a YAML
+alias is edited once, at its anchor; one whose aliases serve different
+packages is skipped with the reason, since no one update suits every use, as
+is a tag anchor shared by images whose digests sit in separate fields, since
+moving it would leave a digest behind. A `digest` key reached through an
+alias is added only when the chart reads it at every alias. Image updates keep the tag's
 [variant](/guide/versioning/#docker-tags).
 
 ### Generated Flux bundles {#flux-bundles}
@@ -648,7 +705,12 @@ comment, string or template that never ends is skipped with a warning, since
 Gradle could not compile it either; its comments are found by the same lexer
 that reads its repositories. The wrapper's
 `distributionUrl` upgrades, and a recorded `distributionSha256Sum` is replaced
-with Gradle's published checksum.
+with Gradle's published checksum. A `distributionUrl` on a mirror, such as an
+Artifactory or Nexus proxy, gets the checksum Gradle publishes on
+`services.gradle.org` for the same file name (`gradle-<version>-bin.zip` or
+`-all.zip`): a mirror serves Gradle's own bytes, and the wrapper checks them
+against that checksum when it downloads. The mirror is never contacted. A
+wrapper without a `distributionSha256Sum` line gets none, as with Renovate.
 
 Versions keep their release variant: Guava's `33.4.8-android` never becomes
 `33.7.2-jre`.
@@ -713,10 +775,19 @@ writes is the whole change; `flake.nix` is never edited. An input pinned to a
 tag or commit in its URL, such as `github:numtide/flake-utils/v1.0.0`, does not
 move, the same as with nix itself.
 
-Inputs nix would fetch from outside the repository are skipped with a reason:
-`path:` and `git+file:` inputs that leave the repository, ssh URLs, plain
-`http`, and Mercurial. A `path:` input inside the repository changes with the
-repository, so it is skipped too. How nix runs, and how the inputs it fetches
+Every input type nix fetches without running anything is followed:
+`github:`, `gitlab:` and `sourcehut:` (on their public hosts or a `host=` of
+their own), `flake:` registry names, and `git+https`, `tarball+https` and
+`file+https` URLs, on any host. A tarball or file input moves when what its
+URL serves changes. Some are skipped, each with its reason:
+
+- `path:` and `git+file:` inputs that leave the repository; a `path:` input
+  inside it changes with the repository, so it is skipped too.
+- ssh URLs, which would authenticate with the machine's own keys.
+- plain `http`, which has no transport security: anyone on the network path
+  could swap what nix locks.
+- Mercurial (`hg+https`), which nix fetches by running `hg`, a binary the
+  Count's nix runs do not ship. How nix runs, and how the inputs it fetches
 are checked, is under [Lockfiles](/guide/lockfiles/#nix).
 
 

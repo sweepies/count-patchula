@@ -977,7 +977,7 @@ fn flux_oci_repository_extracts_digest_and_edit_form() {
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
             digest_pointer: Some("/0/spec/ref/digest".into()),
-            insert_digest: true,
+            digest_field: patchula_manager::DigestField::Insert,
             comment: false,
         }
     );
@@ -989,7 +989,7 @@ fn flux_oci_repository_extracts_digest_and_edit_form() {
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
             digest_pointer: Some("/0/spec/ref/digest".into()),
-            insert_digest: true,
+            digest_field: patchula_manager::DigestField::Insert,
             comment: false,
         }
     );
@@ -1010,7 +1010,7 @@ fn flux_oci_repository_extracts_digest_and_edit_form() {
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
             digest_pointer: Some("/0/spec/ref/digest".into()),
-            insert_digest: false,
+            digest_field: patchula_manager::DigestField::Existing,
             comment: false,
         }
     );

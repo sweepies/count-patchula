@@ -88,7 +88,7 @@ the Count still closes, cleans up and merges in that run; see
   {"scope": {"kind": "file", "path": "config/app.yml"},
    "message": "config/app.yml: skipped: invalid YAML"},
   {"scope": {"kind": "package", "source": "github-tags", "package": "actions/checkout"},
-   "message": "actions/checkout: SHA pin has no version comment; replacement tag is unknown"}
+   "message": "actions/checkout: the SHA pin has no version comment, and no version tag of actions/checkout points at commit 0123abcd…"}
 ]
 ```
 

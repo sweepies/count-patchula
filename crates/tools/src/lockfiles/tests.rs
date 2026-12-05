@@ -4955,7 +4955,8 @@ impl Transport for Checksums {
 }
 
 /// The wrapper checksum follows the edited distribution, from Gradle's own
-/// hosts only; a wrapper without a checksum needs no request.
+/// hosts only, a mirror's included; a wrapper without a checksum needs no
+/// request.
 #[tokio::test]
 async fn gradle_wrapper_checksums_follow_the_distribution() {
     let old = "distributionBase=GRADLE_USER_HOME\r\ndistributionSha256Sum=0000\r\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-8.10-bin.zip\r\n";
@@ -4995,10 +4996,34 @@ async fn gradle_wrapper_checksums_follow_the_distribution() {
             "https://downloads.gradle.org/distributions/gradle-9.0-bin.zip.sha256",
         ]
     );
+    // A mirror's distribution takes Gradle's checksum for the same file;
+    // the mirror is never contacted.
+    transport.requests.lock().unwrap().clear();
+    let mirrored = new.replace(
+        "services.gradle.org/distributions/",
+        "repo.example.test/artifactory/gradle/",
+    );
+    write(&root, "gradle/wrapper/gradle-wrapper.properties", &mirrored).unwrap();
+    runner.gradle_wrapper(context()).await.unwrap();
+    let written =
+        std::fs::read_to_string(root.join("gradle/wrapper/gradle-wrapper.properties")).unwrap();
+    assert_eq!(
+        written,
+        mirrored.replace("=0000", &format!("={}", "a".repeat(64)))
+    );
+    assert_eq!(
+        *transport.requests.lock().unwrap(),
+        [
+            "https://services.gradle.org/distributions/gradle-9.0-bin.zip.sha256",
+            "https://downloads.gradle.org/distributions/gradle-9.0-bin.zip.sha256",
+        ]
+    );
+    // A file that is no Gradle distribution has no published checksum.
+    transport.requests.lock().unwrap().clear();
     write(
         &root,
         "gradle/wrapper/gradle-wrapper.properties",
-        &new.replace("services.gradle.org", "mirror.example.test"),
+        &new.replace("gradle-9.0-bin.zip", "custom-gradle.zip"),
     )
     .unwrap();
     assert!(
@@ -5006,9 +5031,9 @@ async fn gradle_wrapper_checksums_follow_the_distribution() {
             .gradle_wrapper(context())
             .await
             .unwrap_err()
-            .contains("refusing")
+            .contains("does not name a Gradle distribution")
     );
-    transport.requests.lock().unwrap().clear();
+    assert!(transport.requests.lock().unwrap().is_empty());
     write(
         &root,
         "gradle/wrapper/gradle-wrapper.properties",
@@ -6410,7 +6435,7 @@ async fn flake_nix_inputs_are_checked_before_nix_fetches() {
     for (declared, reason) in [
         (
             r#"{"nixpkgs":"github:NixOS/nixpkgs/nixos-unstable","evil":{"url":"tarball+http://127.0.0.1:8765/x","flake":false}}"#,
-            "input evil: only https URLs are fetched",
+            "input evil: plain http has no transport security",
         ),
         (
             r#"{"nixpkgs":{"url":"github:NixOS/nixpkgs","inputs":{"systems":{"url":"path:/etc"}}}}"#,
@@ -6418,7 +6443,7 @@ async fn flake_nix_inputs_are_checked_before_nix_fetches() {
         ),
         (
             r#"{"private":{"url":"git+ssh://git@example.com/other.git"}}"#,
-            "input private: ssh is not allowed; only https",
+            "input private: ssh would authenticate with the machine's own keys",
         ),
     ] {
         let executor = Arc::new(NixFake {
@@ -6473,7 +6498,7 @@ async fn real_nix_refuses_a_declared_http_input_before_fetching() {
             .reason
             .as_deref()
             .unwrap()
-            .contains("flake.nix: input evil: only https URLs are fetched"),
+            .contains("flake.nix: input evil: plain http has no transport security"),
         "{:?}",
         p.action()
     );

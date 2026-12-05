@@ -1255,12 +1255,11 @@ impl Engine {
                                 flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }
                         }
-                        if dep.digest.is_some() && dep.resolved.is_none() {
-                            repo.report.warnings.push(package_warning(
-                                &dep.dependency,
-                                "SHA pin has no version comment; replacement tag is unknown",
-                            ));
-                        } else if dep.source == Source::GithubTags || dep.needs.forge {
+                        // A pin without a version comment was evaluated as
+                        // the tag at its commit, or warned why there is none.
+                        if !patchula_lookup::unnamed_pin(&dep.dependency)
+                            && (dep.source == Source::GithubTags || dep.needs.forge)
+                        {
                             // A forge resolves only tags, which its catalog
                             // already carries; branch refs stay unpinned.
                             let reference = dep.resolved.as_deref().unwrap_or(&dep.current);

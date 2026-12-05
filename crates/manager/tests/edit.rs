@@ -153,6 +153,38 @@ fn action_pins_keep_subpaths_comments_quotes_and_crlf() {
         .ends_with(&format!("@{digest} #  v2 keep note\n"))
     );
 }
+/// A SHA pin without a version comment gains one naming the tag it moves
+/// to; a note already there stays after it.
+#[test]
+fn an_unnamed_action_pin_gains_a_version_comment() {
+    let sha = "a".repeat(40);
+    let digest = "b".repeat(40);
+    let old = format!("jobs:\n  a:\n    steps:\n      - uses: org/plain@{sha}\n");
+    assert_eq!(
+        replace(
+            Manager::GithubActions,
+            ".github/workflows/ci.yml",
+            &old,
+            "v4.2.0",
+            Some(&digest)
+        ),
+        format!("jobs:\n  a:\n    steps:\n      - uses: org/plain@{digest} # v4.2.0\n")
+    );
+    let old =
+        format!("jobs:\n  a:\n    steps:\n      - uses: org/plain@{sha} # pinned for audit\n");
+    assert_eq!(
+        replace(
+            Manager::GithubActions,
+            ".github/workflows/ci.yml",
+            &old,
+            "v4.2.0",
+            Some(&digest)
+        ),
+        format!(
+            "jobs:\n  a:\n    steps:\n      - uses: org/plain@{digest} # v4.2.0 pinned for audit\n"
+        )
+    );
+}
 #[test]
 fn images_preserve_platform_stages_variants_ports_quotes_and_comments() {
     let old = "# stages\nFROM --platform=linux/amd64 registry.example:5000/base:1.0-alpine AS build\nFROM nginx:1.0-alpine\nCOPY --from=build /app /app\n";
@@ -748,26 +780,28 @@ fn an_extracted_scalar_that_differs_from_the_dependency_is_refused() {
     assert!(error.contains("does not match"), "{error}");
 }
 
+/// A form with no digest field to add refuses a pin rather than inventing
+/// one.
 #[test]
-fn a_separate_yaml_digest_field_that_is_not_there_is_refused() {
-    let text = "image: app:1.0.0\n";
+fn a_separate_yaml_digest_field_the_form_cannot_add_is_refused() {
+    let text = "image:\n  tag: 1.0.0\n";
     let start = text.find("1.0.0").unwrap();
     let mut dep = dep(
         Manager::Npm,
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
-            digest_pointer: Some("/missing".into()),
-            insert_digest: false,
+            digest_pointer: Some("/0/image/digest".into()),
+            digest_field: patchula_manager::DigestField::Existing,
             comment: false,
         },
-        "/image/tag",
+        "/0/image/tag",
     );
     dep.location.start = start;
     dep.location.end = start + "1.0.0".len();
     dep.current = "1.0.0".into();
     let digest = format!("sha256:{}", "a".repeat(64));
     let error = edits(&dep, text, "2.0.0", Some(&digest)).unwrap_err();
-    assert!(error.contains("not supported yet"), "{error}");
+    assert!(error.contains("no digest beside it"), "{error}");
 }
 
 #[test]
@@ -975,10 +1009,16 @@ fn flux_oci_repository_inserts_missing_digest_field() {
 fn flux_oci_repository_edge_cases_for_existing_and_semver_refs() {
     let digest = format!("sha256:{}", "d".repeat(64));
 
-    // Empty quoted or null `digest` is replaced in place without duplicating the key.
+    // Empty quoted, null or bare-empty `digest` is filled in place without
+    // duplicating the key.
     for (before, after) in [
         ("    digest: \"\"\n", format!("    digest: \"{digest}\"\n")),
         ("    digest: null\n", format!("    digest: {digest}\n")),
+        ("    digest:\n", format!("    digest: \"{digest}\"\n")),
+        (
+            "    digest: # pinned\n",
+            format!("    digest: \"{digest}\" # pinned\n"),
+        ),
     ] {
         let text = format!(
             "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n{before}"
@@ -997,8 +1037,9 @@ fn flux_oci_repository_edge_cases_for_existing_and_semver_refs() {
         );
     }
 
-    // Existing bare-empty or block-scalar `digest` is refused rather than duplicated.
-    for bad in ["    digest:\n", "    digest: |\n      sha256:abc\n"] {
+    // An existing block-scalar `digest` is refused rather than duplicated.
+    {
+        let bad = "    digest: |\n      sha256:abc\n";
         let text = format!(
             "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: podinfo\nspec:\n  url: oci://ghcr.io/stefanprodan/manifests/podinfo\n  ref:\n    tag: \"6.6.2\"\n{bad}"
         );
@@ -1033,4 +1074,430 @@ fn flux_oci_repository_edge_cases_for_existing_and_semver_refs() {
         .dependencies;
     let error = edits(&deps[0], explicit, "6.7.1", Some(&digest)).unwrap_err();
     assert!(error.contains("indentation"), "{error}");
+}
+
+fn scan(manager: Manager, path: &str, text: &str) -> patchula_manager::Extraction {
+    Scanner::new(&config(manager))
+        .unwrap()
+        .extract(&read_files([(path.into(), text.into())]))
+        .unwrap()
+}
+
+/// An action an alias reaches is one dependency, edited at its anchor; one
+/// in a flow collection is edited in place and gains no version comment,
+/// which would swallow the collection's closing bracket.
+#[test]
+fn aliased_and_flow_style_actions_edit_in_place() {
+    let digest = "b".repeat(40);
+    let old = "jobs:\n  a:\n    steps:\n      - uses: &co actions/checkout@v4 # keep\n  b:\n    steps:\n      - uses: *co\n      - {uses: actions/setup-node@v4, with: {node-version-file: .nvmrc}}\n  c: {steps: [{uses: \"actions/cache@v4\"}]}\n";
+    let path = ".github/workflows/ci.yml";
+    let deps = scan(Manager::GithubActions, path, old).dependencies;
+    let mut names: Vec<_> = deps.iter().map(|dep| dep.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["actions/cache", "actions/checkout", "actions/setup-node"]
+    );
+    assert_eq!(
+        replace(Manager::GithubActions, path, old, "v5", Some(&digest)),
+        format!(
+            "jobs:\n  a:\n    steps:\n      - uses: &co actions/checkout@{digest} # v5 keep\n  b:\n    steps:\n      - uses: *co\n      - {{uses: actions/setup-node@{digest}, with: {{node-version-file: .nvmrc}}}}\n  c: {{steps: [{{uses: \"actions/cache@{digest}\"}}]}}\n"
+        )
+    );
+}
+
+/// Runner labels are found through the YAML structure: through an alias, in
+/// flow style and quoted.
+#[test]
+fn aliased_flow_and_quoted_runner_labels_edit_in_place() {
+    let old = "jobs:\n  a:\n    runs-on: &os ubuntu-22.04\n  b:\n    runs-on: *os\n  c: {runs-on: [ubuntu-22.04]}\n  d:\n    runs-on: 'ubuntu-22.04'\n";
+    let path = ".github/workflows/ci.yml";
+    assert_eq!(
+        scan(Manager::GithubActions, path, old).dependencies.len(),
+        3
+    );
+    assert_eq!(
+        replace(Manager::GithubActions, path, old, "24.04", None),
+        old.replace("22.04", "24.04")
+    );
+}
+
+/// An anchor whose aliases give it different meanings is left alone with
+/// the reason; the rest of the file is still read.
+#[test]
+fn an_anchor_used_with_different_meanings_is_skipped() {
+    let old = "jobs:\n  a:\n    uses: &w org/repo/.github/workflows/w.yml@v1\n  b:\n    steps:\n      - uses: *w\n      - uses: actions/checkout@v4\n";
+    let found = scan(Manager::GithubActions, ".github/workflows/ci.yml", old);
+    let names: Vec<_> = found
+        .dependencies
+        .iter()
+        .map(|dep| dep.name.as_str())
+        .collect();
+    assert_eq!(names, ["actions/checkout"]);
+    assert!(
+        found
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("different meanings")),
+        "{:?}",
+        found.skipped
+    );
+}
+
+/// The edits of every dependency `files` extracts from `path`, applied.
+fn replace_in(
+    manager: Manager,
+    files: &[(&str, &str)],
+    path: &str,
+    value: &str,
+    digest: Option<&str>,
+) -> Result<String, String> {
+    let read: patchula_manager::Files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).into()))
+        .collect();
+    let text = read[path].read().unwrap();
+    let mut changes = Vec::new();
+    for dep in Scanner::new(&config(manager))
+        .unwrap()
+        .extract(&read)
+        .unwrap()
+        .dependencies
+        .iter()
+        .filter(|dep| dep.file == path)
+    {
+        changes.extend(edits(dep, text, value, digest)?);
+    }
+    apply(text, changes)
+}
+
+/// A Helm values image map gains a `digest` field only when the chart
+/// beside the values reads it; an empty `digest` key is always filled.
+/// Without a chart that reads it, the image has no digest field and is
+/// never pinned. Kustomize's own `digest` field is always added.
+#[test]
+fn helm_values_gain_a_digest_field_only_where_their_chart_reads_it() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let values = "image:\n  repository: nginx\n  tag: 1.25.0 # web\nsidecar:\n  repository: busybox\n  tag: \"1.25.0\"\n  digest: \"\"\njob:\n  repository: redis\n  tag: 1.25.0\n";
+    let template = "image: \"{{ .Values.image.repository }}@{{ .Values.image.digest }}\"\n";
+    let chart = [
+        ("chart/Chart.yaml", "name: app\nversion: 1.0.0\n"),
+        ("chart/templates/deployment.yaml", template),
+        ("chart/values.yaml", values),
+    ];
+    let found = Scanner::new(&config(Manager::HelmValues))
+        .unwrap()
+        .extract(
+            &chart
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), (*text).into()))
+                .collect(),
+        )
+        .unwrap();
+    let unpinnable: Vec<_> = found
+        .dependencies
+        .iter()
+        .filter(|dep| dep.form.unpinnable().is_some())
+        .map(|dep| dep.name.as_str())
+        .collect();
+    assert_eq!(unpinnable, ["redis"]);
+    // The tag alone moves where no digest field is read.
+    assert_eq!(
+        replace_in(
+            Manager::HelmValues,
+            &chart,
+            "chart/values.yaml",
+            "1.27.0",
+            None
+        )
+        .unwrap(),
+        values.replace("1.25.0", "1.27.0")
+    );
+    let error = replace_in(
+        Manager::HelmValues,
+        &chart,
+        "chart/values.yaml",
+        "1.27.0",
+        Some(&digest),
+    )
+    .unwrap_err();
+    assert!(error.contains("chart/"), "{error}");
+    let pinned = values.replace("job:\n  repository: redis\n  tag: 1.25.0\n", "");
+    let chart = [chart[0], chart[1], ("chart/values.yaml", pinned.as_str())];
+    assert_eq!(
+        replace_in(
+            Manager::HelmValues,
+            &chart,
+            "chart/values.yaml",
+            "1.27.0",
+            Some(&digest)
+        )
+        .unwrap(),
+        format!(
+            "image:\n  repository: nginx\n  tag: 1.27.0 # web\n  digest: {digest}\nsidecar:\n  repository: busybox\n  tag: \"1.27.0\"\n  digest: \"{digest}\"\n"
+        )
+    );
+    // Values with no chart beside them only fill the field they have.
+    let lone = [("deploy/values.yaml", pinned.as_str())];
+    let found = scan(Manager::HelmValues, "deploy/values.yaml", &pinned);
+    let unpinnable: Vec<_> = found
+        .dependencies
+        .iter()
+        .filter(|dep| dep.form.unpinnable().is_some())
+        .map(|dep| dep.name.as_str())
+        .collect();
+    assert_eq!(unpinnable, ["nginx"]);
+    assert!(
+        replace_in(
+            Manager::HelmValues,
+            &lone,
+            "deploy/values.yaml",
+            "1.27.0",
+            Some(&digest)
+        )
+        .is_err()
+    );
+    let old = "images:\n  - name: nginx\n    newTag: 1.25.0\n";
+    assert_eq!(
+        replace(
+            Manager::Kustomize,
+            "kustomization.yaml",
+            old,
+            "1.27.0",
+            Some(&digest)
+        ),
+        format!("images:\n  - name: nginx\n    newTag: 1.27.0\n    digest: {digest}\n")
+    );
+}
+
+/// A parent chart's values under a vendored subchart's key, its alias or
+/// its name, gain a digest field when the subchart reads it.
+#[test]
+fn helm_values_gain_a_digest_field_their_subchart_reads() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let values = "prometheus-node-exporter:\n  image:\n    repository: quay.io/prometheus/node-exporter\n    tag: v1.9.0\nksm:\n  image:\n    repository: registry.k8s.io/kube-state-metrics\n    tag: v1.9.0\n";
+    let helper = "{{- define \"prometheus-node-exporter.image\" -}}\n{{- if .Values.image.digest -}}\n{{- printf \"%s@%s\" .Values.image.repository .Values.image.digest -}}\n{{- end -}}\n{{- end -}}\n";
+    let chart = [
+        (
+            "prometheus/Chart.yaml",
+            "name: prometheus\ndependencies:\n  - name: kube-state-metrics\n    alias: ksm\n",
+        ),
+        ("prometheus/values.yaml", values),
+        (
+            "prometheus/charts/prometheus-node-exporter/Chart.yaml",
+            "name: prometheus-node-exporter\n",
+        ),
+        (
+            "prometheus/charts/prometheus-node-exporter/templates/_helpers.tpl",
+            helper,
+        ),
+        (
+            "prometheus/charts/prometheus-node-exporter/templates/daemonset.yaml",
+            "image: {{ include \"prometheus-node-exporter.image\" . }}\n",
+        ),
+        (
+            "prometheus/charts/kube-state-metrics/Chart.yaml",
+            "name: kube-state-metrics\n",
+        ),
+        (
+            "prometheus/charts/kube-state-metrics/templates/deployment.yaml",
+            "image: {{ .Values.image.repository }}@{{ .Values.image.digest }}\n",
+        ),
+    ];
+    assert_eq!(
+        replace_in(
+            Manager::HelmValues,
+            &chart,
+            "prometheus/values.yaml",
+            "v1.10.0",
+            Some(&digest)
+        )
+        .unwrap(),
+        format!(
+            "prometheus-node-exporter:\n  image:\n    repository: quay.io/prometheus/node-exporter\n    tag: v1.10.0\n    digest: {digest}\nksm:\n  image:\n    repository: registry.k8s.io/kube-state-metrics\n    tag: v1.10.0\n    digest: {digest}\n"
+        )
+    );
+    // Without the alias, `ksm` is no subchart's key.
+    let chart = [
+        ("prometheus/Chart.yaml", "name: prometheus\n"),
+        chart[1],
+        chart[2],
+        chart[3],
+        chart[4],
+        chart[5],
+        chart[6],
+    ];
+    assert!(
+        replace_in(
+            Manager::HelmValues,
+            &chart,
+            "prometheus/values.yaml",
+            "v1.10.0",
+            Some(&digest)
+        )
+        .is_err()
+    );
+}
+
+/// A Bitnami-style chart hands its image map to a shared helper that reads
+/// `.imageRoot.digest`, so an override file beside it gains the field. The
+/// chart's defaults declaring `digest: ""` count the same way.
+#[test]
+fn helm_values_gain_a_digest_field_a_shared_helper_reads() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let helper = "{{- define \"common.images.image\" -}}\n{{- $termination := .imageRoot.tag | toString -}}\n{{- if .imageRoot.digest }}{{- $termination = .imageRoot.digest -}}{{- end -}}\n{{- printf \"%s:%s\" .imageRoot.repository $termination -}}\n{{- end -}}\n";
+    let caller = "{{- define \"web.image\" -}}\n{{ include \"common.images.image\" (dict \"imageRoot\" .Values.image \"global\" .Values.global) }}\n{{- end -}}\n";
+    let overrides = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n";
+    let pinned =
+        format!("image:\n  repository: bitnami/nginx\n  tag: 1.27.0\n  digest: {digest}\n");
+    let pin = |files: &[(&str, &str)]| {
+        replace_in(
+            Manager::HelmValues,
+            files,
+            "web/values-prod.yaml",
+            "1.27.0",
+            Some(&digest),
+        )
+    };
+    let defaults = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n";
+    let chart = [
+        ("web/Chart.yaml", "name: web\nversion: 1.0.0\n"),
+        ("web/charts/common/templates/_images.tpl", helper),
+        ("web/templates/_helpers.tpl", caller),
+        (
+            "web/templates/deployment.yaml",
+            "image: {{ include \"web.image\" . }}\n",
+        ),
+        ("web/values.yaml", defaults),
+        ("web/values-prod.yaml", overrides),
+        ("web/charts/common/Chart.yaml", "name: common\n"),
+    ];
+    assert_eq!(pin(&chart).unwrap(), pinned);
+    // Without the helper, the defaults' empty `digest` key shows it is read.
+    let declared = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n  digest: \"\"\n";
+    assert_eq!(
+        pin(&[
+            chart[0],
+            ("web/values.yaml", declared),
+            ("web/values-prod.yaml", overrides),
+        ])
+        .unwrap(),
+        pinned
+    );
+    // A helper only mentioned in a comment reads nothing.
+    let commented =
+        "{{/* include \"common.images.image\" (dict \"imageRoot\" .Values.image) */}}\n";
+    assert!(
+        pin(&[
+            chart[0],
+            chart[1],
+            ("web/templates/_helpers.tpl", commented),
+            chart[4],
+            chart[5],
+            chart[6],
+        ])
+        .is_err()
+    );
+}
+
+/// An image map an alias reuses is edited once, at its anchor, and gains a
+/// digest field only when the chart reads it through every alias.
+#[test]
+fn an_aliased_helm_values_image_gains_a_digest_only_where_every_use_reads_it() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let values = "defaults: &img\n  repository: nginx\n  tag: 1.25.0\nimage: *img\n";
+    let reads = |template: &'static str| {
+        [
+            ("Chart.yaml", "name: app\n"),
+            ("templates/a.yaml", template),
+            ("values.yaml", values),
+        ]
+    };
+    assert_eq!(
+        replace_in(
+            Manager::HelmValues,
+            &reads("{{ .Values.image.digest }} {{ .Values.defaults.digest }}"),
+            "values.yaml",
+            "1.27.0",
+            Some(&digest)
+        )
+        .unwrap(),
+        format!(
+            "defaults: &img\n  repository: nginx\n  tag: 1.27.0\n  digest: {digest}\nimage: *img\n"
+        )
+    );
+    assert!(
+        replace_in(
+            Manager::HelmValues,
+            &reads("{{ .Values.image.digest }}"),
+            "values.yaml",
+            "1.27.0",
+            Some(&digest)
+        )
+        .is_err()
+    );
+}
+
+/// A tag anchor shared by images whose digests sit in separate fields has
+/// no one update: moving it would leave every digest but one behind.
+#[test]
+fn a_tag_anchor_shared_by_images_with_their_own_digests_is_skipped() {
+    let (a, b) = (
+        format!("sha256:{}", "a".repeat(64)),
+        format!("sha256:{}", "b".repeat(64)),
+    );
+    for (manager, path, old) in [
+        (
+            Manager::HelmValues,
+            "values.yaml",
+            format!(
+                "web:\n  repository: nginx\n  tag: &tag 1.25.0\n  digest: {a}\nworker:\n  repository: nginx\n  tag: *tag\n  digest: {b}\n"
+            ),
+        ),
+        (
+            Manager::Kustomize,
+            "kustomization.yaml",
+            format!(
+                "images:\n  - name: nginx\n    newTag: &tag 1.25.0\n    digest: {a}\n  - name: nginx\n    newTag: *tag\n    digest: {a}\n"
+            ),
+        ),
+    ] {
+        let found = scan(manager, path, &old);
+        assert!(found.dependencies.is_empty(), "{:?}", found.dependencies);
+        assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+    }
+}
+
+/// A `digest` key whose value is a nested block, with nothing after its
+/// colon on its own line, is not empty: it is refused, never filled.
+#[test]
+fn a_digest_key_with_a_nested_value_is_not_filled() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let old = "images:\n  - name: nginx\n    newTag: 1.25.0\n    digest:\n      pinned: true\n";
+    let deps = scan(Manager::Kustomize, "kustomization.yaml", old).dependencies;
+    assert_eq!(deps.len(), 1);
+    assert!(edits(&deps[0], old, "1.27.0", Some(&digest)).is_err());
+}
+
+/// A version anchor whose aliases serve different packages has no one
+/// update: it is skipped with the reason. Aliases for the same package are
+/// one dependency.
+#[test]
+fn a_yaml_anchor_shared_by_different_packages_is_skipped() {
+    let old = "version: &v 1.0.0\na:\n  repository: nginx\n  tag: *v\nb:\n  repository: redis\n  tag: *v\n";
+    let found = scan(Manager::HelmValues, "values.yaml", old);
+    assert!(found.dependencies.is_empty(), "{:?}", found.dependencies);
+    assert!(
+        found
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("different packages")),
+        "{:?}",
+        found.skipped
+    );
+    let old = "version: &v 1.0.0\na:\n  repository: nginx\n  tag: *v\nb:\n  repository: nginx\n  tag: *v\n";
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", old, "1.1.0", None),
+        old.replace("1.0.0", "1.1.0")
+    );
 }
