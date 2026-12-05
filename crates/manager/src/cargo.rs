@@ -1,3 +1,4 @@
+use crate::origins::Named;
 use crate::*;
 use patchula_versioning::Ecosystem;
 use std::collections::BTreeSet;
@@ -91,6 +92,7 @@ pub(super) fn extract(
         })
         .max_by_key(|workspace| workspace.file.len());
     let mut out = Vec::new();
+    let mut alternates = Vec::new();
     walk(
         path,
         text,
@@ -98,8 +100,12 @@ pub(super) fn extract(
         "",
         workspace.as_ref(),
         &mut out,
+        &mut alternates,
         skipped,
     );
+    for (at, alternate) in alternates {
+        out[at].registry = alternate_registry(files, path, &alternate).registry();
+    }
     // A lockfile resolves direct manifest declarations only; never emit its
     // transitive packages as independent dependencies.
     let lock = files
@@ -128,7 +134,7 @@ pub(super) fn extract(
                 .iter()
                 .filter_map(|member| member.get("dependencies")?.as_array())
                 .flatten()
-                .filter_map(|edge| registry_edge(&releases, edge.as_str()?, &dep.package))
+                .filter_map(|edge| registry_edge(&releases, edge.as_str()?, dep))
                 .filter_map(|v| Some((Ecosystem::Cargo.parse(v).ok()?, v)))
                 .filter(|(v, _)| Ecosystem::Cargo.matches(&dep.current, v).unwrap_or(false))
                 .collect();
@@ -195,33 +201,49 @@ fn declaring_packages<'a>(
     }
     names
 }
-/// The locked version a dependency edge names, when it is a crates.io release
-/// of `package`. An edge is `name`, `name version` or `name version (source)`;
+/// The locked version a dependency edge names, when it is a release of
+/// `dep`'s package from `dep`'s registry: crates.io, or the sparse index it
+/// records. An edge is `name`, `name version` or `name version (source)`;
 /// the source is kept, because a git dependency can be the same crate at the
 /// same version.
-fn registry_edge<'a>(releases: &Releases<'a>, edge: &str, package: &str) -> Option<&'a str> {
+fn registry_edge<'a>(releases: &Releases<'a>, edge: &str, dep: &Dependency) -> Option<&'a str> {
+    let package = dep.package.as_str();
     let mut words = edge.split_whitespace();
     if words.next()? != package {
         return None;
     }
     let version = words.next();
     let source = words.next().map(|s| s.trim_matches(['(', ')']));
+    let from = |locked: &str| match &dep.registry {
+        None => crates_io(locked),
+        Some(registry) => {
+            registry.recorded().starts_with("sparse+")
+                && locked.trim_end_matches('/') == registry.recorded().trim_end_matches('/')
+        }
+    };
     releases
         .0
         .get(package)?
         .iter()
+        .filter(|p| p.get("source").and_then(Item::as_str).is_some_and(from))
         .filter(|p| version.is_none_or(|v| p.get("version").and_then(Item::as_str) == Some(v)))
         .filter(|p| source.is_none_or(|s| p.get("source").and_then(Item::as_str) == Some(s)))
         .find_map(|p| p.get("version")?.as_str())
 }
-/// A lock's crates.io packages by name, in lock order, so an edge finds its
+/// A lock's registry packages by name, in lock order, so an edge finds its
 /// package without scanning the whole lock.
 struct Releases<'a>(std::collections::HashMap<&'a str, Vec<&'a toml_edit::Table>>);
 
 impl<'a> Releases<'a> {
     fn new(packages: &'a toml_edit::ArrayOfTables) -> Self {
         let mut by_name = std::collections::HashMap::<_, Vec<_>>::new();
-        for package in packages.iter().filter(|p| registry(p)) {
+        for package in packages.iter().filter(|p| {
+            p.get("source")
+                .and_then(Item::as_str)
+                .is_some_and(|source| {
+                    source.starts_with("registry+") || source.starts_with("sparse+")
+                })
+        }) {
             if let Some(name) = named(package) {
                 by_name.entry(name).or_default().push(package);
             }
@@ -232,11 +254,12 @@ impl<'a> Releases<'a> {
 fn named(p: &toml_edit::Table) -> Option<&str> {
     p.get("name").and_then(Item::as_str)
 }
-/// Whether a lock entry comes from the crates.io registry.
-fn registry(p: &toml_edit::Table) -> bool {
-    p.get("source")
-        .and_then(Item::as_str)
-        .is_some_and(crates_io)
+/// Another registry a manifest takes a dependency from.
+enum Alternate {
+    /// `registry = "<name>"`, defined in a Cargo configuration.
+    Name(String),
+    /// `registry-index = "<url>"`.
+    Index(String),
 }
 /// The workspace root a manifest inherits declarations from: its path and
 /// its `[workspace.dependencies]`.
@@ -248,6 +271,8 @@ struct Workspace<'a> {
 fn workspace_pointer(name: &str) -> String {
     format!("/workspace/dependencies/{name}")
 }
+
+#[allow(clippy::too_many_arguments)]
 fn walk(
     path: &str,
     text: &Lines<'_>,
@@ -255,6 +280,7 @@ fn walk(
     pointer: &str,
     workspace: Option<&Workspace<'_>>,
     out: &mut Vec<Dependency>,
+    alternates: &mut Vec<(usize, Alternate)>,
     skipped: &mut Vec<Skipped>,
 ) {
     for (key, item) in table.iter() {
@@ -305,27 +331,19 @@ fn walk(
                     continue;
                 }
                 // `crates-io` is Cargo's reserved name for crates.io itself.
-                if let Some(registry) = value
-                    .get("registry")
-                    .filter(|registry| registry.as_str() != Some("crates-io"))
-                {
-                    skipped.push(skip(match registry.as_str().and_then(crate::origins::shown) {
-                        Some(name) => format!(
-                            "from the alternate registry `{name}`, which the Count does not look up"
-                        ),
-                        None => {
-                            "from an alternate registry, which the Count does not look up".into()
-                        }
-                    }));
-                    continue;
-                }
-                // An index named by its URL, which may hold a secret.
-                if value.get("registry-index").is_some() {
-                    skipped.push(skip(
-                        "from an alternate registry index, which the Count does not look up".into(),
-                    ));
-                    continue;
-                }
+                // Any other registry is followed (`alternate_registry`); a
+                // value that is no string fails the lookup as one the Count
+                // cannot read.
+                let alternate = match (value.get("registry"), value.get("registry-index")) {
+                    (Some(registry), _) if registry.as_str() == Some("crates-io") => None,
+                    (Some(registry), _) => Some(Alternate::Name(
+                        registry.as_str().unwrap_or_default().to_owned(),
+                    )),
+                    (None, Some(index)) => Some(Alternate::Index(
+                        index.as_str().unwrap_or_default().to_owned(),
+                    )),
+                    (None, None) => None,
+                };
                 let version = if value.is_str() {
                     Some(value)
                 } else {
@@ -341,6 +359,9 @@ fn walk(
                     continue;
                 };
                 let package = value.get("package").and_then(Item::as_str).unwrap_or(name);
+                if let Some(alternate) = alternate {
+                    alternates.push((out.len(), alternate));
+                }
                 out.push(Dependency {
                     cooldown: None,
                     manager: Manager::Cargo,
@@ -371,7 +392,9 @@ fn walk(
                 });
             }
         } else if let Some(table) = item.as_table_like() {
-            walk(path, text, table, &next, workspace, out, skipped);
+            walk(
+                path, text, table, &next, workspace, out, alternates, skipped,
+            );
         }
     }
 }
@@ -386,7 +409,7 @@ pub(crate) fn config_file(path: &str) -> bool {
 
 /// Whether `value` — a `Cargo.lock` `source` or a registry `index` — names
 /// crates.io: its git index, its sparse index, or a URL on the index or
-/// site host. The one answer `locked`, `nonpublic_registry` and `CRATES`
+/// site host. The one answer `locked`, the mise cargo backend and `CRATES`
 /// share; a lookalike host or a `registry+`/`sparse+` prefix on anything
 /// else does not count.
 pub fn crates_io(value: &str) -> bool {
@@ -398,39 +421,88 @@ pub fn crates_io(value: &str) -> bool {
         || CRATES.on_host(value)
 }
 
-/// Whether a Cargo configuration could send a bare `cargo install` to a
-/// registry besides crates.io: a `[registries]` entry naming a non-public
-/// index or one with other settings the Count does not read, or a
-/// `[registry]` table naming a default or credential provider; or a file
-/// it cannot read.
-pub(crate) fn nonpublic_registry(text: &str) -> bool {
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return true;
-    };
-    if let Some(registries) = doc.get("registries").and_then(Item::as_table_like) {
-        for (_, entry) in registries.iter() {
-            let Some(entry) = entry.as_table_like() else {
-                return true;
-            };
-            let public = entry
-                .get("index")
-                .and_then(Item::as_str)
-                .is_some_and(crates_io);
-            let benign = entry
-                .iter()
-                .all(|(key, _)| matches!(key, "index" | "token"));
-            if !(public && benign) {
-                return true;
+/// Where a manifest's dependency from another registry is looked up: that
+/// registry's sparse index (`sparse+https://…/`), which a
+/// `[registries.<name>]` table in the Cargo configurations in the file's
+/// folder or above names, or `registry-index` gives outright. A registry no
+/// configuration in the repository defines (Cargo would read it from the
+/// user's own configuration or the environment), one defined differently in
+/// two of them, one a `[source]` table replaces, a Git index, which the
+/// Count does not read, and anything but `https` fail the lookup. crates.io
+/// named by its index is crates.io.
+fn alternate_registry(parsed: &Parsed, path: &str, alternate: &Alternate) -> Named {
+    let index = match alternate {
+        Alternate::Index(index) => index.clone(),
+        Alternate::Name(name) => {
+            let shown = crate::origins::shown(name).map_or_else(
+                || "a registry".to_owned(),
+                |name| format!("the registry `{name}`"),
+            );
+            // Cargo reads the configurations in the folder it runs in and
+            // above: the manifest's for a build there, the workspace root's
+            // for the lockfile, where the Count runs it too. A sibling
+            // member's configuration never defines the registry for this
+            // file.
+            let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+            let mut found: Vec<(&str, &str)> = Vec::new();
+            for (config, document) in configs(parsed, path)
+                .into_iter()
+                .filter(|(config, _)| dir.starts_with(config_folder(config)))
+            {
+                let Ok(document) = document else {
+                    return Named::Unusable(Unread::Failed.reason(config));
+                };
+                if document
+                    .get("source")
+                    .and_then(|sources| sources.get(name))
+                    .is_some()
+                {
+                    return Named::Unusable(format!("{shown}, which {config} replaces"));
+                }
+                let Some(entry) = document
+                    .get("registries")
+                    .and_then(|registries| registries.get(name))
+                else {
+                    continue;
+                };
+                match entry.get("index").and_then(Item::as_str) {
+                    Some(index) => found.push((config, index)),
+                    None => {
+                        return Named::Unusable(format!(
+                            "{shown}, which {config} defines without an index the Count reads"
+                        ));
+                    }
+                }
+            }
+            match found.as_slice() {
+                [] => {
+                    return Named::Unusable(format!(
+                        "{shown}, which no Cargo configuration in the repository defines"
+                    ));
+                }
+                [(_, index), rest @ ..] if rest.iter().all(|(_, other)| other == index) => {
+                    (*index).to_owned()
+                }
+                _ => {
+                    let configs: Vec<&str> = found.iter().map(|(config, _)| *config).collect();
+                    return Named::Unusable(format!(
+                        "{shown}, which {} define differently",
+                        configs.join(" and ")
+                    ));
+                }
             }
         }
+    };
+    if crates_io(&index) {
+        return Named::Public;
     }
-    doc.get("registry")
-        .and_then(Item::as_table_like)
-        .is_some_and(|r| {
-            r.get("default").is_some()
-                || r.get("index").is_some()
-                || r.get("global-credential-providers").is_some()
-        })
+    match index.strip_prefix("sparse+").and_then(crate::registry_url) {
+        Some(url) => Named::Url(format!("sparse+{url}/")),
+        None if index.starts_with("sparse+") => Named::Unusable(crate::redacted(&index)),
+        None => Named::Unusable(
+            "a Git registry index, which the Count does not read: he reads Cargo's sparse protocol (`sparse+https://…`)".into(),
+        ),
+    }
 }
 
 /// The folder of the workspace `dir` belongs to: the nearest folder at or

@@ -6,6 +6,8 @@ use std::{
 };
 use toml_edit::{Document, Value};
 
+mod follow;
+
 /// A backend that lists versions only with one of `keys` among the tool's
 /// options, so a lookup without any of them would always come back empty.
 struct Unlisted {
@@ -496,26 +498,20 @@ const BACKENDS: &[Backend] = &[
         // mise's npm installers read no project file (`NPM_CLIENTS`).
         project: None,
     },
+    // mise 2026.12.0 runs uv, pipx and `cargo install` in the tool's
+    // install folder, outside the project, so no project file reaches them:
+    // uv's tool commands read only user and system configuration, pip has no
+    // project configuration, and Cargo reads `.cargo/config.toml` from the
+    // folder it runs in and above. What moves them is `[env]`.
     Backend {
         names: &["pypi", "pipx"],
         env: Env::Named(PYPI_SOURCES),
-        project: Some(Project {
-            settings: |path| {
-                matches!(
-                    leaf(path),
-                    "pyproject.toml" | "uv.toml" | "pip.conf" | "pip.ini"
-                )
-            },
-            check: python_project,
-        }),
+        project: None,
     },
     Backend {
         names: &["cargo"],
         env: Env::Named(CARGO_SOURCES),
-        project: Some(Project {
-            settings: crate::cargo::config_file,
-            check: cargo_project,
-        }),
+        project: None,
     },
     Backend {
         names: &["gem"],
@@ -614,16 +610,34 @@ const CORE_TOOLS: [&str; 12] = [
     "swift",
 ];
 
-/// The core tools whose installs read the configuration's `[env]`, and the
-/// variables among it that move where they come from: python-build's and
-/// ruby-build's mirrors and definitions, and rustup's mirrors
-/// (`RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`) and homes for Rust. mise
-/// installs every other core tool itself, out of `[env]`'s reach. The check
-/// is about where a tool comes from, not what runs in the project's own
-/// install, which the project controls anyway.
+/// The core tools whose version lists or installs read the configuration's
+/// `[env]`, and the variables among it that move where they come from.
+///
+/// mise 2026.12.0 lists Python and Ruby versions with `python-build
+/// --definitions` and `ruby-build --definitions` (or the versions host's copy
+/// of that list), run with mise's own environment, which holds `[env]` where
+/// mise is activated in the shell. Both scripts list every definition in
+/// `PYTHON_BUILD_DEFINITIONS` / `RUBY_BUILD_DEFINITIONS` and in
+/// `$PYTHON_BUILD_ROOT/share/python-build` / `$RUBY_BUILD_ROOT/share/ruby-build`,
+/// so those four can add versions to the list or replace what a version
+/// builds. The other `PYTHON_BUILD_*` and `RUBY_BUILD_*` variables (mirrors,
+/// cache and build paths, curl and configure options) change only where a
+/// listed version's source archive downloads from, and only for a compiled
+/// install, so they move nothing the Count looks up.
+///
+/// rustup's mirrors (`RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`) and homes
+/// move Rust. mise installs every other core tool itself, out of `[env]`'s
+/// reach. The check is about where a tool comes from, not what runs in the
+/// project's own install, which the project controls anyway.
 const CORE_ENV: [(&str, Env); 3] = [
-    ("python", Env::Named(&["PYTHON_BUILD_*"])),
-    ("ruby", Env::Named(&["RUBY_BUILD_*"])),
+    (
+        "python",
+        Env::Named(&["PYTHON_BUILD_DEFINITIONS", "PYTHON_BUILD_ROOT"]),
+    ),
+    (
+        "ruby",
+        Env::Named(&["RUBY_BUILD_DEFINITIONS", "RUBY_BUILD_ROOT"]),
+    ),
     ("rust", Env::Named(&["RUSTUP_*", "CARGO_HOME"])),
 ];
 
@@ -1036,8 +1050,13 @@ const PYPI_SOURCES: &[&str] = &[
 /// Cargo: its registries and source replacement (`CARGO_REGISTRIES_*`,
 /// `CARGO_SOURCE_*`), and `CARGO_HOME` or `HOME`, where its configuration is.
 const CARGO_SOURCES: &[&str] = &["CARGO_*", "HOME", "USERPROFILE"];
-/// RubyGems and Bundler: their sources and mirrors, and `~/.gemrc`.
-const GEM_SOURCES: &[&str] = &["GEM_*", "BUNDLE_*", "GEMRC", "HOME", "USERPROFILE"];
+/// RubyGems: its variables, and the `gemrc` its sources come from
+/// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.0
+/// lists a gem tool from its `source` option, else from the first of `gem
+/// sources`, and installs it with `gem install`, never Bundler, so
+/// `BUNDLE_*` moves nothing. RubyGems has no variable that names a source:
+/// there is nothing in `[env]` to follow.
+const GEM_SOURCES: &[&str] = &["GEM_*", "GEMRC", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
 /// NuGet and the .NET CLI: their feeds and config locations.
 const DOTNET_SOURCES: &[&str] = &["NUGET_*", "DOTNET_*", "HOME", "USERPROFILE", "APPDATA"];
 /// The go command: `GOPROXY`, `GOFLAGS`, `GOENV` and the rest, and the homes
@@ -1118,11 +1137,18 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
             } else {
                 // A registry key npm tools follow rather than fail for.
                 let registry = registry_key(name).is_some();
-                out.extend(env_readers(&key).map(|reader| {
+                // A source key pip, uv, Cargo or Go tools follow, or one mise
+                // overrides for them.
+                let followed = follow::followed_key(name);
+                out.extend(env_readers(&key).filter_map(|reader| {
                     if registry && reader == NPM_ENV {
-                        NPM_REGISTRY.to_owned()
-                    } else {
-                        reader
+                        return Some(NPM_REGISTRY.to_owned());
+                    }
+                    match followed {
+                        Some((backends, mark)) if backends.contains(&reader.as_str()) => {
+                            mark.map(str::to_owned)
+                        }
+                        _ => Some(reader),
                     }
                 }));
             }
@@ -1150,7 +1176,16 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
                                     .is_some_and(|client| NPM_CLIENTS.contains(&client))
                         })
                     });
+            // A backend table that sets only sources the Count follows.
+            let followed = follow::followed_settings(key).filter(|(keys, _)| {
+                settings
+                    .get(key)
+                    .and_then(|v| v.as_table_like())
+                    .is_some_and(|table| table.iter().all(|(name, _)| keys.contains(&name)))
+            });
             if PLAIN_SETTINGS.contains(&key) || npm_client {
+            } else if let Some((_, mark)) = followed {
+                out.insert(mark.to_owned());
             } else if backend.is_some() || CORE_TOOLS.contains(&key) {
                 if let Some(backend) = backend {
                     out.extend(backend.names.iter().map(|name| (*name).to_owned()));
@@ -1166,24 +1201,13 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
     Some(out)
 }
 
-/// Whether `path` is in or below `dir`, or governs it: the folder a
-/// file's settings apply to. A `.cargo` configuration applies to its
-/// parent's folder, Cargo reading it from wherever it runs up to the
-/// repository root.
-fn related(dir: &str, path: &str) -> bool {
-    let folder = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-    let folder = folder.strip_suffix(".cargo/").unwrap_or(folder);
-    dir.starts_with(folder) || folder.starts_with(dir)
-}
-
 /// What the redirect checks read around a mise tool, parsed once for every
-/// tool: each mise configuration, and the Cargo manifests and
-/// configurations a cargo backend's check reads.
+/// tool: each mise configuration, and the NuGet feeds a dotnet backend's
+/// check reads.
 pub(crate) struct Around<'f> {
     files: &'f Files,
     feeds: &'f crate::nuget::Feeds,
     configs: BTreeMap<&'f str, std::cell::OnceCell<Option<Document<&'f str>>>>,
-    cargo: std::cell::OnceCell<crate::cargo::Parsed<'f>>,
 }
 
 impl<'f> Around<'f> {
@@ -1192,7 +1216,6 @@ impl<'f> Around<'f> {
             files,
             feeds,
             configs: BTreeMap::new(),
-            cargo: std::cell::OnceCell::new(),
         }
     }
     /// The mise configuration at `path` as a document, when the Count read
@@ -1203,65 +1226,6 @@ impl<'f> Around<'f> {
         cell.get_or_init(|| Document::parse(text.read().ok()?).ok())
             .as_ref()
     }
-    /// Every Cargo manifest, lockfile and configuration, parsed.
-    fn cargo(&self) -> &crate::cargo::Parsed<'f> {
-        self.cargo
-            .get_or_init(|| crate::cargo::parsed(self.files, |_| true))
-    }
-}
-
-/// The first file `related` to `dir` that `test` accepts, as the reason
-/// a lookup there fails. A test sees `Err` for a file the Count did not
-/// read, which may say anything.
-fn found(
-    dir: &str,
-    files: &Files,
-    test: &dyn Fn(&str, Result<&str, crate::Unread>) -> bool,
-    what: &str,
-) -> Option<String> {
-    files
-        .iter()
-        .find(|(path, text)| related(dir, path) && test(path, text.read()))
-        .map(|(path, _)| format!("the {what} {path} may name"))
-}
-
-/// The project's own Python index settings in or below `dir`, or above
-/// it, that mise's pypi and pipx backends read when they run there.
-fn python_project(dir: &str, _tool: &str, around: &Around<'_>) -> Option<String> {
-    let files = around.files;
-    found(
-        dir,
-        files,
-        &|path, text| match leaf(path) {
-            "uv.toml" => text.map_or(true, crate::pypi::settings::uv_private_index),
-            // pip's config parser accepts more than the Count could
-            // check safely (`--` key prefixes, lone `\r`, Unicode case
-            // folding, options that pull in requirement files), so any
-            // pip configuration counts.
-            "pip.conf" | "pip.ini" => true,
-            "pyproject.toml" => text.map_or(true, crate::pypi::settings::private_index),
-            _ => false,
-        },
-        "Python index",
-    )
-}
-
-/// The project's own Cargo source replacement or registries in or below
-/// `dir`, or above it, that mise's cargo backend reads when it runs
-/// there.
-fn cargo_project(dir: &str, _tool: &str, around: &Around<'_>) -> Option<String> {
-    let files = around.files;
-    crate::cargo::replaced(files, around.cargo(), &format!("{dir}x")).or_else(|| {
-        found(
-            dir,
-            files,
-            &|path, text| {
-                crate::cargo::config_file(path)
-                    && text.map_or(true, crate::cargo::nonpublic_registry)
-            },
-            "Cargo registry",
-        )
-    })
 }
 
 /// The NuGet feeds around `dir` that are not nuget.org's, which mise's
@@ -1276,11 +1240,8 @@ fn dotnet_project(dir: &str, tool: &str, around: &Around<'_>) -> Option<String> 
 }
 
 /// The project's own registry settings a package backend reads when mise
-/// runs it in `dir`: `.npmrc` and `.yarnrc.yml` naming a registry for
-/// npm, Python index settings for pypi and pipx, Cargo source
-/// replacement or registries for cargo, and NuGet feeds for dotnet. One
-/// the Count cannot read counts; a backend whose row states `project:
-/// None` has no such check.
+/// runs it in `dir`: NuGet feeds for dotnet. One the Count cannot read
+/// counts; a backend whose row states `project: None` has no such check.
 fn project_redirect(kind: &str, dir: &str, tool: &str, around: &Around<'_>) -> Option<String> {
     BACKENDS
         .iter()
@@ -1353,6 +1314,20 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
                 && redirected.contains(NPM_REGISTRY)
                 && kinds.iter().any(|kind| kind == "npm")
                 && patchula_mise::npm_package(&dep.package).is_none())
+            // A source pip, uv, Cargo or Go reads is followed only for the
+            // registry package mise installs with that backend first
+            // (`follow::source`); it moves any other tool of the backend.
+            || [
+                (follow::FOLLOW_PYPI, &["pypi", "pipx"][..]),
+                (follow::FOLLOW_CARGO, &["cargo"][..]),
+                (follow::FOLLOW_GO, &["go"][..]),
+            ]
+            .iter()
+            .any(|(mark, backends)| {
+                redirected.contains(*mark)
+                    && kinds.iter().any(|kind| backends.contains(&kind.as_str()))
+                    && !follow::reads(mark, patchula_mise::followed(&dep.package))
+            })
         {
             return Some(format!(
                 "settings in {config} may move where mise installs it from"
@@ -1652,7 +1627,9 @@ impl crate::Ecosystem for Descriptor {
                     if let Some(reason) = redirected(dep, &configs, &around) {
                         dep.registry = origins::Named::Unusable(reason).registry();
                     } else if dep.registry.is_none() {
-                        dep.registry = npm_env(dep, &configs, &around).and_then(|n| n.registry());
+                        dep.registry = npm_env(dep, &configs, &around)
+                            .or_else(|| follow::source(dep, &configs, &around))
+                            .and_then(|n| n.registry());
                     }
                 }
                 Ok(())

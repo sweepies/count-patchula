@@ -65,10 +65,10 @@ pub struct Job {
     /// transitive crates and whole-directory work wait like direct updates.
     /// Non-Cargo ecosystems ignore it.
     pub wait_hours: u32,
-    /// The registry mise installs each of the job's npm tools from, by the
-    /// package name its dependency has, where the project's `[env]` names one
-    /// the Count follows: `mise lock` must resolve the tool there too. Only
-    /// mise jobs carry any.
+    /// The source mise installs each of the job's npm, pypi, cargo and go
+    /// tools from, by the package name its dependency has, where the
+    /// project's `[env]` or `[settings]` name one the Count follows: `mise
+    /// lock` must resolve the tool there too. Only mise jobs carry any.
     pub registries: BTreeMap<String, String>,
 }
 impl Job {

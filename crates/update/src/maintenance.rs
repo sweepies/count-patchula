@@ -27,8 +27,9 @@ pub fn maintenance(
     if jobs.is_empty() {
         return Ok(None);
     }
-    // `mise lock` relocks every tool, so each mise job names the registries
-    // the project's `[env]` sends its npm tools to, as an update's job does.
+    // `mise lock` relocks every tool, so each mise job names the sources the
+    // project's `[env]` and `[settings]` send its tools to, as an update's
+    // job does.
     for job in &mut jobs {
         if job.ecosystem == Ecosystem::Mise {
             job.registries = dependencies

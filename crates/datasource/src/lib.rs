@@ -393,16 +393,18 @@ impl Client {
     }
     /// The versions of `package`, from `registry` when it is given: what
     /// stands in for the source's public registry. npm and PyPI take an
-    /// https URL, and so does a mise tool mise installs from an npm registry;
-    /// Composer a repository or a `composer: ` list of them; NuGet a v3 feed
-    /// or a `merged: ` list of feeds; RubyGems a gem source; Terraform a
-    /// registry host (`patchula_config::takes_registry`); Maven the
-    /// repositories a build tries in order. An ambiguous or unusable
+    /// https URL; crates a Cargo sparse index (`sparse+https://…/`); Composer
+    /// a repository or a `composer: ` list of them; NuGet a v3 feed or a
+    /// `merged: ` list of feeds; RubyGems a gem source; Terraform a registry
+    /// host (`patchula_config::takes_registry`); Maven the repositories a
+    /// build tries in order; and a mise tool the source its backend's package
+    /// manager installs from (`mise_followed`). An ambiguous or unusable
     /// registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
         let mut repositories = None;
+        let mut followed = None;
         if let Some(registry) = registry {
             match registry {
                 Registry::Repositories { urls, .. } if source == Source::Maven => {
@@ -419,6 +421,11 @@ impl Client {
                         indexes.join(", ")
                     )));
                 }
+                // A mise tool's source is read by its backend, which checks
+                // every URL in it as below.
+                Registry::Named(url) if source == Source::Mise => {
+                    followed = Some(url.as_str());
+                }
                 Registry::Named(url) => {
                     let takes_one = match source {
                         Source::Npm | Source::Pypi | Source::Rubygems | Source::Terraform => {
@@ -431,14 +438,12 @@ impl Client {
                         Source::Nuget => {
                             url.starts_with(patchula_config::MERGED) || requestable(url)
                         }
-                        Source::Mise => {
-                            patchula_mise::npm_package(package).is_some() && requestable(url)
-                        }
+                        Source::Crates => url.strip_prefix("sparse+").is_some_and(requestable),
                         _ => false,
                     };
                     debug_assert!(
                         !takes_one
-                            || source == Source::Mise
+                            || source == Source::Crates
                             || patchula_config::takes_registry(source)
                     );
                     if !takes_one {
@@ -462,14 +467,14 @@ impl Client {
             Source::GithubReleases | Source::GithubTags => {
                 self.github_versions(source, package).await
             }
-            Source::Crates => self.crates(package).await,
+            Source::Crates => self.crates(index, package).await,
             Source::Go => self.go(package).await,
             Source::Pypi => match index {
                 Some(index) => self.pypi_index(index, package).await,
                 None => self.pypi(package).await,
             },
-            Source::Mise => match index {
-                Some(index) => self.mise_npm(index, package).await,
+            Source::Mise => match followed {
+                Some(registry) => self.mise_followed(registry, package).await,
                 None => self.mise(package).await,
             },
             Source::GithubRunners => runners(package),
@@ -509,7 +514,10 @@ impl Client {
             .await?;
         Ok(serde_json::from_slice(&response.body)?)
     }
-    async fn crates(&self, package: &str) -> Result<Catalog> {
+    /// A crate's versions from crates.io's sparse index, or from the Cargo
+    /// sparse index `index` (`sparse+https://…/`) names, which lays its files
+    /// out the same way.
+    async fn crates(&self, index: Option<&str>, package: &str) -> Result<Catalog> {
         if !package
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
@@ -523,10 +531,13 @@ impl Client {
             3 => format!("3/{}/{package}", &package[..1]),
             _ => format!("{}/{}/{package}", &package[..2], &package[2..4]),
         };
+        let base = index
+            .and_then(|index| index.strip_prefix("sparse+"))
+            .unwrap_or("https://index.crates.io");
         let response = self
             .http
             .get_derived(
-                &format!("https://index.crates.io/{suffix}"),
+                &format!("{}/{suffix}", base.trim_end_matches('/')),
                 "text/plain",
                 &compact::CRATES_CATALOG,
             )

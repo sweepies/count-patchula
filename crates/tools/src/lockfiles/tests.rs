@@ -3466,6 +3466,230 @@ impl Executor for ConfigSpy {
     }
 }
 
+/// Records, for each `mise lock`, the variables that send it to a followed
+/// source and the `.netrc` it is handed.
+struct SourceSpy {
+    inner: Arc<MiseFixture>,
+    runs: Mutex<Vec<SourceRun>>,
+}
+/// The source variables one `mise lock` saw, and its `.netrc`.
+type SourceRun = (BTreeMap<String, String>, Option<String>);
+impl Executor for SourceSpy {
+    fn run(
+        &self,
+        spec: CommandSpec,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
+        if spec.args.iter().any(|arg| arg == "--cd") {
+            let env: BTreeMap<String, String> = spec
+                .env
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        value.to_string_lossy().into_owned(),
+                    )
+                })
+                .filter(|(key, _)| {
+                    key.starts_with("MISE_PYPI")
+                        || key.starts_with("UV_")
+                        || key.starts_with("GO")
+                        || key.starts_with("CARGO_REGISTR")
+                        || key.contains("NETRC")
+                })
+                .collect();
+            let netrc = env
+                .get("MISE_NETRC_FILE")
+                .map(|path| std::fs::read_to_string(path).unwrap());
+            self.runs.lock().unwrap().push((env, netrc));
+        }
+        self.inner.run(spec)
+    }
+}
+
+fn mise_tool_job(package: &str, registry: &str) -> Job {
+    let mut job = Job::new(
+        Ecosystem::Mise,
+        "",
+        contract::Scope::Package {
+            package: package.into(),
+            current: Some("22.0.0".into()),
+            target: Some("24.0.0".into()),
+        },
+    );
+    job.registries.insert(package.into(), registry.into());
+    job
+}
+
+/// A pypi tool's `mise lock` lists it from the first index of the list it
+/// is followed to, as mise reads `pypi.registry_url`, and resolves its
+/// dependencies across the whole list with its strategy; a go tool's lists
+/// from its `GOPROXY` list. The operator's credentials for those hosts, and
+/// only those, go with the run in a `.netrc` mise and uv read.
+/// A cargo tool's update locks its exact target with nothing more: mise
+/// lists cargo versions from crates.io whatever the registry.
+#[tokio::test]
+async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
+    let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
+    let entry = |tool: &str| {
+        format!(
+            "[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
+        )
+    };
+    let lock = format!(
+        "lockfile_version = 1\n\n{}\n{}\n{}",
+        entry("cargo:acme-tool"),
+        entry("go:example.com/acme/tool"),
+        entry("pipx:black")
+    );
+    let files = BTreeMap::from([
+        ("mise.toml".to_string(), old.to_string()),
+        ("mise.lock".to_string(), lock),
+    ]);
+    let executor = Arc::new(SourceSpy {
+        inner: Arc::new(MiseFixture {
+            git: fixture(files.clone(), false, false),
+            fault: "",
+            calls: Mutex::new(Vec::new()),
+            tomls: Mutex::new(Vec::new()),
+        }),
+        runs: Mutex::new(Vec::new()),
+    });
+    let basic = |prefix: &str| {
+        patchula_http::Credential::new(
+            prefix,
+            patchula_http::Auth::Basic {
+                username: "ci".into(),
+                password: "pw".into(),
+            },
+        )
+        .unwrap()
+        .for_tools()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone()).with_registries(&[
+        basic("https://py.acme.test"),
+        basic("https://extra.acme.test"),
+        basic("https://proxy.acme.test"),
+        basic("https://crates.acme.test"),
+        basic("https://other.acme.test"),
+    ]);
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    p = Draft::from(p)
+        .update()
+        .lock_jobs(vec![
+            mise_tool_job(
+                "pipx:black",
+                "first-index: https://py.acme.test/simple, https://extra.acme.test/simple, https://pypi.org/simple",
+            ),
+            mise_tool_job(
+                "go:example.com/acme/tool",
+                "https://proxy.acme.test|https://proxy.golang.org,direct",
+            ),
+            mise_tool_job("cargo:acme-tool", "sparse+https://crates.acme.test/"),
+        ])
+        .edit(
+            "mise.toml",
+            old.replace("22.0.0", "24.0.0"),
+            FileAction {
+                path: "mise.toml".into(),
+                blob_sha: blob_sha(old),
+                diff: String::new(),
+            },
+        )
+        .build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    let runs = executor.runs.lock().unwrap();
+    assert_eq!(runs.len(), 1);
+    let (env, netrc) = &runs[0];
+    assert_eq!(
+        env["MISE_PYPI_REGISTRY_URL"],
+        "https://py.acme.test/simple/{}/"
+    );
+    assert_eq!(
+        env["UV_INDEX"],
+        "https://py.acme.test/simple https://extra.acme.test/simple https://pypi.org/simple"
+    );
+    assert_eq!(env["UV_INDEX_STRATEGY"], "first-index");
+    assert_eq!(
+        env["GOPROXY"],
+        "https://proxy.acme.test|https://proxy.golang.org,direct"
+    );
+    assert_eq!(env["NETRC"], env["MISE_NETRC_FILE"]);
+    assert!(
+        !env.keys().any(|key| key.starts_with("CARGO_REGISTR")),
+        "{env:?}"
+    );
+    let netrc = netrc.as_deref().unwrap();
+    assert!(
+        netrc.contains("machine py.acme.test login ci password pw\n"),
+        "{netrc}"
+    );
+    assert!(netrc.contains("machine extra.acme.test "), "{netrc}");
+    assert!(netrc.contains("machine proxy.acme.test "), "{netrc}");
+    assert!(
+        !netrc.contains("crates.acme.test") && !netrc.contains("other.acme.test"),
+        "{netrc}"
+    );
+    // The file goes with the run.
+    assert!(!Path::new(&env["NETRC"]).exists());
+}
+
+/// Lockfile maintenance bumps every tool, and mise would bump a cargo tool
+/// followed to another registry from crates.io's index, so it leaves that
+/// tool as it is locked and locks the rest.
+#[tokio::test]
+async fn mise_lock_maintenance_leaves_a_followed_cargo_tool_as_locked() {
+    let old = "[env]\nCARGO_REGISTRY_DEFAULT = 'acme'\nCARGO_REGISTRIES_ACME_INDEX = 'sparse+https://crates.acme.test/'\n[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n\"cargo:acme-tool\" = '1.0.0'\n";
+    let lock = format!(
+        "{}\n[[tools.\"cargo:acme-tool\"]]\nversion = \"1.0.0\"\nbackend = \"cargo:acme-tool\"\nspecifiers = [\"1.0.0\"]\n",
+        include_str!("fixtures/mise.lock").trim_end()
+    );
+    let files = BTreeMap::from([
+        ("mise.toml".to_string(), old.to_string()),
+        ("mise.lock".to_string(), lock),
+    ]);
+    let config = config();
+    let dependencies = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies;
+    let cargo = dependencies
+        .iter()
+        .find(|dep| dep.name == "cargo:acme-tool")
+        .unwrap();
+    assert!(cargo.registry.is_some(), "{cargo:?}");
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault: "stale",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let mut p = maintenance(&repo(), &config, &snapshot, &dependencies, None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    let calls = executor.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].iter().any(|arg| arg == "node"), "{:?}", calls[0]);
+    assert!(
+        !calls[0].iter().any(|arg| arg.starts_with("cargo:")),
+        "{:?}",
+        calls[0]
+    );
+    let tomls = executor.tomls.lock().unwrap();
+    assert!(!tomls[0].contains("cargo:"), "{}", tomls[0]);
+}
+
 /// A mise.lock records the configuration beside it and above it. A mise.toml
 /// in a subdirectory, such as a test fixture, is locked by a lock of its own
 /// and must not override what the root declares.
