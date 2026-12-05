@@ -305,7 +305,7 @@ impl Runner {
             cargo_configs,
             unread,
             linked,
-        } = self.checkout(work, &root, &driver).await?;
+        } = self.checkout(work, config, &root, &driver).await?;
         let groups: BTreeSet<_> = work
             .jobs
             .iter()

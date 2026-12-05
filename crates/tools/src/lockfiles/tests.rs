@@ -4077,6 +4077,64 @@ async fn lock_tools_file(
     (p.action().clone(), p.contents().clone(), tomls)
 }
 
+/// Lockfile maintenance relocks `crates/x/mise.lock` with the tools of
+/// `crates/x/defaults.toml`, a tool list a FileSet gives the mise manager,
+/// though no edit brings the list into the checkout; the root `mise.toml`
+/// above does not count, and an entry nothing declares stays as it is locked.
+#[tokio::test]
+async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries() {
+    let undeclared = "[[tools.\"http:tool\"]]\nversion = \"1.0.0\"\nbackend = \"http:tool\"\nspecifiers = [\"1.0.0\"]\n";
+    let lock = format!("{}\n{undeclared}", include_str!("fixtures/mise.lock"));
+    let files = BTreeMap::from([
+        (
+            "mise.toml".to_string(),
+            "[tools]\nnode = '20.0.0'\n\n[env]\nMBX_DISPLAY = 'plain'\n".to_string(),
+        ),
+        (
+            "crates/x/defaults.toml".into(),
+            "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n".into(),
+        ),
+        ("crates/x/mise.lock".into(), lock.clone()),
+    ]);
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault: "stale",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    let tomls = executor.tomls.lock().unwrap().clone();
+    let listed: Vec<_> = tomls
+        .iter()
+        .filter(|toml| toml.contains("22.0.0"))
+        .collect();
+    assert_eq!(listed.len(), 1, "{tomls:?}");
+    assert!(listed[0].contains("bun"), "{}", listed[0]);
+    assert!(!listed[0].contains("http:tool"), "{}", listed[0]);
+    assert!(
+        !tomls.iter().any(|toml| toml.contains("20.0.0")),
+        "{tomls:?}"
+    );
+    if let Some(written) = p.contents().get("crates/x/mise.lock") {
+        assert!(written.contains(undeclared), "{written}");
+    }
+}
+
 /// Rewrites the lock `mise lock` wrote.
 struct LockEdit {
     inner: Arc<MiseFixture>,
