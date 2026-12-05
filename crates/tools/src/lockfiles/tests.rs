@@ -8358,34 +8358,41 @@ fn tool_cache_eviction_removes_read_only_partitions() {
 }
 
 /// A held `tool-caches/prune.lock` skips the prune entirely, so two prunes
-/// never race their size accounting.
+/// never race their size accounting, while a root whose lock no one holds
+/// is pruned. The second root is one no earlier prune or guard has locked:
+/// a child another test forks shares a just-released lock's description
+/// until it execs, and would hold the same root a moment longer.
 #[test]
 fn a_held_prune_lock_skips_the_prune() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("tool-caches");
-    std::fs::create_dir_all(&root).unwrap();
     let now = std::time::SystemTime::now();
-    let stale = root.join("private-stale");
-    std::fs::create_dir_all(&stale).unwrap();
-    let used = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(stale.join(".used"))
-        .unwrap();
-    used.set_modified(now - std::time::Duration::from_secs(15 * 86_400))
-        .unwrap();
+    let stale_in = |root: &Path| {
+        let stale = root.join("private-stale");
+        std::fs::create_dir_all(&stale).unwrap();
+        let used = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(stale.join(".used"))
+            .unwrap();
+        used.set_modified(now - std::time::Duration::from_secs(15 * 86_400))
+            .unwrap();
+        stale
+    };
+    let held = temp.path().join("held");
+    let stale = stale_in(&held);
     let guard = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(root.join("prune.lock"))
+        .open(held.join("prune.lock"))
         .unwrap();
     guard.try_lock().unwrap();
-    caches::prune(&root, 0, now).unwrap();
+    caches::prune(&held, 0, now).unwrap();
     assert!(stale.exists());
-    drop(guard);
-    caches::prune(&root, 0, now).unwrap();
+    let free = temp.path().join("free");
+    let stale = stale_in(&free);
+    caches::prune(&free, 0, now).unwrap();
     assert!(!stale.exists());
 }
 
