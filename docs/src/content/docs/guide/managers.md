@@ -58,6 +58,45 @@ with its line and reason in the run summary, in the dashboard's "Skipped"
 section and under `skipped` in the [JSON report](/reference/report/). Unlike a warning, a skip doesn't hold back
 branch cleanup or auto-merge.
 
+## Declarations kept at a root
+
+Some ecosystems keep a version once, at a workspace root or in a central
+file, and let members refer to it:
+
+| Ecosystem | Root entry | Member reference |
+|---|---|---|
+| Cargo | `[workspace.dependencies]` in the nearest workspace root | `foo = { workspace = true }` |
+| pnpm, Yarn 4, Bun | `catalog` and `catalogs` in the workspace root's `pnpm-workspace.yaml`, `.yarnrc.yml` or `package.json` | `"foo": "catalog:"`, `"foo": "catalog:name"` |
+| NuGet | `PackageVersion` in the nearest `Directory.Packages.props` | `PackageReference` with no version |
+
+The edit goes to the root entry, and one edit moves every member that refers
+to it. So the root entry decides: its rules choose the target, the branch
+and the group, and a member's own rules never split it onto a branch of its
+own. The PR's table names the root and each member in one row, and the
+root entry's lockfile is regenerated with it; a lockfile beside a member is
+not, and a Cargo wait comes from the root entry's rules. When the root entry gets
+no update, because its rules turn it off or its target is held back, no
+member moves either. A member that declares its own version (a plain
+requirement in Cargo or `package.json`, `VersionOverride` in a project)
+keeps it and is updated on its own. `patchula apply` edits the same way: a
+file that holds both the root entry and a member reference changes only at
+the root entry.
+
+pnpm and Bun read a nested workspace's catalogs differently depending on
+where they run. Take a folder that an outer workspace's globs cover and
+that defines a workspace and catalog of its own. Run from the outer root,
+the tool uses the outer catalog, and pnpm warns that the nested
+`pnpm-workspace.yaml` does not apply. Run from inside the folder, it uses the
+folder's own catalog. The Count takes the view from the outer root: a
+`catalog:` specifier in that folder moves with the outer catalog's entry,
+and the folder's own catalog entries are updated where they are declared.
+
+Gradle version catalogs, and Maven `${property}` versions defined in the
+same POM, are dependencies where they are declared; a build script's
+`libs.` accessor is not read. A Maven property defined in a parent POM is
+not followed, so a child POM version that names one is left alone. Go
+workspaces and uv workspaces keep no versions for their members.
+
 ## JavaScript
 
 `npm` covers dependencies, devDependencies, peers, optional dependencies,
@@ -70,7 +109,18 @@ and tarball URLs, any other `scheme:`, the `owner/repo` GitHub shorthand,
 paths and `.tgz` files. Catalogs are
 dependencies where they are declared: `catalog` and named `catalogs` in
 `pnpm-workspace.yaml`, `.yarnrc.yml` for Yarn 4, and the root `package.json`
-for Bun. `.nvmrc` and `.node-version` pin Node; aliases such as
+for Bun. A `catalog:` specifier refers to the catalogs of its workspace
+root, as each tool finds it, and
+[moves with it](#declarations-kept-at-a-root). pnpm reads only the
+`pnpm-workspace.yaml` of the outermost folder whose own `packages` cover the
+member, and Bun only the `package.json` of the outermost folder whose own
+`workspaces` cover it: in neither tool does a member's own definition add
+its folders to the root's workspace. Yarn, whose workspaces may list
+workspaces of their own, reads the `.yarnrc.yml` at the project root they
+lead up to and any above it, the nearest one listing the package winning. A
+catalog file inside a member is ignored, and one the Count cannot parse
+leaves every specifier it could decide unlinked. A specifier that two tools'
+catalogs both list refers to neither. `.nvmrc` and `.node-version` pin Node; aliases such as
 `lts/*` are not versions. `.npmrc`, `.yarnrc.yml` and Bun's `bunfig.toml`
 name each package's [registry](/guide/sources/#package-registries).
 
@@ -237,8 +287,9 @@ failures.
 
 Cargo reads workspace, development, build and target tables and renamed
 crates, and resolves from the nearest `Cargo.lock`. A member's
-`workspace = true` points at the root declaration, which is where the edit
-goes. `rust-toolchain(.toml)` pins Rust.
+`workspace = true` refers to the nearest workspace root's
+`[workspace.dependencies]` entry and
+[moves with it](#declarations-kept-at-a-root). `rust-toolchain(.toml)` pins Rust.
 
 A `path` or `git` dependency is not looked up on crates.io. When it also names
 a `version` (the form a workspace crate uses to be publishable), it is skipped
@@ -596,7 +647,11 @@ Versions keep their release variant: Guava's `33.4.8-android` never becomes
 
 `nuget` reads `PackageReference`, `PackageVersion` and `GlobalPackageReference`
 items, local tools and the SDK in `global.json` (feature-band releases only).
-`$(Property)` and floating `*` versions are skipped. Where each package comes
+`$(Property)` and floating `*` versions are skipped. Under central package
+management a `PackageReference` with no version refers to the nearest
+`Directory.Packages.props` entry, matched without regard to case, and
+[moves with it](#declarations-kept-at-a-root); one that file does not list
+declares nothing. Where each package comes
 from is in [package registries](/guide/sources/#package-registries). A `packages.lock.json`
 is not regenerated, because `dotnet restore` evaluates MSBuild code from the
 repository and its packages: an update to a project with one is skipped with

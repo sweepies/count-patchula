@@ -23,12 +23,12 @@ Managers the Count supports, under Renovate's names:
 
 | Renovate | Count Patchula | Notes |
 |---|---|---|
-| `npm` | `npm` | npm, pnpm, Yarn and Bun lockfiles, catalogs, overrides, `packageManager` |
+| `npm` | `npm` | npm, pnpm, Yarn and Bun lockfiles, catalogs, overrides, `packageManager`; a `catalog:` specifier [moves with its catalog entry](/guide/managers/#declarations-kept-at-a-root) |
 | `bun` | `bun`, or `npm` | text `bun.lock` only, not `bun.lockb` |
 | `nvm`, `nodenv` | `npm` | `.nvmrc`, `.node-version` |
 | `github-actions` | `github-actions` | includes runner labels; Forgejo and Gitea workflows too, with no manager of their own. Tool versions in action inputs are [listed as skipped](/renovate/departures/#version-inputs), not updated |
 | `mise`, `asdf` | `mise` | `mise.toml`, `.tool-versions`, `mise.lock` |
-| `cargo` | `cargo` | |
+| `cargo` | `cargo` | `workspace = true` members [move with the root entry](/guide/managers/#declarations-kept-at-a-root) |
 | `rust-toolchain` | `cargo` | |
 | `gomod` | `go` | indirect requirements too; no `/vN` module path migrations |
 | `dockerfile` | `dockerfile` | |
@@ -47,10 +47,10 @@ Managers the Count supports, under Renovate's names:
 | `devcontainer` | `devcontainer` | |
 | `woodpecker` | `woodpecker` | anchored images are edited at the anchor |
 | `copier` | `copier` | partial: newer tags are reported, never applied by a run ([why](/renovate/departures/#copier-templates)). GitHub, GitLab, Gitea and Forgejo templates only |
-| `maven` | `maven` | |
+| `maven` | `maven` | a `${property}` defined in a parent POM is not followed |
 | `gradle` | `gradle` | catalogs, scripts, variables, `gradle.properties`; `gradle.lockfile` not regenerated |
 | `gradle-wrapper` | `gradle` | the wrapper checksum is refreshed |
-| `nuget` | `nuget` | |
+| `nuget` | `nuget` | central package management: versions move in `Directory.Packages.props` |
 | `bundler` | `bundler` | gems without a requirement are left to lockfile maintenance |
 | `ruby-version` | `bundler` | |
 | `composer` | `composer` | |

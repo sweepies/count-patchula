@@ -48,7 +48,64 @@ fn pinned(version: &str) -> bool {
     !version.is_empty() && !version.contains(['$', '*', ' '])
 }
 
-fn msbuild(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
+/// The `PackageVersion` entries of one `Directory.Packages.props`: what a
+/// project's versionless `PackageReference` inherits under central package
+/// management.
+struct Central {
+    file: String,
+    /// Each entry by its lowercased name, NuGet names being
+    /// case-insensitive: the entry's pointer and version.
+    versions: BTreeMap<String, (String, String)>,
+}
+/// Each readable `Directory.Packages.props` in `files`, by the folder it
+/// sits in. An unread one is `None`: its projects inherit nothing the
+/// Count can name.
+fn centrals(files: &Files) -> BTreeMap<&str, Option<Central>> {
+    files
+        .iter()
+        .filter(|(path, _)| {
+            crate::roles::leaf(path).eq_ignore_ascii_case("directory.packages.props")
+        })
+        .map(|(path, text)| {
+            let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let central = text.read().ok().map(|text| Central {
+                file: path.clone(),
+                versions: msbuild(path, &Lines::new(text), None)
+                    .into_iter()
+                    .filter(|dep| dep.location.pointer.starts_with("/PackageVersion/"))
+                    .map(|dep| {
+                        (
+                            dep.package.to_ascii_lowercase(),
+                            (dep.location.pointer, dep.current),
+                        )
+                    })
+                    .collect(),
+            });
+            (dir, central)
+        })
+        .collect()
+}
+/// The `Directory.Packages.props` MSBuild imports for the file at `path`:
+/// the nearest in its folder or one above.
+fn nearest<'a>(centrals: &'a BTreeMap<&str, Option<Central>>, path: &str) -> Option<&'a Central> {
+    let mut dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    loop {
+        if let Some(central) = centrals.get(dir) {
+            return central.as_ref();
+        }
+        if dir.is_empty() {
+            return None;
+        }
+        dir = dir.rsplit_once('/').map_or("", |(dir, _)| dir);
+    }
+}
+
+/// The dependencies the MSBuild file at `path` declares. Under central
+/// package management (`central`, the props file MSBuild imports for it),
+/// a versionless `PackageReference` inherits its version from that file's
+/// `PackageVersion`; one the file does not list declares nothing, as NuGet
+/// refuses it.
+fn msbuild(path: &str, text: &Lines<'_>, central: Option<&Central>) -> Vec<Dependency> {
     static ITEM: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)<(PackageReference|PackageVersion|GlobalPackageReference)\b([^>]*?)(/?)>")
             .expect("item pattern")
@@ -78,11 +135,17 @@ fn msbuild(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         }
         let attributes = item.get(2).unwrap();
         let mut name = None;
+        let mut include = None;
         let mut version = None;
         for a in ATTRIBUTE.captures_iter(attributes.as_str()) {
             let value = a.get(2).unwrap();
             match &a[1] {
-                "Include" | "Update" => name = Some(value.as_str().to_string()),
+                "Include" | "Update" => {
+                    name = Some(value.as_str().to_string());
+                    include = (&a[1] == "Include").then(|| {
+                        attributes.start() + value.start()..attributes.start() + value.end()
+                    });
+                }
                 "Version" | "VersionOverride" => {
                     version = Some((
                         attributes.start() + value.start(),
@@ -110,6 +173,34 @@ fn msbuild(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
                     ));
                 }
             }
+        }
+        if version.is_none()
+            && &item[1] == "PackageReference"
+            && let Some(span) = include
+            && let Some(central) = central
+            && let Some((pointer, current)) = central.versions.get(&name.to_ascii_lowercase())
+        {
+            out.push(Dependency {
+                location: Location::new(
+                    text,
+                    span.start,
+                    span.end,
+                    format!("/PackageReference/{name}"),
+                ),
+                form: EditForm::Inherited {
+                    file: central.file.clone(),
+                    pointer: pointer.clone(),
+                },
+                ..package(
+                    path,
+                    text,
+                    &name,
+                    (span.start, current, Syntax::InnerToken),
+                    String::new(),
+                    DependencyKind::Production,
+                )
+            });
+            continue;
         }
         let Some((start, version, syntax)) = version.filter(|(_, v, _)| pinned(v)) else {
             continue;
@@ -237,13 +328,17 @@ pub(super) fn selected(path: &str) -> bool {
         || path.ends_with(".config/dotnet-tools.json")
 }
 
-pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
+fn extract(
+    path: &str,
+    text: &Lines<'_>,
+    centrals: &BTreeMap<&str, Option<Central>>,
+) -> Result<Vec<Dependency>, String> {
     if path.ends_with("dotnet-tools.json") {
         tools(path, text)
     } else if path.ends_with("global.json") {
         sdk(path, text)
     } else {
-        Ok(msbuild(path, text))
+        Ok(msbuild(path, text, nearest(centrals, path)))
     }
 }
 
@@ -767,12 +862,13 @@ impl crate::Ecosystem for Descriptor {
     fn prepare<'a>(
         &self,
         _scanner: &'a Scanner,
-        _files: &'a Files,
+        files: &'a Files,
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
+        let centrals = centrals(files);
         Ok(Prepared::each(move |path, text, _| {
-            extract(path, text).map(|mut deps| {
+            extract(path, text, &centrals).map(|mut deps| {
                 feeds.assign(&mut deps);
                 deps
             })

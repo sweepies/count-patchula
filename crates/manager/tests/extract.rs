@@ -6009,3 +6009,501 @@ fn matrix_keys_are_read_anywhere_in_the_expression_in_any_case() {
         ]
     );
 }
+
+/// Each extracted reference that takes its version from a root entry, as
+/// (file, name, current, root file, root pointer).
+fn inherited(deps: &[patchula_manager::Dependency]) -> Vec<(&str, &str, &str, &str, &str)> {
+    let mut out: Vec<_> = deps
+        .iter()
+        .filter_map(|d| match &d.form {
+            patchula_manager::EditForm::Inherited { file, pointer } => Some((
+                d.file.as_str(),
+                d.name.as_str(),
+                d.current.as_str(),
+                file.as_str(),
+                pointer.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+/// The extracted dependency `name` declares in `file`.
+fn declared<'a>(
+    deps: &'a [patchula_manager::Dependency],
+    file: &str,
+    name: &str,
+) -> &'a patchula_manager::Dependency {
+    deps.iter()
+        .find(|d| d.file == file && d.name == name)
+        .unwrap_or_else(|| panic!("{file} {name}: {deps:#?}"))
+}
+
+/// A `workspace = true` member names the nearest workspace root's entry and
+/// takes its requirement; a member that declares its own requirement keeps
+/// it, and a reference with no entry above it declares nothing.
+#[test]
+fn cargo_workspace_members_inherit_the_root_entry() {
+    let mut config = config();
+    config.managers = vec![Manager::Cargo];
+    let files = read_files([
+        (
+            "Cargo.toml".into(),
+            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\nserde = \"1.0\"\nanyhow = { version = \"1.0.80\" }\n".into(),
+        ),
+        (
+            "crates/a/Cargo.toml".into(),
+            "[package]\nname = \"a\"\n[dependencies]\nserde.workspace = true\nmissing = { workspace = true }\n[dev-dependencies]\nanyhow = { workspace = true, features = [\"backtrace\"] }\n".into(),
+        ),
+        (
+            "crates/b/Cargo.toml".into(),
+            "[package]\nname = \"b\"\n[dependencies]\nserde = \"1.0.200\"\n".into(),
+        ),
+    ]);
+    let deps = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies;
+    assert_eq!(
+        inherited(&deps),
+        [
+            (
+                "crates/a/Cargo.toml",
+                "anyhow",
+                "1.0.80",
+                "Cargo.toml",
+                "/workspace/dependencies/anyhow"
+            ),
+            (
+                "crates/a/Cargo.toml",
+                "serde",
+                "1.0",
+                "Cargo.toml",
+                "/workspace/dependencies/serde"
+            ),
+        ]
+    );
+    assert_eq!(
+        declared(&deps, "crates/a/Cargo.toml", "anyhow").kind,
+        DependencyKind::Development
+    );
+    for (file, name) in [
+        ("Cargo.toml", "serde"),
+        ("Cargo.toml", "anyhow"),
+        ("crates/b/Cargo.toml", "serde"),
+    ] {
+        let dep = declared(&deps, file, name);
+        assert!(
+            matches!(dep.form, patchula_manager::EditForm::Scalar(_)),
+            "{dep:?}"
+        );
+    }
+    // The root entry's pointer is where a reference says it is.
+    let root = declared(&deps, "Cargo.toml", "serde");
+    assert_eq!(root.location.pointer, "/workspace/dependencies/serde");
+    assert!(!deps.iter().any(|d| d.name == "missing"), "{deps:#?}");
+}
+
+/// Under central package management a versionless `PackageReference`
+/// inherits the nearest `Directory.Packages.props` entry, matched without
+/// regard to case; `VersionOverride` keeps the project's own version, and
+/// a package the central file does not list declares nothing.
+#[test]
+fn nuget_central_package_management_references_inherit_the_props_entry() {
+    let mut config = config();
+    config.managers = vec![Manager::Nuget];
+    let files = read_files([
+        (
+            "Directory.Packages.props".into(),
+            "<Project><ItemGroup>\n<PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />\n<PackageVersion Include=\"xunit\" Version=\"2.9.0\" />\n</ItemGroup></Project>\n".into(),
+        ),
+        (
+            "src/App/App.csproj".into(),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>\n<PackageReference Include=\"serilog\" />\n<PackageReference Include=\"xunit\" VersionOverride=\"2.8.0\" />\n<PackageReference Include=\"Unlisted\" />\n</ItemGroup></Project>\n".into(),
+        ),
+        (
+            "legacy/Directory.Packages.props".into(),
+            "<Project><ItemGroup><PackageVersion Include=\"Serilog\" Version=\"3.1.0\" /></ItemGroup></Project>\n".into(),
+        ),
+        (
+            "legacy/Old/Old.csproj".into(),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Serilog\" /></ItemGroup></Project>\n".into(),
+        ),
+    ]);
+    let deps = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies;
+    assert_eq!(
+        inherited(&deps),
+        [
+            (
+                "legacy/Old/Old.csproj",
+                "Serilog",
+                "3.1.0",
+                "legacy/Directory.Packages.props",
+                "/PackageVersion/Serilog"
+            ),
+            (
+                "src/App/App.csproj",
+                "serilog",
+                "4.0.0",
+                "Directory.Packages.props",
+                "/PackageVersion/Serilog"
+            ),
+        ]
+    );
+    let overridden = declared(&deps, "src/App/App.csproj", "xunit");
+    assert_eq!(overridden.current, "2.8.0");
+    assert!(matches!(
+        overridden.form,
+        patchula_manager::EditForm::Scalar(_)
+    ));
+    assert!(!deps.iter().any(|d| d.name == "Unlisted"), "{deps:#?}");
+}
+
+/// A `catalog:` specifier inherits the entry of the catalog it names, from
+/// its workspace root's pnpm, Yarn or Bun catalogs; a specifier no catalog
+/// lists declares nothing.
+#[test]
+fn catalog_specifiers_inherit_their_catalog_entry() {
+    let mut config = config();
+    config.managers = vec![Manager::Npm];
+    let files = read_files([
+        (
+            "pnpm-workspace.yaml".into(),
+            "packages: [packages/*]\ncatalog:\n  zod: 3.23.8\n  alias: npm:real@1.0.0\ncatalogs:\n  legacy:\n    hono: 4.6.0\n".into(),
+        ),
+        (
+            "packages/a/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:","hono":"catalog:legacy","alias":"catalog:default","gone":"catalog:"},"devDependencies":{"own":"^2.0.0"}}"#.into(),
+        ),
+        (
+            "bun/package.json".into(),
+            r#"{"workspaces":{"packages":["apps/*"],"catalog":{"react":"^19.0.0"}},"catalogs":{"next":{"react":"^20.0.0"}}}"#.into(),
+        ),
+        (
+            "bun/apps/web/package.json".into(),
+            r#"{"dependencies":{"react":"catalog:"},"devDependencies":{"react":"catalog:next"}}"#.into(),
+        ),
+    ]);
+    let deps = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies;
+    assert_eq!(
+        inherited(&deps),
+        [
+            (
+                "bun/apps/web/package.json",
+                "react",
+                "^19.0.0",
+                "bun/package.json",
+                "/workspaces/catalog/react"
+            ),
+            (
+                "bun/apps/web/package.json",
+                "react",
+                "^20.0.0",
+                "bun/package.json",
+                "/catalogs/next/react"
+            ),
+            (
+                "packages/a/package.json",
+                "alias",
+                "1.0.0",
+                "pnpm-workspace.yaml",
+                "/0/catalog/alias"
+            ),
+            (
+                "packages/a/package.json",
+                "hono",
+                "4.6.0",
+                "pnpm-workspace.yaml",
+                "/0/catalogs/legacy/hono"
+            ),
+            (
+                "packages/a/package.json",
+                "zod",
+                "3.23.8",
+                "pnpm-workspace.yaml",
+                "/0/catalog/zod"
+            ),
+        ]
+    );
+    assert_eq!(
+        declared(&deps, "packages/a/package.json", "alias").package,
+        "real"
+    );
+    assert!(!deps.iter().any(|d| d.name == "gone"), "{deps:#?}");
+    // Each reference names an entry extraction found where it points.
+    for dep in &deps {
+        if let patchula_manager::EditForm::Inherited { file, pointer } = &dep.form {
+            assert!(
+                deps.iter()
+                    .any(|root| root.file == *file && root.location.pointer == *pointer),
+                "{dep:?}"
+            );
+        }
+    }
+}
+
+/// The `catalog:` references `files` link, as `inherited` lists them.
+fn linked_catalogs<const N: usize>(
+    files: [(String, String); N],
+) -> Vec<(String, String, String, String, String)> {
+    let mut config = config();
+    config.managers = vec![Manager::Npm];
+    let deps = Scanner::new(&config)
+        .unwrap()
+        .extract(&read_files(files))
+        .unwrap()
+        .dependencies;
+    inherited(&deps)
+        .into_iter()
+        .map(|(a, b, c, d, e)| (a.into(), b.into(), c.into(), d.into(), e.into()))
+        .collect()
+}
+fn link(
+    member: &str,
+    name: &str,
+    current: &str,
+    file: &str,
+    pointer: &str,
+) -> (String, String, String, String, String) {
+    (
+        member.into(),
+        name.into(),
+        current.into(),
+        file.into(),
+        pointer.into(),
+    )
+}
+
+/// pnpm reads catalogs only from the root `pnpm-workspace.yaml`: one inside
+/// a member is ignored, unless the root's `packages` exclude that member,
+/// which makes it a workspace of its own.
+#[test]
+fn pnpm_catalogs_come_only_from_the_workspace_root() {
+    let linked = linked_catalogs([
+        (
+            "pnpm-workspace.yaml".into(),
+            "packages: [packages/*, '!packages/solo']\ncatalog:\n  zod: 3.23.8\n".into(),
+        ),
+        (
+            "packages/a/pnpm-workspace.yaml".into(),
+            "catalog:\n  zod: 3.22.4\n  hono: 4.6.0\n".into(),
+        ),
+        (
+            "packages/a/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:","hono":"catalog:"}}"#.into(),
+        ),
+        (
+            "packages/solo/pnpm-workspace.yaml".into(),
+            "catalog:\n  zod: 3.21.0\n".into(),
+        ),
+        (
+            "packages/solo/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:"}}"#.into(),
+        ),
+    ]);
+    assert_eq!(
+        linked,
+        [
+            link(
+                "packages/a/package.json",
+                "zod",
+                "3.23.8",
+                "pnpm-workspace.yaml",
+                "/0/catalog/zod"
+            ),
+            link(
+                "packages/solo/package.json",
+                "zod",
+                "3.21.0",
+                "packages/solo/pnpm-workspace.yaml",
+                "/0/catalog/zod"
+            ),
+        ]
+    );
+}
+
+/// Bun reads catalogs only from the root `package.json` whose `workspaces`
+/// cover the member: a member's own `catalog` is ignored, and a package no
+/// root covers has no catalog.
+#[test]
+fn bun_catalogs_come_only_from_the_workspace_root() {
+    let linked = linked_catalogs([
+        (
+            "package.json".into(),
+            r#"{"workspaces":["packages/*"],"catalog":{"zod":"3.23.8"}}"#.into(),
+        ),
+        (
+            "packages/b/package.json".into(),
+            r#"{"catalog":{"zod":"3.22.4","hono":"4.6.0"},"dependencies":{"zod":"catalog:","hono":"catalog:"}}"#.into(),
+        ),
+        (
+            "tools/t/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:"}}"#.into(),
+        ),
+    ]);
+    assert_eq!(
+        linked,
+        [link(
+            "packages/b/package.json",
+            "zod",
+            "3.23.8",
+            "package.json",
+            "/catalog/zod"
+        )]
+    );
+}
+
+/// A workspace in pnpm and Bun holds only the folders its root's own globs
+/// match, so a member listed by a nested workspace belongs to that nested
+/// root, not to the outer one. Yarn's nested workspaces join the outer
+/// project, whose `.yarnrc.yml` the member reads.
+#[test]
+fn nested_workspaces_belong_to_the_root_whose_own_globs_cover_them() {
+    let member = r#"{"dependencies":{"zod":"catalog:"}}"#;
+    let pnpm = linked_catalogs([
+        (
+            "pnpm-workspace.yaml".into(),
+            "packages: [services/*]\ncatalog:\n  zod: 9.9.9\n".into(),
+        ),
+        (
+            "services/api/pnpm-workspace.yaml".into(),
+            "packages: [plugins/*]\ncatalog:\n  zod: 1.0.0\n".into(),
+        ),
+        ("services/api/plugins/x/package.json".into(), member.into()),
+    ]);
+    assert_eq!(
+        pnpm,
+        [link(
+            "services/api/plugins/x/package.json",
+            "zod",
+            "1.0.0",
+            "services/api/pnpm-workspace.yaml",
+            "/0/catalog/zod"
+        )]
+    );
+    let bun = linked_catalogs([
+        (
+            "package.json".into(),
+            r#"{"workspaces":["services/*"],"catalog":{"zod":"9.9.9"}}"#.into(),
+        ),
+        (
+            "services/api/package.json".into(),
+            r#"{"workspaces":["plugins/*"],"catalog":{"zod":"1.0.0"}}"#.into(),
+        ),
+        ("services/api/plugins/x/package.json".into(), member.into()),
+    ]);
+    assert_eq!(
+        bun,
+        [link(
+            "services/api/plugins/x/package.json",
+            "zod",
+            "1.0.0",
+            "services/api/package.json",
+            "/catalog/zod"
+        )]
+    );
+    let yarn = linked_catalogs([
+        (
+            "package.json".into(),
+            r#"{"workspaces":["services/*"]}"#.into(),
+        ),
+        (".yarnrc.yml".into(), "catalog:\n  zod: 9.9.9\n".into()),
+        (
+            "services/api/package.json".into(),
+            r#"{"workspaces":["plugins/*"]}"#.into(),
+        ),
+        (
+            "services/api/.yarnrc.yml".into(),
+            "catalog:\n  zod: 1.0.0\n".into(),
+        ),
+        ("services/api/plugins/x/package.json".into(), member.into()),
+    ]);
+    assert_eq!(
+        yarn,
+        [link(
+            "services/api/plugins/x/package.json",
+            "zod",
+            "9.9.9",
+            ".yarnrc.yml",
+            "/0/catalog/zod"
+        )]
+    );
+}
+
+/// A `.yarnrc.yml` the Count cannot parse could list the package nearer
+/// than the one above it, so the specifier is left unlinked.
+#[test]
+fn an_unparsable_yarnrc_leaves_the_catalogs_it_could_decide_unlinked() {
+    let linked = linked_catalogs([
+        (".yarnrc.yml".into(), "catalog:\n  zod: 3.22.4\n".into()),
+        (
+            "web/package.json".into(),
+            r#"{"workspaces":["apps/*"]}"#.into(),
+        ),
+        ("web/.yarnrc.yml".into(), "catalog: [zod\n".into()),
+        (
+            "web/apps/x/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:"}}"#.into(),
+        ),
+    ]);
+    assert_eq!(linked, []);
+}
+
+/// Yarn reads catalogs from the `.yarnrc.yml` at the project root and those
+/// above it, the nearest listing a package winning, never from one inside
+/// a member.
+#[test]
+fn yarn_catalogs_come_from_the_project_root_and_above() {
+    let linked = linked_catalogs([
+        (
+            ".yarnrc.yml".into(),
+            "catalog:\n  zod: 3.22.4\n  left-pad: 1.3.0\n".into(),
+        ),
+        (
+            "web/package.json".into(),
+            r#"{"workspaces":["apps/*"]}"#.into(),
+        ),
+        (
+            "web/.yarnrc.yml".into(),
+            "nodeLinker: node-modules\ncatalog:\n  zod: 3.23.8\n".into(),
+        ),
+        (
+            "web/apps/x/.yarnrc.yml".into(),
+            "catalog:\n  chalk: 5.0.0\n".into(),
+        ),
+        (
+            "web/apps/x/package.json".into(),
+            r#"{"dependencies":{"zod":"catalog:","left-pad":"catalog:","chalk":"catalog:"}}"#
+                .into(),
+        ),
+    ]);
+    assert_eq!(
+        linked,
+        [
+            link(
+                "web/apps/x/package.json",
+                "left-pad",
+                "1.3.0",
+                ".yarnrc.yml",
+                "/0/catalog/left-pad"
+            ),
+            link(
+                "web/apps/x/package.json",
+                "zod",
+                "3.23.8",
+                "web/.yarnrc.yml",
+                "/0/catalog/zod"
+            ),
+        ]
+    );
+}
