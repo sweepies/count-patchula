@@ -256,8 +256,8 @@ impl Runner {
         let actions = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Actions);
         // A mise job reads TOML files no file role names: tool lists beside
         // its lock, and task files a configuration includes from anywhere.
-        // A maintenance run edits none of them, so the checkout takes every
-        // TOML file the mise file selection takes.
+        // A maintenance run edits none of them, so the checkout takes them
+        // all whenever the work holds a mise job.
         let scanner = patchula_manager::Scanner::new(config)?;
         let mise = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Mise);
         for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -287,9 +287,7 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let mise_file = mise
-                && path.ends_with(".toml")
-                && scanner.selected(patchula_words::Manager::Mise, path);
+            let mise_file = mise && super::mise::listed_toml(&scanner, path);
             let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;

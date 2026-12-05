@@ -4141,6 +4141,54 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
     assert!(written.contains(undeclared), "{written}");
 }
 
+/// A tool list that is a symlink stays out of the checkout and holds the
+/// lock beside it: relocking from the configurations above would record
+/// declarations other than the list's.
+#[tokio::test]
+async fn mise_lock_maintenance_holds_a_lock_beside_a_linked_tool_list() {
+    let files = BTreeMap::from([
+        (
+            "mise.toml".to_string(),
+            "[tools]\nnode = '20.0.0'\n".to_string(),
+        ),
+        ("crates/x/defaults.toml".into(), "../../shared.toml".into()),
+        (
+            "crates/x/mise.lock".into(),
+            include_str!("fixtures/mise.lock").into(),
+        ),
+    ]);
+    let mut git = fixture(files.clone(), false, false);
+    Arc::get_mut(&mut git)
+        .unwrap()
+        .modes
+        .insert("crates/x/defaults.toml".into(), "120000 blob".into());
+    let executor = Arc::new(MiseFixture {
+        git,
+        fault: "stale",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
+    let reason = p.action().reason.clone().unwrap_or_default();
+    assert!(reason.contains("crates/x/defaults.toml"), "{reason}");
+    assert!(executor.tomls.lock().unwrap().is_empty(), "mise lock ran");
+}
+
 /// Lockfile maintenance locks the tools a task file in a subfolder
 /// installs, which the root configuration includes and no edit brings into
 /// the checkout, beside the configuration's own.

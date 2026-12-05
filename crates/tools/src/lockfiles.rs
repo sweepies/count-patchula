@@ -317,11 +317,14 @@ impl Runner {
         // job alone and the others go on.
         let mut held = Vec::new();
         let mut skipped = BTreeSet::new();
+        let scanner = patchula_manager::Scanner::new(config)?;
         for (ecosystem, directory) in &groups {
-            let Some((path, mode)) = linked
-                .iter()
-                .find(|(path, _)| reads(work, *ecosystem, directory, path))
-            else {
+            // A linked tool list or task file would leave the mise run
+            // locking declarations other than the ones it records.
+            let Some((path, mode)) = linked.iter().find(|(path, _)| {
+                reads(work, *ecosystem, directory, path)
+                    || (*ecosystem == Ecosystem::Mise && mise::listed_toml(&scanner, path))
+            }) else {
                 continue;
             };
             let reason = format!(
@@ -340,7 +343,6 @@ impl Runner {
         // runs, so a committed credential can never fetch into the shared
         // public cache partition. Paths the repository excludes are not
         // checked, as the engine's are not.
-        let scanner = patchula_manager::Scanner::new(config)?;
         for (path, text) in baseline
             .iter()
             .map(|(path, blob)| (path, blob.content.as_str()))

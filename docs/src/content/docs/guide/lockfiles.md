@@ -687,7 +687,9 @@ with a stale lock.
   dependency can reach them, the mise configurations its version comes
   from at and above its directory, and its lockfile at or above its
   directory; a Go `go.sum`, a Nix `flake.lock`, a Helm, mise or APM lock
-  and an npm `package-lock.json` or `npm-shrinkwrap.json` count anywhere. An
+  and an npm `package-lock.json` or `npm-shrinkwrap.json` count anywhere. A
+  mise run also reads every tool list and task file the mise file selection
+  takes, so one that is a link holds the repository's mise locks. An
   update whose directory is held is skipped. Lockfile maintenance skips
   only the held directories, names them in its warnings, and is held whole
   when nothing else changed.
