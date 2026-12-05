@@ -9043,16 +9043,16 @@ async fn tool_pins_from_manifests_are_checked_before_any_tool_runs() {
     }
 }
 
-/// A checkout refuses tree entries that are not plain blobs, contents that
-/// disagree with what ls-tree advertised, and trees whose files do not match
-/// the manifest extraction recorded.
+/// A checkout holds a job whose tool reads a tree entry that is not a plain
+/// blob, and refuses contents that disagree with what ls-tree advertised
+/// and trees whose files do not match the manifest extraction recorded.
 #[tokio::test]
 async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let files = BTreeMap::from([
         ("mise.toml".into(), "[tools]\nnode='22.0.0'\n".into()),
         ("bun.lock".into(), "{}\n".into()),
     ]);
-    // A non-blob tree entry is refused.
+    // A submodule where the run reads its tool versions holds the job.
     let mut executor = fixture(files.clone(), false, false);
     {
         let fixture = Arc::get_mut(&mut executor).unwrap();
@@ -9061,22 +9061,23 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
             .insert("mise.toml".into(), "160000 commit".into());
     }
     let temp = tempfile::tempdir().unwrap();
-    let runner = test_runner(temp.path(), executor);
+    let runner = test_runner(temp.path(), executor.clone());
     let mut snap1 = snapshot(&files);
     let config = config();
     let mut p = maintenance(&repo(), &config, &snap1, &[], None, monday())
         .unwrap()
         .unwrap();
     prepare_one(&runner, &mut p, &mut snap1, &config).await;
-    assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     assert!(
         p.action()
             .reason
             .as_deref()
-            .is_some_and(|r| r.contains("unsupported checkout mode")),
+            .is_some_and(|r| r.contains("mise.toml")),
         "{:?}",
         p.action().reason
     );
+    assert!(ran_no_tool(&executor), "a tool ran");
     // A checkout whose bytes do not hash to the advertised SHAs is refused.
     let mut executor = fixture(files.clone(), false, false);
     Arc::get_mut(&mut executor).unwrap().tamper = true;
@@ -9122,6 +9123,167 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
             .is_some_and(|r| r.contains("checkout disagrees with extracted manifest")),
         "{:?}",
         p.action().reason
+    );
+}
+
+/// Whether no lockfile tool ran: only the checkout's own git calls did.
+fn ran_no_tool(executor: &Fixture) -> bool {
+    executor
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|args| args.iter().any(|arg| arg == "git"))
+}
+
+/// A Yarn project at the root beside `apps/web`, whose `yarn.lock` is a
+/// link to the root's, and `tools`, whose `Cargo.lock` is a submodule.
+fn linked_monorepo() -> (BTreeMap<String, String>, Arc<Fixture>) {
+    let files = BTreeMap::from([
+        ("package.json".to_string(), "{}\n".to_string()),
+        ("yarn.lock".into(), BERRY_LOCK.into()),
+        ("apps/web/package.json".into(), "{}\n".into()),
+        ("apps/web/yarn.lock".into(), "../../yarn.lock".into()),
+        (
+            "tools/Cargo.toml".into(),
+            "[package]\nname='tools'\nversion='1.0.0'\n".into(),
+        ),
+        ("tools/Cargo.lock".into(), "version = 4\n".into()),
+    ]);
+    let mut executor = fixture(files.clone(), false, false);
+    let modes = &mut Arc::get_mut(&mut executor).unwrap().modes;
+    modes.insert("apps/web/yarn.lock".into(), "120000 blob".into());
+    modes.insert("tools/Cargo.lock".into(), "160000 commit".into());
+    (files, executor)
+}
+
+/// A link or submodule no job's tool reads stays out of the checkout and
+/// stops nothing: the root's Yarn run never reads the lock of the project
+/// in `apps/web`, nor a Cargo lock.
+#[tokio::test]
+async fn a_link_no_job_reads_stays_out_of_the_checkout() {
+    let (files, mut executor) = linked_monorepo();
+    Arc::get_mut(&mut executor).unwrap().watch = Some("apps/web/yarn.lock".into());
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    let mut draft = Draft::from(p).update();
+    draft
+        .lock_jobs_mut()
+        .retain(|j| j.ecosystem == Ecosystem::Node && j.directory.is_empty());
+    let mut p = draft.build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(p.contents().contains_key("yarn.lock"), "{:?}", p.contents());
+    // The tool ran without the link in its tree, followed or not.
+    assert_eq!(*executor.watched.lock().unwrap(), [String::new()]);
+}
+
+/// A link the job's own tool reads holds the update with a reason naming
+/// it, before any tool runs. Maintenance holds only that job: the others
+/// go on and the held one is named in the run's warnings, unless nothing
+/// else changed, when maintenance holds whole.
+#[tokio::test]
+async fn a_link_a_job_reads_holds_that_job() {
+    let config = config();
+    let held = |reason: Option<&str>| {
+        reason.is_some_and(|r| r.contains("apps/web/yarn.lock") && r.contains("symbolic link"))
+    };
+    // An update in `apps/web` holds whole.
+    let (files, executor) = linked_monorepo();
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snap = snapshot(&files);
+    let p = maintenance(&repo(), &config, &snap, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    let mut draft = Draft::from(p).update();
+    draft
+        .lock_jobs_mut()
+        .retain(|j| j.ecosystem == Ecosystem::Node && j.directory == "apps/web");
+    assert!(!draft.lock_jobs_mut().is_empty());
+    let mut p = draft.build();
+    prepare_one(&runner, &mut p, &mut snap, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
+    assert!(held(p.action().reason.as_deref()), "{:?}", p.action());
+    assert!(ran_no_tool(&executor), "a tool ran");
+    // Maintenance relocks the root and warns about `apps/web`.
+    let (files, executor) = linked_monorepo();
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let snap = snapshot(&files);
+    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    let mut draft = Draft::from(p);
+    draft
+        .lock_jobs_mut()
+        .retain(|j| j.ecosystem == Ecosystem::Node);
+    p = draft.build();
+    let warnings = patchula_update::lock_all(
+        &runner,
+        std::slice::from_mut(&mut p),
+        &snap,
+        &config,
+        &|| {},
+    )
+    .await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(p.contents().contains_key("yarn.lock"), "{:?}", p.contents());
+    assert!(warnings.iter().any(|w| held(Some(w))), "{warnings:?}");
+    // Maintenance with nothing else to relock holds whole.
+    let files = BTreeMap::from([
+        ("apps/web/package.json".to_string(), "{}\n".to_string()),
+        ("apps/web/yarn.lock".into(), "../../yarn.lock".into()),
+    ]);
+    let mut executor = fixture(files.clone(), false, false);
+    Arc::get_mut(&mut executor)
+        .unwrap()
+        .modes
+        .insert("apps/web/yarn.lock".into(), "120000 blob".into());
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snap = snapshot(&files);
+    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snap, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
+    assert!(held(p.action().reason.as_deref()), "{:?}", p.action());
+    assert!(ran_no_tool(&executor), "a tool ran");
+}
+
+/// A tool that writes a file where the repository holds a link fails the
+/// run: the commit would replace the link with that file.
+#[tokio::test]
+async fn a_tool_cannot_write_over_a_link() {
+    let (files, mut executor) = linked_monorepo();
+    Arc::get_mut(&mut executor).unwrap().extra = vec!["apps/web/yarn.lock".into()];
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    let mut draft = Draft::from(p).update();
+    draft
+        .lock_jobs_mut()
+        .retain(|j| j.ecosystem == Ecosystem::Node && j.directory.is_empty());
+    let mut p = draft.build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    assert!(
+        p.action()
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("apps/web/yarn.lock")),
+        "{:?}",
+        p.action()
     );
 }
 

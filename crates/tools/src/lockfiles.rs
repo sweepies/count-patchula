@@ -299,7 +299,41 @@ impl Runner {
         let driver = run.path().join("driver");
         std::fs::create_dir_all(&driver).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let (baseline, cargo_configs, unread) = self.checkout(work, &root, &driver).await?;
+        let checkout::Checkout {
+            baseline,
+            cargo_configs,
+            unread,
+            linked,
+        } = self.checkout(work, &root, &driver).await?;
+        let groups: BTreeSet<_> = work
+            .jobs
+            .iter()
+            .map(|j| (j.ecosystem, j.directory.clone()))
+            .collect();
+        // A job whose tool reads a file the checkout left out cannot be
+        // run faithfully: an update holds whole, since its manifest edit
+        // would go out with a stale lock, while maintenance holds that
+        // job alone and the others go on.
+        let mut held = Vec::new();
+        let mut skipped = BTreeSet::new();
+        for (ecosystem, directory) in &groups {
+            let Some((path, mode)) = linked
+                .iter()
+                .find(|(path, _)| reads(work, *ecosystem, directory, path))
+            else {
+                continue;
+            };
+            let reason = format!(
+                "{}, so the lockfiles in {} are not regenerated",
+                checkout::unfollowed(path, mode),
+                context::describe_dir(directory)
+            );
+            if !work.maintenance {
+                return Err(Failure::Refused(reason));
+            }
+            held.push(reason);
+            skipped.insert((*ecosystem, directory.clone()));
+        }
         // Backstop for the engine's refusal: every file the tools can
         // read and the engine would check was checked before any of them
         // runs, so a committed credential can never fetch into the shared
@@ -331,11 +365,6 @@ impl Runner {
         for (path, content) in work.edits {
             write(&root, path, content)?;
         }
-        let groups: BTreeSet<_> = work
-            .jobs
-            .iter()
-            .map(|j| (j.ecosystem, j.directory.clone()))
-            .collect();
         let mut warnings = Vec::new();
         let mut moved = Vec::new();
         // A maintenance relock of actions.lock that fails holds only
@@ -345,6 +374,9 @@ impl Runner {
         // The mise sidecar files a mise lock update wrote or removed.
         let mut sidecars = BTreeSet::new();
         for (ecosystem, directory) in groups {
+            if skipped.contains(&(ecosystem, directory.clone())) {
+                continue;
+            }
             let tool = descriptor(ecosystem);
             let versions = versions(tool, &baseline, &directory)?;
             let jobs: Vec<_> = work
@@ -406,6 +438,14 @@ impl Runner {
         // Only manifests and lockfiles can enter the API commit. Reject links,
         // unexpected writes and binary output rather than silently publishing it.
         let generated = collect_off_thread(&root).await?;
+        // A file written where the repository holds a link would replace
+        // the link in the commit.
+        if let Some(path) = linked.keys().find(|path| generated.contains_key(*path)) {
+            return Err(format!(
+                "tool wrote {path}, which the repository holds as a link or submodule"
+            )
+            .into());
+        }
         validate_targets(work, config, &generated)?;
         let mut files = BTreeMap::new();
         let all: BTreeSet<_> = baseline.keys().chain(generated.keys()).cloned().collect();
@@ -443,6 +483,12 @@ impl Runner {
                     content: after.cloned(),
                 },
             );
+        }
+        if !held.is_empty() {
+            if files.is_empty() {
+                return Err(Failure::Refused(held.join("; ")));
+            }
+            warnings.extend(held);
         }
         if let Some(failure) = relock_failure {
             if files.is_empty() {
@@ -909,11 +955,7 @@ fn versions(
     // mise reads `.tool-versions` below `mise.toml` and `.mise.toml` in the
     // same directory, and a deeper file over a shallower one; `upward`
     // orders the same way, so applying in order leaves the winner last.
-    for path in upward(
-        baseline,
-        directory,
-        &[".tool-versions", "mise.toml", ".mise.toml"],
-    ) {
+    for path in upward(baseline, directory, &VERSION_FILES) {
         let blob = &baseline[path];
         for (name, pin) in mise::pins(path, &blob.content)? {
             let Some(slot) = versions.get_mut(name.as_str()) else {
@@ -969,6 +1011,54 @@ fn default_version(tool: &str) -> Result<&'static str, String> {
     tool_defaults()?["tools"][tool]
         .as_str()
         .ok_or_else(|| format!("defaults.toml pins no {tool}"))
+}
+/// The mise configurations every tool's version is read from, at and
+/// above its directory ([`versions`]).
+const VERSION_FILES: [&str; 3] = [".tool-versions", "mise.toml", ".mise.toml"];
+
+/// Whether the run of `ecosystem`'s jobs in `directory` may read `path`,
+/// a file the checkout would materialize.
+///
+/// A tool's version comes from the mise configurations at and above its
+/// directory. Beyond those, a tool reads only its own ecosystem's files,
+/// but anywhere in the snapshot, as [`steers`] says: a workspace member, a
+/// `file:../x` or a path dependency reaches a sibling project's manifest.
+/// A lockfile of a tool that reads only its own project's lock, found at
+/// or above the directory, is read only there; the rest (a Go module's
+/// `go.sum` in a workspace, a Nix input's `flake.lock`, the npm locks of
+/// a linked package) count wherever they are.
+fn reads(work: &Work<'_>, ecosystem: Ecosystem, directory: &str, path: &str) -> bool {
+    let leaf = patchula_manager::roles::leaf(path);
+    let above = within(directory, contract::directory(path));
+    if VERSION_FILES.contains(&leaf) && above {
+        return true;
+    }
+    if ecosystem == Ecosystem::FluxBundle {
+        return work.jobs.iter().any(|job| {
+            job.ecosystem == ecosystem && job.directory == directory && job.package() == Some(path)
+        });
+    }
+    Manager::ALL
+        .iter()
+        .filter(|manager| contract::ecosystem(**manager) == Some(ecosystem))
+        .any(|manager| {
+            let roles = patchula_manager::roles::eco_roles(*manager, path);
+            if !(roles.read || roles.writable || roles.settings || roles.registry || roles.steers) {
+                return false;
+            }
+            let project_lock = matches!(
+                manager,
+                Manager::Npm
+                    | Manager::Bun
+                    | Manager::Pyproject
+                    | Manager::Bundler
+                    | Manager::Composer
+                    | Manager::Cargo
+                    | Manager::Terraform
+            ) && lock_names(*manager).supported.contains(&leaf)
+                && !matches!(leaf, "package-lock.json" | "npm-shrinkwrap.json");
+            !project_lock || above
+        })
 }
 fn materialized(path: &str) -> bool {
     let roles = patchula_manager::roles::roles(path);
