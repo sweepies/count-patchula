@@ -8237,12 +8237,16 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
 /// An unused partition is pruned after its age, oversized ones evict
 /// least-recently-used private partitions first and `public` last, and a
 /// partition a run holds is never removed.
+///
+/// Each prune works on a root no earlier prune has locked. A child process
+/// another test forks shares every open file description until it execs,
+/// so the `prune.lock` the last prune just closed can still be locked for
+/// that moment, and a prune that finds it held skips, as it should.
 #[test]
 fn tool_cache_partitions_prune_by_age_size_and_use() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("tool-caches");
     let now = std::time::SystemTime::now();
-    let make = |name: &str, age: std::time::Duration, bytes: usize| {
+    let make = |root: &Path, name: &str, age: std::time::Duration, bytes: usize| {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("data"), vec![0u8; bytes]).unwrap();
@@ -8254,30 +8258,42 @@ fn tool_cache_partitions_prune_by_age_size_and_use() {
             .unwrap();
         used.set_modified(now - age).unwrap();
     };
+    // A run holds `private-held` under `root`, so even stale it stays.
+    let hold = |root: &Path| {
+        let held = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("private-held.lock"))
+            .unwrap();
+        held.lock_shared().unwrap();
+        held
+    };
     let day = std::time::Duration::from_secs(86_400);
-    make("private-stale", day * 15, 1);
-    make("private-older", day, 10);
-    make("private-newer", std::time::Duration::ZERO, 10);
-    make("private-held", day * 15, 1);
-    make("public", std::time::Duration::ZERO, 10);
-    // A run holds private-held, so even stale it stays.
-    let held = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join("private-held.lock"))
-        .unwrap();
-    held.lock_shared().unwrap();
     // Stale goes; the cap (21 bytes) then evicts private-older, the least
-    // recently used private partition, before private-newer, and a further
-    // cap below everything evicts public last.
+    // recently used private partition, before private-newer.
+    let root = temp.path().join("by-age-and-size");
+    make(&root, "private-stale", day * 15, 1);
+    make(&root, "private-older", day, 10);
+    make(&root, "private-newer", std::time::Duration::ZERO, 10);
+    make(&root, "private-held", day * 15, 1);
+    make(&root, "public", std::time::Duration::ZERO, 10);
+    let _held = hold(&root);
     caches::prune(&root, 21, now).unwrap();
     assert!(!root.join("private-stale").exists());
     assert!(!root.join("private-older").exists());
     assert!(root.join("private-newer").exists());
     assert!(root.join("private-held").exists());
     assert!(root.join("public").exists());
+    // A cap below everything evicts every private partition no run holds,
+    // then public.
+    let root = temp.path().join("public-last");
+    make(&root, "private-newer", std::time::Duration::ZERO, 10);
+    make(&root, "private-held", day * 15, 1);
+    make(&root, "public", std::time::Duration::ZERO, 10);
+    let _held = hold(&root);
     caches::prune(&root, 0, now).unwrap();
+    assert!(!root.join("private-newer").exists());
     assert!(!root.join("public").exists());
     assert!(root.join("private-held").exists());
     assert!(root.join("private-held.lock").exists());
