@@ -253,7 +253,13 @@ The bounds, from the code and the default settings:
 | Push adding `patchula.pkl`, without webhook | sweep (its probe) + slack |
 
 A delivered GitHub-side event covers every difference in its repository,
-as does a push adding a config. A lost merge or close of the Count's PR
+as does a push adding a config. A repository that gains a config also
+inherits the upstream events of the packages it reads that are still inside
+their bounds at its wait, each from its own instant, with the release
+reaching the wait that each publish brings: its first runs read stored
+catalogs and advisory listings by the same reuse rules as every other
+reader, so a release published before the config can be missing from its
+answer until the release's own bound ends. A lost merge or close of the Count's PR
 covers the rest of the row, every PR difference and the dependency its
 branch updates, and stays pending until none of those differences remains:
 a close changes no commit, so the row alone cannot tell it was seen. The

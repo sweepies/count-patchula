@@ -776,6 +776,44 @@ fn judge(
     })
 }
 
+/// An upstream event: a package's release, deprecation, advisory or moved
+/// tag, at its own instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Upstream {
+    event: Event,
+    at: i64,
+    package: usize,
+}
+
+/// The events of `upstream` a repository that gains a config at `now`
+/// inherits: those of a package it `reads` whose bound, at its `wait`, has
+/// not ended, with the release reaching `wait` that each publish brings.
+/// The server reads stored catalogs and advisory listings for it by the
+/// same reuse rules as for every other reader, so a release published
+/// before its config may be missing from its first runs' answers until its
+/// own bound ends, as it may be from theirs.
+fn inherited(
+    upstream: &[Upstream],
+    reads: impl Fn(usize) -> bool,
+    wait: u32,
+    now: i64,
+    bounds: &Bounds,
+) -> Vec<Upstream> {
+    let mut events = Vec::new();
+    for &earlier in upstream.iter().filter(|u| reads(u.package)) {
+        events.push(earlier);
+        if earlier.event == Event::Publish && wait > 0 {
+            events.push(Upstream {
+                event: Event::Eligible,
+                at: earlier.at + i64::from(wait) * HOUR_MS,
+                ..earlier
+            });
+        }
+    }
+    events.retain(|u| u.at + bounds.of(u.event, wait) > now);
+    events
+}
+
 struct Sim {
     config: Config,
     settings: Settings,
@@ -797,6 +835,10 @@ struct Sim {
     installations: Vec<u64>,
     days: Vec<Day>,
     tracks: BTreeMap<String, Track>,
+    /// Every upstream event so far, by package, whichever repositories read
+    /// it then: a repository that gains a config inherits those still
+    /// inside their bounds.
+    upstream: Vec<Upstream>,
     staleness: BTreeMap<&'static str, Vec<i64>>,
     violations: Vec<Violation>,
     checks: (usize, usize),
@@ -958,6 +1000,7 @@ pub async fn run(config: Config, capture: crate::capture::Capture) -> Outcome {
         installations,
         days: Vec::new(),
         tracks,
+        upstream: Vec::new(),
         staleness: BTreeMap::new(),
         violations: Vec::new(),
         checks: (0, 0),
@@ -1502,6 +1545,11 @@ impl Sim {
                 let Some(index) = self.read_package(&kinds) else {
                     return;
                 };
+                self.upstream.push(Upstream {
+                    event,
+                    at: now,
+                    package: index,
+                });
                 self.publish(index, event == Event::Prerelease);
                 let readers = self.readers(index);
                 for r in &readers {
@@ -1517,6 +1565,11 @@ impl Sim {
                 let Some(index) = self.read_package(&[Kind::Npm]) else {
                     return;
                 };
+                self.upstream.push(Upstream {
+                    event,
+                    at: now,
+                    package: index,
+                });
                 let readers = self.readers(index);
                 let pick = readers[self.rng.below(readers.len())];
                 let version = self.repos[pick].deps[&index].clone();
@@ -1537,6 +1590,11 @@ impl Sim {
                 let Some(index) = self.read_package(&[kind]) else {
                     return;
                 };
+                self.upstream.push(Upstream {
+                    event,
+                    at: now,
+                    package: index,
+                });
                 // The fix is a new patch release above every version in use.
                 let fixed = self.publish(index, false);
                 self.advisories += 1;
@@ -1640,6 +1698,11 @@ impl Sim {
                 let Some(index) = self.read_package(&[kind]) else {
                     return;
                 };
+                self.upstream.push(Upstream {
+                    event,
+                    at: now,
+                    package: index,
+                });
                 let readers = self.readers(index);
                 let pick = readers[self.rng.below(readers.len())];
                 let version = self.repos[pick].deps[&index].clone();
@@ -1673,6 +1736,12 @@ impl Sim {
                     self.drain().await;
                 }
                 self.pend_reach(r, event, now, Reach::Repository);
+                let wait = self.repos[r].wait;
+                let repo = &self.repos[r];
+                let earlier = inherited(&self.upstream, |p| repo.reads(p), wait, now, &self.bounds);
+                for Upstream { event, at, package } in earlier {
+                    self.pend(r, event, at, package);
+                }
                 vec![r]
             }
             Event::Eligible => unreachable!("eligibility follows from a publish"),
@@ -2610,6 +2679,77 @@ mod tests {
         let findings = observe(&mut track, HOUR_MS / 2, &groups).findings;
         let explained: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
         assert_eq!(explained, vec!["dependency acme/other: diff"]);
+    }
+
+    #[test]
+    fn a_repository_that_gains_a_config_inherits_earlier_events_inside_their_bounds() {
+        let upstream = [
+            // Read, published 25 hours before the config: past the
+            // 23-hour reuse plus a sweep, but it reached the 24-hour wait
+            // an hour before, inside that event's one-sweep bound.
+            Upstream {
+                event: Event::Publish,
+                at: -25 * HOUR_MS,
+                package: 1,
+            },
+            // Read, eight hours before: inside its bound.
+            Upstream {
+                event: Event::Publish,
+                at: -8 * HOUR_MS,
+                package: 1,
+            },
+            // Another package's release, which the repository does not read.
+            Upstream {
+                event: Event::Publish,
+                at: -HOUR_MS,
+                package: 2,
+            },
+            // A tag move two hours before: past its one-sweep bound.
+            Upstream {
+                event: Event::ActionTagMove,
+                at: -2 * HOUR_MS,
+                package: 1,
+            },
+        ];
+        let events = inherited(&upstream, |p| p == 1, 24, 0, &BOUNDS);
+        let inherited: Vec<(Event, i64)> = events.iter().map(|u| (u.event, u.at)).collect();
+        assert_eq!(
+            inherited,
+            vec![
+                (Event::Eligible, -HOUR_MS),
+                (Event::Publish, -8 * HOUR_MS),
+                (Event::Eligible, 16 * HOUR_MS),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_published_before_the_config_keeps_its_own_bound() {
+        // A repository waiting 24 hours gains a config eight hours after
+        // a release of a package it reads; its first runs are served the
+        // catalog every reader is, read before the release, until the
+        // reuse window ends.
+        let dep = Group::Dependency("acme/setup".to_owned());
+        let added = 8 * HOUR_MS;
+        let config = || Pending::new(&BOUNDS, Event::ConfigAdded, 24, added, Reach::Repository);
+        let mut bare = Track::default();
+        bare.pending.push(config());
+        let mut track = Track::default();
+        track.pending.push(config());
+        track.pending.push(pending(Event::Publish, 24, 0));
+        let mut unexplained = 0;
+        for now in [added, added + 2 * HOUR_MS, added + 12 * HOUR_MS] {
+            let findings = observe(&mut track, now, std::slice::from_ref(&dep)).findings;
+            assert!(
+                findings.is_empty(),
+                "inside the publish's bound: {findings:?}"
+            );
+            // Without the release, nothing explains it past a sweep.
+            unexplained += observe(&mut bare, now, std::slice::from_ref(&dep))
+                .findings
+                .len();
+        }
+        assert_eq!(unexplained, 1);
     }
 
     #[test]
