@@ -17,7 +17,7 @@ pub(crate) struct Parsed<'a> {
 
 impl<'a> Parsed<'a> {
     /// The manifest or lockfile at `path`, when it parsed.
-    fn document(&self, path: &str) -> Option<&Document<&'a str>> {
+    pub(crate) fn document(&self, path: &str) -> Option<&Document<&'a str>> {
         self.manifests.get(path)?.as_ref().ok()
     }
     /// Every manifest and lockfile that parsed, by path.
@@ -147,7 +147,7 @@ pub(super) fn extract(
 /// The names of the lock packages whose dependency edges belong to this
 /// manifest's declarations: its own package, and for a workspace root also
 /// every member. A path dependency that is not a member is not one of them.
-fn declaring_packages<'a>(
+pub(crate) fn declaring_packages<'a>(
     files: &'a Parsed<'_>,
     doc: &'a Document<&str>,
     base: &str,

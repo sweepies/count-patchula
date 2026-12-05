@@ -736,6 +736,10 @@ pub struct Change {
     /// The image SBOM comparison, for a pinned image's new digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<patchula_report::ImageCheck>,
+    /// For a package only a lockfile records, the direct dependencies that
+    /// pull it in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
 }
 impl Change {
     /// The package the change updates.
@@ -821,6 +825,9 @@ struct Item<'a> {
     update: &'a Update,
     current_version: Option<&'a str>,
     advisories: &'a [patchula_report::Advisory],
+    /// The direct dependencies that pull in a package only a lockfile
+    /// records.
+    via: &'a [String],
 }
 
 pub fn plan(
@@ -890,6 +897,7 @@ pub fn plan(
                                 .metadata
                                 .as_ref()
                                 .map_or(&[], |m| m.advisories.as_slice()),
+                            via: reported.metadata.as_ref().map_or(&[], |m| m.via.as_slice()),
                         });
                 }
             }
@@ -1207,6 +1215,7 @@ fn build(
                     .cloned()
                     .collect(),
                 image: u.image.clone(),
+                via: item.via.to_vec(),
             }
         })
         .collect();
@@ -1503,11 +1512,13 @@ fn inheriting<'a>(items: Vec<Item<'a>>, inheritors: &Inheritors<'a>) -> Vec<Item
         let (update, current_version, advisories) =
             (item.update, item.current_version, item.advisories);
         out.push(item);
+        // A reference is a declaration, never a lockfile-only package.
         out.extend(members.iter().map(|dep| Item {
             dep,
             update,
             current_version,
             advisories,
+            via: &[],
         }));
     }
     out
@@ -1826,6 +1837,7 @@ pub fn batch_plan(
             update,
             current_version: None,
             advisories,
+            via: &[],
         })
         .collect();
     let branch = branch_name(&config.prs.branch, crate::batch::LABEL)?;
@@ -1982,6 +1994,7 @@ mod frozen_bytes {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: None,
+            via: Vec::new(),
         }
     }
 

@@ -511,6 +511,7 @@ impl Engine {
                 source: dep.source,
                 kinds: dep.kinds(),
                 locations: vec![dep.location.clone().into()],
+                via: dep.via.clone(),
                 held_back,
                 stale,
                 lookup: eval.and_then(|eval| {

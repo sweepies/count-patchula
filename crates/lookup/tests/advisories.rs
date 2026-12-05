@@ -436,7 +436,7 @@ fn the_lowest_release_fixing_the_most_is_proposed_past_permitted_filters() {
 }
 
 #[test]
-fn lockfile_only_crates_get_the_lowest_compatible_fix() {
+fn lockfile_only_packages_get_the_lowest_compatible_fix() {
     let eval = patchula_lookup::Evaluator::new(
         &patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap(),
         Default::default(),
@@ -468,11 +468,17 @@ fn lockfile_only_crates_get_the_lowest_compatible_fix() {
     assert_eq!(policy.commit_prefix, "fix(deps):");
     // Only a breaking release fixes it: the lock cannot get there alone.
     assert!(transitive_fix(&eval, &dep, &q, &found[1..], None, now).is_none());
-    // npm locks cannot be moved to an exact version of one package.
+    // npm moves a `package-lock.json` entry to an exact version; aube
+    // keeps an `aube-lock.yaml` one its dependents exclude, so it gets none.
     let mut npm = dependency(Source::Npm, "bar", "2.0.0", Some("2.0.0"));
     npm.kind = DependencyKind::Transitive;
+    npm.file = "package-lock.json".into();
     let q = advisory_query(&npm).unwrap();
     let found = vec![Arc::new(advisory("npm", "bar", ranges(&["2.0.1"]), &[]))];
+    let fix = transitive_fix(&eval, &npm, &q, &found, None, now).unwrap();
+    assert_eq!(fix.new_version.as_deref(), Some("2.0.1"));
+    assert_eq!(fix.new_value, None);
+    npm.file = "aube-lock.yaml".into();
     assert!(transitive_fix(&eval, &npm, &q, &found, None, now).is_none());
 }
 

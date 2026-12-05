@@ -7192,3 +7192,41 @@ provider "app.terraform.io/acme/cloud" {
     // A forge address is a Git repository, not a registry module.
     assert!(extraction.dependencies.iter().all(|d| d.name != "forge"));
 }
+
+/// A Cargo lockfile package names the workspace member dependencies that
+/// pull it in. A crate the workspace excludes, or a path dependency outside
+/// it, is one of the packages in between, not a member.
+#[test]
+fn a_cargo_lock_package_is_pulled_in_through_the_workspace_members() {
+    let crates = "registry+https://github.com/rust-lang/crates.io-index";
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"skip\"]\n\n[[package]]\nname = \"skip\"\nversion = \"0.1.0\"\ndependencies = [\"vendored\"]\n\n[[package]]\nname = \"vendored\"\nversion = \"0.1.0\"\ndependencies = [\"itoa\"]\n\n[[package]]\nname = \"itoa\"\nversion = \"1.0.0\"\nsource = \"{crates}\"\n"
+    );
+    let files: Files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/skip\"]\n",
+        ),
+        (
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nskip = { path = \"../skip\" }\n",
+        ),
+        (
+            "crates/skip/Cargo.toml",
+            "[package]\nname = \"skip\"\nversion = \"0.1.0\"\n\n[dependencies]\nvendored = { path = \"../../../vendored\" }\n",
+        ),
+        ("Cargo.lock", lock.as_str()),
+    ]
+    .iter()
+    .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+    .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Cargo];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let itoa = extraction
+        .locked
+        .iter()
+        .find(|l| l.package == "itoa")
+        .expect("itoa locked");
+    assert_eq!(itoa.via, ["skip"]);
+}

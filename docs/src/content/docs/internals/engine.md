@@ -197,7 +197,9 @@ run caches and reports outside this repository.
 
 `Engine::run` shares discovery, configuration, lookup and policy with
 `lookup`. The `extract` state keeps the full path inventory, the lockfile
-packages checked for advisories, and each read file's Git blob SHA and mode.
+packages checked for advisories with the direct dependencies each lockfile's
+graph reaches them from (read during extraction, since the lockfile's text is
+not kept), and each read file's Git blob SHA and mode.
 It keeps a file's text only where a later reader reads it: each file an
 extracted dependency is declared in (edits and the write's content check),
 `actions.lock` with the workflows and action files the composite-action walk

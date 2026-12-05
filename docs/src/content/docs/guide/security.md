@@ -47,20 +47,30 @@ counts as a registry package when its `resolved` URL is on the public npm
 registry or on the registry `.npmrc` names for it; one resolved from another
 URL, such as a tarball, is not checked under its name. A lockfile-only package that turns out to be
 vulnerable shows up in the report, the dashboard and the TUI as a dependency of
-kind `transitive` on its lockfile. Packages without a known vulnerability stay
-out of the report.
+kind `transitive` on its lockfile, with the direct dependencies that pull it
+in, as the lockfile's own dependency graph records them (`via` in the
+[JSON report](/reference/report/)). Packages without a known vulnerability
+stay out of the report.
 
-For Cargo, the Count also fixes it: the update targets the lowest fixed release
-that fixes the most advisories without crossing a breaking version, and the
-branch changes only `Cargo.lock`, with
-`cargo update -p <crate>@<current> --precise <fix>`. The new lock must record
-the fix, or nothing is published. A fix that only a breaking release provides
-needs the crate that depends on it to move first, so it is reported but not
-proposed.
+In `Cargo.lock` and `package-lock.json` the Count also fixes it: the update
+targets the lowest fixed release that fixes the most advisories without
+crossing a breaking version, and the branch changes only the lockfile. The
+ecosystem's own tool moves it, as [lockfiles](/guide/lockfiles/#lockfile-only-packages)
+describes, and the new lock must record the fix, or nothing is published. A
+fix that only a breaking release provides, or one that a package depending on
+it does not allow, needs that package to move first, so it is reported but
+not published.
 
-npm locks have no tool that moves one nested package to an exact version, so
-for now a vulnerable lockfile-only npm package is reported with the release
-that fixes it, and the fix is up to you, or to updating whatever depends on it.
+Only a security fix moves a lockfile-only package. Its other releases arrive
+with [lockfile maintenance](/guide/lockfiles/#lockfile-maintenance) or with the
+direct dependency that pulls it in.
+
+`aube-lock.yaml` has no tool that moves one package and checks every
+dependent's range at the same time: aube keeps a version a dependent's range
+excludes, and the lock does not record the ranges to check. A vulnerable
+package only an `aube-lock.yaml` records is reported with the release that
+fixes it, and the direct dependencies that pull it in; the fix is up to you,
+or to updating one of them.
 
 Rules select these packages with `kinds { "transitive" }`. For example,
 `apply { active = false }` reports them without proposing fixes.

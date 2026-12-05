@@ -829,6 +829,7 @@ fn vias_follow_promoted_dependencies() {
                 ..Needs::default()
             },
             evaluation: Evaluation::default(),
+            via: Vec::new(),
         }
     };
     let mut work = vec![
@@ -881,6 +882,7 @@ fn a_public_listing_with_options_is_fetched_for_a_repository_that_wrote_them() {
                 ..Needs::default()
             },
             evaluation: Evaluation::default(),
+            via: Vec::new(),
         }
     };
     const PLAIN: &str = "github:acme/tool";

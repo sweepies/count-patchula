@@ -45,8 +45,9 @@ minor, patch, pin and digest. Filter with `--type` to stay on a smaller step.
 Some updates cannot be written in place. He leaves them alone, says why, and
 writes the rest:
 
-- a package only a lockfile names, such as a vulnerable transitive crate in
-  `Cargo.lock`, which only its package manager can update;
+- a package only a lockfile names, such as a vulnerable transitive package
+  in `Cargo.lock` or `package-lock.json`, which only its package manager can
+  update;
 - an update the file already allows, such as a new release inside a range
   like `~> 6.0`, where only the lockfile would change;
 - a new Flux release for a [generated Flux bundle](/guide/managers/#flux-bundles),

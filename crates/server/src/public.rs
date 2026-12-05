@@ -214,6 +214,7 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
             source,
             kinds,
             locations,
+            via,
             held_back: _,
             stale: _,
             lookup: _,
@@ -228,6 +229,8 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
             source,
             kinds,
             locations,
+            // Read from the lockfile, not from a lookup.
+            via,
             held_back: Vec::new(),
             stale: Default::default(),
             lookup: None,

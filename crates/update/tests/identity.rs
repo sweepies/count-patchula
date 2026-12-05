@@ -54,6 +54,7 @@ fn report_dep() -> ReportDependency {
             source: Source::Npm,
             kinds: vec![],
             locations: vec![],
+            via: Vec::new(),
             held_back: vec![],
             stale: Default::default(),
             lookup: None,
@@ -134,6 +135,7 @@ fn change(registry: Option<&str>) -> Change {
         body_notes: vec![],
         advisories: vec![],
         image: None,
+        via: Vec::new(),
     }
 }
 

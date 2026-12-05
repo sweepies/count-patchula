@@ -311,6 +311,9 @@ struct Dep {
     dependency: Dependency,
     needs: Needs,
     evaluation: Evaluation,
+    /// For a package only a lockfile records, the direct dependencies that
+    /// pull it in.
+    via: Vec<String>,
 }
 impl Dep {
     fn new(dependency: Dependency) -> Self {
@@ -318,6 +321,7 @@ impl Dep {
             dependency,
             needs: Needs::default(),
             evaluation: Evaluation::default(),
+            via: Vec::new(),
         }
     }
 }
@@ -598,13 +602,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 61;
+    const VERSION: u32 = 62;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 64;
+    const VERSION: u32 = 65;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -613,14 +617,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 64;
+    const VERSION: u32 = 65;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 61;
+    const VERSION: u32 = 62;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }

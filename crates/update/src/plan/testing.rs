@@ -43,6 +43,7 @@ pub fn change(package: &str) -> Change {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     }
 }
 /// The draft's lockfile jobs, moving the plan to `Built` when a later stage

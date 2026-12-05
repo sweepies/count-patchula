@@ -21,6 +21,10 @@ pub struct Locked {
     pub cooldown: Option<Cooldown>,
     /// The syntax the located version text is spelled in.
     pub syntax: Syntax,
+    /// The direct dependencies whose graph pulls it in, as its lockfile
+    /// records them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
 }
 impl Locked {
     /// The package as a `transitive` dependency of its lockfile.
@@ -115,6 +119,7 @@ pub(crate) fn cargo(
                 continue;
             }
             out.push(Locked {
+                via: Vec::new(),
                 cooldown: None,
                 registry: None,
                 manager: Manager::Cargo,
@@ -131,6 +136,13 @@ pub(crate) fn cargo(
             });
         }
     }
+    with_via(&mut out, |lock| {
+        // The workspace a lock belongs to is the manifest beside it.
+        let dir = lock.strip_suffix("Cargo.lock")?;
+        let root = parsed.document(&format!("{dir}Cargo.toml"))?;
+        let members = crate::cargo::declaring_packages(parsed, root, dir);
+        crate::Via::cargo(read_text(files, lock), &members)
+    });
     out
 }
 
@@ -184,6 +196,7 @@ pub(crate) fn npm(
                 continue;
             }
             out.push(Locked {
+                via: Vec::new(),
                 cooldown: None,
                 registry: None,
                 manager: Manager::Npm,
@@ -200,7 +213,27 @@ pub(crate) fn npm(
             });
         }
     }
+    with_via(&mut out, |lock| {
+        crate::Via::read(lock, read_text(files, lock))
+    });
     out
+}
+
+/// Gives each entry the direct dependencies its lockfile's graph reaches it
+/// from, reading each lockfile's graph once with `read`.
+fn with_via(entries: &mut [Locked], read: impl Fn(&str) -> Option<crate::Via>) {
+    let mut graphs = BTreeMap::<String, Option<BTreeMap<(String, String), Vec<String>>>>::new();
+    for entry in entries {
+        let reach = graphs
+            .entry(entry.file.clone())
+            .or_insert_with(|| read(&entry.file).map(|via| via.all()));
+        if let Some(names) = reach
+            .as_ref()
+            .and_then(|reach| reach.get(&(entry.package.clone(), entry.version.clone())))
+        {
+            entry.via = names.clone();
+        }
+    }
 }
 
 /// Whether `url` is on the registry at `registry` (a URL with no trailing
@@ -401,6 +434,7 @@ pub(crate) fn aube(
             continue;
         }
         out.push(Locked {
+            via: Vec::new(),
             cooldown: None,
             registry: None,
             manager,
@@ -411,6 +445,9 @@ pub(crate) fn aube(
             location,
         });
     }
+    with_via(&mut out, |lock| {
+        crate::Via::read(lock, read_text(files, lock))
+    });
     Ok(out)
 }
 

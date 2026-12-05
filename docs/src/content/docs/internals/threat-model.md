@@ -91,8 +91,8 @@ On top of that, each tool keeps the rule like this:
   directory are followed. Of mise's cache only its download store is shared
   between runs, since mise keys it by URL or checksum; the version listings
   it keys by tool name alone stay in the run.
-- **npm** (`lockfiles.npmEngine = "npm"`, and format v1 locks):
-  `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
+- **npm** (`lockfiles.npmEngine = "npm"`, format v1 locks, and every
+  move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the
   pinned npm ships an older pacote. So the update is refused when any
   `package.json` in the tree, its `overrides`, or the lock names a source
@@ -103,7 +103,15 @@ On top of that, each tool keeps the rule like this:
   loads into every Node process of the run stops pacote's preparation process
   before it starts, for a GitHub dependency pinned to a commit, which arrives
   over HTTPS. A regenerated lock that records a git source is thrown away and
-  the update refused.
+  the update refused. A lockfile-only move gives npm one run with a
+  temporary root `overrides` entry, `<package>@<current>` to the target,
+  checked and written by the Count before npm starts: an npm package name
+  and two exact versions, never a range, alias, URL or other source taken
+  from the lock or an advisory. The refusal above judges the manifests
+  before that entry exists, the manifest is put back after the run whether
+  it fails or not, and the run that follows sees the manifest as planned, so
+  nothing the override did survives unless every dependent's range allows
+  it. No name or version from the lock reaches npm's command line.
 - **Yarn Berry**: the Count's pinned release, every `.yarnrc.yml` up to the
   repository root replaced for the run by a copy without `yarnPath`,
   `plugins` or `networkSettings`, and `enableScripts` off. Yarn packs git and

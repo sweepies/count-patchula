@@ -1023,6 +1023,7 @@ fn cargo_change(package: &str, current: &str, version: &str) -> crate::plan::Cha
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     }
 }
 
@@ -1172,6 +1173,7 @@ fn a_batch_moves_every_declaration_of_a_dependency_in_a_file() {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1229,6 +1231,7 @@ fn a_batch_moves_both_copies_of_a_moved_pkl_release_uri() {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1278,6 +1281,7 @@ fn a_batch_leaves_disagreeing_declarations_alone() {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1630,6 +1634,7 @@ fn a_batched_fix_keeps_its_advisories() {
                 source: patchula_words::Source::Crates,
                 kinds: vec![patchula_words::DependencyKind::Production],
                 locations: Vec::new(),
+                via: Vec::new(),
                 held_back: Vec::new(),
                 stale: Default::default(),
                 lookup: None,
@@ -1750,6 +1755,7 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
                 source: patchula_words::Source::Crates,
                 kinds: vec![patchula_words::DependencyKind::Production],
                 locations: Vec::new(),
+                via: Vec::new(),
                 held_back: Vec::new(),
                 stale: Default::default(),
                 lookup: None,
@@ -1779,6 +1785,7 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
                 source: patchula_words::Source::Crates,
                 kinds: vec![patchula_words::DependencyKind::Transitive],
                 locations: Vec::new(),
+                via: Vec::new(),
                 held_back: Vec::new(),
                 stale: Default::default(),
                 lookup: None,
@@ -1862,6 +1869,7 @@ fn a_batch_drops_a_target_older_than_the_current_version() {
         body_notes: Vec::new(),
         advisories: Vec::new(),
         image: None,
+        via: Vec::new(),
     };
     let batch = |version: &str| {
         crate::plan::batch_plan(
@@ -2465,6 +2473,7 @@ mod goldens {
                 update: &update,
                 current_version: None,
                 advisories: &[],
+                via: &[],
             }],
             Kind::Update,
         )
@@ -2509,6 +2518,7 @@ mod goldens {
             body_notes: Vec::new(),
             advisories: Vec::new(),
             image: None,
+            via: Vec::new(),
         };
         let plan = crate::plan::batch_plan(
             &repo(),
@@ -2566,6 +2576,7 @@ mod goldens {
                     update: &update,
                     current_version: None,
                     advisories: &[],
+                    via: &[],
                 }],
                 Kind::Update,
             )
@@ -2689,6 +2700,7 @@ mod goldens {
             update: &update,
             current_version: None,
             advisories: &[],
+            via: &[],
         };
         let plan = build(
             &repo(),
@@ -2776,6 +2788,7 @@ mod goldens {
                     update: &update,
                     current_version: None,
                     advisories: &[],
+                    via: &[],
                 }],
                 Kind::Update,
             )

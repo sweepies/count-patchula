@@ -520,6 +520,7 @@ pub fn render(
                             ..Default::default()
                         });
                     group.files.insert(file.path.clone());
+                    group.via.extend(metadata.via.iter().map(String::as_str));
                     let entry = group
                         .advisories
                         .entry(advisory.id.clone())
@@ -1270,6 +1271,9 @@ struct Vulnerable<'a> {
     name: String,
     version: String,
     files: BTreeSet<String>,
+    /// The direct dependencies that pull in a package only a lockfile
+    /// records.
+    via: BTreeSet<&'a str>,
     advisories: BTreeMap<String, (&'a patchula_report::Advisory, Fix)>,
 }
 fn severity_rank(severity: Option<Severity>) -> usize {
@@ -1412,6 +1416,7 @@ impl Vulnerable<'_> {
         } else {
             files.join("<br>")
         };
+        let files = format!("{files}{}", crate::pr::body::pulled_in_by(&self.via));
         let mut fixes = BTreeMap::<&Fix, usize>::new();
         for (_, fix) in self.advisories.values() {
             *fixes.entry(fix).or_default() += 1;
