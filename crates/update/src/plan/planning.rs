@@ -2634,6 +2634,80 @@ mod goldens {
         }
     }
 
+    /// A plan whose lockfile jobs fail for several reasons is held naming
+    /// every one, each once, however many updates hit it.
+    #[test]
+    fn every_distinct_lockfile_job_error_reaches_the_pending_reason() {
+        let config = config();
+        let evaluator = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+        let update = Update {
+            cooldown: None,
+            new_value: None,
+            new_version: Some("2.0.0".into()),
+            new_digest: None,
+            update_type: UpdateKind::Minor,
+            group: None,
+            policy: None,
+            release_age: None,
+            fixes: vec![],
+            image: None,
+        };
+        let files = BTreeMap::from([
+            ("Chart.yaml".to_string(), "dependencies: []\n".to_string()),
+            ("Chart.lock".to_string(), "dependencies: []\n".to_string()),
+            (
+                "pyproject.toml".to_string(),
+                "[project]\nname = 'app'\n".to_string(),
+            ),
+            ("pdm.lock".to_string(), "# lock\n".to_string()),
+        ]);
+        let chart = |name: &str| {
+            let mut dep = mkdep(
+                Manager::Helm,
+                "Chart.yaml",
+                patchula_words::DependencyKind::Production,
+            );
+            dep.name = name.into();
+            dep.package = name.into();
+            dep
+        };
+        let (first, second) = (chart("first"), chart("second"));
+        let python = mkdep(
+            Manager::Pyproject,
+            "pyproject.toml",
+            patchula_words::DependencyKind::Production,
+        );
+        let item = |dep| Item {
+            dep,
+            update: &update,
+            current_version: None,
+            advisories: &[],
+        };
+        let plan = build(
+            &repo(),
+            &config,
+            &evaluator,
+            &snapshot(&files),
+            false,
+            None,
+            monday(),
+            "golden",
+            "patchula/golden".into(),
+            &[item(&first), item(&python), item(&second)],
+            Kind::Update,
+        )
+        .unwrap();
+        assert_eq!(plan.action().status, BranchStatus::Skipped);
+        assert!(plan.action().lockfile_pending);
+        let reason = plan.action().reason.as_deref().unwrap();
+        for cause in [
+            "unsupported lockfile format: Chart.lock",
+            "unsupported lockfile format: pdm.lock",
+        ] {
+            assert_eq!(reason.matches(cause).count(), 1, "{reason}");
+        }
+    }
+
     /// An in-repository composite is planned against actions.lock from the
     /// contents: an Actions job when a listed workflow calls it through
     /// `$/`, none for a `./` composite, and a hold naming the cause when a

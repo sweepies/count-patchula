@@ -13,9 +13,12 @@ use std::{
 /// The output a git run may write, such as an `ls-tree` of a whole
 /// repository.
 const GIT_OUTPUT_LIMIT: usize = 16 << 20;
-/// The largest Cargo configuration blob read for its registries; a larger
-/// one is skipped.
-const CARGO_CONFIG_LIMIT: usize = 1 << 20;
+/// The Git tree mode of a symlink.
+const SYMLINK_MODE: &str = "120000";
+
+/// Each Cargo configuration a Cargo job reads: its text, or why it cannot
+/// be used.
+pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 
 /// The values `git config --list -z` printed for each key. Git prints the
 /// section and variable names in lower case and keeps a subsection's case;
@@ -41,7 +44,7 @@ impl Runner {
         git_dir: &Path,
         args: Vec<String>,
     ) -> Result<Vec<u8>, Failure> {
-        let mut spec = self.command(driver);
+        let mut spec = self.command(driver).await?;
         spec.args.extend([
             "exec".into(),
             "--".into(),
@@ -89,14 +92,7 @@ impl Runner {
         work: &Work<'_>,
         root: &Path,
         driver: &Path,
-    ) -> Result<
-        (
-            BTreeMap<String, BaseFile>,
-            BTreeMap<String, String>,
-            BTreeSet<String>,
-        ),
-        Failure,
-    > {
+    ) -> Result<(BTreeMap<String, BaseFile>, CargoConfigs, BTreeSet<String>), Failure> {
         let clones = self.cache.join("clones");
         std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
         let name = hash(work.repository.as_bytes());
@@ -221,7 +217,12 @@ impl Runner {
             )
             .await?;
         let mut entries = BTreeMap::new();
-        let mut cargo_configs = BTreeMap::new();
+        // Every path the tree lists, with its mode, type and OID, so a Cargo
+        // configuration's symlink can be followed through the tree.
+        let mut listed = BTreeMap::new();
+        let mut cargo_paths = Vec::new();
+        // Cargo configurations a Cargo job reads that cannot be used, and why.
+        let mut unusable = BTreeMap::new();
         let mut unread = BTreeSet::new();
         // The Actions tool reads every workflow the lock may list and every
         // in-repository action definition; nothing checks them out unless
@@ -230,6 +231,21 @@ impl Runner {
         for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = std::str::from_utf8(entry).map_err(|_| "non UTF-8 repository path")?;
             let (metadata, path) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
+            let mut parts = metadata.split(' ');
+            let mode = parts.next().ok_or("missing tree mode")?;
+            let kind = parts.next().ok_or("missing tree type")?;
+            let oid = parts.next().ok_or("missing tree OID")?;
+            listed.insert(path, (mode, kind, oid));
+            // A linked `.cargo` folder hides the configuration Cargo would
+            // read there, as extraction finds it unreadable too.
+            if mode == SYMLINK_MODE
+                && let Some(config) = patchula_manager::linked_settings(path)
+                && config != path
+                && self.reads_cargo_config(work, &config)
+            {
+                unusable.insert(config, format!("{path} is a symlink; the Count could not read the Cargo configuration in it"));
+                continue;
+            }
             let cargo = self.reads_cargo_config(work, path);
             let actions = actions
                 && (patchula_manager::roles::github_workflow(path)
@@ -246,16 +262,9 @@ impl Runner {
             if !safe_path(path) {
                 return Err("unsafe checkout path".into());
             }
-            let mut parts = metadata.split(' ');
-            let mode = parts.next().ok_or("missing tree mode")?;
-            let kind = parts.next().ok_or("missing tree type")?;
-            let oid = parts.next().ok_or("missing tree OID")?;
             let regular = matches!(mode, "100644" | "100755") && kind == "blob";
             if cargo {
-                // A linked Cargo configuration defines no registries.
-                if regular {
-                    cargo_configs.insert(path.to_owned(), oid.to_owned());
-                }
+                cargo_paths.push(path.to_owned());
                 continue;
             }
             if !regular {
@@ -294,9 +303,26 @@ impl Runner {
                 return Err(format!("checkout disagrees with extracted manifest {path}").into());
             }
         }
-        let cargo_configs = self
-            .cargo_configs(&clone, base, driver, cargo_configs)
-            .await?;
+        let mut files = BTreeMap::new();
+        for path in cargo_paths {
+            match self
+                .cargo_config_file(driver, &clone, &listed, &path)
+                .await?
+            {
+                Ok(file) => {
+                    files.insert(path, file);
+                }
+                Err(reason) => {
+                    unusable.insert(path, reason);
+                }
+            }
+        }
+        let mut cargo_configs = self.cargo_configs(&clone, base, driver, files).await?;
+        cargo_configs.extend(
+            unusable
+                .into_iter()
+                .map(|(path, reason)| (path, Err(reason))),
+        );
         Ok((baseline, cargo_configs, unread))
     }
 
@@ -312,7 +338,10 @@ impl Runner {
     ) -> Result<(), Failure> {
         let paths: Vec<_> = paths.cloned().collect();
         for chunk in paths.chunks(64) {
+            // Paths are repository paths, never patterns: a file named
+            // `prod[1].toml` is that file.
             let mut args = vec![
+                "--literal-pathspecs".into(),
                 format!("--work-tree={}", tree.display()),
                 "checkout".into(),
                 base.to_owned(),
@@ -336,37 +365,84 @@ impl Runner {
             })
     }
 
-    /// The text of the Cargo configurations `oids` names, checked out apart
-    /// from the tree tools run in, so no tool reads them and no other file
-    /// depends on them. One that is not UTF-8, is over 1 MiB or does not match
-    /// its blob defines no registries.
+    /// The file the Cargo configuration at `config` is read from, with its
+    /// blob OID: itself when it is a file, else the file its symlink ends
+    /// at, followed through the tree `listed` at most
+    /// [`LINK_HOPS`](patchula_manager::roles::LINK_HOPS) times, as
+    /// extraction follows it. `Err` says why it cannot be used: a link
+    /// that leaves the repository or ends at anything but a file.
+    async fn cargo_config_file(
+        &self,
+        driver: &Path,
+        clone: &Path,
+        listed: &BTreeMap<&str, (&str, &str, &str)>,
+        config: &str,
+    ) -> Result<Result<(String, String), String>, Failure> {
+        let unusable =
+            || format!("{config} is a symlink that does not lead to a file in the repository");
+        let mut path = config.to_owned();
+        // Each link followed is one hop; the file it ends at is examined
+        // after the last one, as extraction reads it.
+        for _ in 0..=patchula_manager::roles::LINK_HOPS {
+            let Some(&(mode, kind, oid)) = listed.get(path.as_str()) else {
+                return Ok(Err(unusable()));
+            };
+            if kind != "blob" {
+                return Ok(Err(unusable()));
+            }
+            if mode != SYMLINK_MODE {
+                return Ok(if matches!(mode, "100644" | "100755") {
+                    Ok((path, oid.to_owned()))
+                } else {
+                    Err(unusable())
+                });
+            }
+            let target = self
+                .git(
+                    driver,
+                    clone,
+                    vec!["cat-file".into(), "blob".into(), oid.to_owned()],
+                )
+                .await?;
+            let Some(next) = std::str::from_utf8(&target)
+                .ok()
+                .and_then(|target| patchula_manager::roles::link_target(&path, target))
+            else {
+                return Ok(Err(unusable()));
+            };
+            path = next;
+        }
+        Ok(Err(unusable()))
+    }
+
+    /// The text of each Cargo configuration in `files`, read from the file
+    /// and blob it names, checked out apart from the tree tools run in, so
+    /// no tool reads them and no other file depends on them. One that is
+    /// not UTF-8 or does not match its blob is `Err` with the reason, and
+    /// fails the Cargo jobs it applies to.
     async fn cargo_configs(
         &self,
         clone: &Path,
         base: &str,
         driver: &Path,
-        oids: BTreeMap<String, String>,
-    ) -> Result<BTreeMap<String, String>, Failure> {
+        files: BTreeMap<String, (String, String)>,
+    ) -> Result<CargoConfigs, Failure> {
         let mut out = BTreeMap::new();
-        if oids.is_empty() {
+        if files.is_empty() {
             return Ok(out);
         }
         let work = driver.join("cargo-config");
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        self.checkout_paths(driver, clone, base, &work, oids.keys())
+        let sources: BTreeSet<&String> = files.values().map(|(file, _)| file).collect();
+        self.checkout_paths(driver, clone, base, &work, sources.into_iter())
             .await?;
-        for (path, oid) in oids {
-            let Ok(bytes) = std::fs::read(work.join(&path)) else {
-                continue;
-            };
-            if bytes.len() > CARGO_CONFIG_LIMIT {
-                continue;
-            }
-            if let Ok(text) = String::from_utf8(bytes)
-                && blob_sha(text.as_bytes()) == oid
-            {
-                out.insert(path, text);
-            }
+        for (config, (file, oid)) in files {
+            let text = std::fs::read(work.join(&file))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .filter(|text| blob_sha(text.as_bytes()) == oid)
+                .ok_or_else(|| format!("{config}: the Count could not read it as text"));
+            out.insert(config, text);
         }
         Ok(out)
     }

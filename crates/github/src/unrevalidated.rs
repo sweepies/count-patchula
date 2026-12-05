@@ -28,6 +28,11 @@ pub const ENDPOINTS: &[Endpoint] = &[
         permission: "contents: read",
     },
     Endpoint {
+        path: "repos/{owner}/{repo}/git/trees/{sha}",
+        query: None,
+        permission: "contents: read",
+    },
+    Endpoint {
         path: "repos/{owner}/{repo}/git/commits/{sha}",
         query: None,
         permission: "contents: read",
@@ -40,6 +45,11 @@ pub const ENDPOINTS: &[Endpoint] = &[
     Endpoint {
         path: "repositories/{id}/git/trees/{sha}",
         query: Some("recursive=1"),
+        permission: "contents: read",
+    },
+    Endpoint {
+        path: "repositories/{id}/git/trees/{sha}",
+        query: None,
         permission: "contents: read",
     },
     Endpoint {
@@ -88,7 +98,8 @@ mod tests {
         assert!(check("repos/o/r/git/trees/abc?recursive=1"));
         assert!(check("repos/o/r/git/commits/abc"));
         assert!(check("repositories/12/git/blobs/abc"));
-        assert!(!check("repos/o/r/git/trees/abc"));
+        assert!(check("repos/o/r/git/trees/abc"));
+        assert!(!check("repos/o/r/git/trees/abc?recursive=0"));
         assert!(!check("repos/o/r/git/blobs/abc?x=1"));
         assert!(!check("repos/o/r/contents/abc"));
         assert!(!check("repos/o/r/git/blobs"));

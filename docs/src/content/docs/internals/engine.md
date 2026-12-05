@@ -14,8 +14,10 @@ Repositories run concurrently behind one GitHub governor. On a cold scan, the
 default branch, commit and tree come from one GraphQL snapshot, and only the
 selected manager files and the config modules they need are fetched as blobs,
 in GraphQL batches (see [the GitHub client](/internals/github-client/#conditional-reads)).
-A truncated tree is an error for that repository, as is a selected file
-whose blob cannot be fetched or whose contents are not text — a
+The tree is listed completely, however large (see [the GitHub
+client](/internals/github-client/#trees)). A selected file whose blob
+cannot be fetched or whose contents are not text is an error for that
+repository — a
 registry-settings file excepted, which stays unreadable so its packages
 fail their lookups rather than using a public registry. A file only managers
 whose file names another format shares select (`pkl`: `.pkl` is also
@@ -23,7 +25,13 @@ Python's pickle extension) is left out unread and unreported when it is not
 text or is over 1 MiB. A symlink is never
 read through: the entry stays in the extraction as unreadable rather than
 absent, and a symlinked settings file fails its packages' lookups the same
-way. Files the include chain names in later rounds that cannot be read are
+way. The one exception is a Cargo configuration linked to a file inside
+the repository: its link is resolved against the tree, through at most
+eight links, and the file it ends at is read in its place, without a blob
+for the snapshot. A link that is absolute, climbs out of the repository or
+ends at anything but a text file leaves it unreadable. The lockfile
+checkout follows the same links through its clone, so Cargo gets the
+registries extraction saw. Files the include chain names in later rounds that cannot be read are
 unreadable too. In a local checkout, files below a symlinked directory are
 omitted from the tree entirely.
 A repository without `patchula.pkl` at its root is skipped. A local `--config`

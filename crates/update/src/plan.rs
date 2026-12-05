@@ -1030,7 +1030,8 @@ fn build(
 ) -> Result<Plan, PlanError> {
     let mut file_edits = BTreeMap::<String, Vec<Edit>>::new();
     let mut hold = None;
-    let mut pending = None;
+    // Every distinct reason a lockfile job cannot be built, first seen first.
+    let mut pending: Vec<String> = Vec::new();
     let mut lock_jobs = BTreeSet::new();
     let mut prefixes = BTreeSet::new();
     let mut titles = BTreeSet::new();
@@ -1106,7 +1107,11 @@ fn build(
                     keep(&mut hold, Hold::Blocked(reason));
                 }
             },
-            Err(error) => pending = Some(error),
+            Err(error) => {
+                if !pending.contains(&error) {
+                    pending.push(error);
+                }
+            }
         }
         let value = update.new_value.as_deref().unwrap_or(&dep.current);
         titles.insert(format!(
@@ -1249,11 +1254,12 @@ fn build(
             ),
         );
     }
-    if let Some(error) = pending.as_ref().filter(|_| !allow_pending) {
+    if !pending.is_empty() && !allow_pending {
         keep(
             &mut hold,
             Hold::Blocked(format!(
-                "lockfile pending: {error}; --allow-lockfile-pending permits manifest-only testing"
+                "lockfile pending: {}; --allow-lockfile-pending permits manifest-only testing",
+                pending.join("; ")
             )),
         );
     }
@@ -1261,7 +1267,7 @@ fn build(
     let fingerprint = fingerprint(FingerprintStage::Built {
         contents: &contents,
         message: &message,
-        lockfile_pending: pending.is_some(),
+        lockfile_pending: !pending.is_empty(),
         lock_jobs: &lock_jobs,
     });
     let action = BranchAction {
@@ -1281,7 +1287,7 @@ fn build(
         previous_commit: None,
         commit: None,
         verified: None,
-        lockfile_pending: pending.is_some(),
+        lockfile_pending: !pending.is_empty(),
         files,
     };
     // A plan that owes the tools nothing is ready from the start.

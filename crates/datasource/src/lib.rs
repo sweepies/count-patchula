@@ -120,6 +120,7 @@ impl Error {
                 | GithubError::Pagination
                 | GithubError::Redirect
                 | GithubError::Unrevalidated
+                | GithubError::TruncatedTree
                 | GithubError::MissingBody,
             )
             | Error::Cache(_)

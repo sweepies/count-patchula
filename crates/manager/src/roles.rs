@@ -315,6 +315,32 @@ pub fn cargo_config(path: &str) -> bool {
     crate::cargo::config_file(path)
 }
 
+/// The links one Cargo configuration may pass through before it ends at a
+/// file: past this, it defines nothing the Count can read.
+pub const LINK_HOPS: usize = 8;
+
+/// The repository path a symlink at `link` whose target is `target` points
+/// to, resolved against the link's folder: `None` when the target is
+/// absolute, empty, or climbs out of the repository. The target is only
+/// read as a path here; the caller decides what the path holds.
+pub fn link_target(link: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.starts_with('/') || target.contains('\0') {
+        return None;
+    }
+    let mut parts: Vec<&str> = link.split('/').collect();
+    parts.pop();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// The GitHub Actions workflow lockfile's one path: not a leaf name
 /// matched anywhere in the tree.
 pub const ACTIONS_LOCK: &str = ".github/workflows/actions.lock";
@@ -687,5 +713,36 @@ mod tests {
         assert!(manifest_names(Manager::Gradle).is_empty());
         assert!(manifest_names(Manager::Terraform).is_empty());
         assert!(manifest_names(Manager::GithubActions).is_empty());
+    }
+
+    #[test]
+    fn link_targets_resolve_inside_the_repository_only() {
+        for (link, target, want) in [
+            (
+                ".cargo/config.toml",
+                "../shared/cargo.toml",
+                Some("shared/cargo.toml"),
+            ),
+            (
+                "a/.cargo/config.toml",
+                "base.toml",
+                Some("a/.cargo/base.toml"),
+            ),
+            (
+                "a/.cargo/config.toml",
+                "./x/../../../c.toml",
+                Some("c.toml"),
+            ),
+            ("a/.cargo/config.toml", "../../../c.toml", None),
+            (".cargo/config.toml", "/etc/cargo.toml", None),
+            (".cargo/config.toml", "", None),
+            (".cargo/config.toml", "../..", None),
+        ] {
+            assert_eq!(
+                link_target(link, target).as_deref(),
+                want,
+                "{link} -> {target}"
+            );
+        }
     }
 }

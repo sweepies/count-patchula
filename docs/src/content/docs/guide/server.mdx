@@ -615,11 +615,14 @@ that signer fingerprint, then unpacks it into
 next start installs it and removes the old one.
 
 If the install fails, for example without network access, the server logs
-`cannot install mise` with packslip's reason and keeps running: webhooks,
-lookups and branches without lockfiles work, and mise tools and lockfiles fail
-until a start succeeds. packslip asks GitHub's API for the release; set
-`GITHUB_TOKEN` (any token, no scopes needed) if the host shares an address that
-runs out of GitHub's anonymous API limit.
+`cannot install mise yet` with packslip's reason and keeps running: webhooks,
+lookups and branches without lockfiles work. The next job that needs mise, a
+lockfile or a `mise` tool lookup, installs it again, so a network failure at
+start heals without a restart; until an install succeeds, those jobs fail
+with packslip's reason. Jobs that need mise at once wait for one install.
+packslip asks GitHub's API for the release; set `GITHUB_TOKEN` (any token, no
+scopes needed) if the host shares an address that runs out of GitHub's
+anonymous API limit.
 
 ### Offline hosts
 

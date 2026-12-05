@@ -542,7 +542,12 @@ the project define under a `tools` entry, by name, index and token, and
 the directory's committed [publish-age
 cooldown](/guide/lookup-policy/#cargos-cooldown) — or the job's `waitHours`
 when that is longer — by environment, so crates a resolve newly locks wait
-as long as the ones an update names. Cargo resolves a lockfile in one
+as long as the ones an update names. A configuration that is a symlink to a
+file inside the repository is read from that file, as extraction reads
+it; one whose link leaves the repository or ends anywhere else, that sits
+in a linked `.cargo` folder, or that is not text fails the directory's
+Cargo jobs with the reason, rather than running Cargo without its
+registries. Cargo resolves a lockfile in one
 pass, so the job's one wait covers everything that resolve newly locks —
 the crate the update names and transitive crates alike. A semver-crossing
 update runs `cargo update --workspace`, and when the age check leaves a

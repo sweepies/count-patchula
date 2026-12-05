@@ -5,7 +5,7 @@ use futures_util::{FutureExt, StreamExt, stream};
 use patchula_config::Rebase;
 use patchula_github::{
     Client,
-    model::{GitCommit, GitRef, Repository, Tree, TreeEntry},
+    model::{GitCommit, GitRef, Repository, TreeEntry},
 };
 use patchula_report::BranchStatus;
 use serde::{Deserialize, Serialize};
@@ -254,21 +254,14 @@ async fn prepare(
         .get_immutable::<GitCommit>(&format!("repos/{repo}/git/commits/{base_commit}"))
         .await?;
     let tree_sha = base.tree.sha;
-    let tree = client
-        .get_immutable::<Tree>(&format!("repos/{repo}/git/trees/{tree_sha}?recursive=1"))
-        .await?;
-    if tree.truncated {
-        return Err(Error::Refused(
-            "truncated tree; cannot validate extracted blobs".into(),
-        ));
-    }
+    let entries = client.tree(repo, &tree_sha).await?;
     Ok(Base {
         default_branch: default_branch.into(),
         repository: repo.into(),
         commit: base_commit.into(),
         node_id: metadata.node_id,
         tree_sha,
-        entries: tree.tree,
+        entries,
         actor: actor.into(),
     })
 }
@@ -707,15 +700,7 @@ async fn inspect(
         || rebase == Rebase::Conflicts && trailers::plan(tip_message) == Some(plan.fingerprint())
     {
         let existing_tree = existing_tip.tree.sha;
-        let existing = client
-            .get_fresh::<Tree>(&format!(
-                "repos/{repo}/git/trees/{existing_tree}?recursive=1"
-            ))
-            .await?;
-        if existing.truncated {
-            return Err(Error::Refused("incomplete existing branch tree".into()));
-        }
-        let existing_entries = &existing.tree;
+        let existing_entries = &client.tree(repo, &existing_tree).await?;
         let contents_match = plan.contents().iter().all(|(p, c)| {
             if plan.deleted().contains(p) {
                 return !existing_entries.iter().any(|e| e.path == *p);

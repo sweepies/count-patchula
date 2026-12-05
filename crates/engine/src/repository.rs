@@ -12,6 +12,7 @@ use patchula_lockfiles::BaseFile;
 use patchula_manager::{
     Files, MORE_ROUNDS, SHARED_NAME_LIMIT, Scanner, Skipped, Text, Unread, committed_credentials,
     credential_reason, linked_settings, registry_settings,
+    roles::{self, LINK_HOPS, link_target},
 };
 use patchula_report::{Scope, Warning};
 use patchula_update::tooling;
@@ -31,7 +32,8 @@ pub struct Entry {
     /// tree's SHA on GitHub, none locally, where it is the content's own.
     pub sha: Option<String>,
     /// The mode a push would record: `100644`, `100755`, or `120000` for a
-    /// symlink, which is never read.
+    /// symlink, which is never read through, except a Cargo configuration
+    /// linked to a file inside the repository.
     pub mode: String,
     /// The size in bytes, when the listing gives it.
     pub size: Option<u64>,
@@ -81,7 +83,8 @@ pub struct View {
 pub trait Source {
     /// The contents of `entries`, one result per entry in order: an outer
     /// error fails the whole read, an inner one is that entry's own
-    /// failure. Only ever given non-symlink entries.
+    /// failure. A symlink's contents are its target path, as Git stores
+    /// it, never what the target holds.
     fn read<'a>(
         &'a mut self,
         entries: &'a [Entry],
@@ -140,6 +143,8 @@ pub async fn view<S: Source>(
     let mut wanted = Vec::new();
     // Whether each wanted entry has a shared name, asked once per entry.
     let mut shared = Vec::new();
+    // Cargo configurations that are symlinks, followed below.
+    let mut links = Vec::new();
     for entry in &entries {
         if !(scanner.needs(&entry.path)
             || tooling::reads(&entry.path)
@@ -151,7 +156,9 @@ pub async fn view<S: Source>(
         if shared_name && entry.size.is_some_and(|size| size > SHARED_NAME_LIMIT) {
             continue;
         }
-        if entry.mode == SYMLINK_MODE {
+        if entry.mode == SYMLINK_MODE && roles::cargo_config(&entry.path) {
+            links.push(entry.clone());
+        } else if entry.mode == SYMLINK_MODE {
             files.insert(entry.path.clone(), Text::Unread(Unread::Failed));
         } else {
             wanted.push(entry.clone());
@@ -171,7 +178,26 @@ pub async fn view<S: Source>(
         }
         place(entry, content, true, &mut files, &mut blobs)?;
     }
-    for settings in &linked {
+    // A Cargo configuration linked to a file inside the repository is read
+    // through the link, as Cargo reads it, and the lockfile checkout
+    // follows it the same way. One whose link leaves the repository,
+    // dangles or ends at anything but a text file stays unreadable.
+    let mut followed = BTreeSet::new();
+    for link in &links {
+        match follow(source, &by_path, link).await? {
+            Some(text) => {
+                files.insert(link.path.clone(), Text::Read(text));
+                followed.insert(link.path.clone());
+            }
+            None => {
+                files.insert(link.path.clone(), Text::Unread(Unread::Failed));
+            }
+        }
+    }
+    for settings in linked
+        .iter()
+        .filter(|settings| !followed.contains(*settings))
+    {
         files.insert(settings.clone(), Text::Unread(Unread::Failed));
     }
     // What the files read so far name, such as the sources of a Gradle
@@ -252,6 +278,41 @@ pub async fn view<S: Source>(
         warnings,
         refusal,
     })
+}
+
+/// The text of the file the Cargo configuration symlink `link` ends at,
+/// following links inside the tree at most [`LINK_HOPS`] times: `None` when
+/// a link leaves the repository or dangles, or the chain ends at anything
+/// but a text file. The text is the configuration's, but no blob is kept
+/// for it: the link's own blob is what the tree holds at its path.
+async fn follow<S: Source>(
+    source: &mut S,
+    by_path: &BTreeMap<&str, &Entry>,
+    link: &Entry,
+) -> Result<Option<String>> {
+    let mut entry = link.clone();
+    for _ in 0..LINK_HOPS {
+        let Some(Ok(target)) = source.read(std::slice::from_ref(&entry)).await?.pop() else {
+            return Ok(None);
+        };
+        let Some(path) = String::from_utf8(target)
+            .ok()
+            .and_then(|target| link_target(&entry.path, &target))
+        else {
+            return Ok(None);
+        };
+        let Some(next) = by_path.get(path.as_str()) else {
+            return Ok(None);
+        };
+        entry = (*next).clone();
+        if entry.mode != SYMLINK_MODE {
+            let Some(Ok(bytes)) = source.read(std::slice::from_ref(&entry)).await?.pop() else {
+                return Ok(None);
+            };
+            return Ok(String::from_utf8(bytes).ok());
+        }
+    }
+    Ok(None)
 }
 
 /// One entry's content into `files` and `blobs`. A file of the `primary`
@@ -390,7 +451,17 @@ impl Source for Local<'_> {
         Ok(entries
             .iter()
             .map(|entry| {
-                std::fs::read(self.dir.join(&entry.path)).map_err(|error| error.to_string())
+                let path = self.dir.join(&entry.path);
+                if entry.mode == SYMLINK_MODE {
+                    // The link itself, never the file it points to.
+                    return std::fs::read_link(&path)
+                        .map_err(|error| error.to_string())?
+                        .into_os_string()
+                        .into_string()
+                        .map(String::into_bytes)
+                        .map_err(|_| "symlink target is not UTF-8".to_owned());
+                }
+                std::fs::read(path).map_err(|error| error.to_string())
             })
             .collect())
     }
@@ -625,6 +696,64 @@ mod tests {
             error.to_string(),
             "cannot read package.json: no package.json"
         );
+    }
+
+    /// A Cargo configuration linked to a file inside the repository, through
+    /// any chain of links that stays inside, is read as that file; one whose
+    /// link leaves the repository, dangles or ends at a binary file stays
+    /// unreadable.
+    #[tokio::test]
+    async fn a_cargo_configuration_link_is_followed_inside_the_repository() {
+        let config =
+            config("amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"cargo\" }\n");
+        let scanner = Scanner::new(&config).unwrap();
+        let shared = "[registries.corp]\nindex = \"sparse+https://crates.corp.example/\"\n";
+        let link = |path: &str| Entry {
+            mode: SYMLINK_MODE.into(),
+            ..entry(path)
+        };
+        for (target, chained, read) in [
+            ("../shared/cargo.toml", None, true),
+            ("next.toml", Some("../shared/cargo.toml"), true),
+            ("../../outside.toml", None, false),
+            ("/etc/cargo.toml", None, false),
+            ("../shared/missing.toml", None, false),
+            ("../shared/binary.toml", None, false),
+        ] {
+            let mut map = BTreeMap::from([
+                (
+                    "Cargo.toml".to_owned(),
+                    b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n".to_vec(),
+                ),
+                (".cargo/config.toml".to_owned(), target.as_bytes().to_vec()),
+                ("shared/cargo.toml".to_owned(), shared.as_bytes().to_vec()),
+                ("shared/binary.toml".to_owned(), b"\xff\xfe".to_vec()),
+            ]);
+            let mut entries = vec![
+                entry("Cargo.toml"),
+                link(".cargo/config.toml"),
+                entry("shared/cargo.toml"),
+                entry("shared/binary.toml"),
+            ];
+            if let Some(chained) = chained {
+                map.insert(".cargo/next.toml".into(), chained.as_bytes().to_vec());
+                entries.push(link(".cargo/next.toml"));
+            }
+            let mut source = Fixed(map);
+            let listing = Listing {
+                entries,
+                hidden: Vec::new(),
+            };
+            let view = view(&mut source, listing, &scanner, &config).await.unwrap();
+            let text = view.files.get(".cargo/config.toml");
+            if read {
+                assert_eq!(text, Some(&Text::Read(shared.into())), "{target}");
+            } else {
+                assert_eq!(text, Some(&Text::Unread(Unread::Failed)), "{target}");
+            }
+            // The tree holds the link at that path, not the file it ends at.
+            assert!(!view.blobs.contains_key(".cargo/config.toml"), "{target}");
+        }
     }
 
     /// A registry-settings file the source cannot read stays unreadable

@@ -598,13 +598,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 54;
+    const VERSION: u32 = 55;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 57;
+    const VERSION: u32 = 58;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -613,14 +613,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 57;
+    const VERSION: u32 = 58;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 54;
+    const VERSION: u32 = 55;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -1513,16 +1513,7 @@ impl Engine {
     async fn tree(&self, repo: &str, sha: &str) -> Result<Vec<Entry>> {
         // A tree named by SHA cannot change; a cached answer needs no
         // revalidation, and a later full write reads the same tree from it.
-        let tree = self
-            .github
-            .get_immutable::<model::Tree>(&format!("repos/{repo}/git/trees/{sha}?recursive=1"))
-            .await?;
-        if tree.truncated {
-            return Err(Error::Invalid(
-                "repository tree is truncated; cannot guarantee complete extraction".into(),
-            ));
-        }
-        Ok(tree.tree)
+        Ok(self.github.tree(repo, sha).await?)
     }
     /// The repository view for `entries`: the shared selection-and-reading
     /// engine, its blob reads answered by GitHub batches — one `blobs`

@@ -9,7 +9,7 @@ use futures_util::stream::{self, StreamExt};
 use patchula_config::{Config, Registry};
 use patchula_github::{
     Client,
-    model::{GitCommit, Tree, TreeEntry},
+    model::{GitCommit, TreeEntry},
 };
 use patchula_manager::Dependency;
 use patchula_report::Repository;
@@ -295,10 +295,8 @@ async fn fetch_tree(
     client: &Client,
     repo: &str,
     sha: &str,
-) -> Result<Tree, patchula_github::Error> {
-    client
-        .get_immutable::<Tree>(&format!("repos/{repo}/git/trees/{sha}?recursive=1"))
-        .await
+) -> Result<Vec<TreeEntry>, patchula_github::Error> {
+    client.tree(repo, sha).await
 }
 
 /// Drop all green proofs if their combined serialized size exceeds
@@ -407,7 +405,7 @@ pub async fn apply(
                 Err(error) => Err(error),
             };
             match fetched {
-                Ok(tree) => (!tree.truncated).then_some(tree.tree),
+                Ok(tree) => Some(tree),
                 Err(error) => {
                     tracing::warn!(
                         target: "patchula_update::batch",
@@ -436,10 +434,7 @@ pub async fn apply(
                             return None;
                         }
                     };
-                    if source_tree.truncated {
-                        return None;
-                    }
-                    let files = tree_delta(base_tree_entries, &source_tree.tree)?;
+                    let files = tree_delta(base_tree_entries, &source_tree)?;
                     let proof = GreenProof {
                         base: base_commit.to_owned(),
                         files,

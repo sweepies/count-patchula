@@ -4,7 +4,7 @@
 use patchula_cache::Cache;
 use patchula_datasource::{Client, Error, MiseAccess, MiseRepository, mise_scope_rule};
 use patchula_http::{Exchange, Response, Transport};
-use patchula_mise::Lookup;
+use patchula_mise::{Binary, Lookup};
 use patchula_testkit::{MiseReplay, Outcome, Run};
 use patchula_words::Source;
 use std::{path::Path, sync::Arc};
@@ -54,7 +54,7 @@ fn client(replay: Option<&Arc<MiseReplay>>, cache: Cache, token: &str) -> Client
     match replay {
         Some(replay) => client.with_mise(Arc::new(Lookup::new(
             replay.clone(),
-            "mise".into(),
+            Arc::new(Binary::at("mise".into())),
             "/var/lib/patchula/tools".into(),
             "2026.12.0".into(),
         ))),
@@ -425,7 +425,7 @@ fn installation(replay: &Arc<MiseReplay>, cache: Cache, credentials: Arc<Install
     )
     .with_mise(Arc::new(Lookup::new(
         replay.clone(),
-        "mise".into(),
+        Arc::new(Binary::at("mise".into())),
         "/var/lib/patchula/tools".into(),
         "2026.12.0".into(),
     )))

@@ -8,6 +8,7 @@ mod governor;
 mod identity;
 pub mod model;
 mod pagination;
+mod trees;
 pub mod unrevalidated;
 pub use blobs::blob_sha;
 pub use credentials::{Credentials, Invalidation, Permissions, RepositoryId, Token};
@@ -96,6 +97,10 @@ pub enum Error {
     /// `unrevalidated::ENDPOINTS`.
     #[error("GitHub endpoint may not be answered from the cache without asking")]
     Unrevalidated,
+    /// One directory holds more entries than GitHub lists in a tree answer,
+    /// so the tree cannot be listed completely.
+    #[error("GitHub truncated the listing of a single directory")]
+    TruncatedTree,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -168,8 +168,7 @@ fn reason(category: &str) -> String {
     match category {
         // The pin the lock records is gone from upstream history.
         "unreachable-pin" => "a pin is no longer in upstream history".into(),
-        // The repository is deleted, or the scoped token cannot read it:
-        // public actions only until an operator setting names more.
+        // The repository is deleted, or the scoped token cannot read it.
         "repo-unavailable" => "a private action the token cannot read".into(),
         "onboarding-required" => NOT_ONBOARDED.into(),
         other => other.to_owned(),

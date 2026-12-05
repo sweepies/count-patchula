@@ -420,7 +420,10 @@ async fn a_read_that_skips_revalidation_must_name_a_listed_endpoint() {
         transport.clone(),
     )
     .unwrap();
-    for path in ["repos/o/r/contents/a", "repos/o/r/git/trees/abc"] {
+    for path in [
+        "repos/o/r/contents/a",
+        "repos/o/r/git/trees/abc?recursive=0",
+    ] {
         assert!(
             matches!(
                 client.get_immutable_response(path).await,

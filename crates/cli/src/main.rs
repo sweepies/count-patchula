@@ -569,11 +569,6 @@ async fn tools_command(app: &App, tools: &cli::Tools) -> Result<u8, (u8, miette:
         return Err(usage("--days must be at least 1"));
     }
     let dir = cache_dir(store.cache.as_deref()).map_err(|e| (FAILED, e))?;
-    if days.is_none() {
-        patchula_tools::bootstrap_mise(&patchula_tools::tools_dir(&dir.join("worktrees")))
-            .await
-            .map_err(fail)?;
-    }
     let mut runner = patchula_tools::Runner::new(dir.join("worktrees"), "");
     if let Some(mise_data) = user::mise_data() {
         runner = runner.with_seed(mise_data);

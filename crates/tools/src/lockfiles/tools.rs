@@ -54,12 +54,6 @@ fn store_mise(tools: &Path) -> Option<PathBuf> {
     mise.is_file().then_some(mise)
 }
 
-/// The mise the runner starts: the host's on PATH, else the pinned one
-/// `bootstrap_mise` installed in the store.
-pub(super) fn find_mise(tools: &Path) -> Option<PathBuf> {
-    on_path("mise").or_else(|| store_mise(tools))
-}
-
 /// Make sure a host without mise has the pinned one: with packslip on PATH,
 /// install mise into the tool store, verified against mise's signer. Returns
 /// the mise lockfile tools will run with, or `None` when there is no mise and
@@ -438,9 +432,16 @@ impl Runner {
     pub fn tools(&self) -> &Path {
         &self.mise_data
     }
+    /// Find the mise every tool runs through, installing the pinned one
+    /// when the host has none. Called before any store lock is taken, since
+    /// the install takes the store exclusively; a failed install fails
+    /// this call, and the next one tries again.
+    pub(super) async fn ready_mise(&self) -> Result<(), String> {
+        self.mise.path().await.map(drop)
+    }
     async fn mise(&self, args: Vec<String>) -> Result<(), String> {
         let driver = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut spec = self.command(driver.path());
+        let mut spec = self.command(driver.path()).await?;
         spec.timeout = MISE_TIMEOUT;
         spec.args.extend(args);
         self.executor
@@ -461,6 +462,7 @@ impl Runner {
     /// holding their install locks and the store exclusively throughout,
     /// in the order `hold_installed` takes them.
     pub async fn prewarm(&self) -> Result<Vec<String>, String> {
+        self.ready_mise().await?;
         let tools = defaults()?;
         let _installing = lock_installs(&self.mise_data, &tools).await?;
         let _store = lock_store(&self.mise_data, true).await?;
@@ -476,6 +478,7 @@ impl Runner {
     /// Uninstall tool versions no run has used for `days`; pinned defaults stay.
     /// The nix store holds only fetched flake inputs and is emptied every time.
     pub async fn prune(&self, days: i64) -> Result<Vec<String>, String> {
+        self.ready_mise().await?;
         let cutoff = chrono::Utc::now().timestamp() - days * 86_400;
         let keep: BTreeSet<String> = defaults()?
             .iter()
