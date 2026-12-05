@@ -5389,6 +5389,144 @@ fn an_unread_npm_settings_file_fails_lookups_under_it() {
     }
 }
 
+/// Bun's `bunfig.toml` names registries like an `.npmrc` in its directory
+/// and wins over one there, as Bun reads it after `.npmrc`: a scope moves
+/// that scope's packages, a default registry moves the rest, and a file
+/// without registries changes nothing. That holds whether the manifests
+/// are npm's or, with npm disabled, Bun's.
+#[test]
+fn bun_packages_take_their_registry_from_bunfig() {
+    let files = read_files([
+        (
+            "package.json".into(),
+            r#"{"dependencies":{"react":"^18.0.0","@acme/ui":"^1.0.0","@corp/x":"1.0.0"}}"#.into(),
+        ),
+        (
+            "bun.lock".into(),
+            r#"{"packages":{"react":["react@18.0.0","",{}],"@acme/ui":["@acme/ui@1.0.0","",{}]}}"#.into(),
+        ),
+        (".npmrc".into(), "@acme:registry=https://npmrc.acme.dev/\n".into()),
+        (
+            "bunfig.toml".into(),
+            "[install.scopes]\nacme = \"https://npm.acme.dev/\"\n\"@corp\" = { url = \"https://corp.dev/npm/\", token = \"$CORP_TOKEN\" }\n[test]\nroot = \"src\"\n".into(),
+        ),
+        ("app/package.json".into(), r#"{"dependencies":{"left-pad":"1.0.0","@acme/cli":"1.0.0"}}"#.into()),
+        (
+            "app/bunfig.toml".into(),
+            "[install]\nregistry = { url = \"https://mirror.acme.dev/\", token = \"$NPM_TOKEN\" }\n".into(),
+        ),
+        ("plain/package.json".into(), r#"{"dependencies":{"is-odd":"1.0.0"}}"#.into()),
+        ("plain/bunfig.toml".into(), "telemetry = false\n[install]\nexact = true\n".into()),
+    ]);
+    let mut bun_only = config();
+    bun_only.managers = vec![Manager::Bun];
+    for config in [config(), bun_only] {
+        let scanner = Scanner::new(&config).unwrap();
+        assert!(scanner.needs("bunfig.toml") && scanner.needs("app/bunfig.toml"));
+        let extraction = scanner.extract(&files).unwrap();
+        let registry = |file: &str, name: &str| {
+            extraction
+                .dependencies
+                .iter()
+                .find(|d| d.file == file && d.name == name)
+                .unwrap_or_else(|| panic!("{file} {name}"))
+                .registry
+                .as_ref()
+                .map(|r| r.recorded().to_owned())
+        };
+        let acme = Some("https://npm.acme.dev".to_owned());
+        assert_eq!(registry("package.json", "@acme/ui"), acme);
+        assert_eq!(
+            registry("package.json", "@corp/x").as_deref(),
+            Some("https://corp.dev/npm")
+        );
+        assert_eq!(registry("package.json", "react"), None);
+        // The nearer default registry moves the unscoped package; the
+        // root's scope still names the scoped one.
+        assert_eq!(
+            registry("app/package.json", "left-pad").as_deref(),
+            Some("https://mirror.acme.dev")
+        );
+        assert_eq!(registry("app/package.json", "@acme/cli"), acme);
+        assert_eq!(registry("plain/package.json", "is-odd"), None);
+        assert!(
+            !extraction
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("bunfig")),
+            "{:?}",
+            extraction.warnings
+        );
+    }
+}
+
+/// A `bunfig.toml` the Count did not read, or cannot fully understand,
+/// may set any registry, so every package under it fails its lookup, and
+/// one naming an environment variable fails the packages it steers.
+#[test]
+fn a_bunfig_the_count_cannot_read_fails_lookups_under_it() {
+    for (bunfig, all) in [
+        (UNREAD, true),
+        ("[install\n", true),
+        ("[install]\nregistries = \"https://npm.acme.dev/\"\n", true),
+        (
+            "[install]\nregistry = { url = \"https://npm.acme.dev/\", mirror = \"x\" }\n",
+            true,
+        ),
+        ("[install.scopes]\nacme = { token = \"$T\" }\n", true),
+        ("[install.scopes]\nacme = \"$ACME_REGISTRY\"\n", false),
+    ] {
+        let files = read_files([
+            (
+                ".npmrc".into(),
+                "@acme:registry=https://npm.acme.dev\n".into(),
+            ),
+            ("app/bunfig.toml".into(), bunfig.into()),
+            (
+                "app/package.json".into(),
+                r#"{"dependencies":{"left-pad":"1.0.0","@acme/ui":"1.0.0"}}"#.into(),
+            ),
+            (
+                "other/package.json".into(),
+                r#"{"dependencies":{"is-odd":"1.0.0"}}"#.into(),
+            ),
+        ]);
+        let extraction = Scanner::new(&config()).unwrap().extract(&files).unwrap();
+        let registry = |file: &str, name: &str| {
+            extraction
+                .dependencies
+                .iter()
+                .find(|d| d.file == file && d.name == name)
+                .unwrap()
+                .registry
+                .as_ref()
+                .map(|r| r.recorded().to_owned())
+        };
+        assert!(
+            fails(registry("app/package.json", "@acme/ui")),
+            "{bunfig:?}"
+        );
+        assert_eq!(
+            fails(registry("app/package.json", "left-pad")),
+            all,
+            "{bunfig:?}"
+        );
+        // A file only steers the packages at or below it.
+        assert_eq!(registry("other/package.json", "is-odd"), None, "{bunfig:?}");
+        // The file's name is said once in a warning.
+        if bunfig != UNREAD {
+            assert!(
+                extraction
+                    .warnings
+                    .iter()
+                    .any(|w| w.message.contains("app/bunfig.toml")),
+                "{bunfig:?}: {:?}",
+                extraction.warnings
+            );
+        }
+    }
+}
+
 /// A Gemfile.lock the Count did not read may record any remote, so the gems
 /// it could steer fail their lookups instead of trusting the Gemfile, and an
 /// unread aube-lock.yaml fails like npm's locks.

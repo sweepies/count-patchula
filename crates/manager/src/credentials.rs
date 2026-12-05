@@ -46,6 +46,8 @@ pub(crate) enum CredentialScan {
     PnpmWorkspace,
     /// `.yarnrc.yml`: auth keys and registry server URLs.
     Yarnrc,
+    /// `bunfig.toml`: registry tokens and passwords, and registry URLs.
+    Bunfig,
     /// `composer.json`: auth settings and repository URLs.
     Composer,
     /// `poetry.toml`: auth settings.
@@ -69,6 +71,7 @@ impl CredentialScan {
             Self::Npmrc => npmrc(text),
             Self::PnpmWorkspace => pnpm_workspace(text),
             Self::Yarnrc => yarnrc(text),
+            Self::Bunfig => bunfig(text),
             Self::Composer => composer(text),
             Self::Poetry => poetry(text),
             Self::Python => python(path, text),
@@ -179,6 +182,29 @@ fn yarnrc(text: &str) -> Option<String> {
             .iter()
             .filter(|(key, _)| key == "npmRegistryServer")
             .filter_map(|(_, value)| value.as_str()),
+    )
+}
+
+/// A `bunfig.toml` registry's `token` or `password` with a literal value,
+/// and registry URLs carrying a committed password. A `$VAR` reference,
+/// which Bun reads from the environment, stays allowed, and so does an
+/// empty value or a `username` alone.
+fn bunfig(text: &str) -> Option<String> {
+    let registries = crate::bunfig::registries(text).ok()?;
+    for registry in registries.all() {
+        for (key, value) in [("token", &registry.token), ("password", &registry.password)] {
+            if value
+                .as_deref()
+                .is_some_and(|value| !value.is_empty() && !crate::public::placeholder(value))
+            {
+                return Some(format!("a registry {key} in bunfig.toml"));
+            }
+        }
+    }
+    credentialed(
+        registries
+            .all()
+            .filter_map(|registry| registry.url.as_deref()),
     )
 }
 
@@ -711,6 +737,44 @@ mod tests {
         }
     }
 
+    /// A committed `bunfig.toml` token or password refuses, in the default
+    /// registry or a scope, as does a password in a registry URL; Bun's
+    /// `$VAR` references and a user alone do not.
+    #[test]
+    fn bunfig_refuses_literal_tokens_and_passwords() {
+        let pw = "p".to_owned() + "w";
+        let cases = [
+            (
+                "[install]\nregistry = { url = \"https://npm.acme.dev/\", token = \"t0ken\" }\n".to_owned(),
+                true,
+            ),
+            (
+                "[install.scopes]\nacme = { url = \"https://npm.acme.dev/\", username = \"ci\", password = \"secr3t\" }\n".into(),
+                true,
+            ),
+            (format!("[install.scopes]\n\"@acme\" = \"https://ci:{pw}@npm.acme.dev/\"\n"), true),
+            (format!("[install]\nregistry = \"https://:{pw}@npm.acme.dev/\"\n"), true),
+            (
+                "[install]\nregistry = { url = \"https://npm.acme.dev/\", token = \"$NPM_TOKEN\" }\n".into(),
+                false,
+            ),
+            (
+                "[install.scopes]\nacme = { url = \"https://npm.acme.dev/\", username = \"ci\", password = \"${NPM_PASS}\" }\n".into(),
+                false,
+            ),
+            ("[install]\nregistry = \"https://ci@npm.acme.dev/\"\n".into(), false),
+            ("[install]\nregistry = \"https://npm.acme.dev/\"\n".into(), false),
+        ];
+        for (text, expect) in cases {
+            assert_eq!(refused("bunfig.toml", &text).is_some(), expect, "{text:?}");
+            assert_eq!(
+                refused("app/bunfig.toml", &text).is_some(),
+                expect,
+                "{text:?}"
+            );
+        }
+    }
+
     #[test]
     fn composer_json_refuses_config_auth() {
         let cases = [
@@ -859,6 +923,7 @@ mod tests {
         for path in [
             ".npmrc",
             ".yarnrc.yml",
+            "bunfig.toml",
             "pnpm-workspace.yaml",
             "pyproject.toml",
             "uv.toml",

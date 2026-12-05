@@ -114,7 +114,9 @@ On top of that, each tool keeps the rule like this:
 - **aube** (pnpm, npm and Yarn Classic locks) and **Bun**:
   `--ignore-scripts`. Neither runs a git dependency's scripts, directly or
   through a registry package; the canary tests run both with Git reachable to
-  prove it.
+  prove it. Bun sees each `bunfig.toml` replaced by a copy holding only its
+  registry URLs, so a security scanner it names, a package Bun would
+  install and run, never loads.
 - **uv**: `uv lock --no-build` with `UV_NO_BUILD=1` and the interpreter
   named by version (`UV_PYTHON`), so every dependency comes as a wheel or
   not at all; one only an sdist provides, or a path dependency with

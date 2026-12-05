@@ -130,24 +130,22 @@ impl Runner {
         // Operator registry credentials the entries allow tools to use, in
         // the run's own user configuration, gone when the tools finish.
         let _credentials = registry_credentials(context.driver, &self.registries)?;
-        // Tools read registries from the repository's `.npmrc`, so a private
-        // scope never resolves to the public package of its name. They get
-        // only those lines, never tokens or settings that change how they
-        // run, and the committed files come back afterwards.
-        let mut npmrcs = context::Replaced::default();
-        for (path, blob) in context
-            .baseline
-            .iter()
-            .filter(|(path, _)| path.rsplit('/').next() == Some(".npmrc"))
-        {
-            npmrcs.replace(
-                &context.root.join(path),
-                blob.content.clone(),
-                &npmrc(&blob.content),
-            )?;
+        // Tools read registries from the repository's `.npmrc`, and Bun from
+        // its `bunfig.toml` too, so a private scope never resolves to the
+        // public package of its name. They get only those registries, never
+        // tokens or settings that change how they run, and the committed
+        // files come back afterwards.
+        let mut settings = context::Replaced::default();
+        for (path, blob) in context.baseline {
+            let sanitized = match path.rsplit('/').next() {
+                Some(".npmrc") => npmrc(&blob.content),
+                Some("bunfig.toml") => bunfig(path, &blob.content)?,
+                _ => continue,
+            };
+            settings.replace(&context.root.join(path), blob.content.clone(), &sanitized)?;
         }
         let result = self.node_locks(context).await;
-        npmrcs.restore()?;
+        settings.restore()?;
         result
     }
     async fn node_locks(&self, context: context::Context<'_>) -> Result<(), Failure> {
@@ -700,6 +698,47 @@ pub(super) fn npmrc(text: &str) -> String {
         })
         .map(|line| format!("{}\n", line.trim()))
         .collect()
+}
+
+/// `bunfig.toml` at `path` with only the registries it names: the URLs of
+/// `install.registry` and `install.scopes`. Credentials are left out, as
+/// every other setting is, a security scanner (which runs a package's code)
+/// among them; for a registry with no token of its own Bun takes the
+/// operator credentials in the run's `~/.npmrc`. A file the Count cannot
+/// read, or a registry URL naming an environment variable, which the run
+/// does not have, stops the run: Bun could fall back to the public registry
+/// where the repository's own installs would not.
+pub(super) fn bunfig(path: &str, text: &str) -> Result<String, String> {
+    let registries = patchula_manager::bunfig::registries(text)
+        .map_err(|why| format!("{path}: the Count cannot read its registries: {why}"))?;
+    let url = |registry: &patchula_manager::bunfig::Registry| -> Result<Option<String>, String> {
+        match registry.url.as_deref() {
+            Some(url) if url.contains('$') => Err(format!(
+                "{path}: a registry URL names an environment variable the run does not have"
+            )),
+            url => Ok(url.map(str::to_owned)),
+        }
+    };
+    let mut install = toml_edit::Table::new();
+    if let Some(registry) = &registries.default
+        && let Some(url) = url(registry)?
+    {
+        install.insert("registry", toml_edit::value(url));
+    }
+    let mut scopes = toml_edit::Table::new();
+    for (scope, registry) in &registries.scopes {
+        if let Some(url) = url(registry)? {
+            scopes.insert(scope, toml_edit::value(url));
+        }
+    }
+    if !scopes.is_empty() {
+        install.insert("scopes", toml_edit::Item::Table(scopes));
+    }
+    let mut document = toml_edit::DocumentMut::new();
+    if !install.is_empty() {
+        document.insert("install", toml_edit::Item::Table(install));
+    }
+    Ok(document.to_string())
 }
 
 /// `.yarnrc.yml` without what the scratch tree lacks: a `yarnPath` release,

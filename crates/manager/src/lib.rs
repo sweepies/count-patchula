@@ -3,6 +3,7 @@
 mod actions;
 mod apm;
 mod bundler;
+pub mod bunfig;
 pub use bundler::{RenderedGemfile, render_gemfile};
 mod copier;
 mod edit;
@@ -943,9 +944,13 @@ impl Scanner {
     /// without them, a scoped package would be looked up on the public
     /// registry, where its name may be someone else's. The node rule also
     /// applies to an npm extractor with npm disabled, which reads `.npmrc`
-    /// for its registries.
+    /// for its registries, and reads Bun's settings with npm's, since a
+    /// Bun project's manifests are npm's when npm is enabled.
     fn registry_file(&self, path: &str) -> bool {
-        (self.npm_enabled() && roles::eco_roles(Manager::Npm, path).registry)
+        (self.npm_enabled()
+            && [Manager::Npm, Manager::Bun]
+                .iter()
+                .any(|m| roles::eco_roles(*m, path).registry))
             || self
                 .config
                 .managers
@@ -990,7 +995,7 @@ impl Scanner {
     pub fn extract(&self, files: &Files) -> Result<Extraction, String> {
         let mut result = Extraction::default();
         let npmrcs = if self.npm_enabled() {
-            result.warnings.extend(npm::env_registry_warnings(files));
+            result.warnings.extend(npm::registry_warnings(files));
             npm::npmrcs(files)
         } else {
             BTreeMap::new()
@@ -1308,6 +1313,8 @@ mod tests {
             ("sub/dir/.npmrc", true, true, Some("sub/dir/.npmrc"), true, true, "npm,bun"),
             (".yarnrc.yml", true, true, Some(".yarnrc.yml"), true, true, "npm,bun"),
             ("sub/dir/.yarnrc.yml", true, true, Some("sub/dir/.yarnrc.yml"), true, true, "npm,bun"),
+            ("bunfig.toml", true, true, Some("bunfig.toml"), true, true, "bun"),
+            ("sub/dir/bunfig.toml", true, true, Some("sub/dir/bunfig.toml"), true, true, "bun"),
             (".nvmrc", true, false, None, false, false, ""),
             ("sub/dir/.nvmrc", true, false, None, false, false, ""),
             (".node-version", true, false, None, false, false, ""),

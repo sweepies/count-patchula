@@ -358,8 +358,16 @@ root is replaced for the run by a copy without `yarnPath`, plugins,
 `.yarn/`, the run closes some hosts (see [what is refused](#what-is-refused))
 and has none of the variables; a `${VAR}` registry stays, so Yarn stops on it.
 The committed files come back afterwards. npm, pnpm, aube and Bun see each `.npmrc` with only its
-`registry=` and `@scope:registry=` lines, so a private scope resolves where
-your own installs would, never to the public package of its name.
+`registry=` and `@scope:registry=` lines, and Bun each `bunfig.toml` with
+only its `install.registry` and `install.scopes` URLs, so a private scope
+resolves where your own installs would, never to the public package of its
+name. Every other `bunfig.toml` setting is left out, its tokens and
+passwords too: Bun sends the operator's credentials for that registry
+instead, and never installs a security scanner (`[install.security]`), which
+runs a package's code. A `bunfig.toml` the Count cannot read (see
+[package registries](/guide/sources/#package-registries)), or one with a
+registry URL naming an environment variable, which the run does not have,
+fails the run instead.
 
 Install scripts are skipped wherever a tool allows it (npm, aube, which also
 writes Yarn Classic locks, Bun, Yarn, and Composer with plugins off too),

@@ -471,18 +471,21 @@ pub(super) fn extracted_registry(value: &str) -> Option<Registry> {
     named(value).registry()
 }
 
-/// The registries a project's `.npmrc` or `.yarnrc.yml` names.
+/// The registries a project's `.npmrc`, `.yarnrc.yml` or `bunfig.toml`
+/// names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Npmrc {
     default: Option<Named>,
     scopes: BTreeMap<String, Named>,
-    /// The file was not read, so it may name any registry for any scope.
-    unread: bool,
+    /// Why the file may name any registry for any scope: it was not read,
+    /// or not understood. The packages under it record this as their
+    /// registry, so their lookups fail.
+    uncertain: Option<String>,
 }
 
 impl Npmrc {
     fn names_any(&self) -> bool {
-        self.unread || self.default.is_some() || !self.scopes.is_empty()
+        self.uncertain.is_some() || self.default.is_some() || !self.scopes.is_empty()
     }
     /// Every registry it names, public or not.
     fn values(&self) -> impl Iterator<Item = &Named> {
@@ -490,10 +493,11 @@ impl Npmrc {
     }
 }
 
-/// A warning for each `.npmrc` or `.yarnrc.yml` registry that names an
-/// environment variable the Count does not have: its packages' lookups
-/// still fail, but the file's name is said once.
-pub(super) fn env_registry_warnings(files: &crate::Files) -> Vec<Warning> {
+/// A warning for each `.npmrc`, `.yarnrc.yml` or `bunfig.toml` registry
+/// that names an environment variable the Count does not have, and for
+/// each `bunfig.toml` the Count cannot read: their packages' lookups still
+/// fail, but the file's name and why are said once.
+pub(super) fn registry_warnings(files: &crate::Files) -> Vec<Warning> {
     let mut out = Vec::new();
     for (path, text) in files {
         let leaf = crate::roles::leaf(path);
@@ -503,6 +507,20 @@ pub(super) fn env_registry_warnings(files: &crate::Files) -> Vec<Warning> {
         let npmrc = match leaf {
             ".npmrc" => npmrc(text),
             ".yarnrc.yml" => yarnrc(text),
+            "bunfig.toml" => match crate::bunfig::registries(text) {
+                Ok(_) => bunfig(text),
+                Err(why) => {
+                    out.push(Warning::new(
+                        Scope::Source {
+                            source: Source::Npm,
+                        },
+                        format!(
+                            "{path}: the Count cannot read its registries: {why}; the npm lookups it steers fail"
+                        ),
+                    ));
+                    continue;
+                }
+            },
             _ => continue,
         };
         for value in npmrc.values() {
@@ -621,14 +639,41 @@ pub(super) fn yarnrc(text: &str) -> Npmrc {
     npmrc
 }
 
-/// The registries each directory's `.npmrc` and `.yarnrc.yml` name, keyed by
-/// directory ("" at the root). A file that names none is left out, so it
-/// does not hide one further up. Where both files name the same, Yarn's wins.
+/// Bun's `install.registry` and `install.scopes` in `bunfig.toml`. A file
+/// [`crate::bunfig::registries`] cannot read may say anything, so every
+/// package under it fails its lookup. A default registry table without a
+/// `url` is Bun's default, npm's public registry.
+pub(super) fn bunfig(text: &str) -> Npmrc {
+    let Ok(registries) = crate::bunfig::registries(text) else {
+        return Npmrc {
+            uncertain: Some("(a bunfig.toml the Count cannot read)".into()),
+            ..Npmrc::default()
+        };
+    };
+    Npmrc {
+        default: registries
+            .default
+            .map(|registry| registry.url.as_deref().map_or(Named::Public, named)),
+        scopes: registries
+            .scopes
+            .into_iter()
+            .filter_map(|(scope, registry)| Some((scope, named(registry.url.as_deref()?))))
+            .collect(),
+        uncertain: None,
+    }
+}
+
+/// The registries each directory's `.npmrc`, `.yarnrc.yml` and
+/// `bunfig.toml` name, keyed by directory ("" at the root). A file that
+/// names none is left out, so it does not hide one further up. Where
+/// several name the same, the later in that order wins: Bun reads
+/// `bunfig.toml` over `.npmrc`.
 pub(super) fn npmrcs(files: &crate::Files) -> BTreeMap<&str, Npmrc> {
     let mut found: BTreeMap<&str, Npmrc> = BTreeMap::new();
     for (leaf, parse) in [
         (".npmrc", npmrc as fn(&str) -> Npmrc),
         (".yarnrc.yml", yarnrc),
+        ("bunfig.toml", bunfig),
     ] {
         for (path, text) in files {
             let directory = match path.rsplit_once('/') {
@@ -639,7 +684,7 @@ pub(super) fn npmrcs(files: &crate::Files) -> BTreeMap<&str, Npmrc> {
             let read = match text.read() {
                 Ok(text) => parse(text),
                 Err(_) => Npmrc {
-                    unread: true,
+                    uncertain: Some("(an npm settings file the Count could not read)".into()),
                     ..Npmrc::default()
                 },
             };
@@ -647,7 +692,9 @@ pub(super) fn npmrcs(files: &crate::Files) -> BTreeMap<&str, Npmrc> {
                 continue;
             }
             let entry = found.entry(directory).or_default();
-            entry.unread |= read.unread;
+            if entry.uncertain.is_none() {
+                entry.uncertain = read.uncertain;
+            }
             if read.default.is_some() {
                 entry.default = read.default;
             }
@@ -671,10 +718,10 @@ pub(super) fn named_for(file: &str, package: &str, npmrcs: &BTreeMap<&str, Npmrc
         directory = directory.rsplit_once('/').map_or("", |(d, _)| d);
     }
     let settings: Vec<&Npmrc> = directories.iter().filter_map(|d| npmrcs.get(d)).collect();
-    // A settings file the Count did not read may set this package's registry,
-    // so its lookup fails rather than guessing past it.
-    if settings.iter().any(|s| s.unread) {
-        return Named::Unusable("(an npm settings file the Count could not read)".into());
+    // A settings file the Count did not read or understand may set this
+    // package's registry, so its lookup fails rather than guessing past it.
+    if let Some(why) = settings.iter().find_map(|s| s.uncertain.as_ref()) {
+        return Named::Unusable(why.clone());
     }
     let scope = package
         .split_once('/')
@@ -688,7 +735,7 @@ pub(super) fn named_for(file: &str, package: &str, npmrcs: &BTreeMap<&str, Npmrc
 }
 
 /// Give each npm-source dependency and each npm or bun locked package the
-/// registry its `.npmrc` or `.yarnrc.yml` names, through the shared
+/// registry its `.npmrc`, `.yarnrc.yml` or `bunfig.toml` names, through the shared
 /// `Origins`. `packageManager` stays on the public registry, since Corepack
 /// does not read them.
 pub(super) fn assign_registries(

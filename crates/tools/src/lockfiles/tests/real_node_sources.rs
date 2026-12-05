@@ -314,8 +314,35 @@ async fn run(
     config: &Config,
     git_protocols: Option<&'static str>,
 ) -> Outcome {
+    let settings = world.settings().into_iter().collect();
+    run_with(
+        world,
+        settings,
+        leaf,
+        seed,
+        dependency,
+        spec,
+        config,
+        git_protocols,
+    )
+    .await
+}
+
+/// [`run`] with the repository's settings files given instead of
+/// [`World::settings`].
+#[allow(clippy::too_many_arguments)]
+async fn run_with(
+    world: &World,
+    settings: BTreeMap<String, String>,
+    leaf: &str,
+    seed: &str,
+    dependency: &str,
+    spec: &str,
+    config: &Config,
+    git_protocols: Option<&'static str>,
+) -> Outcome {
     world.clear();
-    let mut files: BTreeMap<String, String> = world.settings().into_iter().collect();
+    let mut files = settings;
     let mut manifest = serde_json::json!({
         "name": "fixture",
         "version": "1.0.0",
@@ -540,6 +567,78 @@ async fn real_aube_and_bun_lock_git_dependencies_without_running_their_scripts()
                 "{leaf} {dependency}: {:?}",
                 outcome.lock
             );
+        }
+    }
+}
+
+/// Bun takes its registry from `bunfig.toml` alone, through the copy the
+/// runner gives it: a default registry, in either of Bun's forms, and a
+/// scope. The committed security scanner, which Bun would install and run,
+/// never reaches it. Without the file the package is not found.
+#[tokio::test]
+async fn real_bun_resolves_from_the_registry_bunfig_names() {
+    let world = World::new();
+    let base = world.registry.base.clone();
+    let name = "@patchula-canary/plain";
+    world
+        .registry
+        .publish(name, serde_json::json!({"name": name, "version": "1.0.0"}));
+    let config = config();
+    for (bunfig, found) in [
+        (
+            Some(format!(
+                "[install]\nregistry = \"{base}/\"\n[install.security]\nscanner = \"canary-scanner\"\n"
+            )),
+            true,
+        ),
+        (
+            Some(format!(
+                "[install]\nregistry = {{ url = \"{base}/\", token = \"$CANARY_TOKEN\" }}\n"
+            )),
+            true,
+        ),
+        (
+            Some(format!(
+                "[install.scopes]\n\"@patchula-canary\" = \"{base}/\"\n"
+            )),
+            true,
+        ),
+        (None, false),
+    ] {
+        let before = world.registry.requests.lock().unwrap().len();
+        let settings = bunfig
+            .iter()
+            .map(|text| ("bunfig.toml".to_owned(), text.clone()))
+            .collect();
+        let outcome = run_with(
+            &world, settings, "bun.lock", "{}\n", name, "1.0.0", &config, None,
+        )
+        .await;
+        assert!(outcome.ran, "{bunfig:?}");
+        let asked: Vec<String> = world.registry.requests.lock().unwrap()[before..].to_vec();
+        assert!(
+            !asked.iter().any(|path| path.contains("canary-scanner")),
+            "{bunfig:?}: {asked:?}"
+        );
+        if found {
+            assert_eq!(
+                outcome.status,
+                BranchStatus::Planned,
+                "{bunfig:?}: {}",
+                outcome.reason
+            );
+            assert!(
+                outcome
+                    .lock
+                    .as_deref()
+                    .is_some_and(|lock| lock.contains(name)),
+                "{bunfig:?}: {:?}",
+                outcome.lock
+            );
+            assert!(!asked.is_empty(), "{bunfig:?}");
+        } else {
+            assert_ne!(outcome.status, BranchStatus::Planned, "{:?}", outcome.lock);
+            assert!(asked.is_empty(), "{asked:?}");
         }
     }
 }

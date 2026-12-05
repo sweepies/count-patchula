@@ -541,6 +541,17 @@ fn yarnrc_rule(path: &[String], key: &str) -> Rule {
     }
     Rule::Walk
 }
+/// `bunfig.toml`: `install.registry` and each `install.scopes` entry name
+/// the npm registry or they name a private one. A table form, which can
+/// carry credentials, is not public.
+fn bunfig_rule(path: &[String], key: &str) -> Rule {
+    if matches!(path, [install] if install == "install") && key == "registry"
+        || matches!(path, [install, scopes] if install == "install" && scopes == "scopes")
+    {
+        return Rule::Registry;
+    }
+    Rule::Walk
+}
 /// pnpm-workspace.yaml: `.npmrc` settings in YAML — `registry` and
 /// `@scope:registry` keys, and a `registries` map's values — name the
 /// npm registry or they name a private one.
@@ -949,6 +960,11 @@ fn npm_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
         "package.json" => json_public(text, false, &crate::npm::NPM, package_json_rule),
         ".npmrc" => npmrc_public(text),
         ".yarnrc.yml" => yaml_public(text, &crate::npm::NPM, yarnrc_rule),
+        // A file the registry reader rejects fails closed here too.
+        "bunfig.toml" => {
+            crate::bunfig::registries(text).is_ok()
+                && toml_public(text, &crate::npm::NPM, bunfig_rule)
+        }
         "pnpm-workspace.yaml" => yaml_public(text, &crate::npm::NPM, pnpm_rule),
         "pnpm-lock.yaml" | "aube-lock.yaml" => yaml_public(text, &crate::npm::NPM, no_rules),
         "package-lock.json" | "npm-shrinkwrap.json" => {
@@ -1101,6 +1117,35 @@ mod tests {
                 "{text:?}"
             );
         }
+        // bunfig.toml: test settings and npm's own registry are public; any
+        // other registry, a credentialed table or a file the registry
+        // reader rejects is not.
+        for (text, public) in [
+            ("[test]\nroot = \"src\"\n", true),
+            (
+                "[install]\nregistry = \"https://registry.npmjs.org/\"\n",
+                true,
+            ),
+            (
+                "[install.scopes]\nacme = \"https://npm.acme.dev/\"\n",
+                false,
+            ),
+            ("[install]\nregistry = \"$NPM_REGISTRY\"\n", false),
+            (
+                "[install]\nregistry = { url = \"https://registry.npmjs.org/\", token = \"$T\" }\n",
+                false,
+            ),
+            (
+                "[install]\nregistries = \"https://registry.npmjs.org/\"\n",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                read_verdict("bunfig.toml", text, &files),
+                Some(public),
+                "{text:?}"
+            );
+        }
         // Whatever the reason, an unread file is never public, and a file type
         // no verdict covers stays uncovered.
         for unread in [crate::Unread::Failed, crate::Unread::TooDeep] {
@@ -1170,6 +1215,7 @@ mod tests {
         for path in [
             ".npmrc",
             ".yarnrc.yml",
+            "bunfig.toml",
             "pnpm-workspace.yaml",
             "pyproject.toml",
             "uv.toml",
