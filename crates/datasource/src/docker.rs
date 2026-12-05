@@ -70,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 8, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 9, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -201,7 +201,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 8);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 9);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -361,7 +361,7 @@ fn compact_tags<K: Keep>(
 /// Every tag of a `tags/list` page, for a lookup whose `extract` pattern
 /// may read any of them. Public: tests read the cache key from it.
 pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 8, compact_tags::<Every>);
+    patchula_http::Derived::new("oci-tags", 9, compact_tags::<Every>);
 /// The tags of a `tags/list` page some version scheme could read
 /// ([`versionlike`]), for every other lookup.
 pub(crate) const OCI_VERSION_TAGS: patchula_http::Derived<patchula_http::CacheError> =
