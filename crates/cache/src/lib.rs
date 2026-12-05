@@ -176,6 +176,33 @@ pub struct RepositoryScope {
 }
 
 /// A value the Count keeps between runs, under its own namespace.
+/// `value` as its state row keeps it: JSON, through zstd for a
+/// `State::COMPRESSED` type.
+fn encode_state<T: State>(value: &T) -> Result<Vec<u8>> {
+    if !T::COMPRESSED {
+        return Ok(serde_json::to_vec(value)?);
+    }
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
+    {
+        let mut writer = std::io::BufWriter::with_capacity(1 << 16, &mut encoder);
+        serde_json::to_writer(&mut writer, value)?;
+        std::io::Write::flush(&mut writer)?;
+    }
+    Ok(encoder.finish()?)
+}
+
+/// A state row read back as `T`; an error is a row this build cannot read.
+fn decode_state<T: State>(bytes: &[u8]) -> Result<T> {
+    if !T::COMPRESSED {
+        return Ok(serde_json::from_slice(bytes)?);
+    }
+    let decoder = zstd::stream::Decoder::new(bytes)?;
+    Ok(serde_json::from_reader(std::io::BufReader::with_capacity(
+        1 << 16,
+        decoder,
+    ))?)
+}
+
 pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// Names the stored shape. Never reused for a different shape.
     const NAMESPACE: &'static str;
@@ -191,6 +218,11 @@ pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// bump of one misses it with no version bump. Entries survive
     /// releases whose derivation code and dependencies did not change.
     const CODE_VERSIONED: bool = false;
+    /// Whether the value is kept zstd-compressed, serialized through the
+    /// encoder and read back through the decoder, so neither side ever holds
+    /// the whole JSON document: for values that can be large, such as the
+    /// catalog view of an image with hundreds of thousands of tags.
+    const COMPRESSED: bool = false;
     /// What one entry is about: a small serializable struct with named fields.
     type Scope: serde::Serialize;
 }
@@ -724,7 +756,7 @@ impl Cache {
             let Some(bytes) = store.state(&namespace, &scope)? else {
                 return Ok(None);
             };
-            match serde_json::from_slice(&bytes) {
+            match decode_state::<T>(&bytes) {
                 Ok(value) => Ok(Some(value)),
                 Err(_) => {
                     tracing::debug!(%namespace, "cache state does not decode; treating it as a miss");
@@ -739,7 +771,7 @@ impl Cache {
     pub async fn set_state<T: State>(&self, scope: &T::Scope, value: &T) -> Result<()> {
         let namespace = state_namespace::<T>();
         let scope = serde_json::to_string(scope)?;
-        let value = serde_json::to_vec(value)?;
+        let value = encode_state(value)?;
         self.call(move |store| store.set_state(&namespace, &scope, &value))
             .await
     }
@@ -753,7 +785,7 @@ impl Cache {
         let namespace = state_namespace::<T>();
         let rows = entries
             .iter()
-            .map(|(scope, value)| Ok((serde_json::to_string(scope)?, serde_json::to_vec(value)?)))
+            .map(|(scope, value)| Ok((serde_json::to_string(scope)?, encode_state(value)?)))
             .collect::<Result<Vec<_>>>()?;
         self.call(move |store| store.set_states(&namespace, &rows))
             .await
@@ -888,6 +920,56 @@ mod tests {
             .unwrap();
         assert!(dates[0] >= before / 1000 * 1000, "{dates:?}");
         assert_eq!(dates[1], 0);
+    }
+
+    /// A compressed state type's row is zstd, much smaller than its JSON,
+    /// and reads back whole; every other type's row stays plain JSON.
+    #[tokio::test]
+    async fn compressed_state_is_kept_through_zstd() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Tags(Vec<String>);
+        #[derive(Serialize, Deserialize)]
+        struct Plain(u32);
+        #[derive(Serialize)]
+        struct Scope {
+            key: String,
+        }
+        impl State for Tags {
+            const NAMESPACE: &'static str = "test-tags";
+            const VERSION: u32 = 1;
+            const COMPRESSED: bool = true;
+            type Scope = Scope;
+        }
+        impl State for Plain {
+            const NAMESPACE: &'static str = "test-plain";
+            const VERSION: u32 = 1;
+            type Scope = Scope;
+        }
+        let cache = Cache::open(":memory:", Options::default()).await.unwrap();
+        let scope = Scope { key: "k".into() };
+        let tags = Tags((0..100_000).map(|n| format!("commit-{n:040x}")).collect());
+        cache.set_state(&scope, &tags).await.unwrap();
+        cache.set_state(&scope, &Plain(7)).await.unwrap();
+        let row = |namespace: &'static str| {
+            let cache = cache.clone();
+            async move {
+                cache
+                    .read(move |store| {
+                        Ok(store.conn.query_row(
+                            "SELECT value FROM state WHERE namespace LIKE ?1",
+                            [format!("{namespace}@%")],
+                            |row| row.get::<_, Vec<u8>>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let stored = row("test-tags").await;
+        assert!(stored.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]));
+        assert!(stored.len() * 4 < serde_json::to_vec(&tags).unwrap().len());
+        assert_eq!(cache.state::<Tags>(&scope).await.unwrap(), Some(tags));
+        assert_eq!(row("test-plain").await, b"7");
     }
 
     /// Migration 014 drops state rows keyed under the retired per-build
