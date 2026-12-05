@@ -93,10 +93,29 @@ impl Runner {
     /// and readers differ on quotes, backslashes and `#`, so a user or
     /// password holding any is left out.
     pub(super) fn netrc(&self) -> (String, Vec<String>, Vec<&Credential>) {
+        self.netrc_where(|_| true)
+    }
+
+    /// The `.netrc` `netrc` writes, for the entries `urls` fall under alone,
+    /// as a lookup finds a URL's entry, and the entries used: a run that
+    /// fetches only those URLs gets no other host's credentials.
+    pub(super) fn netrc_for(&self, urls: &[String]) -> (String, Vec<&Credential>) {
+        let wanted: Vec<&Credential> = urls
+            .iter()
+            .filter_map(|url| patchula_http::entry_for(&self.entries, url))
+            .collect();
+        let (netrc, _, entries) = self.netrc_where(|entry| wanted.contains(&entry));
+        (netrc, entries)
+    }
+
+    fn netrc_where(
+        &self,
+        keep: impl Fn(&Credential) -> bool,
+    ) -> (String, Vec<String>, Vec<&Credential>) {
         let mut netrc = String::new();
         let mut hosts = Vec::new();
         let mut entries = Vec::new();
-        for entry in self.by_host() {
+        for entry in self.by_host().filter(|entry| keep(entry)) {
             let Auth::Basic { username, password } = &entry.auth else {
                 continue;
             };
@@ -475,6 +494,30 @@ mod tests {
         let (netrc, hosts, _) = runner.netrc();
         assert_eq!(netrc, "machine php.acme.dev login ci password pw\n");
         assert_eq!(hosts, ["php.acme.dev"]);
+    }
+
+    /// A run that fetches some URLs gets the `.netrc` lines of the entries
+    /// they fall under and no other.
+    #[test]
+    fn netrc_for_holds_only_the_hosts_a_run_fetches() {
+        let runner = runner(vec![
+            entry("https://py.acme.dev", basic("ci", "pw")).for_tools(),
+            entry("https://proxy.acme.dev", basic("go", "pw2")).for_tools(),
+            entry("https://other.acme.dev", basic("x", "y")).for_tools(),
+            entry("https://token.acme.dev", bearer("t")).for_tools(),
+        ]);
+        let (netrc, entries) = runner.netrc_for(&[
+            "https://py.acme.dev/simple".to_owned(),
+            "https://proxy.acme.dev".to_owned(),
+            "https://token.acme.dev/simple".to_owned(),
+            "https://proxy.golang.org".to_owned(),
+        ]);
+        assert_eq!(
+            netrc,
+            "machine py.acme.dev login ci password pw\nmachine proxy.acme.dev login go password pw2\n"
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(runner.netrc_for(&[]).0, "");
     }
 
     #[test]

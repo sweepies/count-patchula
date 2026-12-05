@@ -115,7 +115,154 @@ fn changed(before: &Value, after: &Value) -> Vec<String> {
 /// What `mise lock` runs with for its followed tools: the variables, the
 /// credentials they hold, and the files written for the run, removed when
 /// dropped.
-type Followed = (Vec<(String, String)>, credentials::Held, context::Private);
+type FollowedRun = (Variables, credentials::Held, context::Private);
+
+/// Environment variables for a run, by name.
+type Variables = Vec<(String, String)>;
+
+/// The sources the project's configuration sends the selected tools to,
+/// which `mise lock` runs without, by lock key.
+#[derive(Default)]
+struct Sources {
+    /// npm tools: the package and the registry it is installed from.
+    npm: BTreeMap<String, (String, String)>,
+    /// pypi and pipx tools: their recorded Python index list
+    /// (`pypi_indexes`).
+    pypi: BTreeMap<String, String>,
+    /// go tools: the `GOPROXY` list mise lists them from.
+    go: BTreeMap<String, String>,
+}
+
+/// `url` when it is an https URL without credentials, as a followed source
+/// is.
+fn https(url: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(url).ok().filter(|url| {
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+    })
+}
+
+/// The Python indexes of a recorded index list, as `mise lock` 2026.12.0
+/// reads them: the first, `pypi.registry_url`'s simple form, which mise
+/// lists the tool from and makes uv's default index when it runs `uv lock`
+/// for the tool's dependency graph, and the uv index strategy across all of
+/// them, when there are several. `None` unless each is an https URL without
+/// credentials.
+fn pypi_indexes(recorded: &str) -> Option<(Option<&str>, Vec<String>)> {
+    let (strategy, indexes) = patchula_mise::python_indexes(recorded);
+    let indexes = indexes
+        .into_iter()
+        .map(|index| https(index).map(|_| index.trim_end_matches('/').to_owned()))
+        .collect::<Option<Vec<_>>>()?;
+    Some((strategy, indexes))
+}
+
+/// The proxies of a recorded `GOPROXY` list, when each entry is `direct`,
+/// `off` or an https proxy.
+fn go_proxies(chain: &str) -> Option<Vec<&str>> {
+    chain
+        .split([',', '|'])
+        .filter(|entry| !matches!(*entry, "direct" | "off"))
+        .map(|proxy| https(proxy).map(|_| proxy))
+        .collect()
+}
+
+/// The one source the selected tools of a backend (`kind`, by manifest name)
+/// are installed from, where any is `followed`: each tool's followed source,
+/// or `public`. mise reads one per run, so two fail. `None` when it is the
+/// public one.
+fn one_source<'a>(
+    selected: &BTreeSet<String>,
+    manifest: &BTreeMap<String, String>,
+    kind: fn(patchula_mise::Followed<'_>) -> bool,
+    followed: &'a BTreeMap<String, String>,
+    public: &'a str,
+    sources: &str,
+) -> Result<Option<&'a str>, String> {
+    if !followed.keys().any(|key| selected.contains(key)) {
+        return Ok(None);
+    }
+    let mut found: Option<(&str, &str)> = None;
+    for key in selected {
+        if !manifest
+            .get(key)
+            .and_then(|name| patchula_mise::followed(name))
+            .is_some_and(kind)
+        {
+            continue;
+        }
+        let source = followed.get(key).map_or(public, String::as_str);
+        match found {
+            Some((other, known)) if known != source => {
+                return Err(format!(
+                    "mise.lock is not regenerated: {key} and {other} are installed from different {sources}, {source} and {known}"
+                ));
+            }
+            Some(_) => {}
+            None => found = Some((key, source)),
+        }
+    }
+    Ok(found
+        .map(|(_, source)| source)
+        .filter(|source| *source != public))
+}
+
+/// The variables that send `mise lock` to the Python indexes and Go module
+/// proxies `sources` sends the selected tools to, and the URLs it fetches
+/// there, whose credentials go with the run. mise 2026.12.0 lists a pypi
+/// tool from `pypi.registry_url` and a go tool from `GOPROXY` itself, and
+/// locks an exact version without listing it, wherever it is served. It
+/// reads a pypi tool's own files for its dependency graph from that first
+/// index alone, and runs `uv lock` for the rest with that index as the
+/// default, the lowest priority, passing uv's own variables through:
+/// `UV_INDEX` with every index in order puts them ahead of it, first index
+/// first, as uv asks them when mise installs the tool, and
+/// `UV_INDEX_STRATEGY` keeps the recorded strategy. A cargo tool needs
+/// none: mise lists cargo versions from crates.io's index whatever the
+/// registry, and runs no `cargo` to lock one.
+fn followed_sources(
+    selected: &BTreeSet<String>,
+    manifest: &BTreeMap<String, String>,
+    sources: &Sources,
+) -> Result<(Variables, Vec<String>), String> {
+    use patchula_mise::Followed;
+    let mut env = Vec::new();
+    let mut urls = Vec::new();
+    if let Some(recorded) = one_source(
+        selected,
+        manifest,
+        |kind| matches!(kind, Followed::Pypi(_)),
+        &sources.pypi,
+        patchula_mise::PYPI_SIMPLE,
+        "Python indexes",
+    )? {
+        let (strategy, indexes) = pypi_indexes(recorded).ok_or_else(|| {
+            format!(
+                "mise.lock is not regenerated: {recorded} is not a list of https Python indexes"
+            )
+        })?;
+        env.push((
+            "MISE_PYPI_REGISTRY_URL".into(),
+            format!("{}/{{}}/", indexes[0]),
+        ));
+        if let Some(strategy) = strategy {
+            env.push(("UV_INDEX".into(), indexes.join(" ")));
+            env.push(("UV_INDEX_STRATEGY".into(), strategy.to_owned()));
+        }
+        urls.extend(indexes);
+    }
+    if let Some(chain) = one_source(
+        selected,
+        manifest,
+        |kind| matches!(kind, Followed::Go(_)),
+        &sources.go,
+        patchula_mise::DEFAULT_GOPROXY,
+        "Go module proxies",
+    )? {
+        env.push(("GOPROXY".into(), chain.to_owned()));
+        urls.extend(go_proxies(chain).into_iter().flatten().map(str::to_owned));
+    }
+    Ok((env, urls))
+}
 
 /// The npm user configuration that sends `mise lock` to the registries the
 /// selected tools are `followed` to (lock key to npm package and registry):
@@ -659,30 +806,45 @@ fn task_declarations(
 }
 
 impl Runner {
-    /// The user configuration that sends `mise lock` to the registries the
-    /// selected tools are `followed` to (`followed_npmrc`), written for the
-    /// run, as the variable that names it and the credentials it holds.
+    /// What sends `mise lock` to the sources the selected tools are
+    /// followed to: the npm user configuration (`followed_npmrc`), the
+    /// Python index and Go proxies (`followed_sources`), and a `.netrc` with
+    /// the operator's credentials for those, which mise reads for its own
+    /// requests (`MISE_NETRC_FILE`) and uv for the graph (`NETRC`). Files
+    /// are written for the run.
     fn followed_registries(
         &self,
         driver: &Path,
         directory: &str,
         selected: &BTreeSet<String>,
-        followed: &BTreeMap<String, (String, String)>,
-    ) -> Result<Followed, Failure> {
+        manifest: &BTreeMap<String, String>,
+        sources: &Sources,
+    ) -> Result<FollowedRun, Failure> {
         let mut written = context::Private::default();
-        let Some((npmrc, entries)) = followed_npmrc(&self.registries, selected, followed)? else {
-            return Ok((Vec::new(), credentials::Held::default(), written));
-        };
-        let config = driver.join(format!("mise-lock-{}.npmrc", hash(directory.as_bytes())));
-        written.write(&config, &npmrc)?;
-        Ok((
-            vec![(
+        let mut env: Vec<(String, String)> = Vec::new();
+        let mut entries: Vec<&patchula_http::Credential> = Vec::new();
+        let name = hash(directory.as_bytes());
+        if let Some((npmrc, used)) = followed_npmrc(&self.registries, selected, &sources.npm)? {
+            let config = driver.join(format!("mise-lock-{name}.npmrc"));
+            written.write(&config, &npmrc)?;
+            env.push((
                 "NPM_CONFIG_USERCONFIG".into(),
                 config.to_string_lossy().into_owned(),
-            )],
-            credentials::Held::of(entries),
-            written,
-        ))
+            ));
+            entries.extend(used);
+        }
+        let (variables, urls) = followed_sources(selected, manifest, sources)?;
+        env.extend(variables);
+        let (netrc, used) = self.netrc_for(&urls);
+        if !netrc.is_empty() {
+            let file = driver.join(format!("mise-lock-{name}.netrc"));
+            written.write(&file, &netrc)?;
+            let file = file.to_string_lossy().into_owned();
+            env.push(("MISE_NETRC_FILE".into(), file.clone()));
+            env.push(("NETRC".into(), file));
+            entries.extend(used);
+        }
+        Ok((env, credentials::Held::of(entries), written))
     }
 
     pub(super) async fn mise_lock(
@@ -719,17 +881,34 @@ impl Runner {
                 .filter_map(|job| job.package().map(lock_key))
                 .collect()
         };
-        // The registries the project's `[env]` sends npm tools to, which
-        // `mise lock` runs without: each selected tool's, by lock key, with
-        // the npm package it names. A maintenance run leaves a tool whose
-        // registry the Count cannot request as it is locked.
-        let mut followed: BTreeMap<String, (String, String)> = BTreeMap::new();
+        // The sources the project's configuration sends tools to, which
+        // `mise lock` runs without: each selected tool's, by lock key. A
+        // maintenance run leaves a tool whose source the Count cannot hand
+        // mise as it is locked.
+        let mut sources = Sources::default();
         for (name, registry) in jobs.iter().flat_map(|job| &job.registries) {
+            use patchula_mise::Followed;
             let key = lock_key(name);
-            let usable = reqwest::Url::parse(registry).ok().filter(|url| {
-                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
-            });
-            let (Some(url), Some(package)) = (usable, patchula_mise::npm_package(name)) else {
+            let usable = match patchula_mise::followed(name) {
+                Some(Followed::Npm(package)) => https(registry).map(|url| {
+                    sources
+                        .npm
+                        .insert(key.clone(), (package.to_owned(), url.to_string()));
+                }),
+                Some(Followed::Pypi(_)) => pypi_indexes(registry).map(|_| {
+                    sources.pypi.insert(key.clone(), registry.clone());
+                }),
+                Some(Followed::Go(_)) => go_proxies(registry).map(|_| {
+                    sources.go.insert(key.clone(), registry.clone());
+                }),
+                // mise lists cargo versions from crates.io's index whatever
+                // the registry, so only an update's exact target locks one
+                // as its registry would: a maintenance bump would come from
+                // crates.io.
+                Some(Followed::Cargo(_)) => (!maintenance).then_some(()),
+                None => None,
+            };
+            if usable.is_none() {
                 if maintenance {
                     selected.remove(&key);
                     continue;
@@ -738,8 +917,7 @@ impl Runner {
                     "mise.lock is not regenerated: {name} is installed from {registry}, where `mise lock` cannot resolve it"
                 )
                 .into());
-            };
-            followed.insert(key, (package.to_owned(), url.to_string()));
+            }
         }
         let work = driver.join(format!("mise-lock-{}", hash(directory.as_bytes())));
         // mise places a lockfile's sidecars by the names of its directory
@@ -946,11 +1124,13 @@ impl Runner {
             ]);
         }
         args.extend(manifest.values().cloned());
-        // mise's embedded aube reads the followed registries, and the
+        // mise's embedded aube reads the followed npm registries, and the
         // operator's credentials for them, from a user configuration, as it
-        // reads them from `[env]` where mise exports it.
+        // reads them from `[env]` where mise exports it; mise reads the
+        // Python index and Go proxies from the variables `[env]` and
+        // `[settings]` would set.
         let (env, held, _written) =
-            self.followed_registries(driver, directory, &selected, &followed)?;
+            self.followed_registries(driver, directory, &selected, &manifest, &sources)?;
         self.tool(
             driver,
             Invocation {
@@ -1012,9 +1192,24 @@ impl Runner {
                 return Err(format!("mise lock dropped an existing platform for {name}").into());
             }
             // mise writes an entry without its graph when it cannot resolve
-            // one, and removes the old graph's sidecar.
+            // one, and removes the old graph's sidecar. mise 2026.12.0
+            // resolves a pypi tool's graph from its first index alone, so a
+            // version only a later index of a followed list serves, which
+            // uv installs, is locked without one.
             if !graph_kinds(&before["tools"][key]).is_subset(&graph_kinds(&after["tools"][key])) {
-                return Err(format!("mise lock dropped the dependency graph of {name}").into());
+                let indexes = sources
+                    .pypi
+                    .get(key)
+                    .map(|recorded| patchula_mise::python_indexes(recorded).1)
+                    .filter(|indexes| indexes.len() > 1);
+                return Err(match indexes {
+                    Some(indexes) => format!(
+                        "mise lock dropped the dependency graph of {name}: mise resolves a pipx tool's graph from the first of its Python indexes alone, {}, so a version only a later index serves locks without one",
+                        indexes[0]
+                    ),
+                    None => format!("mise lock dropped the dependency graph of {name}"),
+                }
+                .into());
             }
             for entry in entries {
                 for sidecar in sidecars(entry)? {
@@ -1269,6 +1464,152 @@ mod tests {
         let mut both = selected.clone();
         both.insert("npm:eslint".into());
         assert!(followed_npmrc(&credentials, &both, &split).is_err());
+    }
+
+    fn keys(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// A pypi tool's recorded index list sends mise to its first index, the
+    /// one `pypi.registry_url` names, and uv to every index in order with
+    /// the recorded strategy; a go tool's list goes to `GOPROXY` as
+    /// recorded. Only usable https sources count.
+    #[test]
+    fn followed_sources_become_the_variables_mise_reads() {
+        assert_eq!(
+            pypi_indexes("first-index: https://py.acme.dev/simple/, https://pypi.org/simple"),
+            Some((
+                Some("first-index"),
+                vec![
+                    "https://py.acme.dev/simple".to_owned(),
+                    "https://pypi.org/simple".to_owned()
+                ]
+            ))
+        );
+        assert_eq!(
+            pypi_indexes("https://py.acme.dev/simple"),
+            Some((None, vec!["https://py.acme.dev/simple".to_owned()]))
+        );
+        for unusable in [
+            "http://py.acme.dev/simple",
+            "https://ci@py.acme.dev/simple",
+            "first-index: https://pypi.org/simple, file:///simple",
+            "newest: https://py.acme.dev/simple, https://pypi.org/simple",
+        ] {
+            assert!(pypi_indexes(unusable).is_none(), "{unusable}");
+        }
+        assert_eq!(
+            go_proxies("https://a.acme.dev|https://b.acme.dev,direct"),
+            Some(vec!["https://a.acme.dev", "https://b.acme.dev"])
+        );
+        assert_eq!(
+            go_proxies("https://a.acme.dev,off"),
+            Some(vec!["https://a.acme.dev"])
+        );
+        assert!(go_proxies("file:///cache,direct").is_none());
+        assert!(go_proxies("http://a.acme.dev").is_none());
+
+        let manifest: BTreeMap<String, String> = [
+            ("pipx:black", "pipx:black"),
+            ("pipx:ruff", "pipx:ruff"),
+            ("go:example.com/acme/tool", "go:example.com/acme/tool"),
+            ("go:example.com/other", "go:example.com/other"),
+            ("cargo:acme-tool", "cargo:acme-tool"),
+            ("node", "node"),
+        ]
+        .into_iter()
+        .map(|(key, name)| (key.to_owned(), name.to_owned()))
+        .collect();
+        let sources = Sources {
+            pypi: [(
+                "pipx:black".to_owned(),
+                "https://py.acme.dev/simple".to_owned(),
+            )]
+            .into(),
+            go: [(
+                "go:example.com/acme/tool".to_owned(),
+                "https://proxy.acme.dev,direct".to_owned(),
+            )]
+            .into(),
+            ..Sources::default()
+        };
+        let (env, urls) = followed_sources(
+            &keys(&[
+                "pipx:black",
+                "go:example.com/acme/tool",
+                "cargo:acme-tool",
+                "node",
+            ]),
+            &manifest,
+            &sources,
+        )
+        .unwrap();
+        assert_eq!(
+            env,
+            [
+                (
+                    "MISE_PYPI_REGISTRY_URL".to_owned(),
+                    "https://py.acme.dev/simple/{}/".to_owned()
+                ),
+                (
+                    "GOPROXY".to_owned(),
+                    "https://proxy.acme.dev,direct".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            urls,
+            ["https://py.acme.dev/simple", "https://proxy.acme.dev"]
+        );
+        // Several indexes reach uv ahead of mise's default, in order, with
+        // their strategy, and each host's credentials go with the run.
+        let listed = Sources {
+            pypi: [(
+                "pipx:black".to_owned(),
+                "unsafe-best-match: https://py.acme.dev/simple, https://extra.acme.dev/simple"
+                    .to_owned(),
+            )]
+            .into(),
+            ..Sources::default()
+        };
+        let (env, urls) = followed_sources(&keys(&["pipx:black"]), &manifest, &listed).unwrap();
+        assert_eq!(
+            env,
+            [
+                (
+                    "MISE_PYPI_REGISTRY_URL".to_owned(),
+                    "https://py.acme.dev/simple/{}/".to_owned()
+                ),
+                (
+                    "UV_INDEX".to_owned(),
+                    "https://py.acme.dev/simple https://extra.acme.dev/simple".to_owned()
+                ),
+                (
+                    "UV_INDEX_STRATEGY".to_owned(),
+                    "unsafe-best-match".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            urls,
+            [
+                "https://py.acme.dev/simple",
+                "https://extra.acme.dev/simple"
+            ]
+        );
+        // Followed tools that are not selected send nothing.
+        let (env, urls) =
+            followed_sources(&keys(&["node", "pipx:ruff"]), &manifest, &sources).unwrap();
+        assert!(env.is_empty() && urls.is_empty());
+        // One run cannot send a public tool and a followed tool of the same
+        // backend to their own sources.
+        for both in [
+            keys(&["pipx:black", "pipx:ruff"]),
+            keys(&["go:example.com/acme/tool", "go:example.com/other"]),
+        ] {
+            let err = followed_sources(&both, &manifest, &sources).unwrap_err();
+            assert!(err.contains("installed from different"), "{err}");
+        }
     }
 
     #[test]

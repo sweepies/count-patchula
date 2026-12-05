@@ -2222,6 +2222,7 @@ explicit = { version = "4.0.0", registry = "crates-io" }
         emitted,
         [
             ("Cargo.toml", "plain", "1.0.0"),
+            ("Cargo.toml", "private", "3.0.0"),
             ("Cargo.toml", "serde", "1.0.0"),
             ("Cargo.toml", "explicit", "4.0.0"),
             ("member/Cargo.toml", "plain", "1.0.0"),
@@ -2254,12 +2255,6 @@ explicit = { version = "4.0.0", registry = "crates-io" }
                 "a git dependency, not looked up on crates.io"
             ),
             (
-                "Cargo.toml",
-                Some(11),
-                "private",
-                "from the alternate registry `acme`, which the Count does not look up"
-            ),
-            (
                 "member/Cargo.toml",
                 Some(2),
                 "shared",
@@ -2267,6 +2262,116 @@ explicit = { version = "4.0.0", registry = "crates-io" }
             ),
         ]
     );
+}
+
+/// A crate a manifest takes from another registry is looked up in that
+/// registry's sparse index, which a `[registries]` table in a Cargo
+/// configuration that applies names, or `registry-index` gives outright;
+/// its lock entry from that registry resolves it. A registry the repository
+/// does not define, a Git index, and a replaced registry fail its lookup.
+#[test]
+fn cargo_crates_from_another_registry_follow_its_sparse_index() {
+    const ACME: &str = "sparse+https://crates.acme.dev/index/";
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nprivate = { version = \"1.0\", registry = \"acme\" }\nindexed = { version = \"2.0\", registry-index = \"sparse+https://crates.acme.dev/index\" }\nserde = \"1.0\"\n";
+    let lock = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"private\",\n \"serde\",\n]\n\n[[package]]\nname = \"private\"\nversion = \"1.4.0\"\nsource = \"sparse+https://crates.acme.dev/index/\"\n\n[[package]]\nname = \"private\"\nversion = \"1.9.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let found = |cargo_config: Option<&str>| {
+        let mut files = vec![("Cargo.toml", manifest), ("Cargo.lock", lock)];
+        if let Some(cargo_config) = cargo_config {
+            files.push((".cargo/config.toml", cargo_config));
+        }
+        let files: Files = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+            .collect();
+        let mut config = config();
+        config.managers = vec![Manager::Cargo];
+        Scanner::new(&config)
+            .unwrap()
+            .extract(&files)
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .filter(|d| d.file == "Cargo.toml")
+            .map(|d| {
+                (
+                    d.name,
+                    d.resolved,
+                    d.registry.map(|r| r.recorded().to_owned()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let defined = "[registries.acme]\nindex = \"sparse+https://crates.acme.dev/index/\"\n";
+    assert_eq!(
+        found(Some(defined)),
+        [
+            // The lock's entry from the registry resolves it, not crates.io's
+            // crate of the same name.
+            (
+                "private".to_owned(),
+                Some("1.4.0".to_owned()),
+                Some(ACME.to_owned())
+            ),
+            ("indexed".to_owned(), None, Some(ACME.to_owned())),
+            ("serde".to_owned(), Some("1.0.200".to_owned()), None),
+        ]
+    );
+    // crates.io named by its index is crates.io.
+    let public = "[registries.acme]\nindex = \"sparse+https://index.crates.io/\"\n";
+    assert_eq!(found(Some(public))[0].2, None);
+    let failed = |config: Option<&str>| {
+        let private = found(config).into_iter().next().unwrap();
+        assert_eq!(private.0, "private");
+        private.2.filter(|r| !r.starts_with("sparse+https://"))
+    };
+    for config in [
+        None,
+        Some("[registries.acme]\nindex = \"https://github.com/acme/crates-index\"\n"),
+        Some("[registries.acme]\nindex = \"sparse+http://crates.acme.dev/index/\"\n"),
+        Some("[registries.acme]\ntoken = \"x\"\n"),
+        Some(
+            "[registries.acme]\nindex = \"sparse+https://crates.acme.dev/index/\"\n\n[source.acme]\nreplace-with = \"vendored\"\n",
+        ),
+        Some("[registries\n"),
+    ] {
+        assert!(failed(config).is_some(), "{config:?}");
+    }
+    // Cargo reads the configurations in the folder it runs in and above, so
+    // a member's registry table defines the registry for that member alone.
+    let member = "[package]\nname = \"m\"\nversion = \"0.1.0\"\n\n[dependencies]\nprivate = { version = \"1.0\", registry = \"acme\" }\n";
+    let files: Files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", member),
+        ("b/Cargo.toml", member),
+        ("b/.cargo/config.toml", defined),
+    ]
+    .iter()
+    .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+    .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Cargo];
+    let registries: Vec<(String, Option<String>)> = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .filter(|d| d.name == "private")
+        .map(|d| (d.file, d.registry.map(|r| r.recorded().to_owned())))
+        .collect();
+    assert_eq!(registries.len(), 2, "{registries:?}");
+    for (file, registry) in registries {
+        if file == "b/Cargo.toml" {
+            assert_eq!(registry.as_deref(), Some(ACME));
+        } else {
+            // Undefined for a/, so its lookup fails rather than read b/'s
+            // registry or crates.io.
+            assert!(
+                registry.is_some_and(|r| !r.starts_with("sparse+https://")),
+                "{file}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -4769,47 +4874,40 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     ] {
         assert!(fails(lookup(&files, "cargo:ripgrep")), "{files:?}");
     }
-    let cargo = [
-        ("app/mise.toml", tools),
+    // mise runs `cargo install`, uv and pipx in the tool's install folder,
+    // outside the project: no Cargo configuration, pip configuration or
+    // Python index setting of the project reaches them, however it reads.
+    let pypi = format!("{tools}\n\"pypi:requests\" = \"25.0.0\"\n");
+    for (name, config) in [
         (
             ".cargo/config.toml",
             "[source.crates-io]\nreplace-with = \"acme\"\n\n[source.acme]\nregistry = \"https://crates.acme.dev/index\"\n",
         ),
-    ];
-    assert!(fails(lookup(&cargo, "cargo:ripgrep")));
-    assert_eq!(lookup(&cargo, "npm:@acme/cli"), None);
-    // An index named by a lookalike host, or by the registry table's own
-    // `index`, is not crates.io's.
-    for config in [
-        "[registries.acme]\nindex = \"https://index.crates.io.corp/\"\n",
-        "[registry]\nindex = \"sparse+https://index.crates.io/\"\n",
-        "[registries.crates-io-mirror]\nindex = \"https://github.com/rust-lang/crates.io-index.acme\"\n",
-    ] {
-        let files = [("app/mise.toml", tools), (".cargo/config.toml", config)];
-        assert!(fails(lookup(&files, "cargo:ripgrep")), "{config}");
-    }
-    // The crates.io indexes spelled exactly are public.
-    let public_index = [
-        ("app/mise.toml", tools),
         (
-            ".cargo/config.toml",
-            "[registries.acme]\nindex = \"sparse+https://index.crates.io/\"\n\n[registries.mirror]\nindex = \"https://github.com/rust-lang/crates.io-index\"\n",
+            "app/.cargo/config.toml",
+            "[registries.acme]\nindex = \"https://index.crates.io.corp/\"\n",
         ),
-    ];
-    assert_eq!(lookup(&public_index, "cargo:ripgrep"), None);
-
-    // Any pip configuration fails a mise pypi tool: pip's parser accepts
-    // more spellings than the Count can check safely.
-    let pypi = format!("{tools}\n\"pypi:requests\" = \"25.0.0\"\n");
-    for config in [
-        "timeout = 10\n",
-        "[global]\n--index-url = https://pypi.acme.dev/simple\n",
-        "[global]\n# note\rindex-url = https://pypi.acme.dev/simple\n",
+        (".cargo/config", "[registry\n"),
+        (
+            "app/pip.conf",
+            "[global]\nindex-url = https://pypi.acme.dev/simple\n",
+        ),
+        (
+            "pip.ini",
+            "[global]\n# note\rindex-url = https://pypi.acme.dev/simple\n",
+        ),
+        (
+            "app/uv.toml",
+            "[[index]]\nurl = \"https://pypi.acme.dev/simple\"\ndefault = true\n",
+        ),
+        (
+            "pyproject.toml",
+            "[[tool.uv.index]]\nurl = \"https://pypi.acme.dev/simple\"\n",
+        ),
     ] {
-        for name in ["app/pip.conf", "pip.ini"] {
-            let files = [("app/mise.toml", pypi.as_str()), (name, config)];
-            assert!(fails(lookup(&files, "pypi:requests")), "{name}: {config}");
-            assert_eq!(lookup(&files, "node"), None, "{name}: {config}");
+        let files = [("app/mise.toml", pypi.as_str()), (name, config)];
+        for tool in ["cargo:ripgrep", "pypi:requests", "node"] {
+            assert_eq!(lookup(&files, tool), None, "{name}: {tool}");
         }
     }
 }
@@ -4957,15 +5055,23 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
     // A variable moves a tool only when it changes where that tool comes from:
-    // python-build's and rustup's mirrors, never mise's own downloads (jq,
-    // node, erlang, go), and not code that runs in the project's own install.
+    // python-build's definitions and rustup's mirrors, never mise's own
+    // downloads (jq, node, erlang, go), not a mirror a compiled Python's
+    // source archive downloads from, and not code that runs in the project's
+    // own install.
     for (variable, python, rust) in [
         ("BAO_CONFIG_PATH = \"/opt/bao.hcl\"", false, false),
         (
             "PYTHON_BUILD_MIRROR_URL = \"https://py.acme.dev\"",
+            false,
+            false,
+        ),
+        (
+            "PYTHON_BUILD_DEFINITIONS = \"{{config_root}}/python\"",
             true,
             false,
         ),
+        ("PYTHON_BUILD_ROOT = \"/opt/python-build\"", true, false),
         (
             "RUSTUP_UPDATE_ROOT = \"https://rustup.acme.dev\"",
             false,
@@ -4992,6 +5098,19 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let pnpm = format!("{text}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
         assert_eq!(lookup(&pnpm, "npm:@acme/cli"), None, "{variable}");
     }
+    // ruby-build's likewise: its definitions move Ruby, its mirrors do not.
+    let ruby = |variable: &str| {
+        lookup(
+            &format!("[tools]\nruby = \"3.4.0\"\n\n[env]\n{variable}\n"),
+            "ruby",
+        )
+    };
+    assert!(fails(ruby("RUBY_BUILD_DEFINITIONS = \"/opt/ruby\"")));
+    assert!(fails(ruby("RUBY_BUILD_ROOT = \"/opt/ruby-build\"")));
+    assert_eq!(
+        ruby("RUBY_BUILD_MIRROR_URL = \"https://ruby.acme.dev\""),
+        None
+    );
     // A home moves npm tools only for an installer that sees `[env]`.
     let home = format!("{tools}\n[env]\nHOME = \"{{{{config_root}}}}\"\n");
     assert_eq!(lookup(&home, "npm:@acme/cli"), None);
@@ -5047,16 +5166,33 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
         assert!(fails(lookup(&text, name)), "{name}");
     }
-    // The go command's variables move go tools, prefix and all.
+    // The go command's other variables move go tools, prefix and all; its
+    // module proxies are followed.
     for variable in [
-        "GOPROXY = \"https://goproxy.acme.dev\"",
-        "GOPRIVATE = \"acme.dev/*\"",
+        "GOFLAGS = \"-mod=mod\"",
+        "GOENV = \"{{config_root}}/go.env\"",
     ] {
         let text = format!("[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\n{variable}\n");
         assert!(fails(lookup(&text, "go:acme.dev/tool")), "{variable}");
     }
     let unrelated = "[tools]\n\"go:acme.dev/tool\" = \"1.0.0\"\n\n[env]\nMBX_DISPLAY = \"plain\"\n";
     assert_eq!(lookup(unrelated, "go:acme.dev/tool"), None);
+    // `gem install` runs without Bundler; RubyGems' own variables and the
+    // homes its `gemrc` is read from move gem tools.
+    let gem = |variable: &str| {
+        lookup(
+            &format!("[tools]\n\"gem:rubocop\" = \"1.0.0\"\n\n[env]\n{variable}\n"),
+            "gem:rubocop",
+        )
+    };
+    assert_eq!(gem("BUNDLE_MIRROR__ALL = \"https://gems.acme.dev\""), None);
+    for variable in [
+        "GEMRC = \"{{config_root}}/.gemrc\"",
+        "GEM_SPEC_CACHE = \"/opt/specs\"",
+        "XDG_CONFIG_HOME = \"/opt/config\"",
+    ] {
+        assert!(fails(gem(variable)), "{variable}");
+    }
     // A backend the Count does not know may read any variable.
     let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
     assert!(fails(lookup(spinel, "spinel:acme/tool")));
@@ -5511,6 +5647,332 @@ fn mise_npm_tools_follow_the_registry_their_installer_reads_from_env() {
         ),
     ];
     assert!(fails(lookup(&files, "npm:@acme/cli")));
+}
+
+/// A `pipx:` tool is looked up in the indexes uv or pip would install it
+/// from: `pypi.registry_url`'s simple index (which mise hands both as
+/// `UV_INDEX` / `PIP_INDEX_URL`, over `[env]`), then uv's extra indexes and
+/// default index, recorded with the uv strategy across them (pip's extra
+/// indexes take the best version, as `unsafe-best-match` does). What the
+/// Count cannot reproduce fails, each with its reason.
+#[test]
+fn mise_pypi_tools_follow_the_indexes_uv_and_pip_install_from() {
+    let tools = "[tools]\n\"pipx:acme-cli\" = \"1.0.0\"\nansible = \"10.0.0\"\n\"pipx:git+https://github.com/acme/cli.git\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
+    let one = |extra: &str, name: &str| {
+        registry_of(
+            Manager::Mise,
+            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
+            "mise.toml",
+            name,
+        )
+    };
+    let pypi = "https://pypi.org/simple";
+    for (extra, expected) in [
+        // mise lists and installs from `pypi.registry_url`; uv falls back to
+        // PyPI after it.
+        (
+            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
+            "first-index: https://pypi.acme.dev/simple, https://pypi.org/simple".to_owned(),
+        ),
+        (
+            "[settings.pypi]\nregistry_url = \"https://pypi.acme.dev/api/{}/json\"",
+            "first-index: https://pypi.acme.dev/api//simple, https://pypi.org/simple".to_owned(),
+        ),
+        // pip alone reads mise's index and nothing else.
+        (
+            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"\npypi.uvx = false",
+            "https://pypi.acme.dev/simple".to_owned(),
+        ),
+        // uv's default index replaces PyPI after mise's index, either way it
+        // is spelled; extra indexes come before it.
+        (
+            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
+            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
+        ),
+        (
+            "[env]\nUV_INDEX_URL = \"acme=https://pypi.acme.dev/simple/\"",
+            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
+        ),
+        (
+            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple https://b.acme.dev/simple\"",
+            format!(
+                "first-index: {pypi}, https://a.acme.dev/simple, https://b.acme.dev/simple, https://pypi.acme.dev/simple"
+            ),
+        ),
+        (
+            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-best-match\"",
+            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
+        ),
+        (
+            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-first-match\"",
+            format!("unsafe-first-match: {pypi}, https://a.acme.dev/simple"),
+        ),
+        // pip takes the best version across its indexes.
+        (
+            "[settings]\npypi.uvx = false\n\n[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_DEFAULT_INDEX = \"https://ignored.acme.dev/simple\"",
+            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
+        ),
+    ] {
+        for name in ["pipx:acme-cli", "ansible"] {
+            assert_eq!(
+                one(extra, name).as_deref(),
+                Some(expected.as_str()),
+                "{extra} {name}"
+            );
+        }
+        // Neither a Git source nor another backend's tool takes them.
+        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
+    }
+    // mise sets `UV_INDEX` and `PIP_INDEX_URL` itself, so they move no
+    // tool, not even one from a Git source.
+    for extra in [
+        "[env]\nUV_INDEX = \"https://pypi.acme.dev/simple\"",
+        "[env]\nPIP_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+    ] {
+        for name in ["pipx:acme-cli", "pipx:git+https://github.com/acme/cli.git"] {
+            assert_eq!(one(extra, name), None, "{extra} {name}");
+        }
+    }
+    // PyPI named outright is PyPI; a source setting still fails a tool from
+    // a Git source, which the Count does not follow.
+    for extra in [
+        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
+        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
+        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
+    ] {
+        assert!(
+            fails(one(extra, "pipx:git+https://github.com/acme/cli.git")),
+            "{extra}"
+        );
+    }
+    for extra in [
+        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
+        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
+    ] {
+        assert_eq!(one(extra, "pipx:acme-cli"), None, "{extra}");
+    }
+    // What the Count cannot reproduce fails.
+    for extra in [
+        "[env]\nUV_DEFAULT_INDEX = \"{{env.INDEX}}\"",
+        "[env]\nUV_DEFAULT_INDEX = \"https://$HOST/simple\"",
+        "[env]\nUV_DEFAULT_INDEX = \"https://user:pw@pypi.acme.dev/simple\"",
+        "[env]\nUV_DEFAULT_INDEX = \"http://pypi.acme.dev/simple\"",
+        "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple ./wheels\"",
+        "[env]\nUV_INDEX_STRATEGY = \"newest\"",
+        "[env]\nUV_DEFAULT_INDEX = { value = \"https://pypi.acme.dev/simple\" }",
+        "[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"",
+        "[env]\nUV_FIND_LINKS = \"https://a.acme.dev/wheels\"",
+        "[env]\nUV_CONFIG_FILE = \"{{config_root}}/uv.toml\"",
+        "[env]\nHOME = \"/opt/home\"",
+        "[env]\n_.file = \".env\"",
+        "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/\"",
+        "[settings]\npypi.registry_url = \"{{vars.index}}\"",
+        "[settings]\npypi.uvx = \"no\"",
+        "[settings]\npypi.keyring_provider = \"subprocess\"",
+        "[settings]\npipx.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
+    ] {
+        assert!(fails(one(extra, "pipx:acme-cli")), "{extra}");
+    }
+    assert!(
+        one("[settings]\npypi.uvx = \"no\"", "pipx:acme-cli")
+            .is_some_and(|reason| reason.contains("pypi.uvx")),
+    );
+    // The tool's own index options are not combined with the project's.
+    let optioned = registry_of(
+        Manager::Mise,
+        &[(
+            "mise.toml",
+            "[tools]\n\"pipx:acme-cli\" = { version = \"1.0.0\", registry_url = \"https://pypi.acme.dev/simple/{}/\" }\n\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
+        )],
+        "mise.toml",
+        "pipx:acme-cli",
+    );
+    assert!(fails(optioned));
+    // Configurations that disagree on the index depending on where mise
+    // runs fail; a deeper folder's value wins where both apply.
+    let root = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n");
+    let lookup = |files: &[(&str, &str)], file: &str| {
+        registry_of(Manager::Mise, files, file, "pipx:acme-cli")
+    };
+    let below = [
+        ("mise.toml", root.as_str()),
+        (
+            "app/mise.toml",
+            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
+        ),
+    ];
+    assert!(fails(lookup(&below, "mise.toml")));
+    let app = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n");
+    let deeper = [
+        ("mise.toml", root.as_str()),
+        ("app/mise.toml", app.as_str()),
+    ];
+    assert_eq!(
+        lookup(&deeper, "app/mise.toml").as_deref(),
+        Some("first-index: https://pypi.org/simple, https://other.acme.dev/simple")
+    );
+    let unset_here = [
+        ("mise.toml", tools),
+        (
+            "app/mise.toml",
+            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
+        ),
+    ];
+    assert!(fails(lookup(&unset_here, "mise.toml")));
+    let same_folder = [
+        ("mise.toml", root.as_str()),
+        (
+            "mise.local.toml",
+            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
+        ),
+    ];
+    assert!(fails(lookup(&same_folder, "mise.toml")));
+}
+
+/// A cargo tool is looked up in the registry `cargo install` takes it from:
+/// `cargo.registry_name`, else `CARGO_REGISTRY_DEFAULT`, with its sparse
+/// index from `CARGO_REGISTRIES_<NAME>_INDEX`. A registry whose index only
+/// a configuration outside the repository defines, a Git index, and source
+/// replacement fail.
+#[test]
+fn mise_cargo_tools_follow_the_registry_cargo_installs_from() {
+    let tools = "[tools]\n\"cargo:ripgrep\" = \"14.0.0\"\ntokei = \"12.0.0\"\n\"cargo:https://github.com/acme/tool\" = \"HEAD\"\n";
+    let one = |extra: &str, name: &str| {
+        registry_of(
+            Manager::Mise,
+            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
+            "mise.toml",
+            name,
+        )
+    };
+    let index = "CARGO_REGISTRIES_ACME_MIRROR_INDEX = \"sparse+https://crates.acme.dev/index/\"";
+    for extra in [
+        format!("[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\n{index}"),
+        format!("[env]\nCARGO_REGISTRY_DEFAULT = \"acme-mirror\"\n{index}"),
+        // The setting wins over the default.
+        format!(
+            "[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\nCARGO_REGISTRY_DEFAULT = \"other\"\n{index}"
+        ),
+    ] {
+        for name in ["cargo:ripgrep", "tokei"] {
+            assert_eq!(
+                one(&extra, name).as_deref(),
+                Some("sparse+https://crates.acme.dev/index/"),
+                "{extra} {name}"
+            );
+        }
+        assert!(
+            fails(one(&extra, "cargo:https://github.com/acme/tool")),
+            "{extra}"
+        );
+    }
+    // crates.io named any way is crates.io; an index no registry chooses
+    // changes nothing.
+    for extra in [
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"crates-io\"",
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"mirror\"\nCARGO_REGISTRIES_MIRROR_INDEX = \"sparse+https://index.crates.io/\"",
+        "[env]\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+https://crates.acme.dev/index/\"",
+    ] {
+        assert_eq!(one(extra, "cargo:ripgrep"), None, "{extra}");
+    }
+    for extra in [
+        // The index lives in a Cargo configuration the Count cannot see.
+        "[settings]\ncargo.registry_name = \"acme\"",
+        // A Git index, a template, plain http, a name Cargo does not take.
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"https://github.com/acme/index\"",
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"{{env.INDEX}}\"",
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+http://crates.acme.dev/\"",
+        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme corp\"",
+        // Source replacement reaches only sources a Cargo configuration
+        // defines; homes move Cargo's configuration.
+        "[env]\nCARGO_SOURCE_CRATES_IO_REPLACE_WITH = \"acme\"",
+        "[env]\nCARGO_HOME = \"/opt/cargo\"",
+        "[env]\nHOME = \"/opt/home\"",
+        "[settings]\ncargo.binstall_only = true",
+    ] {
+        assert!(fails(one(extra, "cargo:ripgrep")), "{extra}");
+    }
+}
+
+/// A go tool is looked up through the module proxies `GOPROXY` lists. A
+/// module path `GOPRIVATE` or `GONOPROXY` matches, or a list that tries
+/// `direct` before any proxy, would come from version control, which the
+/// Count does not read, and fails.
+#[test]
+fn mise_go_tools_follow_the_module_proxies_go_reads() {
+    let tools = "[tools]\n\"go:github.com/acme/tool/cmd/tool\" = \"1.0.0\"\nginkgo = \"2.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
+    let one = |extra: &str, name: &str| {
+        registry_of(
+            Manager::Mise,
+            &[("mise.toml", &format!("{tools}\n[env]\n{extra}\n"))],
+            "mise.toml",
+            name,
+        )
+    };
+    for (extra, expected) in [
+        (
+            "GOPROXY = \"https://goproxy.acme.dev/\"",
+            "https://goproxy.acme.dev",
+        ),
+        (
+            "GOPROXY = \"https://goproxy.acme.dev | https://proxy.golang.org,direct\"",
+            "https://goproxy.acme.dev|https://proxy.golang.org,direct",
+        ),
+        (
+            "GOPROXY = \"https://goproxy.acme.dev,off\"\nGOPRIVATE = \"gitlab.acme.dev\"",
+            "https://goproxy.acme.dev,off",
+        ),
+    ] {
+        for name in ["go:github.com/acme/tool/cmd/tool", "ginkgo"] {
+            assert_eq!(
+                one(extra, name).as_deref(),
+                Some(expected),
+                "{extra} {name}"
+            );
+        }
+        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
+    }
+    // Go's default list, and private patterns that match none of the
+    // tool's module paths, change nothing. Go keeps a pattern's spaces, and
+    // a GONOPROXY of spaces, which is not empty, replaces GOPRIVATE.
+    for extra in [
+        "GOPROXY = \"https://proxy.golang.org,direct\"",
+        "GOPROXY = \"\"",
+        "GOPRIVATE = \"gitlab.acme.dev,*.corp.dev\"",
+        "GONOPROXY = \"github.com/other\"",
+        "GOPRIVATE = \"gitlab.acme.dev, github.com/acme\"",
+        "GONOPROXY = \" \"\nGOPRIVATE = \"github.com/acme\"",
+    ] {
+        assert_eq!(
+            one(extra, "go:github.com/acme/tool/cmd/tool"),
+            None,
+            "{extra}"
+        );
+    }
+    for extra in [
+        "GOPRIVATE = \"github.com/acme\"",
+        "GOPRIVATE = \"github.com/acme/\"",
+        "GOPRIVATE = \"github.com/*\"",
+        "GONOPROXY = \"github.com/acme/tool\"\nGOPRIVATE = \"gitlab.acme.dev\"",
+        "GOPRIVATE = \"github.com/[a]cme\"",
+        "GOPROXY = \"direct,https://goproxy.acme.dev\"",
+        "GOPROXY = \"direct\"",
+        "GOPROXY = \" , direct|https://proxy.golang.org\"",
+        // Go errors on a list that is not empty but has no entries.
+        "GOPROXY = \" \"",
+        "GOPROXY = \" , \"",
+        "GOPROXY = \"file:///opt/goproxy\"",
+        "GOPROXY = \"http://goproxy.acme.dev\"",
+        "GOPROXY = \"https://user:pw@goproxy.acme.dev\"",
+        "GOPROXY = \"{{env.GOPROXY}}\"",
+        "GOENV = \"/opt/go/env\"",
+        "GOFLAGS = \"-insecure\"",
+    ] {
+        assert!(
+            fails(one(extra, "go:github.com/acme/tool/cmd/tool")),
+            "{extra}"
+        );
+    }
 }
 
 /// A `.npmrc` or `.yarnrc.yml` the Count did not read may set any registry,

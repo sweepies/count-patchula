@@ -8,7 +8,7 @@ manager, and rules can select by it.
 | Source | Package identity | Where versions come from |
 |---|---|---|
 | `npm` | package name | the npm registry, full metadata for publication times, dist-tags and deprecations |
-| `crates` | crate name | the crates.io sparse index, with publication times; yanked releases are skipped |
+| `crates` | crate name | the crates.io sparse index, or the sparse index of the alternate registry a dependency names, with publication times; yanked releases are skipped |
 | `go` | module path | the Go module proxy (`@v/list`, and `.info` once for each candidate version it has not dated yet) |
 | `pypi` | normalised name | the PyPI JSON API, falling back to the PEP 691 simple API |
 | `docker` | image | registry v2 tags and manifests on Docker Hub, GHCR and other registries |
@@ -152,28 +152,40 @@ What happens to a listing:
 
 The sandbox lists versions without the project's configuration, but mise
 installs a tool with it. A tool whose backend installs from a package
-registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `dotnet`, explicitly or
-through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails its lookup
-where committed settings could send it elsewhere: any `pip.conf` or
-`pip.ini`, Python index settings, Cargo registry settings, or NuGet feeds
-other than nuget.org's, in the tool's folder, above it or below it. The
-project's `.npmrc`, `.yarnrc.yml` and `bunfig.toml` move no npm tool: mise
-2026.12.0 installs one in the tool's own folder (its embedded aube, aube's
-binary, Bun) or globally (npm, pnpm), and none of them reads the project's
-files there. A
-variable in a mise configuration's `[env]` fails a tool only when it can
+registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `go`, `dotnet`,
+explicitly or through mise's registry, as `aws-cdk` is `npm:aws-cdk`) is
+looked up where the project's configuration sends it, or fails its lookup
+where the Count cannot follow. Of the project's own files only NuGet feeds
+other than nuget.org's, in the tool's folder, above it or below it, move a
+tool. mise 2026.12.0 runs every other installer outside the project: npm
+tools install in the tool's own folder (its embedded aube, aube's binary,
+Bun) or globally (npm, pnpm), and uv, pipx and `cargo install` run in the
+tool's install folder, where uv's tool commands read only user and system
+configuration, pip has no project configuration and Cargo reads no
+`.cargo/config.toml` of the project. So the project's `.npmrc`,
+`.yarnrc.yml`, `bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and
+`.cargo/config.toml` move no tool.
+
+A variable in a mise configuration's `[env]` moves a tool only when it can
 change where that tool comes from, for the installers that see `[env]`:
 `PIP_*`, `UV_*` and `PIPX_*` for pypi and pipx tools, `CARGO_*` for cargo,
-`GEM_*`, `BUNDLE_*` and `GEMRC` for gem, `NUGET_*` and `DOTNET_*` for
-dotnet, `GO*` for go, `GIT_*` for spm, and the homes each reads its user
-configuration from; python-build's `PYTHON_BUILD_*` and ruby-build's
-`RUBY_BUILD_*` for core Python and Ruby; and `RUSTUP_*` and `CARGO_HOME` for
-core Rust. A variable that only runs code in the project's own install, such
-as `LD_PRELOAD`, changes nothing the Count looks up. Any variable fails a
-tool whose backend the Count does not know, including a vfox or asdf plugin
-a short name's registry entry lists first, since the plugin's code can read
-anything. `core:` names, `nodejs` and `golang` count as the core tools they
-are. mise downloads every other tool itself, out of `[env]`'s reach.
+`GEM_*` and `GEMRC` for gem, `NUGET_*` and `DOTNET_*` for dotnet, `GO*` for
+go, `GIT_*` for spm, and the homes each reads its user configuration from;
+`PYTHON_BUILD_DEFINITIONS`, `PYTHON_BUILD_ROOT`, `RUBY_BUILD_DEFINITIONS`
+and `RUBY_BUILD_ROOT` for core Python and Ruby, which add definitions to the
+version list python-build and ruby-build print; and `RUSTUP_*` and
+`CARGO_HOME` for core Rust. python-build's and ruby-build's other variables,
+such as their mirrors, change only where a compiled version's source
+archive downloads from, so they move nothing. `gem install` runs without
+Bundler, so `BUNDLE_*` moves nothing either. The package sources the Count
+follows (below) move the tool to that source; any other of these variables
+fails its lookup. A variable that only runs code in the project's own
+install, such as `LD_PRELOAD`, changes nothing the Count looks up. Any
+variable fails a tool whose backend the Count does not know, including a
+vfox or asdf plugin a short name's registry entry lists first, since the
+plugin's code can read anything. `core:` names, `nodejs` and `golang` count
+as the core tools they are. mise downloads every other tool itself, out of
+`[env]`'s reach.
 
 npm tools follow a registry that `[env]` names. npm, pnpm, Bun and
 `aube_cli` run as their own process and see every variable; mise's default,
@@ -219,6 +231,74 @@ none, or pins a pnpm that reads another spelling. A variable that only runs
 code in the project's own install, such as `LD_PRELOAD` or `NODE_OPTIONS`,
 changes nothing the Count looks up, and choosing the installer moves
 nothing by itself.
+
+For pip, uv, Cargo and Go the Count follows the package source the same way:
+the tool is looked up there, by the Count rather than mise, as that
+ecosystem's packages are (see [package registries](#package-registries)),
+and listed as mise lists the backend's tools. A short name counts when the
+first backend mise's registry lists for it is the backend, as `ansible` is
+`pypi:ansible`. A Git source or URL takes no source, so any of these
+settings fails it.
+
+- **pypi and pipx tools.** mise lists a tool from `pypi.registry_url`
+  (PyPI by default) and hands that index's simple form to uv as
+  `UV_INDEX` and to pip as `PIP_INDEX_URL`, over whatever `[env]` sets, so
+  those two move nothing. uv, which mise runs when it is installed and
+  `pypi.uvx` is not `false`, asks that index first, then
+  `UV_EXTRA_INDEX_URL`'s, then the default index (`UV_DEFAULT_INDEX`, else
+  `UV_INDEX_URL`, else PyPI), and installs from the first that has the
+  package, or across them as `UV_INDEX_STRATEGY` says. With
+  `pypi.uvx = false` only pip runs, which takes the best version across
+  mise's index and `PIP_EXTRA_INDEX_URL`'s. The Count lists the versions
+  the installer takes from those indexes: with uv's default `first-index`,
+  those of the first index that has the tool; with `unsafe-first-match`,
+  `unsafe-best-match` or pip, every index's versions together. An index
+  lacks the tool when it answers as uv reads a missing package: 404, and
+  under `first-index` also 403 from `download.pytorch.org`, under the
+  unsafe strategies also 401, 403, 407 or 511 from any index; any other
+  failure fails the lookup. `mise ls-remote` and
+  `mise outdated` list from the first index alone, but `mise install` and
+  `mise lock` take a pinned version from wherever the installer finds it,
+  so the Count offers what they install. `PIP_EXTRA_INDEX_URL` fails a tool uv may
+  install, since which of the two runs depends on whether uv is installed;
+  so do `pipx.*` settings, any other `pypi.*` setting, and the tool's own
+  `registry_url`, `uvx` or index options beside the project's settings.
+  Versions every file of which is yanked are left out, as mise leaves them.
+- **cargo tools.** `cargo install` takes the crate from the registry
+  `cargo.registry_name` names (mise passes it as `--registry`), else
+  `CARGO_REGISTRY_DEFAULT`'s, else crates.io, and cargo-binstall reads the
+  same. The Count reads the registry's index from
+  `CARGO_REGISTRIES_<NAME>_INDEX` over Cargo's sparse protocol
+  (`sparse+https://…`). A registry whose index `[env]` does not set fails,
+  since Cargo then reads it from a configuration outside the repository; so
+  does a Git index, which the Count does not read, and `CARGO_SOURCE_*`,
+  which Cargo applies only to a source a configuration file defines. Yanked
+  versions are left out.
+- **go tools.** mise lists a go tool from the module proxies `GOPROXY`
+  names, trying each module path the package may be in, deepest first,
+  and the Count does the same: `,` moves on past a 404 or 410, `|` past
+  any failure, `direct` is skipped and `off` ends the list. Where no proxy
+  serves the tool and the list goes on to `direct`, mise would list it from
+  version control, which the Count does not read, so the lookup fails; so
+  does a list with `direct` before every proxy, from which go installs
+  through version control first, and a tool one of whose module paths
+  `GOPRIVATE` or `GONOPROXY` matches, which go fetches from version
+  control. Those patterns match as go matches them: comma-separated, each
+  without one trailing `/` but with any spaces, and a `GONOPROXY` that is
+  not empty replaces `GOPRIVATE`. A proxy that is a local
+  `file://` cache fails too. Versions are listed without their `v`, as mise
+  lists them, and dated through each version's `.info`.
+
+The Count reads these values from `[env]` and `[settings]` the way mise
+merges them where it runs, a deeper folder's configuration winning, and
+mise may install the tool from its own folder or from any folder below it
+whose configuration governs it. Every one of those places must come to the
+same source; configurations that disagree fail the lookup, and so do two
+configurations of one folder that set a value differently. A value that is
+a template (`{{…}}`), not a plain string, a URL with a `$` variable or
+credentials, or anything but `https` fails as for npm. A `mise.lock` beside
+a followed tool is regenerated from the same source, as for npm; see
+[lockfiles](/guide/lockfiles/) for what `mise lock` is handed.
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
@@ -438,8 +518,8 @@ dependency's `registry`:
   a string nor a table of those keys, a value that is not a string, or a
   scope with no `url`. Other tables, such as `[test]` or `[run]`, are
   ignored.
-- A mise npm tool comes from the registry its installer reads from the mise
-  configuration's `[env]`; see
+- A mise npm, pypi, pipx, cargo or go tool comes from the source its
+  installer reads from the mise configuration's `[env]` and settings; see
   [package backends](#package-backends-and-the-projects-settings).
 - Ruby gems come from what `Gemfile.lock` records and what the Gemfile
   says. A Gemfile is Ruby, so the Count reads it only when every line is a
@@ -544,8 +624,22 @@ dependency's `registry`:
   registry's. A module address on `github.com` or `bitbucket.org` is a Git
   repository to Terraform and is not looked up.
 - Crates come from crates.io unless a dependency names another registry,
-  since Cargo never looks a crate up anywhere else; one from an alternate
-  registry, git or a path is listed as skipped. A `.cargo/config.toml` or
+  since Cargo never looks a crate up anywhere else; one from git or a path
+  is listed as skipped. One from an alternate registry (`registry =
+  "<name>"`) is looked up in that registry's sparse index, which a
+  `[registries.<name>]` table in a `.cargo/config.toml` or `.cargo/config`
+  in the manifest's folder or above names (where Cargo looks when it runs
+  there; a sibling member's configuration does not count), or that
+  `registry-index` gives outright,
+  and its `Cargo.lock` entry from that registry resolves it. Its lookup
+  fails when no configuration in the repository defines the registry
+  (Cargo would read it from the user's own configuration or the
+  environment), two define it differently, a `[source]` table replaces it,
+  or its index is a Git index, which the Count does not read
+  (`sparse+https://…` only). Updating its `Cargo.lock` entry needs an
+  operator [registries](#private-registries) entry with `tools = true` for
+  the index: Cargo runs outside the repository, and that is how it learns
+  the registry. A `.cargo/config.toml` or
   `.cargo/config` in the crate's folder or above that replaces crates.io
   with another source fails its crates.io lookups, since `Cargo.lock`
   records crates.io for a replaced crate all the same; a vendored

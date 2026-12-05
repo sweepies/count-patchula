@@ -14,7 +14,10 @@ mod targets;
 pub use binary::{Binary, Locate};
 pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
 pub use policy::{bracketed, branch_tool, check, options, split};
-pub use registry::{backends, github_sources, listed_github_repository, npm_package};
+pub use registry::{
+    DEFAULT_GOPROXY, Followed, INDEX_STRATEGIES, PYPI_SIMPLE, backends, followed, github_sources,
+    go_module_candidates, listed_github_repository, npm_package, python_indexes,
+};
 pub use sandbox::{sandbox_env, without_plugins};
 
 /// Refuses a tool argument the Count does not hand mise: a name or options
