@@ -290,10 +290,13 @@ impl Evaluator {
             return false;
         }
         // A branch ref has no version to compare; only tags are looked up.
+        // A commit pin without a version comment is looked up to find the
+        // tag at its commit.
         if dep.proposing().unversioned.looked_up {
-            return Ecosystem::Loose
-                .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-                .is_ok();
+            return unnamed_pin(dep)
+                || Ecosystem::Loose
+                    .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
+                    .is_ok();
         }
         true
     }
@@ -428,15 +431,27 @@ impl Evaluator {
         });
         Ok(effective)
     }
-    /// Whether a step-level action gets no new SHA pin: its workflow is
-    /// one `actions.lock` lists, so the owner's plain `gh actions-lock`
-    /// would unpin what the Count pinned. An existing pin still moves
-    /// with its update, and the lock does not cover `jobs.<id>.uses`,
-    /// so reusable workflows keep pinning.
+    /// Whether a dependency gets no new pin: a step-level action whose
+    /// workflow is one `actions.lock` lists, so the owner's plain `gh
+    /// actions-lock` would unpin what the Count pinned (the lock does not
+    /// cover `jobs.<id>.uses`, so reusable workflows keep pinning), or an
+    /// image whose form has no digest field its tool reads. An existing
+    /// pin still moves with its update.
     fn pin_suppressed(&self, dep: &Dependency) -> bool {
         dep.digest.is_none()
-            && dep.kind == DependencyKind::Action
-            && self.locked_workflows.contains(&dep.file)
+            && (dep.kind == DependencyKind::Action && self.locked_workflows.contains(&dep.file)
+                || dep.form.unpinnable().is_some())
+    }
+    /// Why `dep` is not pinned to the digest its policy asks for: its form
+    /// has no digest field the tool reading it would read.
+    pub fn unpinnable<'d>(&self, dep: &'d Dependency) -> Option<&'d str> {
+        let reason = dep.form.unpinnable()?;
+        (dep.digest.is_none()
+            && !self.ignored(dep)
+            && self
+                .effective(dep, Update::Pin)
+                .is_ok_and(|effective| effective.policy.active && effective.digest))
+        .then_some(reason)
     }
     pub fn needs_digest(&self, dep: &Dependency, proposal: &Proposal) -> bool {
         let update = proposal.update_type;
@@ -764,6 +779,18 @@ impl Evaluator {
         // exists to date `transitive_fix`'s target, nothing else.
         if dep.kind == DependencyKind::Transitive {
             return Ok(Evaluation::default());
+        }
+        // A commit pin without a version comment is evaluated as the tag
+        // its commit carries, as if its comment named that tag; the edit
+        // then writes the comment.
+        if unnamed_pin(dep) {
+            let tag = pinned_tag(dep, catalog)?;
+            let named = Dependency {
+                current: tag.clone(),
+                resolved: Some(tag),
+                ..dep.clone()
+            };
+            return self.evaluate_fixing(&named, catalog, now, overrides, fixes);
         }
         let scheme = Ecosystem::of(dep.scheme, dep.source);
         let mut held_back = Vec::new();
@@ -1731,6 +1758,95 @@ fn candidate_order(
     })
 }
 
+/// A commit pin with no version comment: which release it is can only be
+/// read from the tags pointing at its commit.
+pub fn unnamed_pin(dep: &Dependency) -> bool {
+    dep.proposing().pin.commit && dep.digest.is_some() && dep.resolved.is_none()
+}
+/// The tag an unnamed commit pin stands for, of the version tags pointing
+/// at its commit. A tag another one there spells more precisely names the
+/// same release (`v4` and `v4.2` beside `v4.2.1`), so the most specific
+/// stands. Tags that name it in different forms (`v4.2.1` and
+/// `2024.06.01`) are settled by the form most of the repository's tags
+/// have, its release scheme; when no form clearly leads, there is no
+/// answer, rather than a guess that may never update. A commit no version
+/// tag points at, such as a branch commit, has none.
+fn pinned_tag(dep: &Dependency, catalog: &Catalog) -> Result<String> {
+    let commit = dep.digest.as_deref().unwrap_or_default();
+    if catalog.versions.iter().all(|v| v.digest.is_none()) {
+        return Err(format!(
+            "the SHA pin has no version comment, and the tag catalog of {} records no commits to find its tag by",
+            dep.package
+        ));
+    }
+    let tags: Vec<(&String, (bool, usize), Parsed)> = catalog
+        .versions
+        .iter()
+        .filter(|v| {
+            v.digest
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(commit))
+        })
+        .filter_map(|v| {
+            Some((
+                &v.version,
+                tag_form(&v.version)?,
+                Ecosystem::Loose.parse(&v.version).ok()?,
+            ))
+        })
+        .collect();
+    let names: Vec<_> = tags
+        .iter()
+        .filter(|(a, form, _)| {
+            !tags
+                .iter()
+                .any(|(b, other, _)| a != b && form.0 == other.0 && numeric_prefix(a, b))
+        })
+        .collect();
+    let forms: std::collections::BTreeSet<(bool, usize)> =
+        names.iter().map(|(_, form, _)| *form).collect();
+    let form = if forms.len() > 1 {
+        let mut ranked: Vec<(usize, (bool, usize))> = forms
+            .iter()
+            .map(|form| {
+                let count = catalog
+                    .versions
+                    .iter()
+                    .filter(|v| tag_form(&v.version) == Some(*form))
+                    .count();
+                (count, *form)
+            })
+            .collect();
+        ranked.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        if ranked[0].0 == ranked[1].0 {
+            let named: Vec<&str> = names.iter().map(|(name, _, _)| name.as_str()).collect();
+            return Err(format!(
+                "the SHA pin has no version comment, and the tags of {} at commit {commit} name it in different forms ({}), none of them clearly the one its releases are tagged in. Add a `# vX.Y.Z` comment naming the release to track",
+                dep.package,
+                named.join(", ")
+            ));
+        }
+        Some(ranked[0].1)
+    } else {
+        forms.first().copied()
+    };
+    names
+        .iter()
+        .filter(|(_, other, _)| Some(*other) == form)
+        .max_by(|(av, _, a), (bv, _, b)| Ecosystem::Loose.order(a, b).then_with(|| av.cmp(bv)))
+        .map(|(version, _, _)| (*version).clone())
+        .ok_or_else(|| {
+            format!(
+                "the SHA pin has no version comment, and no version tag of {} points at commit {commit}: it is a branch or untagged commit, so no release can replace it. Pin a tagged commit, or add a `# vX.Y.Z` comment naming the release to track",
+                dep.package
+            )
+        })
+}
+/// A numeric version tag's form: whether it starts with `v`, and how many
+/// numbers it has.
+fn tag_form(version: &str) -> Option<(bool, usize)> {
+    Some((version.starts_with('v'), numeric_fields(version)?))
+}
 fn numeric_fields(value: &str) -> Option<usize> {
     let fields: Vec<_> = value.trim_start_matches('v').split('.').collect();
     fields
@@ -2128,5 +2244,86 @@ mod tests {
         // Kept: a step action in an unlisted workflow still pins.
         let other = dep(".github/workflows/other.yml", DependencyKind::Action, None);
         assert!(eval.digest_policy_applies(&other));
+    }
+
+    /// An unnamed pin whose commit carries tags in two forms is named in the
+    /// form most of the repository's tags have; when neither form leads, it
+    /// is not named at all, so the evaluation warns instead of guessing.
+    #[test]
+    fn an_unnamed_pin_is_named_in_the_repository_release_scheme() {
+        let pin = "a".repeat(40);
+        let dep = patchula_manager::Dependency {
+            form: patchula_manager::EditForm::Scalar(patchula_manager::Syntax::Yaml),
+            name: "acme/tool".into(),
+            package: "acme/tool".into(),
+            current: pin.clone(),
+            resolved: None,
+            digest: Some(pin.clone()),
+            ..patchula_manager::testing::dependency(
+                Manager::GithubActions,
+                DependencyKind::Action,
+                Source::GithubTags,
+            )
+        };
+        let tagged = |tags: &[(&str, &str)]| Catalog {
+            versions: tags
+                .iter()
+                .map(|(version, sha)| Version {
+                    digest: Some((*sha).into()),
+                    ..Version::new((*version).into())
+                })
+                .collect(),
+            dist_tags: Default::default(),
+        };
+        let other = "b".repeat(40);
+        let releases = tagged(&[
+            ("v4.2.1", &pin),
+            ("v4.2", &pin),
+            ("2024.06.01", &pin),
+            ("v4.1.0", &other),
+            ("v4.0.0", &other),
+        ]);
+        assert_eq!(pinned_tag(&dep, &releases).unwrap(), "v4.2.1");
+        let dated = tagged(&[
+            ("v4.2.1", &pin),
+            ("2024.06.01", &pin),
+            ("2024.05.01", &other),
+            ("2024.04.01", &other),
+        ]);
+        assert_eq!(pinned_tag(&dep, &dated).unwrap(), "2024.06.01");
+        let even = tagged(&[("v4.2.1", &pin), ("2024.06.01", &pin)]);
+        let error = pinned_tag(&dep, &even).unwrap_err();
+        assert!(
+            error.contains("v4.2.1") && error.contains("2024.06.01"),
+            "{error}"
+        );
+    }
+
+    /// An image whose form has no digest field its tool reads is never
+    /// pinned, and says why while its policy asks for a pin.
+    #[test]
+    fn an_image_with_no_digest_field_it_reads_is_not_pinned() {
+        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
+        let dep = patchula_manager::Dependency {
+            form: patchula_manager::EditForm::Image {
+                syntax: patchula_manager::Syntax::Yaml,
+                digest_pointer: Some("/0/image/digest".into()),
+                digest_field: patchula_manager::DigestField::Unread("no chart".into()),
+                comment: false,
+            },
+            ..patchula_manager::testing::dependency(
+                Manager::HelmValues,
+                DependencyKind::ContainerImage,
+                Source::Docker,
+            )
+        };
+        assert!(!eval.digest_policy_applies(&dep));
+        assert_eq!(eval.unpinnable(&dep), Some("no chart"));
+        let off = Evaluator::new(
+            &config("rules { new Rule { apply { digest = false } } }"),
+            Context::default(),
+        )
+        .unwrap();
+        assert_eq!(off.unpinnable(&dep), None);
     }
 }

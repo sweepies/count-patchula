@@ -103,6 +103,20 @@ impl Receiver<'_, '_> {
             )),
         }
     }
+    /// Where a node's content starts when `start` is at its properties: an
+    /// anchor (`&name`) or tag (`!tag`) and the whitespace after each.
+    fn content(&self, mut start: usize) -> usize {
+        let text: &str = self.text;
+        while text[start..].starts_with(['&', '!']) {
+            let rest = &text[start..];
+            let name = rest.find([' ', '\t', '\r', '\n']).unwrap_or(rest.len());
+            let gap = rest[name..]
+                .find(|c: char| !matches!(c, ' ' | '\t' | '\r' | '\n'))
+                .unwrap_or(rest.len() - name);
+            start += name + gap;
+        }
+        start
+    }
     fn end(&self, start: usize, style: TScalarStyle, value: &str) -> Option<usize> {
         let raw = &self.text[start..];
         if style == TScalarStyle::Plain {
@@ -190,7 +204,7 @@ impl MarkedEventReceiver for Receiver<'_, '_> {
                 if anchor > 0 {
                     self.anchors.insert(anchor, pointer.clone());
                 }
-                if let Some(start) = self.offset(mark)
+                if let Some(start) = self.offset(mark).map(|start| self.content(start))
                     && let Some(end) = self.end(start, style, &value)
                 {
                     self.locations.insert(
@@ -294,6 +308,18 @@ mod tests {
             let b = &locations["/0/b"];
             assert_eq!(&text[b.start..b.end], "c", "{text:?}");
         }
+    }
+    /// An anchored or tagged scalar is located at its content, and an alias
+    /// resolves to it.
+    #[test]
+    fn anchored_scalars_are_located_at_their_content() {
+        let text = "a: &v 1.2.3\nb: *v\nc: !!str 1.10\nd: &w !!str 'x'\n";
+        let (locations, aliases) = super::parse_aliased(&crate::Lines::new(text)).unwrap();
+        for (pointer, expected) in [("/0/a", "1.2.3"), ("/0/c", "1.10"), ("/0/d", "'x'")] {
+            let location = &locations[pointer];
+            assert_eq!(&text[location.start..location.end], expected, "{pointer}");
+        }
+        assert_eq!(aliases.resolve("/0/b"), "/0/a");
     }
     /// A complex or alias key names no pointer, and the keys after it keep
     /// their own values.

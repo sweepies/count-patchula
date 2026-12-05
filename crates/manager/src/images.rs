@@ -34,7 +34,7 @@ pub(super) fn dependency(
         form: EditForm::Image {
             syntax,
             digest_pointer,
-            insert_digest: false,
+            digest_field: DigestField::Existing,
             comment: false,
         },
         name: package.into(),

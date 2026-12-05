@@ -1939,8 +1939,16 @@ fn flake_inputs_come_from_the_lock_beside_flake_nix() {
       "locked": {"lastModified": 5, "narHash": "sha256-g", "rev": "5555555555555555555555555555555555555555", "type": "git", "url": "ssh://git@example.com/private.git"},
       "original": {"type": "git", "url": "ssh://git@example.com/private.git"}
     },
+    "plain": {
+      "locked": {"lastModified": 6, "narHash": "sha256-h", "type": "tarball", "url": "http://example.com/plain.tar.gz"},
+      "original": {"type": "tarball", "url": "http://example.com/plain.tar.gz"}
+    },
+    "hg": {
+      "locked": {"lastModified": 7, "narHash": "sha256-i", "rev": "6666666666666666666666666666666666666666", "type": "hg", "url": "https://hg.example.com/repo"},
+      "original": {"type": "hg", "url": "https://hg.example.com/repo"}
+    },
     "root": {
-      "inputs": {"archive": "archive", "escape": "escape", "lib": "lib", "local": "local", "nixpkgs": "nixpkgs", "private": "private", "registry": "registry", "same": ["nixpkgs"], "utils": "utils"}
+      "inputs": {"archive": "archive", "escape": "escape", "hg": "hg", "lib": "lib", "local": "local", "nixpkgs": "nixpkgs", "plain": "plain", "private": "private", "registry": "registry", "same": ["nixpkgs"], "utils": "utils"}
     }
   },
   "root": "root",
@@ -2014,10 +2022,18 @@ fn flake_inputs_come_from_the_lock_beside_flake_nix() {
         skipped,
         [
             ("path:/etc", "it resolves outside the repository"),
+            (
+                "hg+https://hg.example.com/repo",
+                "nix fetches Mercurial inputs by running hg, which the Count's nix runs do not ship"
+            ),
             ("path:./sub", "a path input changes with the repository"),
             (
+                "tarball+http://example.com/plain.tar.gz",
+                "plain http has no transport security, so anyone on the network path could swap what nix locks; fetch it over https"
+            ),
+            (
                 "git+ssh://git@example.com/private.git",
-                "ssh is not allowed; only https"
+                "ssh would authenticate with the machine's own keys, which no repository may use; fetch it over https"
             ),
         ]
     );

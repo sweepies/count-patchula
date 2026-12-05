@@ -80,15 +80,16 @@ fn scalar(dep: &Dependency, raw: &str) -> Result<String, String> {
     } else if syntax == Syntax::Yaml {
         let value: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(raw).map_err(|e| e.to_string())?;
-        // A plain number is read as written, as extraction reads it: a tag
-        // `1.10` is not the float 1.1.
-        if value.is_number() {
-            return Ok(raw.trim().into());
-        }
-        value
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "unsupported YAML scalar".into())
+        // Any plain scalar that is no string, a number, boolean or null,
+        // is read as written, as extraction reads it: a tag `1.10` is not
+        // the float 1.1, and `true` or `null` is the text a tool sees.
+        Ok(match value {
+            serde_yaml_ng::Value::String(text) => text,
+            serde_yaml_ng::Value::Number(_)
+            | serde_yaml_ng::Value::Bool(_)
+            | serde_yaml_ng::Value::Null => raw.trim().into(),
+            _ => return Err("the located YAML value is not a scalar".into()),
+        })
     } else if syntax == Syntax::Toml {
         let doc = toml_edit::Document::parse(format!("v = {raw}")).map_err(|e| e.to_string())?;
         doc["v"]
@@ -190,7 +191,7 @@ fn image_edits(
 ) -> Result<Vec<Edit>, String> {
     let EditForm::Image {
         digest_pointer,
-        insert_digest,
+        digest_field,
         comment,
         ..
     } = &dep.form
@@ -198,7 +199,6 @@ fn image_edits(
         unreachable!("image_edits called for non-image edit form");
     };
     let digest_pointer = digest_pointer.as_deref();
-    let insert_digest = *insert_digest;
     let comment = *comment;
     if value.is_empty()
         || value.len() > 128
@@ -232,10 +232,11 @@ fn image_edits(
         let tag_replacement = format!("{}{suffix}", quote(dep, literal, value)?);
         if let Some(digest) = digest {
             let parsed = crate::yaml_locations::parse_with_mappings(&crate::Lines::new(text))?;
-            if let Some(location) = parsed.locations.get(pointer) {
-                if location.start >= location.end {
-                    return Err("existing YAML digest field is not an editable scalar".into());
-                }
+            if let Some(location) = parsed
+                .locations
+                .get(pointer)
+                .filter(|location| location.start < location.end)
+            {
                 let old = text
                     .get(location.start..location.end)
                     .ok_or("invalid digest range")?;
@@ -251,9 +252,6 @@ fn image_edits(
                 });
                 return Ok(out);
             }
-            if !insert_digest {
-                return Err("adding a separate YAML digest field is not supported yet".into());
-            }
             let Some((digest_parent, digest_key)) = pointer.rsplit_once('/') else {
                 return Err("invalid YAML digest pointer".into());
             };
@@ -266,10 +264,55 @@ fn image_edits(
             let Some(mapping) = parsed.mappings.get(digest_parent) else {
                 return Err("cannot locate parent YAML mapping for digest field".into());
             };
-            if mapping.keys.contains_key(digest_key) {
-                return Err("existing YAML digest field is not an editable scalar".into());
-            }
             let digest_value = quote(dep, literal, digest)?;
+            if let Some(&key_start) = mapping.keys.get(digest_key) {
+                // A digest key with no value (`digest:`) takes one after its
+                // colon, when nothing but a comment follows on its line. Its
+                // value must be null in the parsed document: a key whose
+                // nested block starts on the next line has nothing after
+                // its colon either.
+                let empty = crate::yaml::docs(text)
+                    .ok()
+                    .and_then(|docs| crate::yaml::at(&docs, pointer).map(|v| v.is_null()))
+                    .unwrap_or(false);
+                if !empty {
+                    return Err(
+                        "existing YAML digest field is not an editable scalar: it holds a nested or block value, not an empty one"
+                            .into(),
+                    );
+                }
+                let colon = text[key_start..]
+                    .find(':')
+                    .map(|n| key_start + n)
+                    .filter(|&colon| {
+                        let rest = text[colon + 1..].split('\n').next().unwrap_or_default();
+                        let rest = rest.trim_start();
+                        text[key_start..colon].trim().trim_matches(['"', '\'']) == digest_key
+                            && (rest.trim_end().is_empty() || rest.starts_with('#'))
+                    })
+                    .ok_or("existing YAML digest field is not an editable scalar")?;
+                out.push(Edit {
+                    start: colon,
+                    end: colon + 1,
+                    replacement: format!(": {digest_value}"),
+                });
+                out.push(Edit {
+                    start: dep.location.start,
+                    end: dep.location.end,
+                    replacement: tag_replacement,
+                });
+                return Ok(out);
+            }
+            match digest_field {
+                DigestField::Insert => {}
+                DigestField::Existing => {
+                    return Err(
+                        "this field has no digest beside it to add; pin the digest where the tool reads one"
+                            .into(),
+                    );
+                }
+                DigestField::Unread(reason) => return Err(reason.clone()),
+            }
             if mapping.flow {
                 out.push(Edit {
                     start: dep.location.start,

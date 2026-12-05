@@ -1,5 +1,5 @@
 //! GitHub Actions and forge action lookups: refs resolve to commits, a bare
-//! SHA pin warns its replacement tag is unknown, a forge ref missing from its
+//! SHA pin is named by the tag at its commit, a forge ref missing from its
 //! catalog never reaches GitHub, and a failed release-catalog batch falls
 //! back to per-package reads.
 use patchula_cache::Cache;
@@ -177,14 +177,26 @@ async fn an_action_on_a_branch_ref_resolves_its_commit() {
     check_transcript();
 }
 
-/// A bare SHA pin has no version comment: the replacement tag is unknown and
-/// the report warns rather than guessing.
+/// A bare SHA pin has no version comment: the tags at its commit name it,
+/// the most specific of them, and the newest tag is proposed pinned by its
+/// commit. A commit no version tag points at warns why nothing replaces it.
 #[tokio::test]
-async fn a_sha_pin_without_a_version_comment_warns() {
-    let pin = "a".repeat(40);
+async fn a_sha_pin_without_a_version_comment_is_named_by_its_tag() {
+    let (pin, newest, branch) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
     let fake = sandbox(files(&format!(
-        "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pin}\n"
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: acme/tool@{pin}\n      - uses: acme/other@{branch}\n"
     )));
+    fake.github.add_repository("acme/tool", false);
+    for (name, sha) in [
+        ("v4.1", &pin),
+        ("v4.1.0", &pin),
+        ("v4", &newest),
+        ("v4.2.0", &newest),
+    ] {
+        tag(&fake.github, "acme/tool", name, sha);
+    }
+    fake.github.add_repository("acme/other", false);
+    tag(&fake.github, "acme/other", "v1.0.0", &"d".repeat(40));
     let report = engine(fake.clone())
         .await
         .lookup_at(
@@ -198,10 +210,30 @@ async fn a_sha_pin_without_a_version_comment_warns() {
         .unwrap();
     let repo = lookup(&report);
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    let tool = repo.package_files[0]
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == "acme/tool")
+        .unwrap();
     assert!(
-        repo.warnings.iter().any(|w| w
-            .message
-            .contains("SHA pin has no version comment; replacement tag is unknown")),
+        tool.updates
+            .iter()
+            .any(|u| u.new_version.as_deref() == Some("v4.2.0")
+                && u.new_digest.as_deref() == Some(newest.as_str())),
+        "{tool:#?}"
+    );
+    assert!(
+        !repo
+            .warnings
+            .iter()
+            .any(|w| w.message.starts_with("acme/tool")),
+        "{:?}",
+        repo.warnings
+    );
+    assert!(
+        repo.warnings.iter().any(|w| w.message.contains(&format!(
+            "no version tag of acme/other points at commit {branch}"
+        ))),
         "{:?}",
         repo.warnings
     );

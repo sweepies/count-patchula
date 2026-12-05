@@ -20,7 +20,7 @@ pub fn refusal(attrs: &Map<String, Value>, dir: Option<&str>) -> Option<String> 
     match text("type") {
         "github" | "gitlab" | "sourcehut" | "indirect" => None,
         "path" => local(text("path")),
-        "git" | "tarball" | "file" => {
+        "git" | "tarball" | "file" | "hg" => {
             if let Some(path) = url.strip_prefix("file://") {
                 local(path)
             } else if url.starts_with("ssh://")
@@ -28,17 +28,39 @@ pub fn refusal(attrs: &Map<String, Value>, dir: Option<&str>) -> Option<String> 
                     user_host.contains('@') && !user_host.contains('/')
                 })
             {
-                Some("ssh is not allowed; only https".into())
+                Some(SSH.into())
+            } else if url.starts_with("http://") {
+                Some(PLAIN_HTTP.into())
             } else if !url.starts_with("https://") {
-                Some("only https URLs are fetched".into())
+                Some(format!(
+                    "{url:?} is no https URL; nix fetches {} inputs over https only here",
+                    text("type")
+                ))
+            } else if text("type") == "hg" {
+                Some(MERCURIAL.into())
             } else {
                 None
             }
         }
-        "hg" | "mercurial" => Some("Mercurial inputs are not supported".into()),
-        other => Some(format!("input type {other:?} is not supported")),
+        other => Some(format!(
+            "input type {other:?} is not one nix {NIX_VERSION} fetches"
+        )),
     }
 }
+
+/// The nix release whose input types this manager knows; the lockfile
+/// runner pins the same one.
+const NIX_VERSION: &str = "2.35";
+/// Why an ssh input is refused: ssh authenticates with the machine's own keys
+/// and agent, a credential wider than any one repository's.
+const SSH: &str = "ssh would authenticate with the machine's own keys, which no repository may use; fetch it over https";
+/// Why a plain http input is refused: whoever sits on the network path could
+/// swap what nix locks, and the Count would commit that hash as the input.
+const PLAIN_HTTP: &str = "plain http has no transport security, so anyone on the network path could swap what nix locks; fetch it over https";
+/// Why a Mercurial input is refused although its URL is fine: nix fetches
+/// one by running `hg`, which the Count's nix runs do not ship.
+const MERCURIAL: &str =
+    "nix fetches Mercurial inputs by running hg, which the Count's nix runs do not ship";
 
 /// [`refusal`] for a flake reference as `flake.nix` writes it, such as
 /// `git+ssh://host/repo` or `path:../shared`.
@@ -65,7 +87,7 @@ pub fn reference_refusal(reference: &str, dir: Option<&str>) -> Option<String> {
             }
             _ => {
                 return Some(format!(
-                    "flake reference scheme {scheme:?} is not supported"
+                    "{scheme:?} is not a flake reference scheme nix {NIX_VERSION} reads"
                 ));
             }
         },
@@ -215,12 +237,15 @@ pub(super) fn extract(
             continue;
         };
         let Some(current) = reference(original) else {
+            let kind = original.get("type").and_then(Value::as_str).unwrap_or("");
             skipped.push(Skipped {
                 manager: Manager::Nix,
                 file: path.into(),
                 line: line(name),
                 value: name.clone(),
-                reason: "input type is not supported".into(),
+                reason: format!(
+                    "the lock records input type {kind:?} without the fields nix {NIX_VERSION} writes for it"
+                ),
             });
             continue;
         };

@@ -38,27 +38,20 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
         out: Vec::new(),
         inputs: Vec::new(),
         matrix_seen: std::collections::BTreeSet::new(),
+        seen: BTreeMap::new(),
+        conflicts: std::collections::BTreeSet::new(),
     };
-    let mut used = std::collections::BTreeSet::new();
-    // The file's lines with their offsets, split once for every job's
-    // runner scope.
-    let mut lines = None;
     if let Some(jobs) = root.get("jobs").and_then(Value::as_mapping) {
         for (job, value) in jobs {
             let job = job.as_str().unwrap_or("?");
             let at = format!("/jobs/{}", pointer_token(job));
             // Forgejo and Gitea runner labels name the instance's own runners.
             if let Some(runs_on) = value.get("runs-on").filter(|_| !forge) {
-                let scope = runner_scope(text, lines.get_or_insert_with(|| offsets(text)), job)?;
-                runners(
-                    path,
-                    text,
+                file.runners(
                     runs_on,
                     &format!("/jobs/{job}/runs-on"),
-                    &scope,
-                    &mut used,
-                    &mut file.out,
-                )?;
+                    &format!("{at}/runs-on"),
+                );
             }
             if let Some(reference) = value.get("uses").and_then(Value::as_str) {
                 file.add(
@@ -109,8 +102,38 @@ fn extract(path: &str, text: &Lines<'_>) -> Result<(Vec<Dependency>, Vec<Skipped
     {
         file.steps(steps, "/runs/steps", None)?;
     }
-    Ok((file.out, file.inputs))
+    let Workflow {
+        mut out,
+        mut inputs,
+        conflicts,
+        ..
+    } = file;
+    // An anchor whose aliases give it different meanings, such as an action
+    // and a container image, has no one update that suits every use.
+    out.retain(|dep| {
+        if !conflicts.contains(&dep.location.start) {
+            return true;
+        }
+        inputs.push(Skipped {
+            manager: Manager::GithubActions,
+            file: path.into(),
+            line: Some(dep.location.line),
+            value: text[dep.location.start..dep.location.end]
+                .split(" #")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .into(),
+            reason: SHARED.into(),
+        });
+        false
+    });
+    Ok((out, inputs))
 }
+
+/// Why an anchored scalar its aliases use with different meanings is not
+/// updated.
+const SHARED: &str = "the value is shared through a YAML anchor whose aliases use it with different meanings (such as an action and a container image), so no one update suits every use; give each use its own value";
 
 /// One workflow or action file being extracted.
 struct Workflow<'a, 'b> {
@@ -127,6 +150,12 @@ struct Workflow<'a, 'b> {
     inputs: Vec<Skipped>,
     /// The matrix entries already recorded, by their anchor's pointer.
     matrix_seen: std::collections::BTreeSet<String>,
+    /// Each located scalar a dependency was recorded at, by its start, with
+    /// the dependency's kind: a scalar several aliases reach is recorded
+    /// once, at its anchor, and one used with different meanings not at all.
+    seen: BTreeMap<usize, DependencyKind>,
+    /// Anchored scalars used with different meanings, by their start.
+    conflicts: std::collections::BTreeSet<usize>,
 }
 
 impl Workflow<'_, '_> {
@@ -303,19 +332,18 @@ impl Workflow<'_, '_> {
     }
 
     /// The span of the scalar at `at` (a pointer without the document's
-    /// `/0`), run on to the end of its line so the version comment is
-    /// edited with it. Only a block-style scalar qualifies: nothing but
-    /// whitespace and a comment may follow it, and no flow collection may
-    /// open before it, where a comment added on pinning would swallow the
-    /// collection's closing bracket.
+    /// `/0`), read at its anchor when an alias reaches it. A block-style
+    /// scalar runs on to the end of its line so its version comment is
+    /// edited with it: nothing but whitespace and a comment may follow it,
+    /// and no flow collection may open before it. A scalar inside a flow
+    /// collection is its own text alone, with no version comment, since a
+    /// comment added on pinning would swallow the collection's closing
+    /// bracket.
     fn located(&self, at: &str) -> Result<(usize, usize), String> {
-        let unsupported = || {
-            format!("cannot locate {at}; flow-style or aliased YAML scalars are not supported yet")
-        };
         let location = self
             .locations
-            .get(&format!("/0{at}"))
-            .ok_or_else(unsupported)?;
+            .get(&self.aliases.resolve(&format!("/0{at}")))
+            .ok_or_else(|| format!("cannot locate {at}: it is not a plain or quoted scalar"))?;
         let text: &str = self.text;
         let line_start = text[..location.start].rfind('\n').map_or(0, |n| n + 1);
         let line_end = text[location.end..]
@@ -326,10 +354,11 @@ impl Workflow<'_, '_> {
         let block = !text[line_start..location.start].contains(['{', '['])
             && (tail.trim_end_matches('\r').is_empty()
                 || (tail.starts_with('#') && tail.len() < rest.len()));
-        if !block {
-            return Err(unsupported());
-        }
-        Ok((location.start, line_end))
+        Ok(if block {
+            (location.start, line_end)
+        } else {
+            (location.start, location.end)
+        })
     }
 
     /// `pointer` is the one the dependency records; `at` the one its
@@ -393,6 +422,22 @@ impl Workflow<'_, '_> {
                 version.map(str::to_owned),
             )
         };
+        let kind = if image {
+            DependencyKind::ContainerImage
+        } else {
+            kind
+        };
+        // A scalar several aliases reach is one dependency, at its anchor.
+        match self.seen.get(&start) {
+            Some(seen) if *seen == kind => return Ok(()),
+            Some(_) => {
+                self.conflicts.insert(start);
+                return Ok(());
+            }
+            None => {
+                self.seen.insert(start, kind);
+            }
+        }
         self.out.push(Dependency {
             cooldown: None,
             manager: Manager::GithubActions,
@@ -402,7 +447,7 @@ impl Workflow<'_, '_> {
                 EditForm::Image {
                     syntax: Syntax::Yaml,
                     digest_pointer: None,
-                    insert_digest: false,
+                    digest_field: DigestField::Existing,
                     comment: true,
                 }
             } else {
@@ -410,11 +455,7 @@ impl Workflow<'_, '_> {
             },
             name,
             package,
-            kind: if image {
-                DependencyKind::ContainerImage
-            } else {
-                kind
-            },
+            kind,
             current,
             resolved,
             digest,
@@ -459,199 +500,101 @@ fn repository(name: &str, bare: Option<&str>) -> Option<(String, String, Source)
     }
 }
 
-fn runners(
-    path: &str,
-    text: &Lines<'_>,
-    value: &Value,
-    pointer: &str,
-    scope: &std::ops::Range<usize>,
-    used: &mut std::collections::BTreeSet<usize>,
-    out: &mut Vec<Dependency>,
-) -> Result<(), String> {
-    if let Some(labels) = value.as_sequence() {
-        // A self-hosted job may use OS-looking custom labels.
-        if labels.iter().any(|v| v.as_str() == Some("self-hosted")) {
-            return Ok(());
+impl Workflow<'_, '_> {
+    /// The hosted runner labels `value`, a job's `runs-on`, names. `pointer`
+    /// is the one each dependency records, `at` the one its scalars sit at
+    /// (without the document's `/0`). A label is found through the file's
+    /// YAML structure, at its anchor when an alias reaches it, so a label
+    /// several jobs share through an anchor is one dependency.
+    fn runners(&mut self, value: &Value, pointer: &str, at: &str) {
+        if let Some(labels) = value.as_sequence() {
+            // A self-hosted job may use OS-looking custom labels.
+            if labels.iter().any(|v| v.as_str() == Some("self-hosted")) {
+                return;
+            }
+            for (i, label) in labels.iter().enumerate() {
+                self.runners(label, &format!("{pointer}/{i}"), &format!("{at}/{i}"));
+            }
+            return;
         }
-        for (i, label) in labels.iter().enumerate() {
-            runners(
-                path,
-                text,
-                label,
-                &format!("{pointer}/{i}"),
-                scope,
-                used,
-                out,
-            )?;
+        if value.is_mapping() {
+            // Runner groups select organizational infrastructure, not hosted images.
+            if value.get("group").is_none()
+                && let Some(labels) = value.get("labels")
+            {
+                self.runners(
+                    labels,
+                    &format!("{pointer}/labels"),
+                    &format!("{at}/labels"),
+                );
+            }
+            return;
         }
-        return Ok(());
-    }
-    if value.is_mapping() {
-        // Runner groups select organizational infrastructure, not hosted images.
-        if value.get("group").is_none()
-            && let Some(labels) = value.get("labels")
-        {
-            runners(
-                path,
-                text,
-                labels,
-                &format!("{pointer}/labels"),
-                scope,
-                used,
-                out,
-            )?;
+        let Some(label) = value.as_str().filter(|s| !s.contains("${{")) else {
+            return;
+        };
+        let Some((os, tail)) = label
+            .split_once('-')
+            .filter(|(os, _)| matches!(*os, "ubuntu" | "macos" | "windows"))
+        else {
+            return;
+        };
+        let (version, suffix) = tail.split_once('-').unwrap_or((tail, ""));
+        if version != "latest" && !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return;
         }
-        return Ok(());
+        if version.is_empty() || !matches!(suffix, "" | "arm" | "intel" | "vs2026" | "vs2026-arm") {
+            return;
+        }
+        let package = if suffix.is_empty() {
+            os.into()
+        } else {
+            format!("{os}-{suffix}")
+        };
+        let Some(location) = self
+            .locations
+            .get(&self.aliases.resolve(&format!("/0{at}")))
+        else {
+            return;
+        };
+        // The label inside its quotes; a label is plain text, so a quoted
+        // one holds no escapes.
+        let text: &str = self.text;
+        let raw = &text[location.start..location.end];
+        let quoted = raw.len() >= 2 && (raw.starts_with('"') || raw.starts_with('\''));
+        let start = location.start + usize::from(quoted);
+        if text.get(start..start + label.len()) != Some(label) {
+            return;
+        }
+        match self.seen.get(&start) {
+            Some(DependencyKind::Runner) => return,
+            Some(_) => {
+                self.conflicts.insert(start);
+                return;
+            }
+            None => {
+                self.seen.insert(start, DependencyKind::Runner);
+            }
+        }
+        self.out.push(Dependency {
+            cooldown: None,
+            manager: Manager::GithubActions,
+            file: self.path.into(),
+            location: Location::new(self.text, start, start + label.len(), pointer.into()),
+            form: EditForm::Scalar(Syntax::Yaml),
+            name: package.clone(),
+            package,
+            kind: DependencyKind::Runner,
+            current: version.into(),
+            resolved: (version != "latest").then(|| version.into()),
+            digest: None,
+            source: Source::GithubRunners,
+            scheme: Scheme::Loose,
+            extract: None,
+            included_by: None,
+            registry: None,
+        });
     }
-    let Some(label) = value.as_str().filter(|s| !s.contains("${{")) else {
-        return Ok(());
-    };
-    let Some((os, tail)) = label
-        .split_once('-')
-        .filter(|(os, _)| matches!(*os, "ubuntu" | "macos" | "windows"))
-    else {
-        return Ok(());
-    };
-    let (version, suffix) = tail.split_once('-').unwrap_or((tail, ""));
-    if version != "latest" && !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return Ok(());
-    }
-    if version.is_empty() || !matches!(suffix, "" | "arm" | "intel" | "vs2026" | "vs2026-arm") {
-        return Ok(());
-    }
-    let package = if suffix.is_empty() {
-        os.into()
-    } else {
-        format!("{os}-{suffix}")
-    };
-    let start = text[scope.clone()]
-        .match_indices(label)
-        .find_map(|(start, _)| {
-            let start = scope.start + start;
-            let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
-            let prefix = &text[line_start..start];
-            let in_comment = prefix.contains('#');
-            (!in_comment
-                && !used.contains(&start)
-                && (prefix.split_once(':').is_some_and(|(key, _)| {
-                    matches!(key.trim().trim_matches(['\'', '"']), "runs-on" | "labels")
-                }) || prefix.trim_start().starts_with('-')))
-            .then_some(start)
-        })
-        .ok_or_else(|| {
-            format!("cannot locate runner {pointer}; aliased runner labels are unsupported")
-        })?;
-    used.insert(start);
-    out.push(Dependency {
-        cooldown: None,
-        manager: Manager::GithubActions,
-        file: path.into(),
-        location: Location::new(text, start, start + label.len(), pointer.into()),
-        form: EditForm::Scalar(Syntax::Yaml),
-        name: package.clone(),
-        package,
-        kind: DependencyKind::Runner,
-        current: version.into(),
-        resolved: (version != "latest").then(|| version.into()),
-        digest: None,
-        source: Source::GithubRunners,
-        scheme: Scheme::Loose,
-        extract: None,
-        included_by: None,
-        registry: None,
-    });
-    Ok(())
-}
-
-/// Each line of `text` with the byte offset it starts at.
-fn offsets(text: &str) -> Vec<(usize, &str)> {
-    text.split_inclusive('\n')
-        .scan(0, |offset, line| {
-            let start = *offset;
-            *offset += line.len();
-            Some((start, line))
-        })
-        .collect()
-}
-
-// Restrict literal locations to this job's runs-on subtree. Identical labels
-// elsewhere (especially self-hosted jobs and run text) must never be edited.
-fn runner_scope(
-    text: &str,
-    lines: &[(usize, &str)],
-    job: &str,
-) -> Result<std::ops::Range<usize>, String> {
-    let jobs = lines
-        .iter()
-        .position(|(_, line)| {
-            !line.starts_with(char::is_whitespace)
-                && line
-                    .split('#')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .strip_suffix(':')
-                    .is_some_and(|key| key.trim_matches(['\'', '"']) == "jobs")
-        })
-        .ok_or("cannot locate block jobs mapping")?;
-    let jobs_end = (jobs + 1..lines.len())
-        .find(|&i| {
-            let line = lines[i].1;
-            !line.trim().is_empty()
-                && !line.starts_with(char::is_whitespace)
-                && !line.starts_with('#')
-        })
-        .unwrap_or(lines.len());
-    let job_indent = (jobs + 1..jobs_end)
-        .filter_map(|i| {
-            let line = lines[i].1;
-            (!line.trim().is_empty() && !line.trim_start().starts_with('#'))
-                .then(|| line.len() - line.trim_start().len())
-        })
-        .min()
-        .ok_or("cannot locate job mapping")?;
-    let job_start = (jobs + 1..jobs_end)
-        .find(|&i| {
-            let raw = lines[i].1;
-            let line = raw.split('#').next().unwrap_or("").trim();
-            raw.len() - raw.trim_start().len() == job_indent
-                && line
-                    .strip_suffix(':')
-                    .is_some_and(|key| key.trim_matches(['\'', '"']) == job)
-        })
-        .ok_or_else(|| format!("cannot locate block job {job}"))?;
-    let indent = lines[job_start].1.len() - lines[job_start].1.trim_start().len();
-    let job_end = (job_start + 1..lines.len())
-        .find(|&i| {
-            let line = lines[i].1;
-            !line.trim().is_empty()
-                && !line.trim_start().starts_with('#')
-                && line.len() - line.trim_start().len() <= indent
-        })
-        .unwrap_or(lines.len());
-    let runner = (job_start + 1..job_end)
-        .filter(|&i| {
-            lines[i]
-                .1
-                .trim_start()
-                .split_once(':')
-                .is_some_and(|(key, _)| key.trim_matches(['\'', '"']) == "runs-on")
-        })
-        .min_by_key(|&i| lines[i].1.len() - lines[i].1.trim_start().len())
-        .ok_or("cannot locate literal runs-on; aliases are unsupported")?;
-    let indent = lines[runner].1.len() - lines[runner].1.trim_start().len();
-    let end = (runner + 1..job_end)
-        .find(|&i| {
-            let line = lines[i].1;
-            !line.trim().is_empty()
-                && !line.trim_start().starts_with('#')
-                && line.len() - line.trim_start().len() <= indent
-        })
-        .map_or_else(
-            || lines.get(job_end).map_or(text.len(), |l| l.0),
-            |i| lines[i].0,
-        );
-    Ok(lines[runner].0..end)
 }
 
 /// Render an action or APM scalar at its extracted location, retaining
@@ -698,7 +641,9 @@ pub fn replacement(
             result.push_str(&comment[..lead]);
             result.push_str(value);
             result.push_str(&comment[lead + old.len()..]);
-        } else if digest.is_some() && dep.digest.is_none() {
+        } else if digest.is_some()
+            && (dep.digest.is_none() || (dep.resolved.is_none() && version_comment(value)))
+        {
             let lead = comment.len() - comment.trim_start().len();
             result.push_str(&comment[..lead]);
             result.push_str(value);
@@ -707,13 +652,26 @@ pub fn replacement(
         } else {
             result.push_str(comment);
         }
-    } else if digest.is_some() && dep.resolved.is_some() {
+    } else if digest.is_some()
+        && (dep.resolved.is_some() || version_comment(value))
+        && ends_line(text, dep.location.end)
+    {
         let suffix = result.split_off(result.trim_end_matches([' ', '\t', '\r']).len());
         result.push_str(" # ");
         result.push_str(value);
         result.push_str(&suffix);
     }
     Ok(result)
+}
+
+/// Whether nothing but whitespace and a comment follows `at` on its line, so
+/// a comment added there ends nothing else: inside a flow collection it
+/// would swallow the closing bracket.
+fn ends_line(text: &str, at: usize) -> bool {
+    text[at..].split('\n').next().is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.trim_end().is_empty() || rest.starts_with('#')
+    })
 }
 
 pub fn runner_replacement(dep: &Dependency, text: &str, value: &str) -> Result<String, String> {
