@@ -39,6 +39,7 @@ fn derives() -> Vec<Registered> {
         erase(crate::forge::FORGE_GITEA_TAGS),
         erase(crate::github::GITHUB_RELEASE_HEAD),
         erase(crate::mirror::MISE_VERSIONS),
+        erase(crate::pkl_metadata::PKL_METADATA),
     ]
 }
 

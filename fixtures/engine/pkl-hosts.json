@@ -1,0 +1,3102 @@
+{
+  "schema_version": 1,
+  "provenance": "Recorded by patchula from the request URLs; never imported from other bots",
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 301,
+        "headers": {
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "text/html"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:51:59 GMT"
+          ],
+          "location": [
+            "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.0/pkl.toml@1.0.0"
+          ],
+          "server": [
+            "AppleHttpServer/ee222ff8e77c21875b1b5f226dd480133e3701f0"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000"
+          ],
+          "x-b3-traceid": [
+            "e92f52d8183b5fb0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.0/pkl.toml@1.0.0",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "0"
+          ],
+          "content-security-policy": [
+            "default-src 'none'; base-uri 'self'; child-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/; connect-src 'self' uploads.github.com www.githubstatus.com collector.github.com raw.githubusercontent.com api.github.com github-cloud.s3.amazonaws.com github-production-repository-file-5c1aeb.s3.amazonaws.com github-production-upload-manifest-file-7fdce7.s3.amazonaws.com github-production-user-asset-6210df.s3.amazonaws.com *.rel.tunnels.api.visualstudio.com wss://*.rel.tunnels.api.visualstudio.com github.githubassets.com objects-origin.githubusercontent.com copilot-proxy.githubusercontent.com proxy.individual.githubcopilot.com proxy.business.githubcopilot.com proxy.enterprise.githubcopilot.com *.actions.githubusercontent.com wss://*.actions.githubusercontent.com productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net productionresultssa32.blob.core.windows.net github-production-repository-image-32fea6.s3.amazonaws.com github-production-release-asset-2e65be.s3.amazonaws.com insights.github.com wss://alive.github.com wss://alive-staging.github.com api.githubcopilot.com api.individual.githubcopilot.com api.business.githubcopilot.com api.enterprise.githubcopilot.com wss://*.wps.githubcopilot.com wss://production-copilot-host.webpubsub.azure.com wss://production-copilot-host-centralus.webpubsub.azure.com wss://production-copilot-host-centralus-02.webpubsub.azure.com wss://production-copilot-host-westus.webpubsub.azure.com wss://production-copilot-host-westus3.webpubsub.azure.com wss://production-copilot-host-eastasia.webpubsub.azure.com wss://production-copilot-host-austriaeast.webpubsub.azure.com api.github.com/cmc_internal/api/; font-src github.githubassets.com; form-action 'self' github.com gist.github.com copilot-workspace.githubnext.com objects-origin.githubusercontent.com; frame-ancestors 'none'; frame-src viewscreen.githubusercontent.com notebooks.githubusercontent.com; img-src 'self' data: blob: github.githubassets.com media.githubusercontent.com camo.githubusercontent.com identicons.github.com avatars.githubusercontent.com private-avatars.githubusercontent.com github-cloud.s3.amazonaws.com objects.githubusercontent.com release-assets.githubusercontent.com secured-user-images.githubusercontent.com user-images.githubusercontent.com private-user-images.githubusercontent.com opengraph.githubassets.com repository-images.githubusercontent.com marketplace-screenshots.githubusercontent.com copilotprodattachments.blob.core.windows.net/github-production-copilot-attachments/ github-production-user-asset-6210df.s3.amazonaws.com customer-stories-feed.github.com spotlights-feed.github.com explore-feed.github.com *.googleusercontent.com objects-origin.githubusercontent.com *.githubusercontent.com; manifest-src 'self'; media-src github.com user-images.githubusercontent.com secured-user-images.githubusercontent.com private-user-images.githubusercontent.com github-production-user-asset-6210df.s3.amazonaws.com gist.github.com github.githubassets.com; script-src github.githubassets.com; style-src 'unsafe-inline' github.githubassets.com; upgrade-insecure-requests; worker-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/"
+          ],
+          "content-type": [
+            "text/html; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:51:59 GMT"
+          ],
+          "location": [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/230e33ee-ab63-4b76-b4e0-ed22fe96b5cf?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A49%3A32Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.0&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A48%3A40Z&ske=2026-12-05T09%3A49%3A32Z&sks=b&skv=2018-11-09&sig=RW%2BQ4owG%2B9o34yifojowImY5PLuqSQrCnUUU42w2MkI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.0&response-content-type=application%2Foctet-stream"
+          ],
+          "referrer-policy": [
+            "no-referrer-when-downgrade"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, X-GitHub-Client-Version, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-request-id": [
+            "ED2C:1CD8C3:404DFA:E420F9:6B13D0AF"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/230e33ee-ab63-4b76-b4e0-ed22fe96b5cf?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A49%3A32Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.0&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A48%3A40Z&ske=2026-12-05T09%3A49%3A32Z&sks=b&skv=2018-11-09&sig=RW%2BQ4owG%2B9o34yifojowImY5PLuqSQrCnUUU42w2MkI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.0&response-content-type=application%2Foctet-stream",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "accept-ranges": [
+            "bytes"
+          ],
+          "age": [
+            "1492"
+          ],
+          "content-disposition": [
+            "attachment; filename=pkl.toml@1.0.0"
+          ],
+          "content-length": [
+            "806"
+          ],
+          "content-type": [
+            "application/octet-stream"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:51:59 GMT"
+          ],
+          "etag": [
+            "\"0x8DC2406C9E947B1\""
+          ],
+          "last-modified": [
+            "Fri, 02 Feb 2024 15:51:15 GMT"
+          ],
+          "server": [
+            "Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0"
+          ],
+          "via": [
+            "1.1 varnish, 1.1 varnish"
+          ],
+          "x-cache": [
+            "HIT, HIT"
+          ],
+          "x-cache-hits": [
+            "2, 2"
+          ],
+          "x-ms-access-tier": [
+            "Hot"
+          ],
+          "x-ms-access-tier-inferred": [
+            "true"
+          ],
+          "x-ms-blob-content-md5": [
+            "CvfJKnvz5IdMI6OJBHLlOw=="
+          ],
+          "x-ms-blob-type": [
+            "BlockBlob"
+          ],
+          "x-ms-creation-time": [
+            "Fri, 02 Feb 2024 15:51:15 GMT"
+          ],
+          "x-ms-lease-state": [
+            "available"
+          ],
+          "x-ms-lease-status": [
+            "unlocked"
+          ],
+          "x-ms-request-id": [
+            "5604be8e-201e-002d-6fa4-735226000000"
+          ],
+          "x-ms-server-encrypted": [
+            "true"
+          ],
+          "x-ms-version": [
+            "2018-11-09"
+          ],
+          "x-served-by": [
+            "cache-iad-kcgs7200150-IAD, cache-lcy-egml8630065-LCY"
+          ],
+          "x-timer": [
+            "S1796460720.813383,VS0,VE0"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "authors": [
+              "The Pkl Authors <pkl-oss@group.apple.com>"
+            ],
+            "dependencies": {},
+            "description": "A [TOML](https://toml.io/en/) [Renderer].",
+            "issueTracker": "https://github.com/apple/pkl-pantry/issues",
+            "license": "Apache-2.0",
+            "name": "pkl.toml",
+            "packageUri": "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
+            "packageZipChecksums": {
+              "sha256": "cbbafa6befa62aaa55aa60b696ce726e03bb7beecfc54b393685e174912055e5"
+            },
+            "packageZipUrl": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.0/pkl.toml@1.0.0.zip",
+            "sourceCode": "https://github.com/apple/pkl-pantry/tree/pkl.toml@1.0.0/packages/pkl.toml",
+            "sourceCodeUrlScheme": "https://github.com/apple/pkl-pantry/blob/pkl.toml@1.0.0/packages/pkl.toml%%7Bpath%7D",
+            "version": "1.0.0"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "headers": {
+          "accept": [
+            "application/vnd.github+json"
+          ],
+          "content-type": [
+            "application/json"
+          ],
+          "x-github-api-version": [
+            "2022-11-28"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "query": "query($o0:String!,$n0:String!){r0:repository(owner:$o0,name:$n0){releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName publishedAt isDraft isPrerelease}pageInfo{hasNextPage endCursor}}}}",
+            "variables": {
+              "n0": "pkl-pantry",
+              "o0": "apple"
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "content-type": [
+            "application/json; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:00 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-accepted-oauth-scopes": [
+            "repo"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-media-type": [
+            "github.v4; format=json"
+          ],
+          "x-github-request-id": [
+            "9A54:3D89A3:478A18:7C27E4:6B13D0AF"
+          ],
+          "x-oauth-scopes": [
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4756"
+          ],
+          "x-ratelimit-reset": [
+            "1796460722"
+          ],
+          "x-ratelimit-resource": [
+            "graphql"
+          ],
+          "x-ratelimit-used": [
+            "244"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "data": {
+              "r0": {
+                "releases": {
+                  "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:44:08Z",
+                      "tagName": "pkl.pipe@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:44:04Z",
+                      "tagName": "pkl.experimental.uri@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:44:01Z",
+                      "tagName": "org.json_schema@2.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:43:57Z",
+                      "tagName": "org.json_schema.contrib@1.2.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:43:54Z",
+                      "tagName": "k8s.contrib@2.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T16:43:51Z",
+                      "tagName": "k8s.contrib.crd@4.2.9"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-03T04:21:46Z",
+                      "tagName": "org.openapis.v3.contrib@1.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-01T19:26:52Z",
+                      "tagName": "icalendar@0.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-11-26T19:29:27Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-30T21:42:24Z",
+                      "tagName": "org.openapis.v3@2.2.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-30T21:42:21Z",
+                      "tagName": "org.openapis.v3.contrib@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-29T00:01:04Z",
+                      "tagName": "pkl.experimental.syntax@1.2.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-29T00:01:01Z",
+                      "tagName": "org.json_schema.contrib@1.2.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-29T00:00:57Z",
+                      "tagName": "k8s.contrib.crd@4.2.8"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-29T00:00:54Z",
+                      "tagName": "com.github.actions.contrib@1.0.20"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-20T21:27:32Z",
+                      "tagName": "org.json_schema.contrib@1.2.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-20T21:27:29Z",
+                      "tagName": "k8s.contrib.crd@4.2.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-08-10T16:06:05Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.13"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-08-10T16:06:03Z",
+                      "tagName": "com.github.dependabot@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-31T17:52:46Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.12"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-31T17:52:44Z",
+                      "tagName": "com.github.actions@1.9.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-31T17:52:42Z",
+                      "tagName": "com.github.actions.contrib@1.0.19"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T15:36:18Z",
+                      "tagName": "org.json_schema.contrib@1.2.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T15:36:16Z",
+                      "tagName": "k8s.contrib.crd@4.2.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T15:36:14Z",
+                      "tagName": "inflect@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T06:01:28Z",
+                      "tagName": "org.json_schema.contrib@1.2.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T06:01:26Z",
+                      "tagName": "k8s.contrib.crd@4.2.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-28T06:01:24Z",
+                      "tagName": "inflect@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T22:16:18Z",
+                      "tagName": "pkl.pipe@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T22:16:16Z",
+                      "tagName": "k8s.contrib@2.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:23Z",
+                      "tagName": "pkl.toml@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:21Z",
+                      "tagName": "pkl.table@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:18Z",
+                      "tagName": "pkl.pipe@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:16Z",
+                      "tagName": "pkl.lua@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:13Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.11"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:11Z",
+                      "tagName": "pkl.experimental.uri@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:08Z",
+                      "tagName": "pkl.experimental.syntax@1.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:05Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:03Z",
+                      "tagName": "pkl.experimental.net@1.3.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:18:00Z",
+                      "tagName": "pkl.csv@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:58Z",
+                      "tagName": "org.openapis.v3@2.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:55Z",
+                      "tagName": "org.openapis.v3.contrib@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:53Z",
+                      "tagName": "org.json_schema@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:50Z",
+                      "tagName": "org.json_schema.contrib@1.2.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:48Z",
+                      "tagName": "org.apache.spark@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:45Z",
+                      "tagName": "k8s.contrib@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:43Z",
+                      "tagName": "k8s.contrib.crd@4.2.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:41Z",
+                      "tagName": "k8s.contrib.appEnvCluster@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:38Z",
+                      "tagName": "io.prometheus@1.4.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:36Z",
+                      "tagName": "icalendar@0.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:33Z",
+                      "tagName": "com.influxdata.telegraf@1.8.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:31Z",
+                      "tagName": "com.github.actions@1.9.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:28Z",
+                      "tagName": "com.github.actions.contrib@1.0.18"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-23T20:17:26Z",
+                      "tagName": "com.circleci.v2@1.7.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-21T16:12:04Z",
+                      "tagName": "pkl.experimental.syntax@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-21T16:12:02Z",
+                      "tagName": "org.json_schema.contrib@1.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-21T16:12:00Z",
+                      "tagName": "k8s.contrib.crd@4.2.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-21T16:11:58Z",
+                      "tagName": "com.github.actions.contrib@1.0.17"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-12T20:21:46Z",
+                      "tagName": "pkl.experimental.net@1.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-09T22:06:46Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.10"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-09T22:06:44Z",
+                      "tagName": "com.github.dependabot@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-02T22:43:10Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.9"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-02T22:43:08Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-02T22:43:06Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-02T22:43:03Z",
+                      "tagName": "k8s.contrib.crd@4.2.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-07-02T22:43:01Z",
+                      "tagName": "com.github.actions.contrib@1.0.16"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-06-29T16:24:22Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.8"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-06-29T16:24:20Z",
+                      "tagName": "com.github.actions@1.9.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-06-29T16:24:17Z",
+                      "tagName": "com.github.actions.contrib@1.0.15"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-06-08T22:35:11Z",
+                      "tagName": "com.influxdata.telegraf@1.8.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-29T23:19:14Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-29T23:19:11Z",
+                      "tagName": "com.github.actions@1.8.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-29T23:19:09Z",
+                      "tagName": "com.github.actions.contrib@1.0.14"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-27T16:02:13Z",
+                      "tagName": "com.influxdata.telegraf@1.7.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-16T22:25:28Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-16T22:25:26Z",
+                      "tagName": "com.github.actions@1.7.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-05-16T22:25:24Z",
+                      "tagName": "com.github.actions.contrib@1.0.13"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-22T18:08:27Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-22T18:08:25Z",
+                      "tagName": "com.github.dependabot@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-22T03:44:30Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-22T03:44:27Z",
+                      "tagName": "com.github.actions@1.6.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-22T03:44:25Z",
+                      "tagName": "com.github.actions.contrib@1.0.12"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-21T18:26:11Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-21T18:26:09Z",
+                      "tagName": "com.github.actions@1.5.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-21T18:26:07Z",
+                      "tagName": "com.github.actions.contrib@1.0.11"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-21T15:45:32Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-21T15:45:29Z",
+                      "tagName": "com.github.dependabot@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-20T20:09:48Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-20T20:09:46Z",
+                      "tagName": "com.github.dependabot@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-14T23:57:54Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-14T04:26:04Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-14T04:26:01Z",
+                      "tagName": "com.github.actions@1.4.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-04-14T04:25:59Z",
+                      "tagName": "com.github.actions.contrib@1.0.10"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-03-13T18:08:45Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-03-13T18:08:43Z",
+                      "tagName": "com.github.dependabot@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-03-13T18:08:41Z",
+                      "tagName": "com.github.actions@1.3.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-03-13T18:08:39Z",
+                      "tagName": "com.github.actions.contrib@1.0.9"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-02-04T17:24:25Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-19T21:40:32Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-19T21:40:29Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.5"
+                    }
+                  ],
+                  "pageInfo": {
+                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0wMS0xOVQyMTozODo0NVrOEJLe1Q==",
+                    "hasNextPage": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "headers": {
+          "accept": [
+            "application/vnd.github+json"
+          ],
+          "content-type": [
+            "application/json"
+          ],
+          "x-github-api-version": [
+            "2022-11-28"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "query": "query ReleasesQuery($owner: String!, $name: String!, $cursor: String) {\n    repository(owner: $owner, name: $name) {\n        releases(first: 100, after: $cursor, orderBy: { field: CREATED_AT, direction: DESC }) {\n            nodes {\n                tagName\n                publishedAt\n                isDraft\n                isPrerelease\n            }\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n        }\n    }\n}\n",
+            "variables": {
+              "cursor": "Y3Vyc29yOnYyOpK0MjAyNi0wMS0xOVQyMTozODo0NVrOEJLe1Q==",
+              "name": "pkl-pantry",
+              "owner": "apple"
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "content-type": [
+            "application/json; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:00 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-accepted-oauth-scopes": [
+            "repo"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-media-type": [
+            "github.v4; format=json"
+          ],
+          "x-github-request-id": [
+            "9A54:3D89A3:478A3F:7C2844:6B13D0B0"
+          ],
+          "x-oauth-scopes": [
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4974"
+          ],
+          "x-ratelimit-reset": [
+            "1796461708"
+          ],
+          "x-ratelimit-resource": [
+            "graphql"
+          ],
+          "x-ratelimit-used": [
+            "26"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "data": {
+              "repository": {
+                "releases": {
+                  "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-19T21:40:27Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-19T21:40:25Z",
+                      "tagName": "k8s.contrib.crd@4.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-19T21:40:23Z",
+                      "tagName": "com.github.actions.contrib@1.0.8"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-15T21:26:22Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-15T21:26:20Z",
+                      "tagName": "com.github.actions@1.3.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-15T21:26:18Z",
+                      "tagName": "com.github.actions.contrib@1.0.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-09T17:01:11Z",
+                      "tagName": "pkl.github.dependabotManagedActions@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-01-09T11:43:40Z",
+                      "tagName": "k8s.networking.gateway@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-22T17:41:45Z",
+                      "tagName": "com.github.actions.contrib@1.0.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-22T17:40:08Z",
+                      "tagName": "com.github.actions.contrib@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-17T18:28:07Z",
+                      "tagName": "com.github.actions.contrib@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-11T05:11:11Z",
+                      "tagName": "com.github.actions@1.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-11T05:11:09Z",
+                      "tagName": "com.github.actions.contrib@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-10T22:16:27Z",
+                      "tagName": "com.github.dependabot@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-09T22:44:17Z",
+                      "tagName": "com.github.actions@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-09T22:44:15Z",
+                      "tagName": "com.github.actions.contrib@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-08T23:15:12Z",
+                      "tagName": "com.github.actions@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-08T23:15:09Z",
+                      "tagName": "com.github.actions.contrib@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-08T19:43:29Z",
+                      "tagName": "io.github.typesafegithub@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-08T19:43:26Z",
+                      "tagName": "com.github.actions@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-08T19:43:24Z",
+                      "tagName": "com.github.actions.contrib@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-12-05T18:12:09Z",
+                      "tagName": "pkl.tar@0.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-11-19T22:25:19Z",
+                      "tagName": "org.json_schema.contrib@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-11-19T22:25:17Z",
+                      "tagName": "k8s.contrib.crd@4.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-11-10T17:01:04Z",
+                      "tagName": "com.influxdata.telegraf@1.6.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-10-16T21:02:24Z",
+                      "tagName": "com.circleci.v2@1.7.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-09-04T15:57:11Z",
+                      "tagName": "com.circleci.v2@1.6.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-09-03T17:17:56Z",
+                      "tagName": "com.circleci.v2@1.6.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-08-30T05:12:00Z",
+                      "tagName": "k8s.contrib.crd@4.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-07-07T18:13:57Z",
+                      "tagName": "k8s.contrib.crd@4.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-07-07T18:12:04Z",
+                      "tagName": "io.prometheus@1.4.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-07-01T12:35:28Z",
+                      "tagName": "pkl.csv@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-06-10T21:06:50Z",
+                      "tagName": "org.json_schema@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-06-10T21:06:48Z",
+                      "tagName": "org.json_schema.contrib@1.1.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-06-10T21:06:46Z",
+                      "tagName": "k8s.contrib.crd@3.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-05-23T04:58:31Z",
+                      "tagName": "org.openapis.v3@2.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-05-23T04:58:29Z",
+                      "tagName": "org.openapis.v3.contrib@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-05-14T21:42:10Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-05-14T21:42:08Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-05-14T21:42:06Z",
+                      "tagName": "k8s.contrib.crd@3.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-04-10T16:58:02Z",
+                      "tagName": "com.influxdata.telegraf@1.5.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-04-02T21:43:20Z",
+                      "tagName": "io.prometheus@1.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-25T00:51:55Z",
+                      "tagName": "icalendar@0.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-24T23:11:14Z",
+                      "tagName": "icalendar@0.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-19T14:42:55Z",
+                      "tagName": "k8s.contrib.crd@3.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-07T17:15:12Z",
+                      "tagName": "com.circleci.v2@1.5.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-05T21:40:50Z",
+                      "tagName": "pkl.experimental.syntax@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-05T21:40:49Z",
+                      "tagName": "org.json_schema.contrib@1.1.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-03-05T21:40:47Z",
+                      "tagName": "k8s.contrib.crd@2.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-02-27T17:40:12Z",
+                      "tagName": "org.json_schema.contrib@1.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-02-27T17:40:11Z",
+                      "tagName": "k8s.contrib.crd@2.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-02-17T15:34:47Z",
+                      "tagName": "org.json_schema.contrib@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-02-17T15:34:46Z",
+                      "tagName": "k8s.contrib.crd@2.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-01-15T14:05:45Z",
+                      "tagName": "org.openapis.v3@2.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2025-01-15T14:05:44Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-13T20:11:27Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-13T20:11:26Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-13T20:11:24Z",
+                      "tagName": "k8s.contrib.crd@1.0.14"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-13T16:40:27Z",
+                      "tagName": "com.influxdata.telegraf@1.4.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-10T01:08:06Z",
+                      "tagName": "com.circleci.v2@1.4.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-12-09T18:51:11Z",
+                      "tagName": "com.circleci.v2@1.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-11-01T03:48:14Z",
+                      "tagName": "com.circleci.v2@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-11-01T01:13:55Z",
+                      "tagName": "com.circleci.v2@1.1.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-11-01T00:53:46Z",
+                      "tagName": "com.circleci.v2@1.1.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-10-24T14:54:15Z",
+                      "tagName": "org.json_schema@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-10-24T14:54:13Z",
+                      "tagName": "org.json_schema.contrib@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-10-24T14:54:12Z",
+                      "tagName": "k8s.contrib.crd@1.0.13"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-10-08T23:04:19Z",
+                      "tagName": "com.influxdata.telegraf@1.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T22:53:36Z",
+                      "tagName": "io.prometheus@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:58:55Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:58:53Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:58:52Z",
+                      "tagName": "k8s.contrib.crd@1.0.12"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:07:13Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:07:11Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T17:07:09Z",
+                      "tagName": "k8s.contrib.crd@1.0.11"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T10:03:35Z",
+                      "tagName": "pkl.experimental.structuredRead@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T10:03:34Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-15T10:03:32Z",
+                      "tagName": "k8s.contrib.crd@1.0.10"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-11T22:43:39Z",
+                      "tagName": "org.json_schema.contrib@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-11T22:43:38Z",
+                      "tagName": "k8s.contrib.crd@1.0.9"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-10T22:25:04Z",
+                      "tagName": "pkl.toml@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-10T22:25:02Z",
+                      "tagName": "com.influxdata.telegraf@1.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-01T15:10:47Z",
+                      "tagName": "pkl.experimental.syntax@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-01T15:10:45Z",
+                      "tagName": "org.json_schema.contrib@1.0.9"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-07-01T15:10:44Z",
+                      "tagName": "k8s.contrib.crd@1.0.8"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-28T21:04:31Z",
+                      "tagName": "pkl.table@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-27T17:40:45Z",
+                      "tagName": "com.influxdata.telegraf@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T19:41:19Z",
+                      "tagName": "pkl.pipe@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T19:41:18Z",
+                      "tagName": "org.json_schema.contrib@1.0.8"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T19:41:16Z",
+                      "tagName": "k8s.contrib@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T19:41:14Z",
+                      "tagName": "k8s.contrib.crd@1.0.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:41Z",
+                      "tagName": "pkl.toml@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:40Z",
+                      "tagName": "pkl.table@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:38Z",
+                      "tagName": "pkl.pipe@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:37Z",
+                      "tagName": "pkl.lua@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:36Z",
+                      "tagName": "pkl.experimental.uri@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:34Z",
+                      "tagName": "pkl.experimental.syntax@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:33Z",
+                      "tagName": "pkl.experimental.net@1.2.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:31Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:30Z",
+                      "tagName": "pkl.csv@1.0.1"
+                    }
+                  ],
+                  "pageInfo": {
+                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNC0wNi0xN1QxODo1MjoxM1rOCZeCyQ==",
+                    "hasNextPage": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "headers": {
+          "accept": [
+            "application/vnd.github+json"
+          ],
+          "content-type": [
+            "application/json"
+          ],
+          "x-github-api-version": [
+            "2022-11-28"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "query": "query ReleasesQuery($owner: String!, $name: String!, $cursor: String) {\n    repository(owner: $owner, name: $name) {\n        releases(first: 100, after: $cursor, orderBy: { field: CREATED_AT, direction: DESC }) {\n            nodes {\n                tagName\n                publishedAt\n                isDraft\n                isPrerelease\n            }\n            pageInfo {\n                hasNextPage\n                endCursor\n            }\n        }\n    }\n}\n",
+            "variables": {
+              "cursor": "Y3Vyc29yOnYyOpK0MjAyNC0wNi0xN1QxODo1MjoxM1rOCZeCyQ==",
+              "name": "pkl-pantry",
+              "owner": "apple"
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "content-type": [
+            "application/json; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-accepted-oauth-scopes": [
+            "repo"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-media-type": [
+            "github.v4; format=json"
+          ],
+          "x-github-request-id": [
+            "9A54:3D89A3:478A74:7C289A:6B13D0B1"
+          ],
+          "x-oauth-scopes": [
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4755"
+          ],
+          "x-ratelimit-reset": [
+            "1796460722"
+          ],
+          "x-ratelimit-resource": [
+            "graphql"
+          ],
+          "x-ratelimit-used": [
+            "245"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "data": {
+              "repository": {
+                "releases": {
+                  "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:28Z",
+                      "tagName": "org.openapis.v3@2.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:27Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:25Z",
+                      "tagName": "org.json_schema@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:24Z",
+                      "tagName": "org.json_schema.contrib@1.0.7"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:22Z",
+                      "tagName": "org.apache.spark@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:21Z",
+                      "tagName": "k8s.contrib@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:19Z",
+                      "tagName": "k8s.contrib.crd@1.0.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:18Z",
+                      "tagName": "k8s.contrib.appEnvCluster@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:16Z",
+                      "tagName": "io.prometheus@1.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:15Z",
+                      "tagName": "com.influxdata.telegraf@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:54:13Z",
+                      "tagName": "com.circleci.v2@1.1.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:07:21Z",
+                      "tagName": "pkl.experimental.uri@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:07:19Z",
+                      "tagName": "org.json_schema@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:07:18Z",
+                      "tagName": "org.json_schema.contrib@1.0.6"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-17T18:07:16Z",
+                      "tagName": "k8s.contrib.crd@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-06-04T18:58:29Z",
+                      "tagName": "pkl.lua@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-05-28T16:45:09Z",
+                      "tagName": "io.prometheus@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-05-14T14:39:27Z",
+                      "tagName": "com.circleci.v2@1.1.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-05-06T07:34:54Z",
+                      "tagName": "pkl.lua@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-30T23:12:58Z",
+                      "tagName": "pkl.experimental.net@1.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:17:27Z",
+                      "tagName": "org.openapis.v3@2.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:17:26Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:16:38Z",
+                      "tagName": "pkl.experimental.uri@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:16:37Z",
+                      "tagName": "org.json_schema@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:16:36Z",
+                      "tagName": "org.json_schema.contrib@1.0.5"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-24T23:16:34Z",
+                      "tagName": "k8s.contrib.crd@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-17T23:15:00Z",
+                      "tagName": "pkl.lua@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-12T17:09:01Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-10T15:34:48Z",
+                      "tagName": "org.json_schema.contrib@1.0.4"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-10T15:34:46Z",
+                      "tagName": "k8s.contrib.crd@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-03T23:50:31Z",
+                      "tagName": "pkl.experimental.net@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-04-02T15:52:32Z",
+                      "tagName": "io.prometheus@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-25T22:08:29Z",
+                      "tagName": "io.prometheus@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-19T23:55:19Z",
+                      "tagName": "org.openapis.v3@2.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-19T23:55:17Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T17:02:10Z",
+                      "tagName": "org.openapis.v3@2.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T17:02:09Z",
+                      "tagName": "org.openapis.v3.contrib@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T17:02:07Z",
+                      "tagName": "org.json_schema@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T17:02:06Z",
+                      "tagName": "org.json_schema.contrib@1.0.3"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T17:02:05Z",
+                      "tagName": "k8s.contrib.crd@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-07T16:49:01Z",
+                      "tagName": "com.circleci.v2@1.1.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-06T19:40:39Z",
+                      "tagName": "com.circleci.v2@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-05T03:52:23Z",
+                      "tagName": "com.influxdata.telegraf@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-04T23:13:09Z",
+                      "tagName": "pkl.experimental.syntax@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-04T23:13:08Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-04T23:13:06Z",
+                      "tagName": "org.json_schema.contrib@1.0.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-03-04T23:13:05Z",
+                      "tagName": "k8s.contrib.crd@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-22T02:19:27Z",
+                      "tagName": "k8s.contrib.crd@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-21T11:38:23Z",
+                      "tagName": "org.json_schema.contrib@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-09T05:44:56Z",
+                      "tagName": "org.json_schema@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-09T05:44:55Z",
+                      "tagName": "org.json_schema.contrib@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-08T13:58:56Z",
+                      "tagName": "pkl.pipe@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-08T13:56:39Z",
+                      "tagName": "k8s.contrib.appEnvCluster@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-06T13:42:03Z",
+                      "tagName": "k8s.contrib@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-03T00:25:02Z",
+                      "tagName": "pkl.experimental.net@1.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T20:12:10Z",
+                      "tagName": "com.influxdata.telegraf@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T18:55:47Z",
+                      "tagName": "k8s.contrib@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T18:55:45Z",
+                      "tagName": "k8s.contrib.appEnvCluster@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:15Z",
+                      "tagName": "pkl.toml@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:14Z",
+                      "tagName": "pkl.table@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:13Z",
+                      "tagName": "pkl.experimental.uri@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:11Z",
+                      "tagName": "pkl.experimental.syntax@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:10Z",
+                      "tagName": "pkl.experimental.net@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:08Z",
+                      "tagName": "pkl.experimental.deepToTyped@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:07Z",
+                      "tagName": "pkl.csv@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:05Z",
+                      "tagName": "org.openapis.v3@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:04Z",
+                      "tagName": "org.apache.spark@1.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:02Z",
+                      "tagName": "io.prometheus@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:01Z",
+                      "tagName": "com.influxdata.telegraf@1.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2024-02-02T15:51:00Z",
+                      "tagName": "com.circleci.v2@1.0.0"
+                    }
+                  ],
+                  "pageInfo": {
+                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNC0wMi0wMlQxNTo0NzozNVrOCFOL0g==",
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.3",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 301,
+        "headers": {
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "text/html"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.3/pkl.toml@1.0.3"
+          ],
+          "server": [
+            "AppleHttpServer/ee222ff8e77c21875b1b5f226dd480133e3701f0"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000"
+          ],
+          "x-b3-traceid": [
+            "94688bc3270e4d92"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://pkg.pkl-lang.org/pkl-pantry/org.json_schema@2.0.0",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 301,
+        "headers": {
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "text/html"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://github.com/apple/pkl-pantry/releases/download/org.json_schema@2.0.0/org.json_schema@2.0.0"
+          ],
+          "server": [
+            "AppleHttpServer/ee222ff8e77c21875b1b5f226dd480133e3701f0"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000"
+          ],
+          "x-b3-traceid": [
+            "330e95706cd3de53"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.2",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 301,
+        "headers": {
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "text/html"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.2/pkl.toml@1.0.2"
+          ],
+          "server": [
+            "AppleHttpServer/ee222ff8e77c21875b1b5f226dd480133e3701f0"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000"
+          ],
+          "x-b3-traceid": [
+            "47af278f469296d9"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.1",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 301,
+        "headers": {
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "text/html"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.1/pkl.toml@1.0.1"
+          ],
+          "server": [
+            "AppleHttpServer/ee222ff8e77c21875b1b5f226dd480133e3701f0"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000"
+          ],
+          "x-b3-traceid": [
+            "6740269f7294fec7"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx/1.27.4</center>\r\n</body>\r\n</html>\r\n"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.3/pkl.toml@1.0.3",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "0"
+          ],
+          "content-security-policy": [
+            "default-src 'none'; base-uri 'self'; child-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/; connect-src 'self' uploads.github.com www.githubstatus.com collector.github.com raw.githubusercontent.com api.github.com github-cloud.s3.amazonaws.com github-production-repository-file-5c1aeb.s3.amazonaws.com github-production-upload-manifest-file-7fdce7.s3.amazonaws.com github-production-user-asset-6210df.s3.amazonaws.com *.rel.tunnels.api.visualstudio.com wss://*.rel.tunnels.api.visualstudio.com github.githubassets.com objects-origin.githubusercontent.com copilot-proxy.githubusercontent.com proxy.individual.githubcopilot.com proxy.business.githubcopilot.com proxy.enterprise.githubcopilot.com *.actions.githubusercontent.com wss://*.actions.githubusercontent.com productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net productionresultssa32.blob.core.windows.net github-production-repository-image-32fea6.s3.amazonaws.com github-production-release-asset-2e65be.s3.amazonaws.com insights.github.com wss://alive.github.com wss://alive-staging.github.com api.githubcopilot.com api.individual.githubcopilot.com api.business.githubcopilot.com api.enterprise.githubcopilot.com wss://*.wps.githubcopilot.com wss://production-copilot-host.webpubsub.azure.com wss://production-copilot-host-centralus.webpubsub.azure.com wss://production-copilot-host-centralus-02.webpubsub.azure.com wss://production-copilot-host-westus.webpubsub.azure.com wss://production-copilot-host-westus3.webpubsub.azure.com wss://production-copilot-host-eastasia.webpubsub.azure.com wss://production-copilot-host-austriaeast.webpubsub.azure.com api.github.com/cmc_internal/api/; font-src github.githubassets.com; form-action 'self' github.com gist.github.com copilot-workspace.githubnext.com objects-origin.githubusercontent.com; frame-ancestors 'none'; frame-src viewscreen.githubusercontent.com notebooks.githubusercontent.com; img-src 'self' data: blob: github.githubassets.com media.githubusercontent.com camo.githubusercontent.com identicons.github.com avatars.githubusercontent.com private-avatars.githubusercontent.com github-cloud.s3.amazonaws.com objects.githubusercontent.com release-assets.githubusercontent.com secured-user-images.githubusercontent.com user-images.githubusercontent.com private-user-images.githubusercontent.com opengraph.githubassets.com repository-images.githubusercontent.com marketplace-screenshots.githubusercontent.com copilotprodattachments.blob.core.windows.net/github-production-copilot-attachments/ github-production-user-asset-6210df.s3.amazonaws.com customer-stories-feed.github.com spotlights-feed.github.com explore-feed.github.com *.googleusercontent.com objects-origin.githubusercontent.com *.githubusercontent.com; manifest-src 'self'; media-src github.com user-images.githubusercontent.com secured-user-images.githubusercontent.com private-user-images.githubusercontent.com github-production-user-asset-6210df.s3.amazonaws.com gist.github.com github.githubassets.com; script-src github.githubassets.com; style-src 'unsafe-inline' github.githubassets.com; upgrade-insecure-requests; worker-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/"
+          ],
+          "content-type": [
+            "text/html; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/c4fe6f29-b2c1-4742-8c23-88dc86bce870?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A40%3A31Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.3&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A40%3A24Z&ske=2026-12-05T09%3A40%3A31Z&sks=b&skv=2018-11-09&sig=usejYU%2Bl08Sv3qL%2BmcAMQExI8eEhKewMm9HvspZL6Do%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.3&response-content-type=application%2Foctet-stream"
+          ],
+          "referrer-policy": [
+            "no-referrer-when-downgrade"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, X-GitHub-Client-Version, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-request-id": [
+            "ED2C:1CD8C3:404EB4:E422A4:6B13D0AF"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://github.com/apple/pkl-pantry/releases/download/org.json_schema@2.0.0/org.json_schema@2.0.0",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "0"
+          ],
+          "content-security-policy": [
+            "default-src 'none'; base-uri 'self'; child-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/; connect-src 'self' uploads.github.com www.githubstatus.com collector.github.com raw.githubusercontent.com api.github.com github-cloud.s3.amazonaws.com github-production-repository-file-5c1aeb.s3.amazonaws.com github-production-upload-manifest-file-7fdce7.s3.amazonaws.com github-production-user-asset-6210df.s3.amazonaws.com *.rel.tunnels.api.visualstudio.com wss://*.rel.tunnels.api.visualstudio.com github.githubassets.com objects-origin.githubusercontent.com copilot-proxy.githubusercontent.com proxy.individual.githubcopilot.com proxy.business.githubcopilot.com proxy.enterprise.githubcopilot.com *.actions.githubusercontent.com wss://*.actions.githubusercontent.com productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net productionresultssa32.blob.core.windows.net github-production-repository-image-32fea6.s3.amazonaws.com github-production-release-asset-2e65be.s3.amazonaws.com insights.github.com wss://alive.github.com wss://alive-staging.github.com api.githubcopilot.com api.individual.githubcopilot.com api.business.githubcopilot.com api.enterprise.githubcopilot.com wss://*.wps.githubcopilot.com wss://production-copilot-host.webpubsub.azure.com wss://production-copilot-host-centralus.webpubsub.azure.com wss://production-copilot-host-centralus-02.webpubsub.azure.com wss://production-copilot-host-westus.webpubsub.azure.com wss://production-copilot-host-westus3.webpubsub.azure.com wss://production-copilot-host-eastasia.webpubsub.azure.com wss://production-copilot-host-austriaeast.webpubsub.azure.com api.github.com/cmc_internal/api/; font-src github.githubassets.com; form-action 'self' github.com gist.github.com copilot-workspace.githubnext.com objects-origin.githubusercontent.com; frame-ancestors 'none'; frame-src viewscreen.githubusercontent.com notebooks.githubusercontent.com; img-src 'self' data: blob: github.githubassets.com media.githubusercontent.com camo.githubusercontent.com identicons.github.com avatars.githubusercontent.com private-avatars.githubusercontent.com github-cloud.s3.amazonaws.com objects.githubusercontent.com release-assets.githubusercontent.com secured-user-images.githubusercontent.com user-images.githubusercontent.com private-user-images.githubusercontent.com opengraph.githubassets.com repository-images.githubusercontent.com marketplace-screenshots.githubusercontent.com copilotprodattachments.blob.core.windows.net/github-production-copilot-attachments/ github-production-user-asset-6210df.s3.amazonaws.com customer-stories-feed.github.com spotlights-feed.github.com explore-feed.github.com *.googleusercontent.com objects-origin.githubusercontent.com *.githubusercontent.com; manifest-src 'self'; media-src github.com user-images.githubusercontent.com secured-user-images.githubusercontent.com private-user-images.githubusercontent.com github-production-user-asset-6210df.s3.amazonaws.com gist.github.com github.githubassets.com; script-src github.githubassets.com; style-src 'unsafe-inline' github.githubassets.com; upgrade-insecure-requests; worker-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/"
+          ],
+          "content-type": [
+            "text/html; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/032ee1ff-f1dc-4ba6-96d5-e59ff0e94931?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A49%3A32Z&rscd=attachment%3B+filename%3Dorg.json_schema%402.0.0&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A48%3A36Z&ske=2026-12-05T09%3A49%3A32Z&sks=b&skv=2018-11-09&sig=kiRaFFMX30%2BQLHSPkzKWql46WW4BsQRdATpbsp%2BYopM%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dorg.json_schema%402.0.0&response-content-type=application%2Foctet-stream"
+          ],
+          "referrer-policy": [
+            "no-referrer-when-downgrade"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, X-GitHub-Client-Version, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-request-id": [
+            "ED2C:1CD8C3:404EBA:E422C3:6B13D0B1"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.1/pkl.toml@1.0.1",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "0"
+          ],
+          "content-security-policy": [
+            "default-src 'none'; base-uri 'self'; child-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/; connect-src 'self' uploads.github.com www.githubstatus.com collector.github.com raw.githubusercontent.com api.github.com github-cloud.s3.amazonaws.com github-production-repository-file-5c1aeb.s3.amazonaws.com github-production-upload-manifest-file-7fdce7.s3.amazonaws.com github-production-user-asset-6210df.s3.amazonaws.com *.rel.tunnels.api.visualstudio.com wss://*.rel.tunnels.api.visualstudio.com github.githubassets.com objects-origin.githubusercontent.com copilot-proxy.githubusercontent.com proxy.individual.githubcopilot.com proxy.business.githubcopilot.com proxy.enterprise.githubcopilot.com *.actions.githubusercontent.com wss://*.actions.githubusercontent.com productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net productionresultssa32.blob.core.windows.net github-production-repository-image-32fea6.s3.amazonaws.com github-production-release-asset-2e65be.s3.amazonaws.com insights.github.com wss://alive.github.com wss://alive-staging.github.com api.githubcopilot.com api.individual.githubcopilot.com api.business.githubcopilot.com api.enterprise.githubcopilot.com wss://*.wps.githubcopilot.com wss://production-copilot-host.webpubsub.azure.com wss://production-copilot-host-centralus.webpubsub.azure.com wss://production-copilot-host-centralus-02.webpubsub.azure.com wss://production-copilot-host-westus.webpubsub.azure.com wss://production-copilot-host-westus3.webpubsub.azure.com wss://production-copilot-host-eastasia.webpubsub.azure.com wss://production-copilot-host-austriaeast.webpubsub.azure.com api.github.com/cmc_internal/api/; font-src github.githubassets.com; form-action 'self' github.com gist.github.com copilot-workspace.githubnext.com objects-origin.githubusercontent.com; frame-ancestors 'none'; frame-src viewscreen.githubusercontent.com notebooks.githubusercontent.com; img-src 'self' data: blob: github.githubassets.com media.githubusercontent.com camo.githubusercontent.com identicons.github.com avatars.githubusercontent.com private-avatars.githubusercontent.com github-cloud.s3.amazonaws.com objects.githubusercontent.com release-assets.githubusercontent.com secured-user-images.githubusercontent.com user-images.githubusercontent.com private-user-images.githubusercontent.com opengraph.githubassets.com repository-images.githubusercontent.com marketplace-screenshots.githubusercontent.com copilotprodattachments.blob.core.windows.net/github-production-copilot-attachments/ github-production-user-asset-6210df.s3.amazonaws.com customer-stories-feed.github.com spotlights-feed.github.com explore-feed.github.com *.googleusercontent.com objects-origin.githubusercontent.com *.githubusercontent.com; manifest-src 'self'; media-src github.com user-images.githubusercontent.com secured-user-images.githubusercontent.com private-user-images.githubusercontent.com github-production-user-asset-6210df.s3.amazonaws.com gist.github.com github.githubassets.com; script-src github.githubassets.com; style-src 'unsafe-inline' github.githubassets.com; upgrade-insecure-requests; worker-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/"
+          ],
+          "content-type": [
+            "text/html; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/b941d12a-da0e-4414-8821-3b18d8d3d087?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A33%3A30Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.1&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A33%3A29Z&ske=2026-12-05T09%3A33%3A30Z&sks=b&skv=2018-11-09&sig=Wcnxj13i7YYc%2Fk74vFXI0D3hm2pt%2BYgRF4BB3AcbpmI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.1&response-content-type=application%2Foctet-stream"
+          ],
+          "referrer-policy": [
+            "no-referrer-when-downgrade"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, X-GitHub-Client-Version, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-request-id": [
+            "ED2C:1CD8C3:404EBA:E422C5:6B13D0B1"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.2/pkl.toml@1.0.2",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "0"
+          ],
+          "content-security-policy": [
+            "default-src 'none'; base-uri 'self'; child-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/; connect-src 'self' uploads.github.com www.githubstatus.com collector.github.com raw.githubusercontent.com api.github.com github-cloud.s3.amazonaws.com github-production-repository-file-5c1aeb.s3.amazonaws.com github-production-upload-manifest-file-7fdce7.s3.amazonaws.com github-production-user-asset-6210df.s3.amazonaws.com *.rel.tunnels.api.visualstudio.com wss://*.rel.tunnels.api.visualstudio.com github.githubassets.com objects-origin.githubusercontent.com copilot-proxy.githubusercontent.com proxy.individual.githubcopilot.com proxy.business.githubcopilot.com proxy.enterprise.githubcopilot.com *.actions.githubusercontent.com wss://*.actions.githubusercontent.com productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net productionresultssa32.blob.core.windows.net github-production-repository-image-32fea6.s3.amazonaws.com github-production-release-asset-2e65be.s3.amazonaws.com insights.github.com wss://alive.github.com wss://alive-staging.github.com api.githubcopilot.com api.individual.githubcopilot.com api.business.githubcopilot.com api.enterprise.githubcopilot.com wss://*.wps.githubcopilot.com wss://production-copilot-host.webpubsub.azure.com wss://production-copilot-host-centralus.webpubsub.azure.com wss://production-copilot-host-centralus-02.webpubsub.azure.com wss://production-copilot-host-westus.webpubsub.azure.com wss://production-copilot-host-westus3.webpubsub.azure.com wss://production-copilot-host-eastasia.webpubsub.azure.com wss://production-copilot-host-austriaeast.webpubsub.azure.com api.github.com/cmc_internal/api/; font-src github.githubassets.com; form-action 'self' github.com gist.github.com copilot-workspace.githubnext.com objects-origin.githubusercontent.com; frame-ancestors 'none'; frame-src viewscreen.githubusercontent.com notebooks.githubusercontent.com; img-src 'self' data: blob: github.githubassets.com media.githubusercontent.com camo.githubusercontent.com identicons.github.com avatars.githubusercontent.com private-avatars.githubusercontent.com github-cloud.s3.amazonaws.com objects.githubusercontent.com release-assets.githubusercontent.com secured-user-images.githubusercontent.com user-images.githubusercontent.com private-user-images.githubusercontent.com opengraph.githubassets.com repository-images.githubusercontent.com marketplace-screenshots.githubusercontent.com copilotprodattachments.blob.core.windows.net/github-production-copilot-attachments/ github-production-user-asset-6210df.s3.amazonaws.com customer-stories-feed.github.com spotlights-feed.github.com explore-feed.github.com *.googleusercontent.com objects-origin.githubusercontent.com *.githubusercontent.com; manifest-src 'self'; media-src github.com user-images.githubusercontent.com secured-user-images.githubusercontent.com private-user-images.githubusercontent.com github-production-user-asset-6210df.s3.amazonaws.com gist.github.com github.githubassets.com; script-src github.githubassets.com; style-src 'unsafe-inline' github.githubassets.com; upgrade-insecure-requests; worker-src github.githubassets.com github.com/assets-cdn/worker/ github.com/assets/ gist.github.com/assets-cdn/worker/"
+          ],
+          "content-type": [
+            "text/html; charset=utf-8"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "location": [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/185ccaf4-a634-4db3-a478-383c3590a488?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A47%3A19Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.2&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A47%3A19Z&ske=2026-12-05T09%3A47%3A19Z&sks=b&skv=2018-11-09&sig=a%2Fe5fd56uLVb2aNcGvKWSxk8e46QYA4xi7t7ZSBgVrI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.2&response-content-type=application%2Foctet-stream"
+          ],
+          "referrer-policy": [
+            "no-referrer-when-downgrade"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, X-Requested-With, X-GitHub-Client-Version, Sec-Fetch-Site,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "switzerlandnorth"
+          ],
+          "x-github-request-id": [
+            "ED2C:1CD8C3:404EBA:E422C4:6B13D0B1"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/c4fe6f29-b2c1-4742-8c23-88dc86bce870?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A40%3A31Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.3&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A40%3A24Z&ske=2026-12-05T09%3A40%3A31Z&sks=b&skv=2018-11-09&sig=usejYU%2Bl08Sv3qL%2BmcAMQExI8eEhKewMm9HvspZL6Do%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.3&response-content-type=application%2Foctet-stream",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "accept-ranges": [
+            "bytes"
+          ],
+          "age": [
+            "0"
+          ],
+          "content-disposition": [
+            "attachment; filename=pkl.toml@1.0.3"
+          ],
+          "content-length": [
+            "806"
+          ],
+          "content-type": [
+            "application/octet-stream"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "etag": [
+            "\"0x8DEE8F78B92995F\""
+          ],
+          "last-modified": [
+            "Thu, 23 Jul 2026 20:18:22 GMT"
+          ],
+          "server": [
+            "Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0"
+          ],
+          "via": [
+            "1.1 varnish, 1.1 varnish"
+          ],
+          "x-cache": [
+            "HIT, MISS"
+          ],
+          "x-cache-hits": [
+            "109, 0"
+          ],
+          "x-ms-access-tier": [
+            "Hot"
+          ],
+          "x-ms-access-tier-inferred": [
+            "true"
+          ],
+          "x-ms-blob-content-md5": [
+            "nH1NuKz2UqHcPHlBuNAgow=="
+          ],
+          "x-ms-blob-type": [
+            "BlockBlob"
+          ],
+          "x-ms-creation-time": [
+            "Thu, 23 Jul 2026 20:18:22 GMT"
+          ],
+          "x-ms-lease-state": [
+            "available"
+          ],
+          "x-ms-lease-status": [
+            "unlocked"
+          ],
+          "x-ms-request-id": [
+            "59d9553c-d01e-0039-369c-711a49000000"
+          ],
+          "x-ms-server-encrypted": [
+            "true"
+          ],
+          "x-ms-version": [
+            "2018-11-09"
+          ],
+          "x-served-by": [
+            "cache-iad-kcgs7200121-IAD, cache-lcy-egml8630065-LCY"
+          ],
+          "x-timer": [
+            "S1796460722.754727,VS0,VE74"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "authors": [
+              "The Pkl Authors <pkl-oss@group.apple.com>"
+            ],
+            "dependencies": {},
+            "description": "A [TOML](https://toml.io/en/) [Renderer].",
+            "issueTracker": "https://github.com/apple/pkl-pantry/issues",
+            "license": "Apache-2.0",
+            "name": "pkl.toml",
+            "packageUri": "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.3",
+            "packageZipChecksums": {
+              "sha256": "b8f1b7ff4a584736a007a2ef7bae22da3f46108d5b6d421ec96cbd61c4e137e3"
+            },
+            "packageZipUrl": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.3/pkl.toml@1.0.3.zip",
+            "sourceCode": "https://github.com/apple/pkl-pantry/tree/pkl.toml@1.0.3/packages/pkl.toml",
+            "sourceCodeUrlScheme": "https://github.com/apple/pkl-pantry/blob/pkl.toml@1.0.3/packages/pkl.toml%%7Bpath%7D",
+            "version": "1.0.3"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/b941d12a-da0e-4414-8821-3b18d8d3d087?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A33%3A30Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.1&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A33%3A29Z&ske=2026-12-05T09%3A33%3A30Z&sks=b&skv=2018-11-09&sig=Wcnxj13i7YYc%2Fk74vFXI0D3hm2pt%2BYgRF4BB3AcbpmI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.1&response-content-type=application%2Foctet-stream",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "accept-ranges": [
+            "bytes"
+          ],
+          "age": [
+            "0"
+          ],
+          "content-disposition": [
+            "attachment; filename=pkl.toml@1.0.1"
+          ],
+          "content-length": [
+            "806"
+          ],
+          "content-type": [
+            "application/octet-stream"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "etag": [
+            "\"0x8DC8EFEF1F8BA14\""
+          ],
+          "last-modified": [
+            "Mon, 17 Jun 2024 18:54:41 GMT"
+          ],
+          "server": [
+            "Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0"
+          ],
+          "via": [
+            "1.1 varnish, 1.1 varnish"
+          ],
+          "x-cache": [
+            "HIT, MISS"
+          ],
+          "x-cache-hits": [
+            "3, 0"
+          ],
+          "x-ms-access-tier": [
+            "Hot"
+          ],
+          "x-ms-access-tier-inferred": [
+            "true"
+          ],
+          "x-ms-blob-type": [
+            "BlockBlob"
+          ],
+          "x-ms-creation-time": [
+            "Mon, 17 Jun 2024 18:54:41 GMT"
+          ],
+          "x-ms-lease-state": [
+            "available"
+          ],
+          "x-ms-lease-status": [
+            "unlocked"
+          ],
+          "x-ms-request-id": [
+            "91e6d4b8-101e-0054-40cb-81ae02000000"
+          ],
+          "x-ms-server-encrypted": [
+            "true"
+          ],
+          "x-ms-version": [
+            "2018-11-09"
+          ],
+          "x-served-by": [
+            "cache-iad-kiad7000089-IAD, cache-lcy-egml8630065-LCY"
+          ],
+          "x-timer": [
+            "S1796460722.796129,VS0,VE76"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "authors": [
+              "The Pkl Authors <pkl-oss@group.apple.com>"
+            ],
+            "dependencies": {},
+            "description": "A [TOML](https://toml.io/en/) [Renderer].",
+            "issueTracker": "https://github.com/apple/pkl-pantry/issues",
+            "license": "Apache-2.0",
+            "name": "pkl.toml",
+            "packageUri": "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.1",
+            "packageZipChecksums": {
+              "sha256": "82b4d350f51f4fd3d940291df75746b91cf99e6b41c26eb445c47dde9615fdce"
+            },
+            "packageZipUrl": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.1/pkl.toml@1.0.1.zip",
+            "sourceCode": "https://github.com/apple/pkl-pantry/tree/pkl.toml@1.0.1/packages/pkl.toml",
+            "sourceCodeUrlScheme": "https://github.com/apple/pkl-pantry/blob/pkl.toml@1.0.1/packages/pkl.toml%%7Bpath%7D",
+            "version": "1.0.1"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/185ccaf4-a634-4db3-a478-383c3590a488?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A47%3A19Z&rscd=attachment%3B+filename%3Dpkl.toml%401.0.2&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A47%3A19Z&ske=2026-12-05T09%3A47%3A19Z&sks=b&skv=2018-11-09&sig=a%2Fe5fd56uLVb2aNcGvKWSxk8e46QYA4xi7t7ZSBgVrI%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dpkl.toml%401.0.2&response-content-type=application%2Foctet-stream",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "accept-ranges": [
+            "bytes"
+          ],
+          "age": [
+            "130"
+          ],
+          "content-disposition": [
+            "attachment; filename=pkl.toml@1.0.2"
+          ],
+          "content-length": [
+            "806"
+          ],
+          "content-type": [
+            "application/octet-stream"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "etag": [
+            "\"0x8DCA12F252A9D07\""
+          ],
+          "last-modified": [
+            "Wed, 10 Jul 2024 22:25:03 GMT"
+          ],
+          "server": [
+            "Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0"
+          ],
+          "via": [
+            "1.1 varnish, 1.1 varnish"
+          ],
+          "x-cache": [
+            "HIT, HIT"
+          ],
+          "x-cache-hits": [
+            "0, 0"
+          ],
+          "x-ms-access-tier": [
+            "Hot"
+          ],
+          "x-ms-access-tier-inferred": [
+            "true"
+          ],
+          "x-ms-blob-type": [
+            "BlockBlob"
+          ],
+          "x-ms-creation-time": [
+            "Wed, 10 Jul 2024 22:25:03 GMT"
+          ],
+          "x-ms-lease-state": [
+            "available"
+          ],
+          "x-ms-lease-status": [
+            "unlocked"
+          ],
+          "x-ms-request-id": [
+            "8d7e580c-001e-0048-6ddd-7dfc62000000"
+          ],
+          "x-ms-server-encrypted": [
+            "true"
+          ],
+          "x-ms-version": [
+            "2018-11-09"
+          ],
+          "x-served-by": [
+            "cache-iad-kiad7000131-IAD, cache-lcy-egml8630065-LCY"
+          ],
+          "x-timer": [
+            "S1796460722.824581,VS0,VE76"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "authors": [
+              "The Pkl Authors <pkl-oss@group.apple.com>"
+            ],
+            "dependencies": {},
+            "description": "A [TOML](https://toml.io/en/) [Renderer].",
+            "issueTracker": "https://github.com/apple/pkl-pantry/issues",
+            "license": "Apache-2.0",
+            "name": "pkl.toml",
+            "packageUri": "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.2",
+            "packageZipChecksums": {
+              "sha256": "e4bd809e14b203b797ed405770e392272e89836d92f57e620eb595ea54ce0994"
+            },
+            "packageZipUrl": "https://github.com/apple/pkl-pantry/releases/download/pkl.toml@1.0.2/pkl.toml@1.0.2.zip",
+            "sourceCode": "https://github.com/apple/pkl-pantry/tree/pkl.toml@1.0.2/packages/pkl.toml",
+            "sourceCodeUrlScheme": "https://github.com/apple/pkl-pantry/blob/pkl.toml@1.0.2/packages/pkl.toml%%7Bpath%7D",
+            "version": "1.0.2"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://release-assets.githubusercontent.com/github-production-release-asset/745600344/032ee1ff-f1dc-4ba6-96d5-e59ff0e94931?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-05T09%3A49%3A32Z&rscd=attachment%3B+filename%3Dorg.json_schema%402.0.0&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-05T08%3A48%3A36Z&ske=2026-12-05T09%3A49%3A32Z&sks=b&skv=2018-11-09&sig=kiRaFFMX30%2BQLHSPkzKWql46WW4BsQRdATpbsp%2BYopM%3D&jwt=%5BREDACTED%5D&response-content-disposition=attachment%3B+filename%3Dorg.json_schema%402.0.0&response-content-type=application%2Foctet-stream",
+        "headers": {
+          "accept": [
+            "application/json"
+          ]
+        },
+        "body": {
+          "format": "text",
+          "value": ""
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "accept-ranges": [
+            "bytes"
+          ],
+          "age": [
+            "0"
+          ],
+          "content-disposition": [
+            "attachment; filename=org.json_schema@2.0.0"
+          ],
+          "content-length": [
+            "1009"
+          ],
+          "content-type": [
+            "application/octet-stream"
+          ],
+          "date": [
+            "Sat, 05 Dec 2026 08:52:01 GMT"
+          ],
+          "etag": [
+            "\"0x8DF5225CC083C3D\""
+          ],
+          "last-modified": [
+            "Fri, 04 Dec 2026 16:44:00 GMT"
+          ],
+          "server": [
+            "Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0"
+          ],
+          "via": [
+            "1.1 varnish, 1.1 varnish"
+          ],
+          "x-cache": [
+            "HIT, MISS"
+          ],
+          "x-cache-hits": [
+            "1, 0"
+          ],
+          "x-ms-access-tier": [
+            "Hot"
+          ],
+          "x-ms-access-tier-inferred": [
+            "true"
+          ],
+          "x-ms-blob-content-md5": [
+            "XFX7IF1QzMoStwMMd8SqXw=="
+          ],
+          "x-ms-blob-type": [
+            "BlockBlob"
+          ],
+          "x-ms-creation-time": [
+            "Fri, 04 Dec 2026 16:44:00 GMT"
+          ],
+          "x-ms-lease-state": [
+            "available"
+          ],
+          "x-ms-lease-status": [
+            "unlocked"
+          ],
+          "x-ms-request-id": [
+            "80180729-f01e-004c-6b0f-847165000000"
+          ],
+          "x-ms-server-encrypted": [
+            "true"
+          ],
+          "x-ms-version": [
+            "2018-11-09"
+          ],
+          "x-served-by": [
+            "cache-iad-kcgs7270023-IAD, cache-lcy-egml8630065-LCY"
+          ],
+          "x-timer": [
+            "S1796460722.779809,VS0,VE220"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "authors": [
+              "The Pkl Authors <pkl-oss@group.apple.com>"
+            ],
+            "dependencies": {},
+            "description": "Modules for [JSON Schema](https://json-schema.org).\n\nThis package includes utilities for resolving JSON Schema references, as well as generating Pkl modules from a\nJSON Schema document.",
+            "issueTracker": "https://github.com/apple/pkl-pantry/issues",
+            "license": "Apache-2.0",
+            "name": "org.json_schema",
+            "packageUri": "package://pkg.pkl-lang.org/pkl-pantry/org.json_schema@2.0.0",
+            "packageZipChecksums": {
+              "sha256": "443d6f7d7d3d388dbb65016e1991fc4a8e736a08ad8f210af9041dd4ad786997"
+            },
+            "packageZipUrl": "https://github.com/apple/pkl-pantry/releases/download/org.json_schema@2.0.0/org.json_schema@2.0.0.zip",
+            "sourceCode": "https://github.com/apple/pkl-pantry/tree/org.json_schema@2.0.0/packages/org.json_schema",
+            "sourceCodeUrlScheme": "https://github.com/apple/pkl-pantry/blob/org.json_schema@2.0.0/packages/org.json_schema%%7Bpath%7D",
+            "version": "2.0.0"
+          }
+        }
+      }
+    }
+  ]
+}

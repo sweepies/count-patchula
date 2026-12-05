@@ -34,6 +34,8 @@ mod nuget;
 mod packagist;
 mod pkl;
 pub use pkl::pkl_catalog;
+mod pkl_metadata;
+pub use pkl_metadata::PklMetadata;
 mod registries;
 pub mod upstream;
 pub use registries::HelmChart;

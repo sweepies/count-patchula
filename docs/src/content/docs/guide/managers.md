@@ -416,8 +416,11 @@ skipped with a warning.
 
 A package is named by its URI without `package://` and the version, and looked
 up in the `pkl` [source](/guide/sources/) under the semver scheme, which Pkl
-requires of package versions. Its versions are the GitHub releases of the
-repository that publishes it:
+requires of package versions. Pkl reads a package from any host: it fetches
+the metadata of `package://<host>/<path>@<version>` from
+`https://<host>/<path>@<version>`. No host lists a package's versions, so the
+Count reads them from the GitHub releases that publish the package. Three URI
+forms name that repository themselves:
 
 | Package URI | Repository | Release tags |
 |---|---|---|
@@ -438,16 +441,39 @@ writes both copies, to `v2.11.1/hk@2.11.1`. Any other tag of that spelling
 counts as a release, so a tag such as `v2.12.0-final` reads as the prerelease
 `2.12.0-final`, which a stable version is not updated to.
 
+Any other URI, on any host, is the package as written, such as
+`pkl.example.com/team/lib` for `package://pkl.example.com/team/lib@1.2.0`.
+The Count reads the metadata of the declared version, and its
+`packageZipUrl` names the repository: an asset of the GitHub release
+`https://github.com/<owner>/<repo>/releases/download/<tag>/…` whose tag holds
+the version once gives `<owner>/<repo>` and tags spelled like `<tag>`. A
+release counts only once the host serves metadata for it at
+`https://<host>/<path>@<version>`, describing that very version, so a host
+that lags behind its releases is never ahead of what Pkl can import. A
+package whose metadata downloads from anywhere else has no versions the
+Count can list, and its lookup fails with that reason. Only the version
+after the `@` is written; a tag elsewhere in the path stays as it is, and a
+release must be served at the path with only that version changed. Operator
+[credentials](/guide/sources/#private-registries) go only to a host an
+operator entry covers.
+
+A URI that pins a checksum, `@1.0.0::sha256:<hex>`, is updated with the new
+version's checksum: the SHA-256 of the metadata the host serves for it, which
+Pkl checks the metadata it downloads against. Its releases are checked on the
+host the same way, and a release without a checksum is never proposed.
+
 Rules select these dependencies by the source `pkl`, not `github-releases` as
 in Renovate, by the package above, or by the dependency name, which is the
 package's own name: `hk`, so `dependencies { "hk" }` selects it.
 
 These URIs are skipped:
 
-- a host other than `github.com` and `pkg.pkl-lang.org`, or a path on them
-  that names no release;
-- a URI that pins a checksum (`@1.0.0::sha256:…`);
-- a release tag that does not hold the package version exactly once;
+- a host that is not a DNS name with an optional port, such as an IP
+  literal in brackets or one with user information;
+- a path with a query, an escape, or characters other than letters, digits
+  and `._+@-`;
+- a checksum other than `sha256:` and 64 lowercase hex digits, which Pkl
+  rejects too;
 - a version that is not a semantic version;
 - a URI written with escapes or as a text block.
 
@@ -469,7 +495,7 @@ registry:
 
 | Source | Repository |
 |---|---|
-| `pkl` | the repository in the table above |
+| `pkl` | the repository in the table above; a package found through its metadata names none |
 | `go` | `github.com/<owner>/<repo>` and paths below it; vanity paths name none |
 | `mise` | a tool without options that the Count looks up: an explicit `github:<owner>/<repo>` or `ubi:<owner>/<repo>` backend; another GitHub backend such as `aqua:` naming one repository; a registry shorthand such as `hk` whose backends in mise's registry all name one GitHub repository; or a `go:github.com/<owner>/<repo>/…` tool such as `pkl-gen-go` |
 | `github-releases`, `github-tags` | the package, `<owner>/<repo>` |

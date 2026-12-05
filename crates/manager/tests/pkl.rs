@@ -130,119 +130,165 @@ fn comments_strings_and_other_imports_are_not_packages() {
     assert!(extraction.skipped.is_empty());
 }
 
+/// Pkl reads a package from any host, so the Count does: a path that is
+/// none of the three release forms is the package as written, and its
+/// lookup finds the versions through the host's metadata.
 #[test]
-fn unreadable_package_uris_are_skipped_with_a_reason() {
+fn packages_on_any_host_are_read() {
     let text = concat!(
         "import \"package://example.com/x/y@1.0.0#/Y.pkl\"\n",
+        "import \"package://pkl.example.com:8443/team/lib@2.1.0-rc.1#/Lib.pkl\"\n",
         "import \"package://github.com/a/b/archive/b@1.0.0#/B.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0::sha256:abc#/toml.pkl\"\n",
         "import \"package://github.com/a/b/releases/download/latest/b@1.0.0#/B.pkl\"\n",
-        "import \"package://github.com/a/b/releases/download/1.0.0-1.0.0/b@1.0.0#/B.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/p/x@1.0#/X.pkl\"\n",
-        "import \"package://user:secret@example.com/x/y@1.0.0#/Y.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/p/x\\u{40}1.0.0#/X.pkl\"\n",
-        "import \"package://GitHub.com/a/b/releases/download/v1.0.0/b@1.0.0#/B.pkl\"\n",
-        "import \"package://example.com/a/b@1.0.0?token=secret#/A.pkl\"\n",
-        "import \"package://user:pa/ss@example.com/a/b@1.0.0#/A.pkl\"\n",
         "import \"package://github.com/a/b/releases/download/1.1.1.1.1/b@1.1.1#/B.pkl\"\n",
-        "import \"package://github.com/apple/pkl-pantry/releases/download/pkl.toml%401.0.0/pkl.toml@1.0.0#/toml.pkl\"\n",
-        "import \"package://[::1]/a/b@1.0.0#/A.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/pkl-pantry/..@1.0.0#/A.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/pkl-pantry/a|b@1.0.0#/A.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0?token=x#/toml.pkl\"\n",
-        "import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0?x=::y#/toml.pkl\"\n",
+        "import \"package://GitHub.com/a/b/releases/download/v1.0.0/b@1.0.0#/B.pkl\"\n",
         "import \"package://pkg.pkl-lang.org/github.com/foo@1.0.0#/X.pkl\"\n",
-        "import \"package://example.com\"\n",
     );
-    let extraction = extract("x.pkl", text);
-    assert!(extraction.dependencies.is_empty());
+    assert_eq!(
+        read(text),
+        [
+            row("y", "example.com/x/y", "1.0.0"),
+            row("lib", "pkl.example.com:8443/team/lib", "2.1.0-rc.1"),
+            row("b", "github.com/a/b/archive/b", "1.0.0"),
+            // A tag without the version, or with it more than once, is part
+            // of the path: only the version after the `@` moves.
+            row("b", "github.com/a/b/releases/download/latest/b", "1.0.0"),
+            row("b", "github.com/a/b/releases/download/1.1.1.1.1/b", "1.1.1"),
+            row("b", "GitHub.com/a/b/releases/download/v1.0.0/b", "1.0.0"),
+            row("foo", "pkg.pkl-lang.org/github.com/foo", "1.0.0"),
+        ]
+    );
+    for dep in extract("x.pkl", text).dependencies {
+        assert!(patchula_config::PklPackage::parse(&dep.package).is_none());
+        assert!(
+            patchula_config::pkl_package(&dep.package),
+            "{}",
+            dep.package
+        );
+    }
+}
+
+/// A URI that pins a checksum records it as the dependency's digest, and
+/// the occurrence after the `@` covers it, so the update writes both.
+#[test]
+fn a_checksum_is_the_digest_of_the_declaration() {
+    let hex = "ab5ec52c453bda3db3b4cb7302a8700ddb4565febc532d5173c0b97e317785d1";
+    let text = format!(
+        "import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0::sha256:{hex}#/toml.pkl\"\n\
+         amends \"package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0::sha256:{hex}#/Config.pkl\"\n"
+    );
+    let deps = extract("x.pkl", &text).dependencies;
+    let located: Vec<_> = deps
+        .iter()
+        .map(|dep| {
+            (
+                dep.current.as_str(),
+                dep.digest.as_deref(),
+                &text[dep.location.start..dep.location.end],
+            )
+        })
+        .collect();
+    let digest = format!("sha256:{hex}");
+    let checksummed = format!("1.0.0::sha256:{hex}");
+    let release = format!("2.9.0::sha256:{hex}");
+    assert_eq!(
+        located,
+        [
+            ("1.0.0", Some(digest.as_str()), checksummed.as_str()),
+            // The tag's copy is the version alone.
+            ("2.9.0", Some(digest.as_str()), "2.9.0"),
+            ("2.9.0", Some(digest.as_str()), release.as_str()),
+        ]
+    );
+    assert!(deps.iter().all(|dep| dep.proposing().pin.checksum));
+}
+
+#[test]
+fn unreadable_package_uris_are_skipped_with_a_reason() {
+    let upper = "AB5EC52C453BDA3DB3B4CB7302A8700DDB4565FEBC532D5173C0B97E317785D1";
+    let text = format!(
+        "import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0::sha256:abc#/toml.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0::sha256:{upper}#/toml.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0::md5:abc#/toml.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/p/x@1.0#/X.pkl\"\n\
+         import \"package://user:secret@example.com/x/y@1.0.0#/Y.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/p/x\\u{{40}}1.0.0#/X.pkl\"\n\
+         import \"package://example.com/a/b@1.0.0?token=secret#/A.pkl\"\n\
+         import \"package://user:pa/ss@example.com/a/b@1.0.0#/A.pkl\"\n\
+         import \"package://github.com/apple/pkl-pantry/releases/download/pkl.toml%401.0.0/pkl.toml@1.0.0#/toml.pkl\"\n\
+         import \"package://[::1]/a/b@1.0.0#/A.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/pkl-pantry/..@1.0.0#/A.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/pkl-pantry/a|b@1.0.0#/A.pkl\"\n\
+         import \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0?x=::y#/toml.pkl\"\n\
+         import \"package://example.com\"\n\
+         import \"package://example.com:8443x/a/b@1.0.0#/A.pkl\"\n\
+         import \"package://example.com/a/b@c@1.0.0#/A.pkl\"\n"
+    );
+    let extraction = extract("x.pkl", &text);
+    assert!(
+        extraction.dependencies.is_empty(),
+        "{:?}",
+        extraction.dependencies
+    );
     let skipped: Vec<_> = extraction
         .skipped
         .iter()
-        .map(|s| (s.line, s.value.as_str(), s.reason.as_str()))
+        .map(|s| (s.line, s.value.as_str()))
         .collect();
-    let host = "only github.com and pkg.pkl-lang.org package URIs are supported";
-    let path = "package URI does not name a GitHub release";
     assert_eq!(
         skipped,
         [
-            (Some(1), "package://example.com/x/y@1.0.0", host),
-            (Some(2), "package://github.com/a/b/archive/b@1.0.0", path),
+            // A checksum is never shown.
+            (
+                Some(1),
+                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0"
+            ),
+            (
+                Some(2),
+                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0"
+            ),
             (
                 Some(3),
-                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
-                "package URIs that pin a checksum are not supported yet",
+                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0"
             ),
-            (
-                Some(4),
-                "package://github.com/a/b/releases/download/latest/b@1.0.0",
-                "release tag does not hold the package version exactly once",
-            ),
-            (
-                Some(5),
-                "package://github.com/a/b/releases/download/1.0.0-1.0.0/b@1.0.0",
-                "release tag does not hold the package version exactly once",
-            ),
-            (
-                Some(6),
-                "package://pkg.pkl-lang.org/p/x@1.0",
-                "package version is not a semantic version",
-            ),
-            (Some(7), "<unreadable URL>", host),
-            (
-                Some(8),
-                "package://pkg.pkl-lang.org/p/x@1.0.0",
-                "package URIs written with escapes or as a text block are not supported",
-            ),
+            (Some(4), "package://pkg.pkl-lang.org/p/x@1.0"),
+            (Some(5), "<unreadable URL>"),
+            (Some(6), "package://pkg.pkl-lang.org/p/x@1.0.0"),
+            // The query, which may hold a token, is never shown.
+            (Some(7), "package://example.com/a/b@1.0.0"),
+            // A password holding `/` ends the host early; it is hidden anyway.
+            (Some(8), "<unreadable URL>"),
             (
                 Some(9),
-                "package://GitHub.com/a/b/releases/download/v1.0.0/b@1.0.0",
-                host
+                "package://github.com/apple/pkl-pantry/releases/download/pkl.toml%401.0.0/pkl.toml@1.0.0",
             ),
-            // The query, which may hold a token, is never shown.
-            (Some(10), "package://example.com/a/b@1.0.0", host),
-            // A password holding `/` ends the host early; it is hidden anyway.
-            (Some(11), "<unreadable URL>", host),
-            (
-                Some(12),
-                "package://github.com/a/b/releases/download/1.1.1.1.1/b@1.1.1",
-                "release tag does not hold the package version exactly once",
-            ),
+            (Some(10), "<unreadable URL>"),
+            (Some(11), "package://pkg.pkl-lang.org/pkl-pantry/..@1.0.0"),
+            (Some(12), "package://pkg.pkl-lang.org/pkl-pantry/a|b@1.0.0"),
             (
                 Some(13),
-                "package://github.com/apple/pkl-pantry/releases/download/pkl.toml%401.0.0/pkl.toml@1.0.0",
-                path,
+                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0"
             ),
-            (Some(14), "<unreadable URL>", host),
-            (
-                Some(15),
-                "package://pkg.pkl-lang.org/pkl-pantry/..@1.0.0",
-                path
-            ),
-            (
-                Some(16),
-                "package://pkg.pkl-lang.org/pkl-pantry/a|b@1.0.0",
-                path
-            ),
-            // A query is no part of a package URI, whatever it holds.
-            (
-                Some(17),
-                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
-                path
-            ),
-            (
-                Some(18),
-                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
-                path
-            ),
-            (
-                Some(19),
-                "package://pkg.pkl-lang.org/github.com/foo@1.0.0",
-                path
-            ),
-            (Some(20), "package://example.com", host),
+            (Some(14), "package://example.com"),
+            (Some(15), "<unreadable URL>"),
+            (Some(16), "package://example.com/a/b@c@1.0.0"),
         ]
     );
+    // Each skip says why; a bad checksum, a bad version and an escape are
+    // different reasons.
+    let reason = |line: usize| {
+        extraction
+            .skipped
+            .iter()
+            .find(|s| s.line == Some(line))
+            .map(|s| s.reason.as_str())
+            .unwrap()
+    };
+    assert!(extraction.skipped.iter().all(|s| !s.reason.is_empty()));
+    assert_eq!(reason(1), reason(2));
+    assert_ne!(reason(1), reason(4));
+    assert_ne!(reason(4), reason(6));
+    assert_ne!(reason(1), reason(6));
 }
 
 fn replace(text: &str, value: &str) -> Result<String, String> {
@@ -281,6 +327,53 @@ fn an_unsafe_replacement_is_refused() {
         "import \"package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0#/Config.pkl\"\n";
     for value in ["2.11.1\"", "2.11.1 x", "2.11.1\\"] {
         assert!(replace(text, value).is_err(), "{value}");
+    }
+}
+
+/// A checksummed URI moves with the new version's checksum, in the copy
+/// after the `@` only, and never without one.
+#[test]
+fn a_checksum_moves_with_its_version() {
+    let old = "ab5ec52c453bda3db3b4cb7302a8700ddb4565febc532d5173c0b97e317785d1";
+    let new = "1f8ec750430794149605ec2237ac51ce2e9eb010b29d64996ad8860ddc7feb8f";
+    let text = format!(
+        "amends \"package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0::sha256:{old}#/Config.pkl\"\n\
+         import \"package://example.com/x/y@1.0.0::sha256:{old}#/Y.pkl\"\n"
+    );
+    let deps = extract("hk.pkl", &text).dependencies;
+    let digest = format!("sha256:{new}");
+    let edit = |dep: &patchula_manager::Dependency, value: &str, digest: Option<&str>| {
+        edits(dep, &text, value, digest).and_then(|changes| apply(&text, changes))
+    };
+    let mut changes = Vec::new();
+    for dep in deps.iter().filter(|dep| dep.name == "hk") {
+        changes.extend(edits(dep, &text, "2.11.1", Some(&digest)).unwrap());
+    }
+    assert_eq!(
+        apply(&text, changes).unwrap(),
+        text.replace(
+            &format!("v2.9.0/hk@2.9.0::sha256:{old}"),
+            &format!("v2.11.1/hk@2.11.1::sha256:{new}")
+        )
+    );
+    let y = deps.iter().find(|dep| dep.name == "y").unwrap();
+    assert_eq!(
+        edit(y, "1.2.0", Some(&digest)).unwrap(),
+        text.replace(
+            &format!("y@1.0.0::sha256:{old}"),
+            &format!("y@1.2.0::sha256:{new}")
+        )
+    );
+    let upper = format!("sha256:{}", new.to_uppercase());
+    for (value, digest) in [
+        // No checksum for the new version.
+        ("1.2.0", None),
+        ("1.2.0", Some("sha256:abc")),
+        ("1.2.0", Some(upper.as_str())),
+        ("1.2.0", Some(new)),
+        ("1.2.0\"", Some(digest.as_str())),
+    ] {
+        assert!(edit(y, value, digest).is_err(), "{value} {digest:?}");
     }
 }
 
@@ -369,20 +462,15 @@ fn decoded_uris_are_skipped_and_shown_safely() {
     let skipped: Vec<_> = extraction
         .skipped
         .iter()
-        .map(|s| (s.line, s.value.as_str(), s.reason.as_str()))
+        .map(|s| (s.line, s.value.as_str()))
         .collect();
     assert_eq!(
         skipped,
         [
-            (
-                Some(1),
-                "<unreadable URL>",
-                "only github.com and pkg.pkl-lang.org package URIs are supported"
-            ),
+            (Some(1), "<unreadable URL>"),
             (
                 Some(2),
-                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0",
-                "package URIs written with escapes or as a text block are not supported"
+                "package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0"
             ),
         ]
     );
