@@ -789,6 +789,15 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
+/// Whether a mise run may read `path` though no file role names it: a TOML
+/// file the repository's mise file selection takes that mise does not load
+/// by its name, so a tool list or a task file a configuration includes.
+pub(super) fn listed_toml(scanner: &patchula_manager::Scanner, path: &str) -> bool {
+    path.ends_with(".toml")
+        && !patchula_manager::mise_loaded_by_name(path)
+        && scanner.selected(Manager::Mise, path)
+}
+
 /// The files in `directory` itself that the repository's mise file
 /// selection takes and that mise reads neither by name nor as a task file
 /// any configuration includes: tool lists only a mise.lock beside them
@@ -801,12 +810,7 @@ fn tools_files(
     let scanner = patchula_manager::Scanner::new(config)?;
     let candidates: Vec<&String> = baseline
         .keys()
-        .filter(|path| {
-            super::directory(path) == directory
-                && path.ends_with(".toml")
-                && !patchula_manager::mise_loaded_by_name(path)
-                && scanner.selected(Manager::Mise, path)
-        })
+        .filter(|path| super::directory(path) == directory && listed_toml(&scanner, path))
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -1141,6 +1145,15 @@ impl Runner {
                     "mise.lock records {name} and {other} under one name; the Count cannot tell which to lock"
                 )
                 .into());
+            }
+        }
+        // Maintenance relocks the entries a file the Count reads declares; one
+        // nothing declares, such as a tool a configuration the Count does not
+        // read installs, stays as it is locked.
+        if maintenance {
+            selected.retain(|key| manifest.contains_key(key));
+            if selected.is_empty() {
+                return Ok(BTreeSet::new());
             }
         }
         if selected.is_empty() || selected.iter().any(|key| !manifest.contains_key(key)) {

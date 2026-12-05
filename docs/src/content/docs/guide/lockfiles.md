@@ -41,7 +41,9 @@ platform entries, such as `rust`, lock for the platforms the rest of the
 lockfile records. A tool list mise never loads as configuration
 ([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
 beside it, if there is one, as if it were the configuration of its directory;
-a tool both it and a configuration there pin fails the update.
+a `mise.lock` beside both a tool list and a configuration fails the update.
+Lockfile maintenance relocks the entries a configuration or tool list the
+Count reads declares, and leaves an entry nothing declares as it is locked.
 
 Tools a task installs for itself are locked with the rest: those under
 `[tasks.<name>]` in `mise.toml` or `.mise.toml`, and those in a TOML task file the
@@ -685,7 +687,9 @@ with a stale lock.
   dependency can reach them, the mise configurations its version comes
   from at and above its directory, and its lockfile at or above its
   directory; a Go `go.sum`, a Nix `flake.lock`, a Helm, mise or APM lock
-  and an npm `package-lock.json` or `npm-shrinkwrap.json` count anywhere. An
+  and an npm `package-lock.json` or `npm-shrinkwrap.json` count anywhere. A
+  mise run also reads every tool list and task file the mise file selection
+  takes, so one that is a link holds the repository's mise locks. An
   update whose directory is held is skipped. Lockfile maintenance skips
   only the held directories, names them in its warnings, and is held whole
   when nothing else changed.

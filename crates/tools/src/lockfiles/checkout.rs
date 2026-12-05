@@ -114,6 +114,7 @@ impl Runner {
     pub(super) async fn checkout(
         &self,
         work: &Work<'_>,
+        config: &patchula_config::Config,
         root: &Path,
         driver: &Path,
     ) -> Result<Checkout, Failure> {
@@ -253,6 +254,12 @@ impl Runner {
         // in-repository action definition; nothing checks them out unless
         // the work holds an Actions job.
         let actions = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Actions);
+        // A mise job reads TOML files no file role names: tool lists beside
+        // its lock, and task files a configuration includes from anywhere.
+        // A maintenance run edits none of them, so the checkout takes them
+        // all whenever the work holds a mise job.
+        let scanner = patchula_manager::Scanner::new(config)?;
+        let mise = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Mise);
         for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = std::str::from_utf8(entry).map_err(|_| "non UTF-8 repository path")?;
             let (metadata, path) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
@@ -280,7 +287,8 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let needed = materialized(path) || work.edits.contains_key(path) || bundle;
+            let mise_file = mise && super::mise::listed_toml(&scanner, path);
+            let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;
             }
