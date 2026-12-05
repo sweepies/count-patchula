@@ -799,6 +799,26 @@ impl Cache {
             .await
     }
 
+    /// The scope and stored size in bytes of every state row of the state
+    /// type `name`, in any version. Test builds only.
+    #[cfg(feature = "testing")]
+    pub async fn state_rows(&self, name: &str) -> Result<Vec<(String, i64)>> {
+        let prefix = format!("{name}@");
+        self.read(move |store| {
+            let mut statement = store.conn.prepare(
+                "SELECT scope, length(value) FROM state
+                 WHERE substr(namespace, 1, length(?1)) = ?1 ORDER BY scope",
+            )?;
+            let rows = statement
+                .query_map([&prefix], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     /// A separate cache at `path` holding a copy of this one's rows, minus
     /// every state row of the state types named in `dropped`. Writes to
     /// either never reach the other. Test builds only: the server's

@@ -43,7 +43,7 @@ patchula-lookup = { path = "../lookup", features = ["testing"] }
 patchula-update = { path = "../update", features = ["testing"] }
 patchula-manager = { path = "../manager", features = ["testing"] }
 patchula-engine = { path = ".", features = ["testing"] }
-patchula-cache = { path = "../cache", features = ["paused-clock"] }
+patchula-cache = { path = "../cache", features = ["paused-clock", "testing"] }
 sha2 = "0.11.1"
 tokio = { workspace = true, features = ["test-util"] }
 patchula-process = { path = "../process" }

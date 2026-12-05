@@ -537,13 +537,19 @@ async fn apply_inner(
         let entry = entry
             .filter(|e| e.sha == file.blob_sha && e.kind == "blob")
             .ok_or_else(stale)?;
-        // An extracted file is checked against the blob extraction read; a
-        // file only a lockfile run changed was read by that run from the
-        // base commit, whose tree `entries` is.
+        // An extracted file is checked against the blob extraction read,
+        // by its text too where the snapshot keeps it; a file only a
+        // lockfile run changed was read by that run from the base commit,
+        // whose tree `entries` is.
         if let Some(blob) = snapshot.files.get(&file.path)
             && (blob.sha != file.blob_sha
                 || blob_sha(&blob.content) != blob.sha
                 || blob.mode != entry.mode)
+        {
+            return Err(stale());
+        }
+        if let Some(blob) = snapshot.blobs.get(&file.path)
+            && (blob.sha != file.blob_sha || blob.mode != entry.mode)
         {
             return Err(stale());
         }

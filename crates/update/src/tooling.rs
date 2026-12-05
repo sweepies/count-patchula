@@ -375,6 +375,15 @@ fn required(branch: &crate::receipts::DefaultBranch) -> Option<Required> {
     Some(result)
 }
 
+/// Whether `text` declares a Flux or Argo CD resource that ships every
+/// change. A snapshot keeps the text of every file this holds for.
+pub fn declares_delivery(text: &str) -> bool {
+    (text.contains("fluxcd.io/")
+        && (text.contains("kind: Kustomization") || text.contains("kind: HelmRelease")))
+        || (text.contains("argoproj.io/")
+            && (text.contains("kind: Application") || text.contains("kind: ApplicationSet")))
+}
+
 /// A file that may declare Flux or Argo CD resources.
 pub fn manifest(path: &str) -> bool {
     path.ends_with(".yml") || path.ends_with(".yaml")
@@ -432,17 +441,14 @@ fn files(snapshot: &Snapshot, branch: &str) -> Result<(Ci, Option<Delivery>), Un
         ci.always = true;
         delivery.always = true;
     }
-    delivery.always |= snapshot.files.values().any(|blob| {
-        let text = &blob.content;
-        (text.contains("fluxcd.io/")
-            && (text.contains("kind: Kustomization") || text.contains("kind: HelmRelease")))
-            || (text.contains("argoproj.io/")
-                && (text.contains("kind: Application") || text.contains("kind: ApplicationSet")))
-    });
+    delivery.always |= snapshot
+        .files
+        .values()
+        .any(|blob| declares_delivery(&blob.content));
     let unread = snapshot
         .paths
         .iter()
-        .any(|p| manifest(p) && !snapshot.files.contains_key(p));
+        .any(|p| manifest(p) && !snapshot.read(p));
     Ok((ci, (delivery.always || !unread).then_some(delivery)))
 }
 
@@ -521,6 +527,7 @@ mod tests {
     fn snapshot(files: &[(&str, &str)]) -> Snapshot {
         Snapshot {
             cargo_cooldowns: Default::default(),
+            blobs: Default::default(),
             paths: files.iter().map(|(p, _)| p.to_string()).collect(),
             files: files
                 .iter()
@@ -652,6 +659,37 @@ mod tests {
         assert!(files(&tree, "main").unwrap().1.is_none());
         tree.paths.insert(".gitlab-ci.yml".into());
         assert!(files(&tree, "main").unwrap().1.unwrap().always);
+    }
+
+    /// Keeping only the texts readers need leaves the evidence as it was
+    /// with every text: a read manifest without dependencies or GitOps
+    /// resources keeps delivery known, and one that declares a Flux
+    /// resource still ships every change.
+    #[test]
+    fn evidence_reads_the_same_after_dropping_unneeded_texts() {
+        let crd = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n";
+        let flux =
+            "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {}\n";
+        let workflow = "on:\n  push:\n    paths: ['src/**']\n  pull_request:\n";
+        for (extra, always) in [(None, false), (Some(("clusters/flux.yaml", flux)), true)] {
+            let mut tree = vec![
+                (".github/workflows/ci.yml", workflow),
+                ("deploy/crd.yaml", crd),
+            ];
+            tree.extend(extra);
+            let full = snapshot(&tree);
+            let mut kept = full.clone();
+            kept.keep_read_texts(&[]);
+            assert!(!kept.files.contains_key("deploy/crd.yaml"));
+            assert!(kept.blobs.contains_key("deploy/crd.yaml"));
+            assert!(kept.files.contains_key(".github/workflows/ci.yml"));
+            let read = |snapshot: &Snapshot| {
+                let (ci, delivery) = files(snapshot, "main").unwrap();
+                (ci.always, delivery.map(|d| d.always))
+            };
+            assert_eq!(read(&kept), read(&full));
+            assert_eq!(read(&kept), (true, Some(always)));
+        }
     }
 
     #[test]

@@ -43,7 +43,10 @@ never reuses the previous release's entries. A new commit reads the tree and the
 selected files again, but those are cached by blob SHA, and config evaluation
 and extraction are keyed by the content of the files they read as well: a push
 that changes no file the scan reads costs one tree request and no Pkl
-evaluation or scanning. The path inventory and unsupported-file list always
+evaluation or scanning. Only the newest of each is asked for again, so a
+repository keeps one saved config, evaluated config, file extraction and
+extraction, each holding the commit or content hash it answers for, and a
+scan under another one replaces it (see [the cache](/internals/cache/#releases-and-state)). The path inventory and unsupported-file list always
 come from the current tree. A run that will write takes the default
 branch, its head commit and tree, and the repository's visibility from its
 inventory (below), so a configured repository's run with nothing to change
@@ -185,8 +188,16 @@ run caches and reports outside this repository.
 ## Branch write path
 
 `Engine::run` shares discovery, configuration, lookup and policy with
-`lookup`. The `extract` state keeps each file's contents, Git blob SHA and
-mode, the full path inventory and the lockfile packages checked for advisories.
+`lookup`. The `extract` state keeps the full path inventory, the lockfile
+packages checked for advisories, and each read file's Git blob SHA and mode.
+It keeps a file's text only where a later reader reads it: each file an
+extracted dependency is declared in (edits and the write's content check),
+`actions.lock` with the workflows and action files the composite-action walk
+reads, CI workflows and pipelines, and files declaring Flux or Argo CD
+resources (the tooling evidence). The rest, such as a large manifest with no
+dependency in it, keep only the SHA and mode, which the write still checks. A
+reader that asks for a text that was not kept finds the file unread and holds
+the plan or leaves the evidence unknown, as for a file the run never fetched.
 
 **Edits.** The updater derives branches and scalar edits from proposals and
 extracted locations, with explicit renderers for forms such as npm aliases,

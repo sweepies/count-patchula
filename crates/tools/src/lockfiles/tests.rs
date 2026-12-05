@@ -758,6 +758,7 @@ fn repo() -> Repository {
 fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
     Snapshot {
         cargo_cooldowns: Default::default(),
+        blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
             .iter()
