@@ -53,7 +53,23 @@ fn corpus_extraction_matches_its_snapshot() {
             files.insert(path, text.into());
         }
     }
-    let extraction = scanner.extract(&files).unwrap();
+    // The parent POMs the corpus's Maven builds name from Maven Central, as
+    // Central serves them, stand in for the fetch the engine makes.
+    let parents = root.join("../corpus-parents");
+    let mut fetched = patchula_manager::RemotePoms::new();
+    loop {
+        let needs = scanner.maven_parents(&files, &fetched);
+        if needs.is_empty() {
+            break;
+        }
+        for need in needs {
+            let path = parents.join(format!("{}-{}.pom", need.artifact, need.version));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("{} is missing", path.display()));
+            fetched.insert(need, patchula_manager::Fetched::Pom(text));
+        }
+    }
+    let extraction = scanner.extract_with(&files, &fetched).unwrap();
     // The corpus's JVM builds use public repositories alone, and their
     // build logic (Kafka's templates, slashy regexes and publishing block)
     // must read that way.

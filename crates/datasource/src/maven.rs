@@ -3,11 +3,8 @@
 use super::*;
 use patchula_config::split_package;
 
-const CENTRAL: &str = "https://repo.maven.apache.org/maven2";
-const GOOGLE: &str = "https://dl.google.com/dl/android/maven2";
-
-/// `group:artifact`, optionally prefixed by `repository-url|`. Android groups
-/// default to Google's Maven repository, everything else to Maven Central.
+/// `group:artifact`, optionally prefixed by `repository-url|`, with the
+/// repository it is looked up in by default (`patchula_config::maven_default`).
 fn coordinates(package: &str) -> Result<(String, String, String)> {
     let (repository, coordinate) = match split_package(package) {
         Some((repository, coordinate)) => (Some(repository), coordinate),
@@ -27,13 +24,7 @@ fn coordinates(package: &str) -> Result<(String, String, String)> {
             url.trim_end_matches('/').to_string()
         }
         Some(_) => return Err(Error::Invalid),
-        None if ["androidx.", "com.android.", "com.google.android."]
-            .iter()
-            .any(|p| group.starts_with(p)) =>
-        {
-            GOOGLE.into()
-        }
-        None => CENTRAL.into(),
+        None => patchula_config::maven_default(coordinate).into(),
     };
     Ok((repository, group.into(), artifact.into()))
 }
@@ -59,21 +50,112 @@ fn versions(
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const MAVEN_METADATA: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("maven-metadata", 4, versions);
+    patchula_http::Derived::new("maven-metadata", 5, versions);
 
-/// The directory holding an artifact's `maven-metadata.xml`.
-fn base(package: &str) -> Result<String> {
-    let (repository, group, artifact) = coordinates(package)?;
-    Ok(format!(
-        "{repository}/{}/{artifact}",
-        group.replace('.', "/")
-    ))
+/// `url` when the Count can request it as a repository: https, with
+/// nothing to expand and no user, query or fragment.
+fn requestable(url: &str) -> Option<&str> {
+    (url.starts_with("https://")
+        && !url.contains(['?', '#', ' ', '$', '{', '(', '@'])
+        && patchula_http::url_prefix(url).is_some())
+    .then(|| url.trim_end_matches('/'))
 }
 
 impl Client {
-    pub(crate) async fn maven(&self, package: &str) -> Result<Catalog> {
-        let (_, _, artifact) = coordinates(package)?;
-        let base = base(package)?;
+    /// The versions of `package` from the first of `repositories` whose
+    /// `maven-metadata.xml` lists it, tried in order as Maven and Gradle
+    /// try them; without a list, from the repository the package names or
+    /// its default one. A repository that answers anything but not found
+    /// (401, 403, 5xx, a transport error) fails the lookup rather than let
+    /// a later one answer, and so does one the Count cannot request.
+    pub(crate) async fn maven(
+        &self,
+        repositories: Option<&[String]>,
+        package: &str,
+    ) -> Result<Catalog> {
+        let (default, group, artifact) = coordinates(package)?;
+        let path = format!("{}/{artifact}", group.replace('.', "/"));
+        let Some(repositories) = repositories else {
+            return self.maven_in(&format!("{default}/{path}"), &artifact).await;
+        };
+        let mut missing = None;
+        for repository in repositories {
+            let Some(repository) = requestable(repository) else {
+                return Err(Error::Registry(format!(
+                    "cannot look up {group}:{artifact} in the repository {repository}, which the Count cannot request"
+                )));
+            };
+            match self
+                .maven_in(&format!("{repository}/{path}"), &artifact)
+                .await
+            {
+                Err(Error::Http(patchula_http::CacheError::Status(status @ (404 | 410)))) => {
+                    missing = Some(status);
+                }
+                answer => return answer,
+            }
+        }
+        Err(match missing {
+            Some(status) => Error::Http(patchula_http::CacheError::Status(status)),
+            None => Error::Registry(format!(
+                "no repository the build declares serves {group}:{artifact}"
+            )),
+        })
+    }
+
+    /// The text of the POM of `group:artifact:version` from the first of
+    /// `repositories` that has it, tried in order as Maven tries them for
+    /// a parent POM; none when every one answers not found. A repository
+    /// that answers anything else, or that the Count cannot request, fails
+    /// the fetch rather than let a later one answer.
+    pub async fn maven_pom(
+        &self,
+        repositories: &[String],
+        group: &str,
+        artifact: &str,
+        version: &str,
+    ) -> Result<Option<String>> {
+        let (_, group, artifact) = coordinates(&format!("{group}:{artifact}"))?;
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
+        };
+        if !plain(version) || version.starts_with('.') {
+            return Err(Error::Invalid);
+        }
+        let path = format!(
+            "{}/{artifact}/{version}/{artifact}-{version}.pom",
+            group.replace('.', "/")
+        );
+        for repository in repositories {
+            let Some(repository) = requestable(repository) else {
+                return Err(Error::Registry(format!(
+                    "cannot fetch {group}:{artifact}:{version} from the repository {repository}, which the Count cannot request"
+                )));
+            };
+            match self
+                .http
+                .get(&format!("{repository}/{path}"), "application/xml")
+                .await
+            {
+                Ok(response) => {
+                    return String::from_utf8(response.body).map(Some).map_err(|_| {
+                        Error::Registry(format!(
+                            "the POM of {group}:{artifact}:{version} is not UTF-8"
+                        ))
+                    });
+                }
+                Err(patchula_http::CacheError::Status(404 | 410)) => {}
+                Err(error) => return Err(Error::Http(error)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The versions `maven-metadata.xml` under `base`, an artifact's folder
+    /// in one repository, lists, each candidate dated by its POM.
+    async fn maven_in(&self, base: &str, artifact: &str) -> Result<Catalog> {
         let response = self
             .http
             .get_derived(
@@ -85,16 +167,19 @@ impl Client {
         let listed: Vec<String> = serde_json::from_slice(&response.body)?;
         let mut versions: Vec<Version> = listed.into_iter().map(Version::new).collect();
         sort(&mut versions, Ecosystem::Maven);
-        // Each candidate version is dated once, by its POM, and the answer
-        // kept: a new release on an older line is dated like a new major. A
-        // version without a POM is not resolvable and is dropped; a failed
-        // request — a 429 the retries did not clear included — leaves the
-        // version unchecked, which policy holds. The POM is read the way
-        // the metadata was, through an operator mirror when one stands in,
-        // and the answer is kept under the entry that gave it.
+        // Each candidate version is dated once, by its POM's
+        // `Last-Modified`, which Maven Central and the repository managers
+        // that stand in for it send, and the answer kept: a new release on
+        // an older line is dated like a new major. A POM without the header
+        // leaves its version undated. A version without a POM is not
+        // resolvable and is dropped; a failed request — a 429 the retries
+        // did not clear included — leaves the version unchecked, which
+        // policy holds. The POM is read the way the metadata was, through
+        // an operator mirror when one stands in, and the answer is kept
+        // under the entry that gave it and the repository it came from.
         let scope = dates::DatesScope {
             source: Source::Maven,
-            package: base.clone(),
+            package: base.to_owned(),
             credential: self
                 .http
                 .plain_credential(&format!("{base}/"))
