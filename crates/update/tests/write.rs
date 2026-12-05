@@ -5652,7 +5652,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
             ),
         );
         // PRs whose re-check box is ticked and can be acknowledged: #8 is
-        // read before the unreadable #7, #6 after it, so #6 proves the
+        // listed before the unreadable #7, #6 after it, so #6 proves the
         // pass goes on past a failure.
         s.repo_mut().prs.insert(
             6,
@@ -5760,21 +5760,24 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
         assert!(body.contains("- [ ]"), "#{number}: {body}");
         assert!(!body.contains("- [x]"), "#{number}: {body}");
     }
-    // The pass reads in the order the listing returned: #7 before #6.
-    let reads: Vec<_> = server
-        .state()
-        .requests()
+    // The pass overlaps its reads, so the order they reach GitHub is not
+    // fixed; its results are applied in the listing's order. #6 is listed
+    // after #7, and the lifecycle's own view holds both unticked bodies,
+    // so applying them went on past #7's failure.
+    let listed: Vec<_> = lifecycle
+        .dashboard_prs()
         .into_iter()
-        .filter(|(m, p)| {
-            m == "GET" && (p == "/repos/demo/app/pulls/7" || p == "/repos/demo/app/pulls/6")
-        })
-        .map(|(_, p)| p)
+        .map(|t| (t.pr.number, t.pr.body.unwrap_or_default()))
         .collect();
-    assert_eq!(
-        reads.last().map(String::as_str),
-        Some("/repos/demo/app/pulls/6"),
-        "{reads:?}"
+    let position = |number| listed.iter().position(|(n, _)| *n == number);
+    assert!(
+        matches!((position(7), position(6)), (Some(seven), Some(six)) if seven < six),
+        "{listed:?}"
     );
+    for number in [8, 6] {
+        let (_, body) = listed.iter().find(|(n, _)| *n == number).unwrap();
+        assert!(!body.contains("- [x]"), "#{number}: {body}");
+    }
     check_transcript();
 }
 
