@@ -591,6 +591,56 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
+/// The files in `directory` itself that the repository's mise file
+/// selection takes and that mise reads neither by name nor as a task file
+/// any configuration includes: tool lists only a mise.lock beside them
+/// records.
+fn tools_files(
+    config: &Config,
+    baseline: &BTreeMap<String, BaseFile>,
+    directory: &str,
+) -> Result<Vec<String>, Failure> {
+    let scanner = patchula_manager::Scanner::new(config)?;
+    let candidates: Vec<&String> = baseline
+        .keys()
+        .filter(|path| {
+            super::directory(path) == directory
+                && path.ends_with(".toml")
+                && !patchula_manager::mise_loaded_by_name(path)
+                && scanner.selected(Manager::Mise, path)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut included = BTreeSet::new();
+    for (path, file) in baseline
+        .iter()
+        .filter(|(path, _)| path.ends_with(".toml") && patchula_manager::mise_loaded_by_name(path))
+    {
+        let doc = toml_edit::Document::parse(file.content.as_str()).map_err(|e| e.to_string())?;
+        for include in doc
+            .get("task_config")
+            .and_then(|section| section.get("includes"))
+            .and_then(toml_edit::Item::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml_edit::Value::as_str)
+        {
+            included.extend(patchula_manager::included_files(
+                super::directory(path),
+                include,
+                baseline.keys().map(String::as_str),
+            ));
+        }
+    }
+    Ok(candidates
+        .into_iter()
+        .filter(|path| !included.contains(path.as_str()))
+        .cloned()
+        .collect())
+}
+
 /// The selected tools a task installs for itself.
 fn task_declarations(
     task: &toml_edit::Item,
@@ -672,6 +722,38 @@ impl Runner {
             })
             .collect();
         paths.sort_by_key(|path| path.len());
+        // A file the repository gives the mise manager that mise reads
+        // neither by its name nor as a task file is a tool list only, and a
+        // mise.lock beside it records that list alone: mise reads the lock
+        // for no configuration, so none above it counts. One beside a
+        // configuration too would record two things at once.
+        let lists = tools_files(config, baseline, directory)?;
+        if !lists.is_empty() {
+            if let Some(beside) = paths
+                .iter()
+                .find(|path| super::directory(path.as_str()) == directory)
+            {
+                return Err(format!(
+                    "{lock_path} sits beside the configuration {beside} and the tool list {}; the Count cannot tell which it locks",
+                    lists[0]
+                )
+                .into());
+            }
+            paths.clear();
+        }
+        for path in &lists {
+            let text = match std::fs::read_to_string(root.join(path)) {
+                Ok(text) => text,
+                Err(_) => baseline[path].content.clone(),
+            };
+            for (name, pin) in pins(path, &text)? {
+                if let Pin::Spec(spec) = pin
+                    && selected.contains(&lock_key(&name))
+                {
+                    tools.insert(name.as_str(), spec);
+                }
+            }
+        }
         for path in paths {
             let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
             for (name, pin) in pins(path, &text)? {

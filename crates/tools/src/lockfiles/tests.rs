@@ -3494,6 +3494,103 @@ async fn mise_lock_in_a_subdirectory_reads_the_configuration_beside_it() {
     assert!(p.contents()["services/api/mise.lock"].contains("version = \"24.0.0\""));
 }
 
+/// A tools file mise never loads, which a FileSet gives the mise manager, is
+/// locked by the mise.lock beside it: its pin is the one locked, and the
+/// root configuration's `[env]` and tools stay out of the run. A lock beside
+/// a configuration as well records neither.
+#[tokio::test]
+async fn mise_lock_locks_a_tools_file_by_the_lockfile_beside_it() {
+    let (action, contents, tomls) = lock_tools_file(&[]).await;
+    assert_eq!(action.status, BranchStatus::Planned, "{action:?}");
+    assert!(contents["crates/x/mise.lock"].contains("version = \"24.0.0\""));
+    assert_eq!(tomls, ["[tools]\nnode = '24.0.0'\n"]);
+    let (action, _, tomls) =
+        lock_tools_file(&[("crates/x/mise.toml", "[tools]\nbun = '1.4.3'\n")]).await;
+    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
+    assert!(
+        action
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("sits beside the configuration")),
+        "{action:?}"
+    );
+    assert!(tomls.is_empty());
+}
+
+/// Moves node from 22.0.0 to 24.0.0 in `crates/x/defaults.toml`, which a
+/// FileSet gives the mise manager, beside `crates/x/mise.lock`, under a root
+/// `mise.toml` with `[env]`, plus `extra` files: the branch's action, its
+/// contents and the driver configs `mise lock` ran with.
+async fn lock_tools_file(
+    extra: &[(&str, &str)],
+) -> (BranchAction, BTreeMap<String, String>, Vec<String>) {
+    let old = "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n";
+    let mut files = BTreeMap::from([
+        (
+            "mise.toml".to_string(),
+            "[tools]\nnode = '20.0.0'\n\n[env]\nMBX_DISPLAY = 'plain'\n".to_string(),
+        ),
+        ("crates/x/defaults.toml".into(), old.into()),
+        (
+            "crates/x/mise.lock".into(),
+            include_str!("fixtures/mise.lock").into(),
+        ),
+    ]);
+    files.extend(extra.iter().map(|(path, text)| ((*path).into(), (*text).into())));
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault: "",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let dep = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .find(|d| d.name == "node" && d.file == "crates/x/defaults.toml")
+        .unwrap();
+    assert_eq!(dep.registry, None);
+    let update = Update {
+        new_version: Some("24.0.0".into()),
+        new_value: Some("24.0.0".into()),
+        ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
+    };
+    let job = job(&dep, &update, &snapshot).unwrap().unwrap();
+    assert_eq!(job.directory, "crates/x");
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    p = Draft::from(p)
+        .update()
+        .lock_jobs(vec![job])
+        .edit(
+            "crates/x/defaults.toml",
+            old.replace("22.0.0", "24.0.0"),
+            FileAction {
+                path: "crates/x/defaults.toml".into(),
+                blob_sha: blob_sha(old),
+                diff: String::new(),
+            },
+        )
+        .build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let tomls = executor.tomls.lock().unwrap().clone();
+    (p.action().clone(), p.contents().clone(), tomls)
+}
+
 /// Rewrites the lock `mise lock` wrote.
 struct LockEdit {
     inner: Arc<MiseFixture>,
