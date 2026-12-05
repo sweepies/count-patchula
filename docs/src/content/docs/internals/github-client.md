@@ -86,7 +86,8 @@ model](/internals/threat-model/#cache-scopes) says why the scope may leave
 permissions out.
 
 `unrevalidated::ENDPOINTS` lists every endpoint whose cached answer is
-returned without asking GitHub: Git blobs, recursive trees and commits, under
+returned without asking GitHub: Git blobs, trees (recursive or one level) and
+commits, under
 `repos/{owner}/{repo}` or a renamed repository's `repositories/{id}`. A read
 that skips revalidation on anything else fails with `Error::Unrevalidated`,
 and a unit test checks the path of every `get_immutable` call in the
@@ -137,6 +138,21 @@ version and a SHA-256 namespace of the credential's scope (see [token
 scope](#token-scope)), so data is shared only between credentials with the
 same reach; tokens are never stored in keys. Cookies and
 authorization are never cached.
+
+## Trees
+
+`Client::tree` lists a tree completely, as one recursive listing would.
+GitHub truncates a recursive listing past 100,000 entries or 7 MB, and a
+truncated answer is never used: the tree is then listed one level
+(`git/trees/{sha}` without `recursive`), and each subtree is read the same
+way, recursively first and one level only when that is truncated too, eight
+at a time. Paths are joined from the root, and a walked listing is sorted by
+path. A tree that is not truncated costs one request. Every listing is named
+by its SHA, so the cache answers it again without a request, and a later
+walk of a tree that shares subtrees reads only the new ones. A single
+directory whose own entries GitHub truncates fails with
+`Error::TruncatedTree`. The scan, the writer's base and branch checks and
+the batch's green proofs all read trees this way.
 
 ## Writes
 

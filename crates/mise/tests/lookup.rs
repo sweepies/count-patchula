@@ -1,6 +1,6 @@
 //! Lookups through a replayed mise: the commands the Count runs and what it
 //! makes of the recorded answers. Nothing here starts mise.
-use patchula_mise::{Error, Lookup, Query};
+use patchula_mise::{Binary, Error, Lookup, Query};
 use patchula_testkit::MiseReplay;
 use std::{path::Path, sync::Arc};
 
@@ -13,7 +13,7 @@ fn replay() -> Arc<MiseReplay> {
 fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
     Lookup::new(
         replay.clone(),
-        "/usr/local/bin/mise".into(),
+        Arc::new(Binary::at("/usr/local/bin/mise".into())),
         "/var/lib/patchula/tools".into(),
         "2026.12.0".into(),
     )
@@ -465,7 +465,7 @@ async fn a_stuck_install_is_reported_and_retried_by_the_next_lookup() {
     let executor = Arc::new(Failing(std::sync::atomic::AtomicUsize::default()));
     let lookup = Lookup::new(
         executor.clone(),
-        "mise".into(),
+        Arc::new(Binary::at("mise".into())),
         "/var/lib/patchula/tools".into(),
         "1".into(),
     );
@@ -525,4 +525,39 @@ fn a_refusal_says_what_the_count_saw() {
         message("node lts"),
         "tool `node lts` is not looked up: the character ` ` is not allowed in a tool name"
     );
+}
+
+/// A bootstrap mise that could not be installed fails the lookup with the
+/// install's reason, and the next lookup installs it and lists.
+#[tokio::test]
+async fn a_lookup_after_a_failed_mise_install_installs_it_again() {
+    let replay = replay();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = attempts.clone();
+    let mise = Binary::new(Box::new(move || {
+        let attempt = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if attempt == 0 {
+                Err("packslip could not reach GitHub".to_owned())
+            } else {
+                Ok(Some("/usr/local/bin/mise".into()))
+            }
+        })
+    }));
+    let lookup = Lookup::new(
+        replay.clone(),
+        Arc::new(mise),
+        "/var/lib/patchula/tools".into(),
+        "2026.12.0".into(),
+    );
+    let error = lookup.ls_remote(&query("node", None)).await.unwrap_err();
+    assert!(error.to_string().contains("could not reach"), "{error}");
+    assert!(
+        !lookup
+            .ls_remote(&query("node", None))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

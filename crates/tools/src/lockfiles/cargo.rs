@@ -89,7 +89,7 @@ impl Runner {
         &self,
         context: context::Context<'_>,
         jobs: &[&Job],
-        cargo_configs: &BTreeMap<String, String>,
+        cargo_configs: &super::checkout::CargoConfigs,
         cooldowns: &BTreeMap<String, patchula_manager::CargoCooldown>,
         warnings: &mut Vec<String>,
     ) -> Result<(), Failure> {
@@ -117,11 +117,17 @@ impl Runner {
         // configuration. It gets each credentialed registry the
         // `.cargo/config.toml` files at or above the project define, by
         // name, from the environment.
-        let registries: Vec<_> = cargo_configs
+        // One that cannot be used fails the directory's jobs: Cargo would
+        // run without the registries it defines.
+        let registries = cargo_configs
             .iter()
             .filter(|(path, _)| within(directory, directory_of_cargo_config(path)))
-            .map(|(_, text)| credentials::cargo_registries(text))
-            .collect();
+            .map(|(_, text)| {
+                text.as_deref()
+                    .map(credentials::cargo_registries)
+                    .map_err(|reason| Failure::from(reason.to_owned()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let (env, entries) = self.cargo_env(&registries);
         let held = credentials::Held::of(entries.iter().copied());
         let rust = context::version(versions, "rust")?;

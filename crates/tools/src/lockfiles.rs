@@ -96,7 +96,8 @@ pub struct Runner {
     token: String,
     executor: Arc<dyn Executor>,
     mise_data: PathBuf,
-    mise: PathBuf,
+    /// The mise every tool runs through, found or installed on first use.
+    mise: Arc<patchula_mise::Binary>,
     rustup: PathBuf,
     rustup_home: PathBuf,
     /// Fetches the Gradle wrapper checksum; injectable for offline tests.
@@ -160,7 +161,11 @@ impl Runner {
     pub fn new(cache: PathBuf, token: &str) -> Self {
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
         let mise_data = tools::tools_dir(&cache);
-        let mise = tools::find_mise(&mise_data).unwrap_or_else(|| "mise".into());
+        let store = mise_data.clone();
+        let mise = Arc::new(patchula_mise::Binary::new(Box::new(move || {
+            let store = store.clone();
+            Box::pin(async move { tools::bootstrap_mise(&store).await })
+        })));
         let rustup = std::env::var_os("CARGO_HOME")
             .map_or_else(|| home.join(".cargo"), PathBuf::from)
             .join("bin/rustup");
@@ -274,6 +279,7 @@ impl Runner {
     /// One branch's lockfile work: check `work`'s tree out, run its jobs'
     /// tools in it and answer the files that differ from base.
     async fn generate(&self, work: &Work<'_>, config: &Config) -> Result<Generated, Failure> {
+        self.ready_mise().await?;
         // Repositories write side by side, and their plans too: the permit
         // is the batch-wide cap on concurrent tool runs.
         let _run = self
@@ -305,7 +311,11 @@ impl Runner {
             .chain(
                 work.edits
                     .iter()
-                    .chain(cargo_configs.iter())
+                    .chain(
+                        cargo_configs
+                            .iter()
+                            .filter_map(|(path, text)| Some((path, text.as_ref().ok()?))),
+                    )
                     .map(|(path, text)| (path, text.as_str())),
             )
             // Source files are checked out so tools can build, but no tool
@@ -510,7 +520,7 @@ impl Runner {
     /// then exits says nothing about the install, so a failing run never
     /// leaves its toolchain to be cleared and installed again.
     async fn install(&self, driver: &Path, call: &Invocation) -> Result<(), Failure> {
-        let mut spec = self.command(driver);
+        let mut spec = self.command(driver).await?;
         spec.timeout = tools::INSTALL_TIMEOUT;
         if let Run::Rustup(_) = call.descriptor.run {
             self.rustup_env(&mut spec)?;
@@ -566,6 +576,7 @@ impl Runner {
         driver: &Path,
         call: &Invocation,
     ) -> Result<std::fs::File, Failure> {
+        self.ready_mise().await?;
         let store = tools::lock_store(&self.mise_data, false).await?;
         if self.installed(&call.tools) {
             return Ok(store);
@@ -586,7 +597,7 @@ impl Runner {
     }
     async fn run_tool(&self, driver: &Path, call: Invocation) -> Result<Vec<u8>, Failure> {
         let _store = self.hold_installed(driver, &call).await?;
-        let mut spec = self.command(driver);
+        let mut spec = self.command(driver).await?;
         if let Some(cwd) = &call.cwd {
             spec.cwd.clone_from(cwd);
         }

@@ -63,6 +63,47 @@ pub fn json(status: u16, body: Value) -> Response {
     }
 }
 
+/// A `git/trees/{sha}` answer's entries. Trees are stored as whole
+/// recursive listings; a subtree is named `{tree}~{dir}~{dir}…`, the
+/// stored tree and the folders below it. A recursive read lists every
+/// entry below the tree, a one-level read its own files and one `tree`
+/// entry per folder, named that way. `None` when there is no such tree.
+fn tree_listing(trees: &BTreeMap<String, Value>, sha: &str, recursive: bool) -> Option<Vec<Value>> {
+    let mut parts = sha.split('~');
+    let stored = trees.get(parts.next()?)?.as_array()?;
+    let prefix: String = parts.map(|dir| format!("{dir}/")).collect();
+    let below: Vec<Value> = stored
+        .iter()
+        .filter_map(|entry| {
+            let rest = entry["path"].as_str()?.strip_prefix(prefix.as_str())?;
+            let mut entry = entry.clone();
+            entry["path"] = json!(rest);
+            Some(entry)
+        })
+        .collect();
+    if !prefix.is_empty() && below.is_empty() {
+        return None;
+    }
+    if recursive {
+        return Some(below);
+    }
+    let mut level = BTreeMap::new();
+    for entry in below {
+        let path = entry["path"].as_str().unwrap().to_owned();
+        match path.split_once('/') {
+            None => {
+                level.insert(path, entry);
+            }
+            Some((dir, _)) => {
+                level.entry(dir.to_owned()).or_insert_with(|| {
+                    json!({"path":dir,"mode":"040000","type":"tree","sha":format!("{sha}~{dir}")})
+                });
+            }
+        }
+    }
+    Some(level.into_values().collect())
+}
+
 /// A stored commit as GitHub's REST schemas serve it: `git-commit` requires
 /// `sha`, `message` and `verification`, and its content object requires
 /// `message` — terse seeds name only the fields a test steers, so the server
@@ -264,8 +305,10 @@ pub struct Settings {
     pub ref_page_size: Option<usize>,
     /// New commits report unverified signatures.
     pub unsigned: bool,
-    /// Tree listings report `truncated: true`.
-    pub truncated: bool,
+    /// Tree listings, recursive or one level, with more entries than this
+    /// report `truncated: true` and keep only that many, as GitHub does
+    /// past its limit.
+    pub truncate_above: Option<usize>,
     /// Synthetic latency added to every answer.
     pub latency: Duration,
     /// PR head reads stay behind ref updates for this many reads — GitHub's
@@ -2573,7 +2616,7 @@ impl FakeGitHub {
             return self.pull_read(ctx, &full, state);
         }
         let page_size = state.settings.pr_page_size;
-        let truncated = state.settings.truncated;
+        let truncate_above = state.settings.truncate_above;
         let unsigned = state.settings.unsigned;
         let actor = state.actor.clone();
         let repo = state.repositories.get_mut(&full).unwrap();
@@ -2676,8 +2719,15 @@ impl FakeGitHub {
                     None => json(404, json!({"message":"not found"})),
                 }
             } else if let Some(sha) = rest.strip_prefix("git/trees/") {
-                match repo.trees.get(sha) {
-                    Some(tree) => json(200, json!({"tree":tree,"truncated":truncated})),
+                let recursive = request.url().query() == Some("recursive=1");
+                match tree_listing(&repo.trees, sha, recursive) {
+                    Some(mut tree) => {
+                        let truncated = truncate_above.is_some_and(|limit| tree.len() > limit);
+                        if let Some(limit) = truncate_above {
+                            tree.truncate(limit);
+                        }
+                        json(200, json!({"tree":tree,"truncated":truncated}))
+                    }
                     None => json(404, json!({"message":"not found"})),
                 }
             } else if let Some(sha) = rest.strip_prefix("git/blobs/") {

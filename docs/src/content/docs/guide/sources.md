@@ -452,8 +452,11 @@ dependency's `registry`:
   records crates.io for a replaced crate all the same; a vendored
   `directory` source, as `cargo vendor` sets up, keeps crates.io's crates
   and is fine. Cargo reads configuration from wherever it runs, so one
-  anywhere in the crate's workspace counts. A configuration the Count
-  cannot read, or one that includes others, fails them too, and so does
+  anywhere in the crate's workspace counts. A configuration that is a
+  symlink to a file inside the repository, directly or through other
+  links, is read from that file, as Cargo reads it. A configuration the
+  Count cannot read, such as a symlink leading out of the repository, or
+  one that includes others, fails them too, and so does
   a `[patch]` or `[replace]` entry taking a crate from another registry,
   in the crate's manifest, any manifest above it or an applying
   configuration, since it can stand for any crate under any name Cargo

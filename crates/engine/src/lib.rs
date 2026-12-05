@@ -1513,16 +1513,7 @@ impl Engine {
     async fn tree(&self, repo: &str, sha: &str) -> Result<Vec<Entry>> {
         // A tree named by SHA cannot change; a cached answer needs no
         // revalidation, and a later full write reads the same tree from it.
-        let tree = self
-            .github
-            .get_immutable::<model::Tree>(&format!("repos/{repo}/git/trees/{sha}?recursive=1"))
-            .await?;
-        if tree.truncated {
-            return Err(Error::Invalid(
-                "repository tree is truncated; cannot guarantee complete extraction".into(),
-            ));
-        }
-        Ok(tree.tree)
+        Ok(self.github.tree(repo, sha).await?)
     }
     /// The repository view for `entries`: the shared selection-and-reading
     /// engine, its blob reads answered by GitHub batches — one `blobs`

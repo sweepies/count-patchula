@@ -136,7 +136,8 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
     )
     .map_err(Error::cause("invalid GitHub App credentials"))?;
     // The image has no mise of its own: the first start installs the pinned
-    // one into the tool store, and later starts find it there.
+    // one into the tool store, and later starts find it there. An install
+    // that fails here is tried again by the first job that needs mise.
     if let Some(workspace) = cache.workspace_dir() {
         let tools = patchula_tools::tools_dir(workspace);
         match patchula_tools::bootstrap_mise(&tools).await {
@@ -147,7 +148,7 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
                 tracing::warn!(target: "patchula_server", "no mise on PATH and no packslip to install it; mise tools and lockfiles will fail");
             }
             Err(error) => {
-                tracing::error!(target: "patchula_server", %error, "cannot install mise; mise tools and lockfiles will fail until the next start");
+                tracing::warn!(target: "patchula_server", %error, "cannot install mise yet; the next job that needs it tries again");
             }
         }
     }

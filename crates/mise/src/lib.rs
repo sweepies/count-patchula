@@ -4,12 +4,14 @@
 //! names to registry backends and the GitHub repositories the
 //! mise-versions mirror lists.
 #![forbid(unsafe_code)]
+mod binary;
 mod lookup;
 mod policy;
 mod registry;
 mod sandbox;
 mod targets;
 
+pub use binary::{Binary, Locate};
 pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
 pub use policy::{bracketed, branch_tool, check, options, split};
 pub use registry::{backends, github_sources, listed_github_repository, npm_package};

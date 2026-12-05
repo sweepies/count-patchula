@@ -1,5 +1,5 @@
 //! Version lists from the pinned mise, run in a sandbox.
-use crate::{Error, policy, sandbox_env, without_plugins};
+use crate::{Binary, Error, policy, sandbox_env, without_plugins};
 use patchula_process::{CommandSpec, Executor, Failure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -56,7 +56,7 @@ pub struct Query<'a> {
 pub struct Lookup {
     executor: Arc<dyn Executor>,
     /// A mise to bootstrap with; it only installs and starts the pinned one.
-    mise: PathBuf,
+    mise: Arc<Binary>,
     data: PathBuf,
     version: String,
     installed: tokio::sync::OnceCell<()>,
@@ -113,7 +113,12 @@ pub fn bootstrap(args: &[String]) -> Bootstrap<'_> {
 }
 
 impl Lookup {
-    pub fn new(executor: Arc<dyn Executor>, mise: PathBuf, data: PathBuf, version: String) -> Self {
+    pub fn new(
+        executor: Arc<dyn Executor>,
+        mise: Arc<Binary>,
+        data: PathBuf,
+        version: String,
+    ) -> Self {
         Self {
             executor,
             mise,
@@ -129,6 +134,7 @@ impl Lookup {
     }
     fn spec(
         &self,
+        program: PathBuf,
         home: &Path,
         work: &Path,
         token: Option<&str>,
@@ -150,7 +156,7 @@ impl Lookup {
             env.insert("MISE_GITHUB_TOKEN".into(), token.into());
         }
         CommandSpec {
-            program: self.mise.clone(),
+            program,
             args: vec![NO_CONFIG.into()],
             cwd: work.into(),
             env,
@@ -173,7 +179,13 @@ impl Lookup {
         for dir in [&home, &work] {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        let mut spec = self.spec(&home, &work, token, versions_host);
+        let program = self.mise.path().await.map_err(|message| {
+            Error::Failed(Failure::Spawn {
+                program: PROGRAM.into(),
+                message,
+            })
+        })?;
+        let mut spec = self.spec(program, &home, &work, token, versions_host);
         configure(&mut spec);
         self.executor.run(spec).await.map_err(Error::Failed)
     }

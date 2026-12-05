@@ -588,6 +588,85 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     assert!(next.contents()["mise.toml"].contains("# new base comment"));
     check_transcript();
 }
+/// A base tree too large for one recursive listing is walked, so the
+/// branch is created and later updated against the complete tree, and the
+/// files the truncated answer left out stay in the commit.
+#[tokio::test(start_paused = true)]
+async fn a_truncated_base_tree_is_listed_completely_for_publication() {
+    let (mut first, snapshot) = make_plan("22.0.0");
+    let server = fake(&snapshot);
+    {
+        let mut s = server.state();
+        let tree = s.repo_mut().trees.get_mut("base-tree").unwrap();
+        for name in ["one", "two", "three"] {
+            tree.as_array_mut().unwrap().push(json!({
+                "path": format!("deep/{name}.txt"),
+                "sha": format!("sha-{name}"),
+                "mode": "100644",
+                "type": "blob",
+            }));
+        }
+        // The whole tree lists four entries, its root two and `deep` three.
+        s.settings.truncate_above = Some(3);
+    }
+    let github = client(server.clone()).await;
+    patchula_update::apply_all(
+        &github,
+        std::slice::from_mut(&mut first),
+        &snapshot,
+        "main",
+        "patchula[bot]",
+        Rebase::Behind,
+        &patchula_update::Receipted::default(),
+    )
+    .await;
+    assert_eq!(
+        first.action().status,
+        BranchStatus::Created,
+        "{:?}",
+        first.action()
+    );
+    let (mut second, _) = make_plan("22.1.0");
+    patchula_update::apply_all(
+        &github,
+        std::slice::from_mut(&mut second),
+        &snapshot,
+        "main",
+        "patchula[bot]",
+        Rebase::Behind,
+        &patchula_update::Receipted::default(),
+    )
+    .await;
+    assert_eq!(
+        second.action().status,
+        BranchStatus::Updated,
+        "{:?}",
+        second.action()
+    );
+    let s = server.state();
+    let commit = second.action().commit.clone().unwrap();
+    let tree = s.repo().commits[&commit]["tree"]["sha"].as_str().unwrap();
+    let paths: BTreeSet<&str> = s.repo().trees[tree]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    assert!(
+        [
+            "mise.toml",
+            "deep/one.txt",
+            "deep/two.txt",
+            "deep/three.txt"
+        ]
+        .iter()
+        .all(|path| paths.contains(path)),
+        "{paths:?}"
+    );
+    drop(s);
+    check_transcript();
+}
+
 #[tokio::test(start_paused = true)]
 async fn stale_blob_content_tree_moved_base_unsigned_and_lease_race_fail_closed() {
     let mut servers = Vec::new();
@@ -612,7 +691,7 @@ async fn stale_blob_content_tree_moved_base_unsigned_and_lease_race_fail_closed(
                 }
                 3 => s.settings.unsigned = true,
                 4 => server.update_refs_fail(),
-                5 => s.settings.truncated = true,
+                5 => s.settings.truncate_above = Some(0),
                 _ => server
                     .on(Matcher::RepoRead {
                         repo: "demo/app".into(),

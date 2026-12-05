@@ -220,6 +220,16 @@ impl Executor for Fixture {
                         .collect::<String>()
                         .into_bytes());
                 }
+                // A blob by OID: a symlink's is its target path.
+                if let Some(i) = spec.args.iter().position(|s| s == "cat-file") {
+                    let oid = &spec.args[i + 2];
+                    let (_, content) = self
+                        .files
+                        .iter()
+                        .find(|(_, content)| blob_sha(content) == *oid)
+                        .expect("a listed blob");
+                    return Ok(content.clone().into_bytes());
+                }
                 if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
                     let root = Path::new(
                         spec.args
@@ -1771,7 +1781,7 @@ async fn process_output_is_bounded_and_tool_timeout_terminates_the_process() {
     let runner = Runner::new(temp.path().join("worktrees"), "offline-installation");
     let driver = temp.path().join("driver");
     std::fs::create_dir_all(&driver).unwrap();
-    let mut spec = runner.command(&driver);
+    let mut spec = runner.command(&driver).await.unwrap();
     spec.args
         .extend(["exec".into(), "--".into(), "sleep".into(), "10".into()]);
     spec.timeout = std::time::Duration::from_millis(100);
@@ -1785,7 +1795,7 @@ async fn process_output_is_bounded_and_tool_timeout_terminates_the_process() {
             .contains("time limit")
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
-    let mut spec = runner.command(&driver);
+    let mut spec = runner.command(&driver).await.unwrap();
     spec.args.extend(["exec".into(),default_spec("bun"),"--".into(),"bun".into(),"-e".into(),"process.stdout.write('x'.repeat(100000)); process.stderr.write('y'.repeat(100000)); process.exit(2)".into()]);
     spec.env.insert("MISE_AUTO_INSTALL".into(), "false".into());
     spec.env
@@ -1828,7 +1838,7 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
     std::fs::create_dir_all(&driver).unwrap();
     let runner = Runner::new(temp.path().join("cache"), "offline-installation");
     async fn git(runner: &Runner, driver: &Path, args: Vec<String>) -> String {
-        let mut spec = runner.command(driver);
+        let mut spec = runner.command(driver).await.unwrap();
         spec.args.extend(["exec".into(), "--".into(), "git".into()]);
         spec.args.extend(args);
         String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
@@ -2334,6 +2344,97 @@ async fn cargo_gets_credentialed_registries_from_the_environment() {
                 ),
             ])
         );
+    }
+}
+
+/// A Cargo configuration linked to a file inside the repository gives
+/// Cargo that file's registries, as does one too large for the old cap;
+/// one whose link leaves the repository fails the Cargo job with a reason
+/// rather than running without its registries.
+#[tokio::test]
+async fn a_linked_or_large_cargo_configuration_is_read_or_fails_the_job() {
+    let registries = "[registries.acme]\nindex = \"sparse+https://crates.acme.test/\"\n";
+    let large = format!("{registries}# {}\n", "x".repeat(1 << 21));
+    // Eight links, the most extraction follows: the config, then l/1 to l/7.
+    let chain: Vec<(String, String)> = (1..=7)
+        .map(|n| {
+            let target = if n == 7 {
+                "../shared/cargo.toml".to_owned()
+            } else {
+                (n + 1).to_string()
+            };
+            (format!("l/{n}"), target)
+        })
+        .collect();
+    for (text, links, link, works) in [
+        ("../shared/cargo.toml", &[][..], true, true),
+        ("../../outside.toml", &[][..], true, false),
+        (large.as_str(), &[][..], false, true),
+        ("../l/1", &chain[..], true, true),
+        // A name git would read as a pattern is still that file.
+        ("../shared/prod[1].toml", &[][..], true, true),
+    ] {
+        let mut files = BTreeMap::from([
+            (
+                "app/Cargo.toml".to_string(),
+                "[package]\nname='app'\nversion='1.0.0'\n".to_string(),
+            ),
+            ("app/Cargo.lock".into(), "version = 4\n".into()),
+            (".cargo/config.toml".into(), text.to_owned()),
+            ("shared/cargo.toml".into(), registries.to_owned()),
+            ("shared/prod[1].toml".into(), registries.to_owned()),
+        ]);
+        files.extend(links.iter().cloned());
+        let mut git = fixture(files.clone(), false, false);
+        if link {
+            let modes = &mut Arc::get_mut(&mut git).unwrap().modes;
+            for path in std::iter::once(".cargo/config.toml".to_owned())
+                .chain(links.iter().map(|(p, _)| p.clone()))
+            {
+                modes.insert(path, "120000 blob".into());
+            }
+        }
+        let executor = Arc::new(CargoEnv {
+            git,
+            envs: Mutex::new(Vec::new()),
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let entry = patchula_http::Credential::new(
+            "https://crates.acme.test",
+            patchula_http::Auth::Bearer {
+                token: "t0ken".into(),
+            },
+        )
+        .unwrap()
+        .for_tools();
+        let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
+        let mut snapshot = snapshot(&files);
+        let config = config();
+        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+        let envs = executor.envs.lock().unwrap();
+        if works {
+            assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+            assert!(!envs.is_empty());
+            assert!(
+                envs.iter()
+                    .all(|env| env.contains_key("CARGO_REGISTRIES_ACME_TOKEN")),
+                "{envs:?}"
+            );
+        } else {
+            assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+            assert!(
+                p.action()
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains(".cargo/config.toml")),
+                "{:?}",
+                p.action()
+            );
+            assert!(envs.is_empty(), "Cargo ran: {envs:?}");
+        }
     }
 }
 
@@ -4936,6 +5037,7 @@ async fn first_tool_use_installs_apart_from_the_run() {
             assert_eq!(runner.tool(&driver, call()).await.is_err(), fail);
         }
         assert!(runner.installed(&call().tools));
+        let normal = runner.command(&driver).await.unwrap().timeout;
         let runs = timeouts.runs.lock().unwrap();
         assert_eq!(
             runs.iter()
@@ -4945,7 +5047,6 @@ async fn first_tool_use_installs_apart_from_the_run() {
             "fail: {fail}"
         );
         assert_eq!(runs[1].timeout, tools::INSTALL_TIMEOUT);
-        let normal = runner.command(&driver).timeout;
         assert!(runs[2..].iter().all(|seen| seen.timeout == normal));
     }
 }
