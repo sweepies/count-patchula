@@ -269,6 +269,69 @@ async fn a_commit_that_changes_no_read_file_reuses_the_extraction() {
     check_transcript();
 }
 
+/// A repository keeps one row of each state derived from its files however
+/// many commits it is scanned at, whether a push changed a file the scan
+/// reads or not, and the extraction row does not carry the text of a file
+/// with no dependency in it.
+#[tokio::test]
+async fn saved_extractions_do_not_accumulate_per_commit() {
+    let mut files = base_files();
+    // A large manifest the scan reads and finds nothing in, made of hex so
+    // compression alone cannot shrink it away.
+    let mut seed: u64 = 1;
+    let noise: String = (0..1 << 18)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            format!("{:02x}", (seed >> 56) as u8)
+        })
+        .collect();
+    files.insert(
+        "tools/package.json".into(),
+        format!("{{\"name\": \"tools\", \"description\": \"{noise}\"}}\n"),
+    );
+    let fake = sandbox(files.clone(), None, vec![]);
+    let directory = tempfile::tempdir().unwrap();
+    let cache = Cache::open(directory.path().join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let engine = Engine::with_transport("offline-installation", cache.clone(), 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    let run = || {
+        engine.run(
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            },
+            true,
+            false,
+        )
+    };
+    let first = run().await.unwrap();
+    assert_eq!(first.repositories[0].status, Status::Complete);
+    for commit in ["second", "third"] {
+        fake.state().repo_mut().move_base(commit);
+        let report = run().await.unwrap();
+        assert_eq!(report.repositories[0].commit.as_deref(), Some(commit));
+    }
+    files.insert(
+        "package.json".into(),
+        "{\n  \"dependencies\": {\"fixture\": \"1.0.0\", \"other\": \"1.0.0\"}\n}\n".into(),
+    );
+    fake.github.seed_files("main", "fourth", &files, vec![]);
+    let last = run().await.unwrap();
+    assert_eq!(last.repositories[0].commit.as_deref(), Some("fourth"));
+    for name in ["config", "config-files", "extract", "files"] {
+        let rows = cache.state_rows(name).await.unwrap();
+        assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+    }
+    let extract = cache.state_rows("extract").await.unwrap();
+    assert!(extract[0].1 < 64 * 1024, "{extract:?}");
+    check_transcript();
+}
+
 #[tokio::test(start_paused = true)]
 async fn steady_runs_only_lookup_and_one_inventory_with_open_or_closed_updates() {
     let mut keep = Vec::new();

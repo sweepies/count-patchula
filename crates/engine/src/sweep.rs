@@ -531,22 +531,12 @@ impl Engine {
     /// extraction rebuilt into a `Work` without a head check. `None` when a
     /// piece is missing — the repository runs in full.
     async fn quiet_work(&self, repo: &str, commit: &str, branch: &str) -> Result<Option<Work>> {
-        let scope = RepoConfigScope::new(repo, commit);
-        let Some(config) = self
-            .cache
-            .state::<RepoConfig>(&scope)
-            .await?
-            .and_then(|saved| saved.0)
-        else {
+        let Some(config) = self.saved_config(repo, commit).await?.flatten() else {
             verdict(repo, "no-stored-config");
             return Ok(None);
         };
-        let scope = ExtractionScope {
-            repository: repo.into(),
-            commit: commit.to_owned(),
-            config_hash: patchula_manager::hash(&serde_json::to_vec(&config)?),
-        };
-        let Some(cached) = self.cache.state::<CachedExtraction>(&scope).await? else {
+        let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
+        let Some(cached) = self.saved_extraction(repo, commit, &config_hash).await? else {
             verdict(repo, "no-stored-extraction");
             return Ok(None);
         };

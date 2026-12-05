@@ -68,6 +68,7 @@ fn setup(
     let d = &deps[0];
     let snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        blobs: Default::default(),
         paths: BTreeSet::from(["mise.toml".into()]),
         files: BTreeMap::from([(
             "mise.toml".into(),
@@ -647,6 +648,45 @@ async fn stale_blob_content_tree_moved_base_unsigned_and_lease_race_fail_closed(
                 .contains_key(&format!("refs/heads/{}", plan.action().branch))
         );
         if matches!(case, 0..=2 | 5 | 6) {
+            assert!(server.state().writes().is_empty());
+        }
+    }
+    check_transcript();
+}
+/// A written file the snapshot keeps by blob identity alone is still
+/// checked against the blob extraction read: a different SHA or mode
+/// refuses the write, and a matching one publishes.
+#[tokio::test(start_paused = true)]
+async fn a_file_kept_without_text_is_still_checked_before_writing() {
+    let mut servers = Vec::new();
+    for (sha, mode, status) in [
+        (None, "100644", BranchStatus::Created),
+        (Some("changed"), "100644", BranchStatus::Error),
+        (None, "100755", BranchStatus::Error),
+    ] {
+        let (mut plan, mut snapshot) = make_plan("22.0.0");
+        let server = fake(&snapshot);
+        servers.push(server.clone());
+        let file = snapshot.files.remove("mise.toml").unwrap();
+        snapshot.blobs.insert(
+            "mise.toml".into(),
+            patchula_update::Blob {
+                sha: sha.map_or(file.sha, str::to_owned),
+                mode: mode.into(),
+            },
+        );
+        patchula_update::apply_all(
+            &client(server.clone()).await,
+            std::slice::from_mut(&mut plan),
+            &snapshot,
+            "main",
+            "patchula[bot]",
+            Rebase::Behind,
+            &patchula_update::Receipted::default(),
+        )
+        .await;
+        assert_eq!(plan.action().status, status, "{:?}", plan.action());
+        if status == BranchStatus::Error {
             assert!(server.state().writes().is_empty());
         }
     }
@@ -3998,6 +4038,7 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
         .dependencies;
     let mut snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
             .iter()
@@ -4979,6 +5020,7 @@ fn reference_data_pins_get_their_own_branch() {
         .dependencies;
     let mut snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
             .iter()
@@ -6477,6 +6519,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
 
     let snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        blobs: Default::default(),
         paths: BTreeSet::from(["apps/pinned.yaml".into(), "apps/unpinned.yaml".into()]),
         files: BTreeMap::from([
             (

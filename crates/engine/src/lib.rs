@@ -289,7 +289,7 @@ impl Work {
     }
     /// A repository's work from its extraction: the report carries the
     /// extraction's warnings and skipped files.
-    fn from_extraction(mut report: Repository, config: Config, cached: CachedExtraction) -> Self {
+    fn from_extraction(mut report: Repository, config: Config, cached: Extracted) -> Self {
         report.warnings = cached.extraction.warnings;
         report.skipped = skipped(&cached.extraction.skipped);
         Self {
@@ -471,21 +471,53 @@ fn image_side(
         })
         .collect()
 }
+/// An extraction with the snapshot of the files it read.
 #[derive(Serialize, Deserialize)]
-struct CachedExtraction {
+struct Extracted {
     extraction: Extraction,
     snapshot: patchula_update::Snapshot,
+}
+// The repository-derived states below each keep one row per repository,
+// holding the key the value answers for: a read under another key misses
+// and a write replaces the row. Only the newest is ever read again — the
+// scan and the sweep both ask about the head the run read — so a
+// repository's rows stay one per state however many commits it sees.
+// Reading the value still takes that key, as it did when the key was the
+// scope: the commit comes from a head read under the run's own credential.
+/// A repository's extraction at `commit` under the config `config_hash`
+/// names.
+#[derive(Serialize, Deserialize)]
+struct CachedExtraction {
+    commit: String,
+    config_hash: String,
+    extracted: Extracted,
 }
 #[derive(Serialize, Deserialize)]
 struct LastRun(i64);
 #[derive(Serialize, Deserialize)]
 struct BranchHint(String);
+/// A repository's config at `commit`, `None` when it has none.
 #[derive(Serialize, Deserialize)]
-struct RepoConfig(Option<Config>);
+struct RepoConfig {
+    commit: String,
+    schema_hash: String,
+    config: Option<Config>,
+}
+/// The extraction of the files `files_hash` names under the config
+/// `config_hash` names.
 #[derive(Serialize, Deserialize)]
-struct FileExtraction(Extraction);
+struct FileExtraction {
+    files_hash: String,
+    config_hash: String,
+    extraction: Extraction,
+}
+/// The config the modules `files_hash` names evaluate to.
 #[derive(Serialize, Deserialize)]
-struct EvaluatedConfig(Config);
+struct EvaluatedConfig {
+    files_hash: String,
+    schema_hash: String,
+    config: Config,
+}
 /// Every held-back target `held` names for the dependency `key`: the
 /// summary version and each blocked release in its class, as `(version,
 /// update kind, target)`.
@@ -533,42 +565,15 @@ struct LookupHintScope {
     schema_hash: String,
     credential_scope: String,
 }
-#[derive(Serialize)]
-struct RepoConfigScope {
-    repository: String,
-    commit: String,
-    schema_hash: String,
-}
-impl RepoConfigScope {
-    fn new(repository: &str, commit: &str) -> Self {
-        Self {
-            repository: repository.into(),
-            commit: commit.into(),
-            schema_hash: schema_hash(),
-        }
-    }
-}
-#[derive(Serialize)]
-struct ExtractionScope {
-    repository: String,
-    commit: String,
-    config_hash: String,
-}
-/// The config schema's hash, which config-derived state is scoped by.
+/// The config schema's hash, which config-derived state is keyed by.
 fn schema_hash() -> String {
     patchula_manager::hash(patchula_config::SCHEMA.as_bytes())
 }
-#[derive(Serialize)]
-struct FilesScope {
-    repository: String,
-    files_hash: String,
-    config_hash: String,
-}
-#[derive(Serialize)]
-struct ConfigFilesScope {
-    repository: String,
-    files_hash: String,
-    schema_hash: String,
+/// The scope of a repository's one row of a repository-derived state.
+fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
+    patchula_cache::RepositoryScope {
+        repository: repository.into(),
+    }
 }
 impl State for LastRun {
     const NAMESPACE: &'static str = "last-run";
@@ -593,27 +598,31 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 52;
+    const VERSION: u32 = 53;
     const CODE_VERSIONED: bool = true;
-    type Scope = RepoConfigScope;
+    type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 55;
+    const VERSION: u32 = 56;
     const CODE_VERSIONED: bool = true;
-    type Scope = ExtractionScope;
+    // The snapshot keeps the text of every file with a dependency, which
+    // in a large repository runs to megabytes of JSON.
+    const COMPRESSED: bool = true;
+    type Scope = patchula_cache::RepositoryScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 55;
+    const VERSION: u32 = 56;
     const CODE_VERSIONED: bool = true;
-    type Scope = FilesScope;
+    const COMPRESSED: bool = true;
+    type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 52;
+    const VERSION: u32 = 53;
     const CODE_VERSIONED: bool = true;
-    type Scope = ConfigFilesScope;
+    type Scope = patchula_cache::RepositoryScope;
 }
 type Entry = model::TreeEntry;
 
@@ -1692,13 +1701,15 @@ impl Engine {
         let mut report = repo_report(repo, Status::Complete, None);
         // Plans are based on a commit; a directory's stands in as a hash of
         // its selected files, stable until they change.
+        let snapshot = &cached.snapshot;
+        let shas: BTreeMap<&String, &String> = snapshot
+            .files
+            .iter()
+            .map(|(path, file)| (path, &file.sha))
+            .chain(snapshot.blobs.iter().map(|(path, blob)| (path, &blob.sha)))
+            .collect();
         report.commit = Some(patchula_manager::hash(&serde_json::to_vec(
-            &cached
-                .snapshot
-                .files
-                .iter()
-                .map(|(path, blob)| (path, &blob.sha))
-                .collect::<Vec<_>>(),
+            &shas.into_iter().collect::<Vec<_>>(),
         )?));
         report.default_branch = Some("local".into());
         Ok(Work::from_extraction(report, config, cached))
@@ -1711,7 +1722,7 @@ impl Engine {
         scanner: Scanner,
         view: repository::View,
         config_hash: String,
-    ) -> Result<std::result::Result<CachedExtraction, String>> {
+    ) -> Result<std::result::Result<Extracted, String>> {
         let repository::View {
             paths,
             files,
@@ -1728,13 +1739,15 @@ impl Engine {
             .await?;
         extraction.skipped.extend(unsupported);
         extraction.warnings.extend(warnings);
-        let snapshot = patchula_update::Snapshot {
+        let mut snapshot = patchula_update::Snapshot {
             paths,
             files: blobs,
+            blobs: BTreeMap::new(),
             public_only: extraction.public_only.clone(),
             cargo_cooldowns: extraction.cargo_cooldowns.clone(),
         };
-        Ok(Ok(CachedExtraction {
+        snapshot.keep_read_texts(&extraction.dependencies);
+        Ok(Ok(Extracted {
             extraction,
             snapshot,
         }))
@@ -1744,7 +1757,8 @@ impl Engine {
     /// checkout or commit that leaves those as they were, whatever else it
     /// changes, reuses the earlier result without scanning. Unlike a
     /// commit, the same files recur across releases, so the key carries the
-    /// version as well as the namespace.
+    /// version as well as the namespace. The repository keeps the newest
+    /// files' extraction only.
     async fn extract_files(
         &self,
         repo: &str,
@@ -1752,22 +1766,26 @@ impl Engine {
         files: patchula_manager::Files,
         config_hash: String,
     ) -> Result<Extraction> {
-        let files_scope = FilesScope {
-            repository: repo.into(),
-            files_hash: patchula_manager::hash_json(&files)?,
-            config_hash,
-        };
-        if let Some(saved) = self.cache.state::<FileExtraction>(&files_scope).await? {
+        let scope = repository_scope(repo);
+        let files_hash = patchula_manager::hash_json(&files)?;
+        if let Some(saved) = self.cache.state::<FileExtraction>(&scope).await?
+            && saved.files_hash == files_hash
+            && saved.config_hash == config_hash
+        {
             self.extraction_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(saved.0);
+            return Ok(saved.extraction);
         }
         let extraction = tokio::task::spawn_blocking(move || scanner.extract(&files))
             .await
             .map_err(|e| Error::Invalid(e.to_string()))?
             .map_err(Error::Invalid)?;
-        let saved = FileExtraction(extraction);
-        self.cache.set_state(&files_scope, &saved).await?;
-        Ok(saved.0)
+        let saved = FileExtraction {
+            files_hash,
+            config_hash,
+            extraction,
+        };
+        self.cache.set_state(&scope, &saved).await?;
+        Ok(saved.extraction)
     }
     async fn head(&self, repo: &str, branch: &str) -> Result<model::BranchHead> {
         let mut url = self
@@ -1793,9 +1811,8 @@ impl Engine {
         let config = if let Some(config) = override_config {
             Some(config.clone())
         } else {
-            let scope = RepoConfigScope::new(repo, &commit);
-            if let Some(saved) = self.cache.state::<RepoConfig>(&scope).await? {
-                saved.0
+            if let Some(config) = self.saved_config(repo, &commit).await? {
+                config
             } else {
                 let entries = self.tree(repo, tree_sha).await?;
                 let path = Some(patchula_config::CONFIG_PATH).filter(|p| {
@@ -1803,14 +1820,20 @@ impl Engine {
                         .iter()
                         .any(|entry| entry.path == *p && entry.kind == "blob")
                 });
-                let saved = RepoConfig(if let Some(path) = path {
-                    Some(self.config(repo, path, &entries).await?)
-                } else {
-                    None
-                });
-                self.cache.set_state(&scope, &saved).await?;
+                let saved = RepoConfig {
+                    commit: commit.clone(),
+                    schema_hash: schema_hash(),
+                    config: if let Some(path) = path {
+                        Some(self.config(repo, path, &entries).await?)
+                    } else {
+                        None
+                    },
+                };
+                self.cache
+                    .set_state(&repository_scope(repo), &saved)
+                    .await?;
                 tree = Some(entries);
-                saved.0
+                saved.config
             }
         };
         let Some(config) = config else {
@@ -1819,13 +1842,8 @@ impl Engine {
             return Ok(Work::empty(report, None));
         };
         let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
-        let scope = ExtractionScope {
-            repository: repo.into(),
-            commit,
-            config_hash: config_hash.clone(),
-        };
-        let cached: CachedExtraction =
-            if let Some(cached) = self.cache.state::<CachedExtraction>(&scope).await? {
+        let cached: Extracted =
+            if let Some(cached) = self.saved_extraction(repo, &commit, &config_hash).await? {
                 self.extraction_hits.fetch_add(1, Ordering::Relaxed);
                 cached
             } else {
@@ -1836,7 +1854,10 @@ impl Engine {
                     self.tree(repo, tree_sha).await?
                 };
                 let view = self.repository_view(repo, entries, &config).await?;
-                let cached = match self.extract_view(repo, scanner, view, config_hash).await? {
+                let cached = match self
+                    .extract_view(repo, scanner, view, config_hash.clone())
+                    .await?
+                {
                     Ok(cached) => cached,
                     Err(reason) => {
                         report.status = Status::Error;
@@ -1844,10 +1865,42 @@ impl Engine {
                         return Ok(Work::empty(report, Some(config)));
                     }
                 };
-                self.cache.set_state(&scope, &cached).await?;
-                cached
+                let saved = CachedExtraction {
+                    commit,
+                    config_hash,
+                    extracted: cached,
+                };
+                self.cache
+                    .set_state(&repository_scope(repo), &saved)
+                    .await?;
+                saved.extracted
             };
         Ok(Work::from_extraction(report, config, cached))
+    }
+    /// The repository's saved config at `commit`: `Some(None)` when it has
+    /// none, `None` when no config is saved for that commit.
+    async fn saved_config(&self, repo: &str, commit: &str) -> Result<Option<Option<Config>>> {
+        Ok(self
+            .cache
+            .state::<RepoConfig>(&repository_scope(repo))
+            .await?
+            .filter(|saved| saved.commit == commit && saved.schema_hash == schema_hash())
+            .map(|saved| saved.config))
+    }
+    /// The repository's saved extraction at `commit` under the config
+    /// `config_hash` names.
+    async fn saved_extraction(
+        &self,
+        repo: &str,
+        commit: &str,
+        config_hash: &str,
+    ) -> Result<Option<Extracted>> {
+        Ok(self
+            .cache
+            .state::<CachedExtraction>(&repository_scope(repo))
+            .await?
+            .filter(|saved| saved.commit == commit && saved.config_hash == config_hash)
+            .map(|saved| saved.extracted))
     }
     async fn config(&self, repo: &str, path: &str, entries: &[Entry]) -> Result<Config> {
         // The config's local-module closure is the config crate's walk; the
@@ -1898,16 +1951,15 @@ impl Engine {
         }
         let path = format!("/repo/{path}");
         // Evaluation is a function of the modules read, so the same modules
-        // on another commit reuse it.
-        let scope = ConfigFilesScope {
-            repository: repo.into(),
-            files_hash: patchula_manager::hash_json(&(&path, &files))?,
-            // CODE_VERSIONED covers the decoding and validation the schema
-            // text does not.
-            schema_hash: schema_hash(),
-        };
-        if let Some(saved) = self.cache.state::<EvaluatedConfig>(&scope).await? {
-            return Ok(saved.0);
+        // on another commit reuse it. CODE_VERSIONED covers the decoding and
+        // validation the schema text does not.
+        let scope = repository_scope(repo);
+        let files_hash = patchula_manager::hash_json(&(&path, &files))?;
+        if let Some(saved) = self.cache.state::<EvaluatedConfig>(&scope).await?
+            && saved.files_hash == files_hash
+            && saved.schema_hash == schema_hash()
+        {
+            return Ok(saved.config);
         }
         let config = tokio::task::spawn_blocking(move || {
             patchula_config::load_files(&path, files).map_err(|e| e.to_string())
@@ -1915,9 +1967,13 @@ impl Engine {
         .await
         .map_err(|e| Error::Invalid(e.to_string()))?
         .map_err(Error::Invalid)?;
-        let saved = EvaluatedConfig(config);
+        let saved = EvaluatedConfig {
+            files_hash,
+            schema_hash: schema_hash(),
+            config,
+        };
         self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.0)
+        Ok(saved.config)
     }
 }
 /// The remote side of a repository view: each read is one `blobs` batch
@@ -2264,25 +2320,25 @@ mod tests {
         impl State for OldFiles {
             const NAMESPACE: &'static str = "files";
             const VERSION: u32 = FileExtraction::VERSION - 1;
-            type Scope = FilesScope;
+            type Scope = patchula_cache::RepositoryScope;
         }
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache.sqlite");
-        let scope = FilesScope {
-            repository: "a/b".into(),
-            files_hash: "f".into(),
-            config_hash: "c".into(),
-        };
+        let scope = repository_scope("a/b");
         let cache = Cache::open(&path, patchula_cache::Options::default())
             .await
             .unwrap();
         cache
             .set_state(
                 &scope,
-                &FileExtraction(Extraction {
-                    warnings: vec![Warning::new(Scope::Run, "current")],
-                    ..Extraction::default()
-                }),
+                &FileExtraction {
+                    files_hash: "f".into(),
+                    config_hash: "c".into(),
+                    extraction: Extraction {
+                        warnings: vec![Warning::new(Scope::Run, "current")],
+                        ..Extraction::default()
+                    },
+                },
             )
             .await
             .unwrap();
@@ -2299,6 +2355,9 @@ mod tests {
             .await
             .unwrap()
             .expect("the current version's entry is read back");
-        assert_eq!(saved.0.warnings, [Warning::new(Scope::Run, "current")]);
+        assert_eq!(
+            saved.extraction.warnings,
+            [Warning::new(Scope::Run, "current")]
+        );
     }
 }
