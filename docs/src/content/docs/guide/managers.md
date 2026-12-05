@@ -28,9 +28,9 @@ becomes `version: "3"`.
 | `kustomize` | `kustomization.yaml`, `kustomization.yml`, `Kustomization` | |
 | `flux` | Flux `HelmRepository`, `HelmRelease`, `OCIRepository`, [generated bundles](#flux-bundles) | generated bundles, with `flux install --export` |
 | `helm-values` | `values*.yaml`, `*values.yaml` (each also `.yml`) | |
-| `helm` | `Chart.yaml` | not yet: `Chart.lock` holds the update |
+| `helm` | `Chart.yaml`, `requirements.yaml` | `Chart.lock` or `requirements.lock`, with `helm dependency update` |
 | `terraform` | `*.tf`, `.terraform-version` | `.terraform.lock.hcl` |
-| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, `poetry.lock` |
+| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, `poetry.lock`, `pdm.lock`, a uv-exported `pylock.toml`; `Pipfile.lock` holds the update |
 | `pre-commit` | `.pre-commit-config.yaml` | |
 | `devcontainer` | `devcontainer.json`, `.devcontainer.json` | |
 | `woodpecker` | `.woodpecker.yml`, `.woodpecker.yaml`, `.woodpecker/*.yml` and `*.yaml` | |
@@ -125,7 +125,9 @@ catalogs both list refers to neither. `.nvmrc` and `.node-version` pin Node; ali
 name each package's [registry](/guide/sources/#package-registries).
 
 When both `npm` and `bun` are enabled, `npm` owns `package.json` so nothing is
-updated twice. Binary `bun.lockb` is not supported; switch to text `bun.lock`.
+updated twice. Binary `bun.lockb` is not regenerated: Bun rewrites it in
+place, but the Count writes text files only, so an update beside one holds
+as lockfile-pending. Switch to text `bun.lock`.
 
 ## GitHub Actions
 
@@ -623,7 +625,7 @@ sources are skipped. Names are PEP 503 normalised and resolved from `uv.lock` or
 a package to lock it, so an update whose lock would need a build (a workspace
 package with `dynamic` metadata, or a dependency with only a source
 distribution) is skipped with the reason; see
-[lockfiles](/guide/lockfiles/#uv-poetry-and-bundler-run-no-repository-or-package-code).
+[lockfiles](/guide/lockfiles/#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code).
 
 pip requirements files are not maintained: each is listed as skipped, with
 the reason. pip takes each package from whatever index the
@@ -667,7 +669,9 @@ is skipped.
 
 ## Helm, pre-commit and devcontainers
 
-`helm` reads `Chart.yaml` dependencies from HTTPS and `oci://` repositories.
+`helm` reads `Chart.yaml` dependencies from HTTPS and `oci://` repositories,
+and those in the deprecated `requirements.yaml` beside a `Chart.yaml`, where
+a chart of `apiVersion: v1` lists them.
 An `oci://` chart is an image to the Count: its registry digest follows
 `imageDigests`, like a container image's, whether it is declared in
 `Chart.yaml`, Kustomize `helmCharts` or a Flux source.
@@ -743,7 +747,7 @@ the checkout. An update whose Gemfile needs a form the Count does not render
 (a `gemspec`, a gem from git, a path or a forge, or any line it does not
 read), or whose `Gemfile.lock` has a `GIT`, `PATH` or `PLUGIN SOURCE`
 section, is skipped with the reason; see
-[lockfiles](/guide/lockfiles/#uv-poetry-and-bundler-run-no-repository-or-package-code).
+[lockfiles](/guide/lockfiles/#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code).
 
 `composer` reads `require` and `require-dev`, skipping platform packages
 (`php`, `ext-*`, `lib-*`), `dev-` branches and `*`. A package is looked up in

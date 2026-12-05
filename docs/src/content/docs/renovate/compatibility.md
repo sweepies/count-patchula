@@ -24,7 +24,7 @@ Managers the Count supports, under Renovate's names:
 | Renovate | Count Patchula | Notes |
 |---|---|---|
 | `npm` | `npm` | npm, pnpm, Yarn and Bun lockfiles, catalogs, overrides, `packageManager`; a `catalog:` specifier [moves with its catalog entry](/guide/managers/#declarations-kept-at-a-root) |
-| `bun` | `bun`, or `npm` | text `bun.lock` only, not `bun.lockb` |
+| `bun` | `bun`, or `npm` | text `bun.lock` only; binary `bun.lockb` holds the update |
 | `nvm`, `nodenv` | `npm` | `.nvmrc`, `.node-version` |
 | `github-actions` | `github-actions` | includes runner labels; Forgejo and Gitea workflows too, with no manager of their own. Tool versions in action inputs are [listed as skipped](/renovate/departures/#version-inputs), not updated |
 | `mise`, `asdf` | `mise` | `mise.toml`, `.tool-versions`, `mise.lock` |
@@ -37,11 +37,11 @@ Managers the Count supports, under Renovate's names:
 | `kustomize` | `kustomize` | |
 | `flux` | `flux` | generated bundles regenerated only when their release reproduces them; their images never update alone |
 | `helm-values` | `helm-values` | |
-| `helmv3` | `helm` | partial: `Chart.lock` is not regenerated |
+| `helmv3` | `helm` | `Chart.yaml` and `requirements.yaml`; `Chart.lock`, or `requirements.lock` for an `apiVersion: v1` chart, regenerated; committed chart archives hold the update |
 | `terraform` | `terraform` | the public registry and registries on other hosts; no git modules |
 | `terraform-version` | `terraform` | |
 | `pip_requirements`, `pip-compile` | none | not supported on purpose: each file is [listed as skipped](/renovate/departures/#pip-requirements), recommending uv |
-| `pep621`, `poetry` | `pyproject` | uv and Poetry lockfiles regenerated |
+| `pep621`, `poetry` | `pyproject` | uv, Poetry and PDM lockfiles and uv-exported `pylock.toml` regenerated; PDM, Rye, Pixi and Hatch indexes followed |
 | `pyenv` | `pyproject` | `.python-version` |
 | `pre-commit` | `pre-commit` | GitHub, GitLab, Codeberg, Gitea and Forgejo hooks |
 | `devcontainer` | `devcontainer` | |
@@ -137,13 +137,16 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/guide/lockfiles/#what-is-refused) |
 | `bun.lock` | Bun |
 | `Cargo.lock`, `go.sum`, `.terraform.lock.hcl` | yes |
-| `uv.lock`, `poetry.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
+| `uv.lock`, `poetry.lock`, `pdm.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
+| `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/guide/lockfiles/#what-is-refused) |
+| `Chart.lock`, `requirements.lock` | yes, with `helm dependency update`; the chart archives it downloads are not kept |
+| `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/guide/lockfiles/#what-is-refused)) |
 | `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/guide/lockfiles/#what-is-refused) |
 | `composer.lock` | yes |
 | `packages.lock.json` | no; updates that would move it are skipped, since `dotnet restore` runs MSBuild code |
 | `mise.lock`, `flake.lock`, `apm.lock.yaml` | yes |
 | `actions.lock` | yes, for workflows the lockfile already lists; lockfile maintenance relocks moved refs |
-| `bun.lockb`, `Chart.lock`, `gradle.lockfile`, `Pipfile.lock`, `pdm.lock`, `pylock.toml` | no; updates beside them hold as lockfile-pending |
+| `bun.lockb`, `gradle.lockfile` | no; updates beside them hold as lockfile-pending |
 
 ## Options and features
 

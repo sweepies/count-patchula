@@ -2319,6 +2319,7 @@ dependencies = [
  "patchula-report",
  "patchula-versioning",
  "patchula-words",
+ "pep440_rs",
  "percent-encoding",
  "regex",
  "roxmltree",
@@ -2488,6 +2489,7 @@ dependencies = [
  "tokio",
  "toml_edit",
  "tracing",
+ "yaml-rust2",
 ]
 
 [[package]]

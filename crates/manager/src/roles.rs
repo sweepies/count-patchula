@@ -83,28 +83,43 @@ pub(crate) const NPM_LOCKS: &[&str] = &[
 ];
 pub(crate) const NODE_SETTINGS: &[&str] = &[".npmrc", ".yarnrc.yml"];
 pub(crate) const NODE_MANIFEST: &[&str] = &["package.json"];
-pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock"];
+/// Python's lockfiles, in the order a run regenerates them: a
+/// `pylock.toml` uv exported is exported again from the new `uv.lock`.
+pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pdm.lock", "pylock.toml"];
 pub(crate) const PNPM_WORKSPACE: &[&str] = &["pnpm-workspace.yaml"];
 pub(crate) const BUN_LOCK: &[&str] = &["bun.lock"];
 /// Bun's own settings, which can name registries beside `NODE_SETTINGS`.
 pub(crate) const BUN_SETTINGS: &[&str] = &["bunfig.toml"];
 /// Python's settings files: `pyproject.toml`'s tool tables and the tool's
 /// own config, including `poetry.toml`, which `poetry lock` reads for its
-/// repositories. `pdm.toml`, `pixi.toml` and `hatch.toml` are only checked
-/// for the index keys they may name.
+/// repositories, and `pdm.toml`, which `pdm lock` reads for its indexes,
+/// with PDM's legacy `.pdm.toml` over it. `pixi.toml` and `hatch.toml` are
+/// read for the indexes they name.
 pub(crate) const PYTHON_SETTINGS: &[&str] = &[
     "pyproject.toml",
     "uv.toml",
     "poetry.toml",
     "pdm.toml",
+    ".pdm.toml",
     "pixi.toml",
     "hatch.toml",
 ];
 /// pip's own configuration, which `settings` covers but no index lookup
 /// reads.
 const PIP_SETTINGS: &[&str] = &["pip.conf", "pip.ini"];
-/// The Python files a tool run reads but never modifies.
-const PYTHON_READ: &[&str] = &[".python-version", "uv.toml", "poetry.toml"];
+/// The Python files a tool run reads but never modifies; `pdm.toml` is
+/// PDM's project configuration, whose indexes its run follows, and a
+/// legacy `.pdm.toml` is checked out so the PDM run can refuse it.
+const PYTHON_READ: &[&str] = &[
+    ".python-version",
+    "uv.toml",
+    "poetry.toml",
+    "pdm.toml",
+    ".pdm.toml",
+];
+/// A chart's locks: `helm dependency update` writes `requirements.lock`
+/// for a chart of `apiVersion: v1` and `Chart.lock` for any other.
+const HELM_LOCKS: &[&str] = &["Chart.lock", "requirements.lock"];
 /// The NuGet JSON manifests that are not MSBuild files.
 pub(crate) const NUGET_JSON: &[&str] = &["global.json", "dotnet-tools.json"];
 /// The MSBuild targets file NuGet reads settings from.
@@ -268,6 +283,15 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
             roles.writable = named(lock_names(Manager::Apm).supported, path);
             roles.read = named(manifest_names(Manager::Apm), path);
         }
+        Manager::Helm => {
+            // `helm dependency update` reads the chart's `Chart.yaml` and
+            // deprecated `requirements.yaml`, and a `file://` dependency's,
+            // and writes `Chart.lock`, or `requirements.lock` for a chart
+            // of `apiVersion: v1`; it reads either lock for any chart.
+            roles.writable = named(manifest_names(Manager::Helm), path)
+                || named(lock_names(Manager::Helm).supported, path);
+            roles.steers = roles.writable;
+        }
         Manager::GithubActions => {
             // The Actions run writes the lock; the workflows and action
             // files it is written from are checked out only while the
@@ -385,7 +409,7 @@ pub fn lock_names(manager: Manager) -> LockNames {
         },
         Manager::Pyproject => LockNames {
             supported: PYTHON_LOCKS,
-            unsupported: &["pdm.lock", "pylock.toml", "Pipfile.lock"],
+            unsupported: &["Pipfile.lock"],
             readable: &[],
         },
         Manager::Bundler => LockNames {
@@ -433,6 +457,11 @@ pub fn lock_names(manager: Manager) -> LockNames {
             unsupported: &[],
             readable: &[],
         },
+        Manager::Helm => LockNames {
+            supported: HELM_LOCKS,
+            unsupported: &[],
+            readable: HELM_LOCKS,
+        },
         _ => LockNames::default(),
     }
 }
@@ -465,6 +494,7 @@ pub fn manifest_names(manager: Manager) -> &'static [&'static str] {
         ],
         Manager::Nix => &["flake.nix"],
         Manager::Apm => &["apm.yml"],
+        Manager::Helm => &["Chart.yaml", "requirements.yaml"],
         _ => &[],
     }
 }
@@ -528,7 +558,10 @@ mod tests {
         /// "not scanned yet" can hold credentials their tools read: gaps
         /// in the hygiene check, not in the `public` partition's boundary.
         const UNSCANNED: &[(&[&str], &str)] = &[
-            (&["pdm.toml"], "not scanned yet: PDM repository passwords"),
+            (
+                &["pdm.toml", ".pdm.toml"],
+                "not scanned yet: PDM repository passwords",
+            ),
             (
                 &[".bundle/config"],
                 "not scanned yet: BUNDLE_<HOST> credentials",
@@ -543,6 +576,10 @@ mod tests {
                 &[
                     "uv.lock",
                     "poetry.lock",
+                    "pdm.lock",
+                    "pylock.toml",
+                    "Chart.lock",
+                    "requirements.lock",
                     "Gemfile.lock",
                     "composer.lock",
                     "Cargo.lock",
@@ -574,6 +611,8 @@ mod tests {
                     "package.json",
                     "flake.nix",
                     "apm.yml",
+                    "Chart.yaml",
+                    "requirements.yaml",
                     "app.gemspec",
                     ".tool-versions",
                     ".python-version",
@@ -661,7 +700,12 @@ mod tests {
                 .chain(PIP_SETTINGS)
                 .chain(PYTHON_READ),
         );
-        probes.extend(GRADLE_WRAPPER.iter().chain(NUGET_WRITABLE));
+        probes.extend(
+            GRADLE_WRAPPER
+                .iter()
+                .chain(NUGET_WRITABLE)
+                .chain(HELM_LOCKS),
+        );
         probes.extend(MISE_SELECTED);
         probes.extend([
             "src/main.rs",

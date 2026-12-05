@@ -779,6 +779,15 @@ dependency's `registry`:
     workspace root (the nearest whose `members` name the project and whose
     `exclude` leaves it in), or the project's own outside a workspace.
   - `poetry.lock` records each package's source, and nothing for PyPI.
+  - `pylock.toml` records each package's `index`.
+  - `pdm.lock` records no index. A project PDM locks takes a package from
+    the indexes PDM searches for it, and no others: each
+    `[[tool.pdm.source]]`, filled in from the project's `pdm.toml` by name,
+    and, unless `pdm.toml` sets `pypi.ignore_stored_index`, the sources
+    `pdm.toml` stores and the default index (`pypi.url`, PyPI unless set),
+    which a source named `pypi` takes the place of. With more than one,
+    the lookup is ambiguous. `include_packages` and `exclude_packages` are
+    not weighed: the source counts for every package.
   - A lock above the project that belongs to another one does not count,
     nor does a workspace member's own `uv.lock`. A package whose entries
     disagree, within one lockfile or between `uv.lock` and `poetry.lock`,
@@ -788,7 +797,17 @@ dependency's `registry`:
   no index at all: no index, `index-url`, `extra-index-url`, `find-links`,
   `no-index` or `torch-backend` in any `uv.toml` or `[tool.uv]` (its `[pip]`
   table included) at or above it, no index pins in `[tool.uv.sources]`, no
-  override naming a URL, and no Poetry source or dependency pinned to one.
+  override naming a URL, no Poetry source or dependency pinned to one, no
+  PDM source (in `[tool.pdm]` or `pdm.toml`) or override that is not a
+  version or specifier (`===` with any string counts as one), no
+  Rye source, no Pixi `index-url`, `extra-index-urls`, `find-links` or
+  dependency `index` in any feature or target, and no Hatch environment
+  variable that gives pip or uv an index (`PIP_INDEX_URL`,
+  `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `UV_INDEX_URL`,
+  `UV_DEFAULT_INDEX`, `UV_EXTRA_INDEX_URL`, `UV_INDEX`, `UV_FIND_LINKS`),
+  in an `env-vars` table or an override's `{ key, value }` entry. An index
+  PDM, Rye, Pixi or Hatch names is a candidate like a uv index, whichever
+  tool installs the project.
   Otherwise its lookup fails, saying it could come from several registries:
   commit a lockfile that records it. That is how a public package could
   otherwise stand in for a private one of the same name.
@@ -807,17 +826,20 @@ dependency's `registry`:
   Everything the Count cannot read fails closed, for every package, locked
   or not. Every setting uv accepts is either one that configures an index
   or known not to, and every key a Poetry source or dependency may have is
-  known; tests check both lists against uv and Poetry themselves. A key the
-  Count does not know, a section that does not fit, a `pyproject.toml`,
-  `uv.toml` or lockfile that does not parse, a settings file it cannot read
-  (such as one behind a symlink), or workspace globs it might read
-  differently from uv make every lookup fail. So do index settings of tools
-  the Count cannot check against the tool, in any `pyproject.toml` at or
-  above the project or in `pdm.toml`, `pixi.toml` or `hatch.toml`: PDM
-  sources and overrides, Rye sources, Pixi PyPI options, and Hatch
-  installer flags or `PIP_*` and `UV_*` variables. Indexes come only from
-  these files, never from `pip.conf`, `PIP_*` or `UV_*` variables,
-  Dockerfiles or CI workflows. Private indexes are read through their
+  known; tests check both lists against uv and Poetry themselves, and the
+  keys of a PDM source and PDM's `pypi` settings against PDM's own. A Rye
+  source has the keys Rye documents, and Pixi's `pypi-options` the keys
+  Pixi accepts. A key the Count does not know, a section that does not fit,
+  a `pyproject.toml`, `uv.toml`, `pdm.toml`, `pixi.toml`, `hatch.toml` or
+  lockfile that does not parse, PDM's legacy `.pdm.toml` (which PDM reads
+  over `pdm.toml` in a way the Count does not reproduce), a settings file it cannot read (such as one
+  behind a symlink), workspace globs it might read differently from uv, a
+  `PIP_*` or `UV_*` variable in a Hatch environment that the Count does not
+  know to be harmless, or Hatch `pip-install-flags` make every lookup fail.
+  Pixi's conda channels are not read, since the Count looks up no conda
+  package. Indexes come only from these files, never from `pip.conf`,
+  `PIP_*` or `UV_*` variables outside Hatch's settings, Dockerfiles or CI
+  workflows. Private indexes are read through their
   simple API, as PEP 691 JSON or PEP 503 HTML; HTML gives no upload times,
   so no release-age wait.
 
@@ -832,11 +854,12 @@ dependency's `registry`:
   `package.json` beside them.
 
 `.npmrc`, `.yarnrc.yml` and `bunfig.toml` are read whenever npm, Bun or an
-npm extractor is enabled, and every `pyproject.toml`, `uv.toml`, `uv.lock`
-and `poetry.lock` whenever pyproject is, with `pdm.toml`, `pixi.toml` and
-`hatch.toml`. `files` and `exclude` do not limit these. Yarn 1's `.yarnrc`
-is not read yet: a registry set only there is not used. Neither is a
-user-wide `~/.bunfig.toml` or `~/.npmrc`, which is not in the repository.
+npm extractor is enabled, and every `pyproject.toml`, `uv.toml`, `uv.lock`,
+`poetry.lock`, `pdm.lock` and `pylock.toml` whenever pyproject is, with
+`pdm.toml`, `.pdm.toml`, `pixi.toml` and `hatch.toml`. `files` and `exclude` do not limit
+these. Yarn 1's `.yarnrc` is not read yet: a registry set only there is not
+used. Neither is a user-wide `~/.bunfig.toml` or `~/.npmrc`, which is not in
+the repository.
 
 npm's, Yarn's and PyPI's public registries (`registry.npmjs.org`,
 `registry.yarnpkg.com`, `pypi.org`, over https or plain http) count as none. A value the Count cannot read from,

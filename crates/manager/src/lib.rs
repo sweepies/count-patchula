@@ -26,7 +26,7 @@ mod go;
 mod gradle;
 mod gradle_repositories;
 mod gradle_vars;
-mod helm;
+pub mod helm;
 mod images;
 mod locked;
 mod via;
@@ -1409,6 +1409,8 @@ mod tests {
             ("sub/dir/poetry.toml", true, true, Some("sub/dir/poetry.toml"), true, true, "pyproject"),
             ("pdm.toml", true, true, Some("pdm.toml"), false, true, "pyproject"),
             ("sub/dir/pdm.toml", true, true, Some("sub/dir/pdm.toml"), false, true, "pyproject"),
+            (".pdm.toml", true, true, Some(".pdm.toml"), false, true, "pyproject"),
+            ("sub/dir/.pdm.toml", true, true, Some("sub/dir/.pdm.toml"), false, true, "pyproject"),
             ("pixi.toml", true, true, Some("pixi.toml"), false, true, "pyproject"),
             ("sub/dir/pixi.toml", true, true, Some("sub/dir/pixi.toml"), false, true, "pyproject"),
             ("hatch.toml", true, true, Some("hatch.toml"), false, true, "pyproject"),
@@ -1431,10 +1433,10 @@ mod tests {
             ("sub/dir/Pipfile", false, false, None, false, false, ""),
             ("Pipfile.lock", false, false, None, false, false, ""),
             ("sub/dir/Pipfile.lock", false, false, None, false, false, ""),
-            ("pdm.lock", false, false, None, false, false, ""),
-            ("sub/dir/pdm.lock", false, false, None, false, false, ""),
-            ("pylock.toml", false, false, None, false, false, ""),
-            ("sub/dir/pylock.toml", false, false, None, false, false, ""),
+            ("pdm.lock", true, false, None, false, true, "pyproject"),
+            ("sub/dir/pdm.lock", true, false, None, false, true, "pyproject"),
+            ("pylock.toml", true, false, None, false, true, "pyproject"),
+            ("sub/dir/pylock.toml", true, false, None, false, true, "pyproject"),
             ("Gemfile", true, false, None, true, true, ""),
             ("sub/dir/Gemfile", true, false, None, true, true, ""),
             ("Gemfile.lock", true, false, None, false, true, "bundler"),
@@ -1587,6 +1589,10 @@ mod tests {
             ("sub/dir/Chart.yaml", true, false, None, false, false, ""),
             ("Chart.lock", false, false, None, false, false, ""),
             ("sub/dir/Chart.lock", false, false, None, false, false, ""),
+            ("requirements.yaml", true, false, None, false, false, ""),
+            ("sub/dir/requirements.yaml", true, false, None, false, false, ""),
+            ("requirements.lock", false, false, None, false, false, ""),
+            ("sub/dir/requirements.lock", false, false, None, false, false, ""),
             (".github/workflows/actions.lock", true, false, None, false, true, "github-actions"),
             (".github/workflows/ci.yaml", true, false, None, false, true, ""),
             ("sub/dir/.github/workflows/ci.yaml", true, false, None, false, false, ""),
@@ -1752,10 +1758,15 @@ mod tests {
 /// against the real uv and Poetry.
 pub mod known {
     pub use crate::pypi::settings::{
-        POETRY_DEPENDENCY_KEYS, POETRY_SOURCE_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ,
-        UV_READ, UV_SOURCE_KEYS,
+        PDM_PYPI_KEYS, PDM_SOURCE_KEYS, PIXI_OPTIONS_KEYS, POETRY_DEPENDENCY_KEYS,
+        POETRY_SOURCE_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
     };
 }
+
+/// The indexes PDM searches for a project, as the Python readers decide
+/// them, for the PDM run's credentials, and the legacy configuration that
+/// holds the run.
+pub use crate::pypi::settings::{PDM_LEGACY_CONFIG, PdmIndex, pdm_indexes};
 
 /// Bundler's settings for a project.
 pub(crate) fn bundle_config(path: &str) -> bool {

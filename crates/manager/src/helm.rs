@@ -1,5 +1,7 @@
-//! Helm `Chart.yaml` dependencies from HTTP and OCI chart repositories.
-//! `file://` charts and repository aliases (`@name`, `alias:`) are local.
+//! Helm chart dependencies from HTTP and OCI chart repositories, in
+//! `Chart.yaml` and in the deprecated `requirements.yaml` beside it, where
+//! a chart of `apiVersion: v1` lists them. `file://` charts and repository
+//! aliases (`@name`, `alias:`) are local.
 use crate::*;
 use patchula_config::join_package;
 
@@ -19,14 +21,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
         else {
             continue;
         };
-        let (package, source) = if let Some(oci) = repository.strip_prefix("oci://") {
-            (format!("{}/{name}", oci.trim_end_matches('/')), Source::Oci)
-        } else if repository.starts_with("https://") || repository.starts_with("http://") {
-            (
-                join_package(repository.trim_end_matches('/'), name),
-                Source::Helm,
-            )
-        } else {
+        let Some((package, source)) = package(repository, name) else {
             continue;
         };
         let pointer = format!("/0/dependencies/{index}/version");
@@ -56,6 +51,46 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
     Ok(out)
 }
 
+/// The package a chart `name` from `repository` is looked up as, and its
+/// source: none for a `file://` chart or a repository alias.
+fn package(repository: &str, name: &str) -> Option<(String, Source)> {
+    if let Some(oci) = repository.strip_prefix("oci://") {
+        Some((format!("{}/{name}", oci.trim_end_matches('/')), Source::Oci))
+    } else if repository.starts_with("https://") || repository.starts_with("http://") {
+        Some((
+            join_package(repository.trim_end_matches('/'), name),
+            Source::Helm,
+        ))
+    } else {
+        None
+    }
+}
+
+/// What a chart's lock (`Chart.lock` or `requirements.lock`) records: each
+/// locked chart's package, as a dependency is looked up, and its version. `None` when the
+/// text is not a lock Helm wrote.
+pub fn locked(text: &str) -> Option<Vec<(String, String)>> {
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        dependencies: Option<Vec<Locked>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Locked {
+        name: String,
+        #[serde(default)]
+        repository: String,
+        version: String,
+    }
+    let lock: Lock = serde_yaml_ng::from_str(text).ok()?;
+    Some(
+        lock.dependencies
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|chart| Some((package(&chart.repository, &chart.name)?.0, chart.version)))
+            .collect(),
+    )
+}
+
 pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
 
 pub(crate) struct Descriptor;
@@ -72,14 +107,21 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        crate::roles::leaf(path) == "Chart.yaml"
+        matches!(crate::roles::leaf(path), "Chart.yaml" | "requirements.yaml")
     }
     fn prepare<'a>(
         &self,
         _scanner: &'a Scanner,
-        _files: &'a Files,
+        files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared::per_file(extract))
+        // A `requirements.yaml` is a chart's only beside its `Chart.yaml`;
+        // anywhere else the name is another tool's.
+        Ok(Prepared::each(move |path, text, _| {
+            match path.strip_suffix("requirements.yaml") {
+                Some(dir) if !files.contains_key(&format!("{dir}Chart.yaml")) => Ok(Vec::new()),
+                _ => extract(path, text),
+            }
+        }))
     }
 }

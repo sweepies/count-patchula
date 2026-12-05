@@ -103,12 +103,60 @@ fn node_version_files_have_no_lock_work_but_manifests_do() {
 }
 
 #[test]
-fn a_helm_chart_lock_is_an_unsupported_format() {
+fn a_helm_chart_lock_is_regenerated_beside_its_chart() {
     let dep = dependency(Manager::Helm, "charts/app/Chart.yaml");
     assert_eq!(job(&dep, &update(), &paths(&[])).unwrap(), None);
+    let j = job(&dep, &update(), &paths(&["charts/app/Chart.lock"]))
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        job(&dep, &update(), &paths(&["charts/app/Chart.lock"])),
-        Err("unsupported lockfile format: Chart.lock".into())
+        (j.ecosystem, j.directory.as_str(), j.scope),
+        (Ecosystem::Helm, "charts/app", Scope::Directory)
+    );
+    // A lock above the chart is another chart's.
+    let dep = dependency(Manager::Helm, "charts/app/sub/Chart.yaml");
+    assert_eq!(
+        job(&dep, &update(), &paths(&["charts/app/Chart.lock"])).unwrap(),
+        None
+    );
+}
+
+/// A chart of `apiVersion: v1` keeps `requirements.lock`, which Helm
+/// regenerates from either of its manifests.
+#[test]
+fn a_helm_requirements_lock_is_regenerated_beside_its_chart() {
+    for manifest in ["app/Chart.yaml", "app/requirements.yaml"] {
+        let dep = dependency(Manager::Helm, manifest);
+        let j = job(&dep, &update(), &paths(&["app/requirements.lock"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (j.ecosystem, j.directory.as_str(), j.scope),
+            (Ecosystem::Helm, "app", Scope::Directory)
+        );
+    }
+}
+
+#[test]
+fn committed_chart_archives_hold_a_chart_lock_update() {
+    let dep = dependency(Manager::Helm, "app/Chart.yaml");
+    assert!(
+        job(
+            &dep,
+            &update(),
+            &paths(&["app/Chart.lock", "app/charts/redis-1.0.0.tgz"])
+        )
+        .is_err()
+    );
+    // An unpacked subchart is no archive.
+    assert!(
+        job(
+            &dep,
+            &update(),
+            &paths(&["app/Chart.lock", "app/charts/redis/Chart.yaml"])
+        )
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -211,9 +259,18 @@ fn python_version_files_have_no_lock_work_and_unsupported_locks_hold() {
             .map(|j| (j.ecosystem, j.directory)),
         Some((Ecosystem::Python, "app".into()))
     );
+    for lock in ["app/pdm.lock", "app/pylock.toml"] {
+        assert_eq!(
+            job(&dep, &update(), &paths(&[lock]))
+                .unwrap()
+                .map(|j| (j.ecosystem, j.directory)),
+            Some((Ecosystem::Python, "app".into())),
+            "{lock}"
+        );
+    }
     assert_eq!(
-        job(&dep, &update(), &paths(&["app/pdm.lock"])),
-        Err("unsupported lockfile format: pdm.lock".into())
+        job(&dep, &update(), &paths(&["app/Pipfile.lock"])),
+        Err(patchula_lockfiles::PIPFILE_LOCK_REFUSED.into())
     );
     // An unsupported lock above the supported one does not hold the update.
     let dep = dependency(Manager::Pyproject, "app/sub/pyproject.toml");
@@ -221,7 +278,7 @@ fn python_version_files_have_no_lock_work_and_unsupported_locks_hold() {
         job(
             &dep,
             &update(),
-            &paths(&["app/pdm.lock", "app/sub/uv.lock"])
+            &paths(&["app/Pipfile.lock", "app/sub/uv.lock"])
         )
         .unwrap()
         .map(|j| j.directory),

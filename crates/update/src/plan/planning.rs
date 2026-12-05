@@ -248,9 +248,9 @@ fn lock_jobs_keep_their_serialized_field_layout() {
     );
 }
 
-/// A chart update beside a committed Chart.lock is held, not published stale.
+/// A chart update beside a committed Chart.lock regenerates it.
 #[test]
-fn chart_updates_with_a_committed_chart_lock_are_pending() {
+fn chart_updates_with_a_committed_chart_lock_regenerate_it() {
     let mut config = config();
     config.managers = vec![Manager::Helm];
     let chart = "dependencies:\n  - name: redis\n    version: 1.0.0\n    repository: https://charts.example.test\n";
@@ -280,15 +280,16 @@ fn chart_updates_with_a_committed_chart_lock_are_pending() {
         ("Chart.yaml".into(), chart.into()),
         ("Chart.lock".into(), "dependencies: []\n".into()),
     ]));
-    assert!(
+    assert_eq!(
         job(&deps[0], &update, &locked)
-            .unwrap_err()
-            .contains("Chart.lock")
+            .unwrap()
+            .map(|j| j.ecosystem),
+        Some(Ecosystem::Helm)
     );
 }
 
-/// A lockfile of a tool nothing here runs holds the update rather than
-/// leaving the lock stale behind a manifest-only change.
+/// A `Pipfile.lock`, which nothing here regenerates, holds the update
+/// rather than leaving the lock stale behind a manifest-only change.
 #[test]
 fn a_python_lockfile_nothing_regenerates_holds_the_update() {
     let manifest =
@@ -300,18 +301,18 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
     // The locks beside or above `packages/app/pyproject.toml`; the closest
     // governs it, and an unsupported one beside a supported one still holds.
     for (locks, held) in [
-        (vec!["packages/app/pdm.lock"], Some("pdm.lock")),
-        (vec!["packages/app/pylock.toml"], Some("pylock.toml")),
-        (vec!["packages/app/Pipfile.lock"], Some("Pipfile.lock")),
-        (vec!["packages/app/uv.lock"], None),
+        (vec!["packages/app/pdm.lock"], false),
+        (vec!["packages/app/pylock.toml"], false),
+        (vec!["packages/app/Pipfile.lock"], true),
+        (vec!["packages/app/uv.lock"], false),
         (
-            vec!["packages/app/uv.lock", "packages/app/pdm.lock"],
-            Some("pdm.lock"),
+            vec!["packages/app/uv.lock", "packages/app/Pipfile.lock"],
+            true,
         ),
-        (vec!["Pipfile.lock", "packages/app/uv.lock"], None),
-        (vec!["pdm.lock", "packages/app/poetry.lock"], None),
-        (vec!["uv.lock", "packages/app/pdm.lock"], Some("pdm.lock")),
-        (vec!["pdm.lock"], Some("pdm.lock")),
+        (vec!["Pipfile.lock", "packages/app/uv.lock"], false),
+        (vec!["Pipfile.lock", "packages/app/pdm.lock"], false),
+        (vec!["uv.lock", "packages/app/Pipfile.lock"], true),
+        (vec!["Pipfile.lock"], true),
     ] {
         let mut files = BTreeMap::from([(
             "packages/app/pyproject.toml".to_string(),
@@ -327,10 +328,10 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
             .dependencies
             .remove(0);
         let result = job(&dep, &update, &snapshot(&files));
-        if let Some(lock) = held {
+        if held {
             assert_eq!(
                 result.as_ref().unwrap_err(),
-                &format!("unsupported lockfile format: {lock}"),
+                contract::PIPFILE_LOCK_REFUSED,
                 "{locks:?}"
             );
         } else {
@@ -2597,18 +2598,6 @@ mod goldens {
             ),
             (
                 BTreeMap::from([
-                    ("Chart.yaml".to_string(), "dependencies: []\n".to_string()),
-                    ("Chart.lock".to_string(), "dependencies: []\n".to_string()),
-                ]),
-                mkdep(
-                    Manager::Helm,
-                    "Chart.yaml",
-                    patchula_words::DependencyKind::Production,
-                ),
-                "unsupported lockfile format: Chart.lock",
-            ),
-            (
-                BTreeMap::from([
                     (
                         "app/build.gradle.kts".to_string(),
                         "plugins {}\n".to_string(),
@@ -2628,14 +2617,14 @@ mod goldens {
                         "pyproject.toml".to_string(),
                         "[project]\nname = 'app'\n".to_string(),
                     ),
-                    ("pdm.lock".to_string(), "# lock\n".to_string()),
+                    ("Pipfile.lock".to_string(), "{}\n".to_string()),
                 ]),
                 mkdep(
                     Manager::Pyproject,
                     "pyproject.toml",
                     patchula_words::DependencyKind::Production,
                 ),
-                "unsupported lockfile format: pdm.lock",
+                contract::PIPFILE_LOCK_REFUSED,
             ),
         ] {
             let plan = plan_for(&files, &dep);
@@ -2673,11 +2662,12 @@ mod goldens {
         let files = BTreeMap::from([
             ("Chart.yaml".to_string(), "dependencies: []\n".to_string()),
             ("Chart.lock".to_string(), "dependencies: []\n".to_string()),
+            ("charts/sub-1.0.0.tgz".to_string(), String::new()),
             (
                 "pyproject.toml".to_string(),
                 "[project]\nname = 'app'\n".to_string(),
             ),
-            ("pdm.lock".to_string(), "# lock\n".to_string()),
+            ("Pipfile.lock".to_string(), "{}\n".to_string()),
         ]);
         let chart = |name: &str| {
             let mut dep = mkdep(
@@ -2720,8 +2710,8 @@ mod goldens {
         assert!(plan.action().lockfile_pending);
         let reason = plan.action().reason.as_deref().unwrap();
         for cause in [
-            "unsupported lockfile format: Chart.lock",
-            "unsupported lockfile format: pdm.lock",
+            "charts/sub-1.0.0.tgz is a committed chart archive",
+            "Pipfile.lock is not regenerated",
         ] {
             assert_eq!(reason.matches(cause).count(), 1, "{reason}");
         }
