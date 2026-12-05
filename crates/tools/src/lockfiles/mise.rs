@@ -789,21 +789,6 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
-/// Whether `path` may be a tool list in `directory`: a TOML file there that
-/// the repository's mise file selection takes and that mise does not read
-/// by its name. The checkout takes every one for a mise job in `directory`,
-/// so a maintenance run sees the lists no edit brings in.
-pub(super) fn tool_list_candidate(
-    scanner: &patchula_manager::Scanner,
-    directory: &str,
-    path: &str,
-) -> bool {
-    super::directory(path) == directory
-        && path.ends_with(".toml")
-        && !patchula_manager::mise_loaded_by_name(path)
-        && scanner.selected(Manager::Mise, path)
-}
-
 /// The files in `directory` itself that the repository's mise file
 /// selection takes and that mise reads neither by name nor as a task file
 /// any configuration includes: tool lists only a mise.lock beside them
@@ -816,7 +801,12 @@ fn tools_files(
     let scanner = patchula_manager::Scanner::new(config)?;
     let candidates: Vec<&String> = baseline
         .keys()
-        .filter(|path| tool_list_candidate(&scanner, directory, path))
+        .filter(|path| {
+            super::directory(path) == directory
+                && path.ends_with(".toml")
+                && !patchula_manager::mise_loaded_by_name(path)
+                && scanner.selected(Manager::Mise, path)
+        })
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());

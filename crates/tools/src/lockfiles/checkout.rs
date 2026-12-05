@@ -254,15 +254,12 @@ impl Runner {
         // in-repository action definition; nothing checks them out unless
         // the work holds an Actions job.
         let actions = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Actions);
-        // A mise job reads the tool lists in its own directory, which no file
-        // role names: a maintenance run edits none of them.
+        // A mise job reads TOML files no file role names: tool lists beside
+        // its lock, and task files a configuration includes from anywhere.
+        // A maintenance run edits none of them, so the checkout takes every
+        // TOML file the mise file selection takes.
         let scanner = patchula_manager::Scanner::new(config)?;
-        let mise_directories: BTreeSet<&str> = work
-            .jobs
-            .iter()
-            .filter(|j| j.ecosystem == Ecosystem::Mise)
-            .map(|j| j.directory.as_str())
-            .collect();
+        let mise = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Mise);
         for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = std::str::from_utf8(entry).map_err(|_| "non UTF-8 repository path")?;
             let (metadata, path) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
@@ -290,10 +287,10 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let tool_list = mise_directories
-                .iter()
-                .any(|directory| super::mise::tool_list_candidate(&scanner, directory, path));
-            let needed = materialized(path) || work.edits.contains_key(path) || bundle || tool_list;
+            let mise_file = mise
+                && path.ends_with(".toml")
+                && scanner.selected(patchula_words::Manager::Mise, path);
+            let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;
             }

@@ -4096,11 +4096,17 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         ),
         ("crates/x/mise.lock".into(), lock.clone()),
     ]);
-    let executor = Arc::new(MiseFixture {
+    // mise writes node's entry back with a new checksum, so the branch
+    // carries the lock.
+    let inner = Arc::new(MiseFixture {
         git: fixture(files.clone(), false, false),
         fault: "stale",
         calls: Mutex::new(Vec::new()),
         tomls: Mutex::new(Vec::new()),
+    });
+    let executor = Arc::new(LockEdit {
+        inner: inner.clone(),
+        edit: |lock| lock.replace(&"0".repeat(64), &"5".repeat(64)),
     });
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
@@ -4118,7 +4124,7 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         .unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
-    let tomls = executor.tomls.lock().unwrap().clone();
+    let tomls = inner.tomls.lock().unwrap().clone();
     let listed: Vec<_> = tomls
         .iter()
         .filter(|toml| toml.contains("22.0.0"))
@@ -4130,9 +4136,60 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         !tomls.iter().any(|toml| toml.contains("20.0.0")),
         "{tomls:?}"
     );
-    if let Some(written) = p.contents().get("crates/x/mise.lock") {
-        assert!(written.contains(undeclared), "{written}");
-    }
+    let written = &p.contents()["crates/x/mise.lock"];
+    assert!(written.contains(&"5".repeat(64)), "{written}");
+    assert!(written.contains(undeclared), "{written}");
+}
+
+/// Lockfile maintenance locks the tools a task file in a subfolder
+/// installs, which the root configuration includes and no edit brings into
+/// the checkout, beside the configuration's own.
+#[tokio::test]
+async fn mise_lock_maintenance_reads_included_task_files_in_subfolders() {
+    let files = BTreeMap::from([
+        (
+            "mise.toml".to_string(),
+            "[tools]\nbun = '1.4.3'\n\n[task_config]\nincludes = ['tasks/*.toml']\n".to_string(),
+        ),
+        (
+            "tasks/deploy.toml".into(),
+            "[deploy]\nrun = 'true'\ntools = { node = '22.0.0' }\n".into(),
+        ),
+        (
+            "mise.lock".into(),
+            include_str!("fixtures/mise.lock").into(),
+        ),
+    ]);
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault: "stale",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"tasks/*.toml\" } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    let tomls = executor.tomls.lock().unwrap().clone();
+    assert_eq!(tomls.len(), 1, "{tomls:?}");
+    assert!(
+        tomls[0].contains("node") && tomls[0].contains("22.0.0"),
+        "{}",
+        tomls[0]
+    );
+    assert!(tomls[0].contains("bun"), "{}", tomls[0]);
 }
 
 /// Rewrites the lock `mise lock` wrote.
