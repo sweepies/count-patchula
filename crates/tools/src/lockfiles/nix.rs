@@ -44,15 +44,20 @@ const SCHEMES: &[&str] = &[
 
 /// The mise spec for the static nix, or why this host has none.
 pub(super) fn tools() -> Result<Vec<(String, String)>, String> {
-    if std::env::consts::OS != "linux" {
+    tools_on(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// `tools` for a host with this `std::env::consts` OS and architecture.
+pub(super) fn tools_on(os: &str, arch: &str) -> Result<Vec<(String, String)>, String> {
+    if os != "linux" {
         return Err(
             "flake.lock is regenerated only on Linux, where a static nix build exists".into(),
         );
     }
     let (_, url, sha256) = BUILDS
         .iter()
-        .find(|(arch, ..)| *arch == std::env::consts::ARCH)
-        .ok_or_else(|| format!("no static nix build for {}", std::env::consts::ARCH))?;
+        .find(|(build, ..)| *build == arch)
+        .ok_or_else(|| format!("no static nix build for {arch}"))?;
     Ok(vec![(
         format!("http:nix[url={url},checksum=sha256:{sha256},bin=nix]"),
         VERSION.into(),

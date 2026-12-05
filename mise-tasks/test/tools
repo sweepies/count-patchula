@@ -1,0 +1,83 @@
+#!/usr/bin/env nu
+#MISE description="Run the tests that drive real tools: the lockfile engines, installed as the runner installs them (defaults.toml's versions, from a sandbox config without the repository's, checked against crates/tools/src/lockfiles/mise.lock), and Pkl for checksummed package URIs"
+#USAGE flag "--lock" help="Rewrite crates/tools/src/lockfiles/mise.lock for the sandbox config instead of running the tests"
+#USAGE flag "--check" help="With --lock, fail when the lock is out of date instead of rewriting it"
+
+const LOCKFILES = "crates/tools/src/lockfiles"
+# Where mise keeps the dependency graphs of a lockfile's npm and pipx tools,
+# beside the lockfile.
+const SIDECARS = ".mise/locks"
+
+# The sandbox config's tools: each one test-tools.toml lists, by the spec the
+# runner installs it with, at its defaults.toml pin.
+def sandbox-tools [] {
+  let defaults = open $"($LOCKFILES)/defaults.toml" | get tools
+  let listed = open $"($LOCKFILES)/test-tools.toml"
+  let pin = {|name| $defaults | get ([$name] | into cell-path) }
+  let plain = $listed.tools | each {|name| {spec: $name, version: (do $pin $name)} }
+  let specs = $listed.specs | transpose name spec | each {|entry| {spec: $entry.spec, version: (do $pin $entry.name)} }
+  let pinned = $listed.pinned | transpose spec version
+  $plain | append $specs | append $pinned | reduce --fold {} {|tool, tools| $tools | merge {($tool.spec): $tool.version} }
+}
+
+# Run mise in `dir` alone: no global, system or repository configuration, and
+# none of the variables the repository's [env] sets.
+def --wrapped sandboxed-mise [dir: path, ...args: string] {
+  let repository_env = open mise.toml | get --optional env | default {} | columns
+  let isolation = {
+    MISE_GLOBAL_CONFIG_FILE: ($dir | path join "global.toml")
+    MISE_SYSTEM_CONFIG_FILE: ($dir | path join "system.toml")
+    MISE_CEILING_PATHS: ($dir | path dirname)
+    MISE_TRUSTED_CONFIG_PATHS: $dir
+  }
+  hide-env --ignore-errors ...$repository_env
+  with-env $isolation { ^mise --cd $dir ...$args }
+}
+
+# Copy the lock's dependency graphs from the directory `from` to `to`, in
+# place of any `to` holds.
+def copy-sidecars [from: path, to: path] {
+  rm --recursive --force ($to | path join $SIDECARS)
+  let graphs = $from | path join $SIDECARS
+  if ($graphs | path exists) {
+    mkdir ($to | path join $SIDECARS | path dirname)
+    cp --recursive $graphs ($to | path join $SIDECARS)
+  }
+}
+
+# A sandbox outside the repository holding the config and a copy of the lock
+# with its dependency graphs.
+def sandbox [] {
+  let dir = mktemp --directory --tmpdir
+  {tools: (sandbox-tools)} | to toml | save ($dir | path join "mise.toml")
+  cp $"($LOCKFILES)/mise.lock" ($dir | path join "mise.lock")
+  copy-sidecars $LOCKFILES $dir
+  $dir
+}
+
+def main [--lock, --check] {
+  if $check and not $lock {
+    error make {msg: "--check goes with --lock"}
+  }
+  let dir = sandbox
+  if $lock and $check {
+    let changes = sandboxed-mise $dir lock --dry-run --json | from json
+    rm --recursive $dir
+    if not ($changes | is-empty) {
+      error make {msg: $"($LOCKFILES)/mise.lock is out of date; run `mise run test:tools --lock`"}
+    }
+  } else if $lock {
+    sandboxed-mise $dir lock
+    cp ($dir | path join "mise.lock") $"($LOCKFILES)/mise.lock"
+    copy-sidecars $dir $LOCKFILES
+    rm --recursive $dir
+  } else {
+    # Locked: every download is the one the lock records, with its checksum.
+    with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir install }
+    rm --recursive $dir
+    # The runner's own mise, which the tests drive, runs unlocked.
+    hide-env --ignore-errors MISE_LOCKED
+    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_
+    ^cargo test --locked -p patchula-engine --test pkl_real --no-fail-fast
+  }
+}

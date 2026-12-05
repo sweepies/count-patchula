@@ -4292,41 +4292,49 @@ fn npm_locks_aube_cannot_write_stay_on_native_npm() {
     ]));
 }
 
-/// The runner's tool pins match the task-scoped pins the real-tool tests use.
+/// `test:tools` installs each tool `test-tools.toml` lists by the spec the
+/// runner installs it with on linux-x64, at the version the runner uses.
 #[test]
-fn lockfile_engine_pins_match_the_repository_mise_tasks() {
+fn test_tools_install_the_runner_specs() {
     let defaults = tool_defaults().unwrap();
-    let tasks: toml_edit::Document<String> =
-        include_str!("../../../../tasks.toml").parse().unwrap();
-    let tools = &tasks["test:tools"]["tools"];
-    assert_eq!(tools["aube"].as_str(), defaults["tools"]["aube"].as_str());
-    for tool in [
-        "bun",
-        "yarn",
-        "python",
-        "uv",
-        "poetry",
-        "pdm",
-        "ruby",
-        "apm",
-        "helm",
-        "pkl",
-        actions::ACTIONS_LOCK_SPEC,
-    ] {
-        assert_eq!(
-            tools[tool].as_str(),
-            defaults["tools"][tool].as_str(),
-            "{tool}"
+    let listed: toml_edit::Document<&str> =
+        toml_edit::Document::parse(include_str!("test-tools.toml")).unwrap();
+    let installed: BTreeSet<(String, String)> = tool::descriptors()
+        .flat_map(|tool| tool.install_specs(defaults))
+        .collect();
+    for name in listed["tools"].as_array().unwrap() {
+        let name = name.as_str().unwrap();
+        let version = default_version(name);
+        assert!(
+            installed.contains(&(name.to_owned(), version.clone())),
+            "the runner installs no {name}@{version}"
         );
     }
-    let php = php::tools(
-        patchula_config::PhpBuild::Static,
-        defaults["tools"]["php"].as_str().unwrap(),
-        defaults["tools"]["composer"].as_str().unwrap(),
+    let specs = listed["specs"].as_table().unwrap();
+    let mut keys: Vec<&str> = specs.iter().map(|(key, _)| key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["composer", "php"]);
+    let (php, composer) = (default_version("php"), default_version("composer"));
+    assert_eq!(
+        php::tools_on(
+            patchula_config::PhpBuild::Static,
+            &php,
+            &composer,
+            "linux",
+            "x86_64"
+        ),
+        [
+            (specs["php"].as_str().unwrap().to_owned(), php),
+            (specs["composer"].as_str().unwrap().to_owned(), composer),
+        ]
     );
-    for (tool, version) in php {
-        assert_eq!(tools[&tool].as_str(), Some(version.as_str()), "{tool}");
-    }
+    let pinned: Vec<(String, String)> = listed["pinned"]
+        .as_table()
+        .unwrap()
+        .iter()
+        .map(|(spec, version)| (spec.to_owned(), version.as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(nix::tools_on("linux", "x86_64").unwrap(), pinned);
 }
 
 /// `.tool-versions` pins a tool version as `mise.toml` does, under mise's

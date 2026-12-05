@@ -378,10 +378,7 @@ def tasks-effect [before: record, after: record]: nothing -> record {
   changed-keys $before $after | each {|task|
     let old = $before | get --optional $task | default {}
     let new = $after | get --optional $task | default {}
-    if $task == "test:tools" and ($old | reject --optional tools) == ($new | reject --optional tools) {
-      # A unit test keeps defaults.toml equal to these pins.
-      {tools: true, only: [patchula-tools]} | effect
-    } else if $task in $DOCS_TASKS {
+    if $task in $DOCS_TASKS {
       {docs: true} | effect
     } else {
       unknown $"tasks.toml changed task ($task)"
@@ -434,6 +431,8 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
     } else {
       $crate
     }
+  } else if $path == "mise-tasks/test/tools" {
+    {tools: true, only: [patchula-tools, patchula-engine]} | effect
   } else if ($path | str starts-with "fixtures/") {
     let fixture_dir = $path | parse "fixtures/{dir}/{rest}" | get --optional 0.dir
     let readers = if $fixture_dir == null { null } else { $FIXTURE_READERS | get --optional $fixture_dir }

@@ -1,0 +1,34 @@
+# The tools `mise run test:tools` installs for the real lockfile tool tests.
+# The task writes them into a mise config in a sandbox outside the
+# repository, without its configuration or [env], as the runner installs
+# them, and installs that config against mise.lock beside this file. The
+# versions are defaults.toml's: the Count moves them there and relocks
+# mise.lock with them.
+
+# defaults.toml keys the runner installs under their own name.
+tools = [
+  "aube",
+  "bun",
+  "yarn",
+  "python",
+  "uv",
+  "poetry",
+  "pdm",
+  "ruby",
+  "apm",
+  "helm",
+  "pkl",
+  "github:github/gh-actions-lock[bin=gh-actions-lock]",
+]
+
+# defaults.toml keys the runner installs under another mise spec, the one it
+# builds on linux-x64 (php.rs; a unit test compares them).
+[specs]
+php = "http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{version}}-cli-linux-x86_64.tar.gz]"
+composer = "http:composer[url=https://getcomposer.org/download/{{version}}/composer.phar,bin=composer]"
+
+# Tools defaults.toml does not pin, by spec and version. nix.rs pins the static
+# nix's version and builds together; the same test compares this entry with
+# its linux-x64 build.
+[pinned]
+"http:nix[url=https://hydra.nixos.org/build/350797336/download/2/nix,checksum=sha256:5d580d993636e3b987868881776214a7d4a169434715ec30bf9ead9345d78fb6,bin=nix]" = "2.35.5"
