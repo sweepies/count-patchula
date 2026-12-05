@@ -33,7 +33,10 @@ A `mise.lock` records the configuration in its own directory and above it,
 as mise does. A `mise.toml` in a subdirectory is locked by a `mise.lock` of its
 own, and with none beside it the Count updates the manifest alone. Tools with no
 platform entries, such as `rust`, lock for the platforms the rest of the
-lockfile records.
+lockfile records. A tool list mise never loads as configuration
+([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
+beside it, if there is one, as if it were the configuration of its directory;
+a tool both it and a configuration there pin fails the update.
 
 Tools a task installs for itself are locked with the rest: those under
 `[tasks.<name>]` in `mise.toml` or `.mise.toml`, and those in a TOML task file the

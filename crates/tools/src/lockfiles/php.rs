@@ -16,15 +16,31 @@ pub(super) static DESCRIPTOR: Tool = Tool {
 /// The mise tool specs for PHP and Composer. Both use the http backend for
 /// the static build, so no compiler or system libraries are needed.
 pub(super) fn tools(build: PhpBuild, php: &str, composer: &str) -> Vec<(String, String)> {
-    let os = match std::env::consts::OS {
+    tools_on(
+        build,
+        php,
+        composer,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+/// `tools` for a host with this `std::env::consts` OS and architecture.
+pub(super) fn tools_on(
+    build: PhpBuild,
+    php: &str,
+    composer: &str,
+    os: &str,
+    arch: &str,
+) -> Vec<(String, String)> {
+    let os = match os {
         "macos" => "macos",
         _ => "linux",
     };
     let php = match build {
         PhpBuild::Static => (
             format!(
-                "http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{{{version}}}}-cli-{os}-{}.tar.gz]",
-                std::env::consts::ARCH
+                "http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{{{version}}}}-cli-{os}-{arch}.tar.gz]"
             ),
             php.to_string(),
         ),

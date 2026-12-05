@@ -3,10 +3,11 @@
 amends "PatchulaConfig.pkl"
 
 // defaults.toml lists the tools his lockfile jobs install by default, in
-// mise's own format, so mise reads it beside the usual mise files. tasks.toml
-// pins the same tools in the `test:tools` task, and a unit test keeps the two
-// equal. A tool that is in more than one of these files moves in all of them
-// on one branch.
+// mise's own format, so mise reads it beside the usual mise files. mise never
+// loads it as configuration, so the root mise.toml's [env] does not hold its
+// tools back, and the mise.lock beside it, which `test:tools` installs
+// against, moves with it. A tool that is in more than one of these files
+// moves in all of them on one branch.
 files {
   new FileSet {
     manager = "mise"

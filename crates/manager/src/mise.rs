@@ -761,6 +761,13 @@ pub(crate) fn config_file(path: &str) -> bool {
     config_root(path).is_some()
 }
 
+/// Whether mise reads `path` by its name: a configuration file, or a
+/// `.tool-versions`. mise reads any other file only as a task file a
+/// configuration includes, which only that configuration tells.
+pub fn loaded_by_name(path: &str) -> bool {
+    config_file(path) || leaf(path) == ".tool-versions"
+}
+
 /// Whether `path` lies below a directory where mise keeps a lockfile's
 /// dependency sidecars, the `package.json` and `aube-lock.yaml` of an npm
 /// tool or the `pyproject.toml` and `uv.lock` of a pipx one
@@ -1187,6 +1194,20 @@ pub(crate) fn redirected(
         dirs.iter()
             .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
     };
+    // A file mise never loads as configuration is in the mise manager's
+    // hands only because a FileSet gives it there: no `mise install` reads
+    // its tools with the repository's configuration, so no config's
+    // settings or variables, and no project registry, move them. A
+    // `.miserc.toml` that may govern its folder can rename the configuration
+    // files mise reads, so the file keeps every check there.
+    if !loaded_by_name(&dep.file)
+        && dep.included_by.is_none()
+        && !configs
+            .iter()
+            .any(|config| miserc(config) && governs(config))
+    {
+        return None;
+    }
     let embedded = embedded_aube(
         &configs
             .iter()

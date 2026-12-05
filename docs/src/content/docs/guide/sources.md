@@ -201,6 +201,18 @@ environment and environment `.local` variants (`mise.local.toml`,
 folders, such as the `Cargo.toml` of a crate in `crates/mise/`, are not
 configuration.
 
+A file mise never loads as configuration is a tool list only:
+one that [`files`](/guide/configuration/#choosing-files-and-managers) gives the mise manager under any
+other name, which is not `.tool-versions` and which no configuration includes
+with `task_config.includes`. No `mise install` reads its tools with the
+project's configuration, so neither the settings and variables of the
+configurations around it nor the project's registry files fail them. A
+`.miserc.toml` that may govern its folder can rename the files mise reads as
+configuration, so there it answers to everything a configuration does. A file
+you load another way, through `MISE_CONFIG_FILE` or
+`MISE_OVERRIDE_CONFIG_FILENAMES` in your own environment, is not one the Count
+can see as loaded: give it a configuration's name instead.
+
 ## mise-versions host
 
 By default (`useVersionsHost = true`), public GitHub repositories that appear in

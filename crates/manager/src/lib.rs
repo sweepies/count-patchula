@@ -10,7 +10,7 @@ pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
-pub use mise::{included_files, sidecar as mise_sidecar};
+pub use mise::{included_files, loaded_by_name as mise_loaded_by_name, sidecar as mise_sidecar};
 mod cargo;
 mod composer;
 mod credentials;
@@ -972,7 +972,9 @@ impl Scanner {
             })
             .collect()
     }
-    pub(crate) fn selected(&self, manager: Manager, path: &str) -> bool {
+    /// Whether `manager` is enabled and takes `path`, which `exclude` does
+    /// not leave out.
+    pub fn selected(&self, manager: Manager, path: &str) -> bool {
         self.enabled(manager) && !self.excluded(path) && self.selects(manager, path)
     }
     /// Whether `manager`'s file patterns take `path`, before whether the
