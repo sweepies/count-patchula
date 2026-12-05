@@ -426,7 +426,14 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
   } else if $path in $IGNORED_FILES or (starts-with-any $path ...$IGNORED_PREFIXES) {
     {} | effect
   } else if ($path | str starts-with "crates/") {
-    crate-effect $path $crates
+    let crate = crate-effect $path $crates
+    # The real Pkl test runs with the real lockfile tools, and covers the
+    # Pkl package code wherever it lives.
+    if ($path | path basename | str starts-with "pkl") {
+      [$crate ({tools: true, only: [patchula-engine]} | effect)] | combine
+    } else {
+      $crate
+    }
   } else if ($path | str starts-with "fixtures/") {
     let fixture_dir = $path | parse "fixtures/{dir}/{rest}" | get --optional 0.dir
     let readers = if $fixture_dir == null { null } else { $FIXTURE_READERS | get --optional $fixture_dir }
