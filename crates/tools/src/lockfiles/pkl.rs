@@ -127,8 +127,11 @@ impl Runner {
     /// Pkl adds a header to every request whose URL a glob matches. An
     /// entry's prefix covers whole path segments, so `<prefix>/**` matches
     /// exactly the URLs below it that Pkl fetches (each is a package path
-    /// with a version). A prefix holding a glob character is left out, and
-    /// so is an entry that encloses another operator entry, for any
+    /// with a version). A prefix holding a character Pkl's glob compiler
+    /// treats specially is left out: the glob metacharacters, and `@`, `+`,
+    /// `!`, `(` and `)`, which it reads as extglob syntax (`@` matches a
+    /// literal `+`, not `@`, and an unbalanced `)` fails the run). So is
+    /// an entry that encloses another operator entry, for any
     /// installation: the Count's own requests under the inner one take the
     /// inner one's credentials or none, but Pkl would send the outer one's.
     fn pkl_settings(&self) -> (String, Vec<&patchula_http::Credential>) {
@@ -140,11 +143,7 @@ impl Runner {
                 .entries
                 .iter()
                 .any(|other| other != entry && entry.encloses(other));
-            if encloses_another
-                || entry
-                    .prefix()
-                    .contains(['*', '?', '[', ']', '{', '}', '\\'])
-            {
+            if encloses_another || entry.prefix().contains(PKL_GLOB_SPECIAL) {
                 continue;
             }
             let value = match &entry.auth {
@@ -273,6 +272,10 @@ impl Runner {
     }
 }
 
+/// Characters Pkl 0.33's `GlobResolver` does not match literally in a
+/// header pattern.
+const PKL_GLOB_SPECIAL: &[char] = &['*', '?', '[', ']', '{', '}', '\\', '@', '+', '!', '(', ')'];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +333,37 @@ mod tests {
         assert!(local_dependencies("app", "not json").is_err());
         assert_eq!(resolve("a/b", "./../c/"), Some("a/c".into()));
         assert_eq!(resolve("a", "/etc"), None);
+    }
+
+    /// An entry whose prefix Pkl's glob would not match literally gets no
+    /// header: `@` compiles to a literal `+`, so `/@scope/**` would send the
+    /// credential to `/+scope` paths instead.
+    #[test]
+    fn pkl_gets_no_header_for_a_prefix_its_glob_misreads() {
+        let entry = |prefix: &str| {
+            patchula_http::Credential::new(
+                prefix,
+                Auth::Bearer {
+                    token: "tok".into(),
+                },
+            )
+            .unwrap()
+            .for_tools()
+        };
+        let entries = [
+            entry("https://pkg.acme.dev/@scope"),
+            entry("https://pkg.acme.dev/c++"),
+            entry("https://pkg.acme.dev/a(b)"),
+            entry("https://pkg.acme.dev/plain"),
+        ];
+        let runner = Runner::new(std::env::temp_dir(), "").with_registries(&entries);
+        let (settings, used) = runner.pkl_settings();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].prefix(), entries[3].prefix());
+        assert!(
+            settings.contains("https://pkg.acme.dev/plain/**"),
+            "{settings}"
+        );
+        assert!(!settings.contains("scope"), "{settings}");
     }
 }

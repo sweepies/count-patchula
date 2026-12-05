@@ -826,7 +826,9 @@ written with that exact host and port (`oci://harbor.example:5000/charts`);
 an entry without one reaches only a repository on https's own port, written
 without a port or with `:443`. Helm gets an https repository's credentials
 over https only. Pkl adds a header to every request whose URL its glob
-matches, so it gets no entry whose prefix holds a glob character, and none
+matches, so it gets no entry whose prefix holds a character its glob does
+not match literally (`* ? [ ] { } \`, and `@ + ! ( )`, which it reads as
+extglob syntax), and none
 that encloses another entry, for any installation: the Count's own requests
 under the inner entry take its credentials or none, while Pkl would send the
 outer one's. A
