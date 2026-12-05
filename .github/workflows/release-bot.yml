@@ -38,7 +38,7 @@ concurrency:
 env:
   # The mise release jdx/mise-action installs, pinned so a new one arrives as
   # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.2"
+  PIN_MISE: "2026.12.3"
   MISE_LOCKED: "1"
   # git-cliff and cargo-release are the release tasks' own tools; cargo-release
   # needs the Rust toolchain, which mise.toml routes through mr-boxington.
