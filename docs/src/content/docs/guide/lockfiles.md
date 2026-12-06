@@ -271,11 +271,10 @@ defaults apply:
 
 ### PHP
 
-`lockfiles.php = "static"` (the default) downloads a prebuilt
-[static-php](https://static-php.dev) CLI through mise's http backend: no
-compiler or system libraries, but it needs an exact `x.y.z` version. `"compiled"`
-uses mise's `php` tool, which builds PHP from source on first use and needs a C
-toolchain and PHP's build dependencies.
+The Count downloads a prebuilt [static-php](https://static-php.dev) CLI
+through mise's http backend: no compiler or system libraries, but it needs an
+exact `x.y.z` version. mise's own `php` tool has only plugin backends, which
+no mise of the Count runs.
 
 ### Nix
 

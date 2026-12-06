@@ -58,7 +58,8 @@ def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
 # backend: mise without plugin backends keeps such an install and cannot run
 # it, so it goes, as the runner removes one from its own store.
 def clear-plugin-installs [...tools: string] {
-  let store = $env.MISE_DATA_DIR? | default ($env.HOME | path join ".local" "share" "mise")
+  let data = $env.XDG_DATA_HOME? | default ($env.HOME | path join ".local" "share")
+  let store = $env.MISE_DATA_DIR? | default ($data | path join "mise")
   for tool in ($tools | where {|tool| $tool !~ ":" }) {
     let dir = $store | path join "installs" $tool
     let backend = $dir | path join ".mise.backend.toml"

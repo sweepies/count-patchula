@@ -218,9 +218,6 @@ pub(super) async fn lock_installs(
     .map_err(|e| e.to_string())?
 }
 
-/// The usage record, empty when there is none. A record that cannot be
-/// read or parsed also reads as empty, which makes every tool unproven, so
-/// it is logged.
 /// Whether mise installed `tool` in the store `dir` through a plugin
 /// backend (`patchula_mise::plugin_backend`), which no mise of the Count
 /// runs: such an install may not work without its plugin (a vfox Yarn
@@ -235,6 +232,9 @@ fn plugin_installed(dir: &Path, tool: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// The usage record, empty when there is none. A record that cannot be
+/// read or parsed also reads as empty, which makes every tool unproven, so
+/// it is logged.
 fn read_usage(dir: &Path) -> BTreeMap<String, i64> {
     let path = dir.join(USAGE);
     let bytes = match std::fs::read(&path) {

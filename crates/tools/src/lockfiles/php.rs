@@ -1,8 +1,8 @@
 //! `composer.lock` through `composer update --no-install`, with PHP and
-//! Composer from mise. Static PHP downloads a prebuilt static-php.dev binary;
-//! compiled PHP builds `php@<version>` from source on first use.
+//! Composer from mise: a prebuilt static-php.dev binary and Composer's own
+//! download. mise's `php` tool has only plugin backends, which no mise of the
+//! Count runs.
 use super::*;
-use patchula_config::PhpBuild;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
     steers: &[Manager::Composer],
@@ -15,39 +15,23 @@ pub(super) static DESCRIPTOR: Tool = Tool {
 
 /// The mise tool specs for PHP and Composer. Both use the http backend for
 /// the static build, so no compiler or system libraries are needed.
-pub(super) fn tools(build: PhpBuild, php: &str, composer: &str) -> Vec<(String, String)> {
-    tools_on(
-        build,
-        php,
-        composer,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    )
+pub(super) fn tools(php: &str, composer: &str) -> Vec<(String, String)> {
+    tools_on(php, composer, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// `tools` for a host with this `std::env::consts` OS and architecture.
-pub(super) fn tools_on(
-    build: PhpBuild,
-    php: &str,
-    composer: &str,
-    os: &str,
-    arch: &str,
-) -> Vec<(String, String)> {
+pub(super) fn tools_on(php: &str, composer: &str, os: &str, arch: &str) -> Vec<(String, String)> {
     let os = match os {
         "macos" => "macos",
         _ => "linux",
     };
-    let php = match build {
-        PhpBuild::Static => (
+    vec![
+        (
             format!(
                 "http:php[url=https://dl.static-php.dev/static-php-cli/common/php-{{{{version}}}}-cli-{os}-{arch}.tar.gz]"
             ),
             php.to_string(),
         ),
-        PhpBuild::Compiled => ("php".into(), php.to_string()),
-    };
-    vec![
-        php,
         (
             "http:composer[url=https://getcomposer.org/download/{{version}}/composer.phar,bin=composer]".into(),
             composer.to_string(),
@@ -63,11 +47,10 @@ impl Runner {
     ) -> Result<(), Failure> {
         let php = context.version("php")?;
         let full = context::numeric(&php, Some(3));
-        if context.config.lockfiles.php == PhpBuild::Static && !full {
-            return Err(format!(
-                "static PHP needs an exact version, not {php}; pin php to x.y.z or set lockfiles.php = \"compiled\""
-            )
-            .into());
+        if !full {
+            return Err(
+                format!("static PHP needs an exact version, not {php}; pin php to x.y.z").into(),
+            );
         }
         let cwd = context.cwd();
         let packages = context.packages(jobs);
@@ -113,11 +96,7 @@ impl Runner {
             context.driver,
             Invocation {
                 descriptor: &DESCRIPTOR,
-                tools: tools(
-                    context.config.lockfiles.php,
-                    &php,
-                    &context.version("composer")?,
-                ),
+                tools: tools(&php, &context.version("composer")?),
                 bin: caches::Bin::Composer,
                 cwd: Some(cwd),
                 env,

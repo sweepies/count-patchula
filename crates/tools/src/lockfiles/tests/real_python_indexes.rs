@@ -650,10 +650,7 @@ fn locked(lock: &str, package: &str, keys: &[&str]) -> Option<String> {
 /// Run a tool through the developer's mise store, with no user
 /// configuration and every host but this one behind a dead proxy.
 fn tool(dir: &Path, temp: &Path, specs: &[String], args: &[&str]) -> std::process::Output {
-    let store = std::env::var_os("MISE_DATA_DIR").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/mise"),
-        PathBuf::from,
-    );
+    let store = super::mise_store();
     let dead = "http://127.0.0.1:9";
     let mut command = Command::new("mise");
     command

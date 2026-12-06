@@ -257,7 +257,6 @@ lockfiles {
   refresh = true         // weekly lockfile maintenance PR
   tidyGo = true          // go mod tidy after Go updates
   npmEngine = "aube"     // or "npm" for package-lock.json
-  php = "static"         // or "compiled"
 }
 ```
 

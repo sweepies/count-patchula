@@ -119,9 +119,7 @@ impl Tool {
                 defaults["tools"]["php"].as_str(),
                 defaults["tools"]["composer"].as_str(),
             ) {
-                (Some(php), Some(composer)) => {
-                    super::php::tools(patchula_config::PhpBuild::Static, php, composer)
-                }
+                (Some(php), Some(composer)) => super::php::tools(php, composer),
                 _ => Vec::new(),
             },
             // Static nix exists for Linux only; elsewhere flake locks fail
