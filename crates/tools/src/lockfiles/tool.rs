@@ -113,8 +113,7 @@ impl Tool {
                 }
                 None => Vec::new(),
             },
-            // The static build is the default; compiled PHP is built on
-            // first use.
+            // The prebuilt static PHP and Composer's own download.
             Install::Php => match (
                 defaults["tools"]["php"].as_str(),
                 defaults["tools"]["composer"].as_str(),
