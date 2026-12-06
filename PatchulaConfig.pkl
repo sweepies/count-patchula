@@ -232,9 +232,6 @@ class Lockfiles {
   /// Engine that regenerates npm lockfiles: aube by default, or native npm.
   /// pnpm and Yarn lockfiles always use aube and Yarn respectively.
   npmEngine: "aube" | "npm" = "aube"
-  /// PHP for composer.lock: a prebuilt static binary, or PHP compiled from
-  /// source by mise, which needs a C toolchain and development libraries.
-  php: "static" | "compiled" = "static"
 }
 
 /// GitLab CI files.

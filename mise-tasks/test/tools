@@ -32,9 +32,10 @@ def sandbox-tools [] {
   [...$plain ...$locked ...$specs ...$pinned]
 }
 
-# Run mise in `dir` alone: no global, system or repository configuration, and
-# none of the variables the repository's [env] sets. `store` is the mise
-# store it uses: the developer's when null.
+# Run mise in `dir` alone: no global, system or repository configuration,
+# none of the variables the repository's [env] sets, and no plugin backend,
+# as the runner runs it. `store` is the mise store it uses: the developer's
+# when null.
 def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
   let repository_env = open mise.toml | get --optional env | default {} | columns
   let isolation = {
@@ -42,6 +43,7 @@ def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
     MISE_SYSTEM_CONFIG_FILE: ($dir | path join "system.toml")
     MISE_CEILING_PATHS: ($dir | path dirname)
     MISE_TRUSTED_CONFIG_PATHS: $dir
+    MISE_DISABLE_BACKENDS: "asdf,vfox"
   }
   let store_env = if $store == null {
     {}
@@ -50,6 +52,25 @@ def --wrapped sandboxed-mise [dir: path, store: any, ...args: string] {
   }
   hide-env --ignore-errors ...$repository_env
   with-env ($isolation | merge $store_env) { ^mise --cd $dir ...$args }
+}
+
+# Remove each of `tools` the developer's mise store holds from a plugin
+# backend: mise without plugin backends keeps such an install and cannot run
+# it, so it goes, as the runner removes one from its own store.
+def clear-plugin-installs [...tools: string] {
+  let data = $env.XDG_DATA_HOME? | default ($env.HOME | path join ".local" "share")
+  let store = $env.MISE_DATA_DIR? | default ($data | path join "mise")
+  for tool in ($tools | where {|tool| $tool !~ ":" }) {
+    let dir = $store | path join "installs" $tool
+    let backend = $dir | path join ".mise.backend.toml"
+    if not ($backend | path exists) {
+      continue
+    }
+    let full = open $backend | get --optional full
+    if $full != null and $full =~ '^(asdf|vfox):' {
+      rm --recursive $dir
+    }
+  }
 }
 
 # A sandbox outside the repository holding the config and a copy of the lock.
@@ -82,7 +103,9 @@ def main [--lock, --check] {
     rm --recursive $dir $store
   } else {
     # Locked: every download is the one the lock records, with its checksum.
-    let installed = sandbox-tools | where install | each {|tool| $"($tool.spec)@($tool.version)" }
+    let tools = sandbox-tools | where install
+    clear-plugin-installs ...($tools | get spec)
+    let installed = $tools | each {|tool| $"($tool.spec)@($tool.version)" }
     with-env {MISE_LOCKED: "1"} { sandboxed-mise $dir null install ...$installed }
     rm --recursive $dir
     # The runner's own mise, which the tests drive, runs unlocked.

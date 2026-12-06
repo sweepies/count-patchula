@@ -271,11 +271,10 @@ defaults apply:
 
 ### PHP
 
-`lockfiles.php = "static"` (the default) downloads a prebuilt
-[static-php](https://static-php.dev) CLI through mise's http backend: no
-compiler or system libraries, but it needs an exact `x.y.z` version. `"compiled"`
-uses mise's `php` tool, which builds PHP from source on first use and needs a C
-toolchain and PHP's build dependencies.
+The Count downloads a prebuilt [static-php](https://static-php.dev) CLI
+through mise's http backend: no compiler or system libraries, but it needs an
+exact `x.y.z` version. mise's own `php` tool has only plugin backends, which
+no mise of the Count runs.
 
 ### Nix
 
@@ -523,6 +522,11 @@ install.
   flakes.
 - An install that was never recorded, such as one cut short, is removed and
   redone from scratch on first use (30-minute allowance).
+- mise runs every tool with its plugin backends, `asdf` and `vfox`, disabled,
+  so no plugin code runs. Yarn installs from `aqua:yarnpkg/berry` and Poetry
+  from `pypi:poetry`, the next backends their registry entries list. A tool
+  version a store holds from a plugin backend counts as missing: its first
+  use removes every version of that tool and installs it again.
 - Every tool run has a 180-second limit per command.
 
 On a local run, Node, Go, Bun, aube, Yarn, uv and Terraform versions you
@@ -531,8 +535,8 @@ the same filesystem as the store) are hard-linked into the store instead of
 downloaded. That takes no time or extra disk, and pruning never touches your
 installs. Each version is borrowed once; if that fails, mise installs it.
 Python, Ruby and PHP installs depend on where they live, so they are
-always installed fresh, as are APM and any install with a symlink leading outside its
-own directory. The server never borrows.
+always installed fresh, as are APM, any install with a symlink leading outside its
+own directory and any made through a plugin backend. The server never borrows.
 
 ## Isolation
 

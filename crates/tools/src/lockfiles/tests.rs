@@ -51,10 +51,19 @@ fn test_runner(temp: &Path, executor: Arc<dyn Executor>) -> Runner {
     Runner::new(temp.join("worktrees"), "offline-installation").with_executor(executor)
 }
 
-/// The developer's mise store, where the real tool tests take tools from.
+/// The developer's mise store, where the real tool tests take tools from:
+/// `MISE_DATA_DIR`, else `mise` in `XDG_DATA_HOME` or `~/.local/share`, as
+/// mise finds it.
 fn mise_store() -> PathBuf {
     std::env::var_os("MISE_DATA_DIR").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/mise"),
+        || {
+            std::env::var_os("XDG_DATA_HOME")
+                .map_or_else(
+                    || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share"),
+                    PathBuf::from,
+                )
+                .join("mise")
+        },
         PathBuf::from,
     )
 }
@@ -396,10 +405,7 @@ impl Executor for Fixture {
                 });
                 // Real tools come from the developer's mise store, where the
                 // test task installs them, not the runner's empty tool store.
-                let store = std::env::var_os("MISE_DATA_DIR").map_or_else(
-                    || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/mise"),
-                    PathBuf::from,
-                );
+                let store = mise_store();
                 spec.env
                     .insert("MISE_DATA_DIR".into(), store.into_os_string());
                 for (key, value) in [
@@ -4514,13 +4520,7 @@ fn test_tools_install_the_runner_specs() {
     assert_eq!(keys, ["composer", "php"]);
     let (php, composer) = (default_version("php"), default_version("composer"));
     assert_eq!(
-        php::tools_on(
-            patchula_config::PhpBuild::Static,
-            &php,
-            &composer,
-            "linux",
-            "x86_64"
-        ),
+        php::tools_on(&php, &composer, "linux", "x86_64"),
         [
             (specs["php"].as_str().unwrap().to_owned(), php),
             (specs["composer"].as_str().unwrap().to_owned(), composer),
@@ -5645,6 +5645,50 @@ async fn tool_store_prunes_unused_versions_and_prewarms_defaults() {
     assert!(installed.contains(&format!("aqua:jdx/mise@{}", default_version("mise"))));
 }
 
+/// A tool mise installed through a plugin backend, before every mise of
+/// the Count ran without them, counts as missing: its first use removes
+/// every version of it and forgets their use, so mise installs it again from
+/// the registry's next backend. A tool from another backend stays, and the
+/// user's plugin install is never seeded.
+#[cfg(unix)]
+#[tokio::test]
+async fn plugin_backend_installs_count_as_missing_and_are_cleared() {
+    let temp = tempfile::tempdir().unwrap();
+    let install = |root: &Path, tool: &str, version: &str, backend: &str| {
+        let bin = root.join("installs").join(tool).join(version).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(tool), "binary").unwrap();
+        std::fs::write(
+            root.join("installs").join(tool).join(".mise.backend.toml"),
+            format!("short = \"{tool}\"\nfull = \"{backend}\"\nexplicit_backend = false\n"),
+        )
+        .unwrap();
+    };
+    let user = temp.path().join("user-mise");
+    install(&user, "yarn", "4.19.0", "vfox:jdx/vfox-yarn");
+    let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let runner = Runner::new(temp.path().join("worktrees"), "x")
+        .with_executor(recorder.clone())
+        .with_seed(user.clone());
+    let store = runner.tools().to_path_buf();
+    install(&store, "yarn", "4.19.0", "vfox:jdx/vfox-yarn");
+    install(&store, "yarn", "3.6.4", "vfox:jdx/vfox-yarn");
+    install(&store, "node", "24.0.0", "core:node");
+    let yarn = ("yarn".to_string(), "4.19.0".to_string());
+    let node = ("node".to_string(), "24.0.0".to_string());
+    runner.record_use(&[yarn.clone(), ("yarn".into(), "3.6.4".into()), node.clone()]);
+    assert!(!runner.installed(&[yarn.clone(), node.clone()]));
+    assert!(runner.installed(std::slice::from_ref(&node)));
+    runner
+        .first_use(&[yarn.clone(), node.clone()])
+        .await
+        .unwrap();
+    assert!(!store.join("installs/yarn").exists(), "every version goes");
+    assert!(store.join("installs/node/24.0.0/bin/node").is_file());
+    assert!(runner.installed(std::slice::from_ref(&node)));
+    assert!(!runner.installed(&[("yarn".into(), "3.6.4".into())]));
+}
+
 /// A version the user already has is hard-linked into the store instead of
 /// downloaded, once; tools whose installs embed their path are left to mise.
 #[cfg(unix)]
@@ -5793,10 +5837,10 @@ async fn real_bundler_relocks_offline() {
     }));
 }
 
-/// composer.lock runs Composer under static PHP by default, or mise's
-/// compiled PHP when configured, ignoring extension requirements only.
+/// composer.lock runs Composer under static PHP, ignoring extension
+/// requirements only.
 #[tokio::test]
-async fn composer_locks_use_static_or_compiled_php() {
+async fn composer_locks_use_static_php() {
     let files = BTreeMap::from([
         (
             "composer.json".to_string(),
@@ -5807,48 +5851,29 @@ async fn composer_locks_use_static_or_compiled_php() {
             "{\"packages\": []}\n".to_string(),
         ),
     ]);
-    for (setting, php) in [
-        (
-            "",
-            php::tools(
-                patchula_config::PhpBuild::Static,
-                &default_version("php"),
-                &default_version("composer"),
-            )[0]
-            .0
-            .clone(),
-        ),
-        ("php = \"compiled\"", "php".to_string()),
-    ] {
-        let executor = fixture(files.clone(), false, false);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone());
-        let mut snapshot = snapshot(&files);
-        let config = config_with(setting);
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        let calls = executor.calls.lock().unwrap();
-        assert!(
-            recorded(&calls).iter().any(|(specs, args)| specs
-                .contains(&format!("{php}@{}", default_version("php")))
-                && starts(args, &["composer", "update", "--no-install"])
-                && contains(
-                    args,
-                    &["--ignore-platform-req=ext-*", "--ignore-platform-req=lib-*"]
-                )),
-            "{setting}: {calls:?}"
-        );
-    }
-    assert!(
-        php::tools(
-            patchula_config::PhpBuild::Static,
-            &default_version("php"),
-            &default_version("composer"),
-        )[0]
+    let php = php::tools(&default_version("php"), &default_version("composer"))[0]
         .0
-        .starts_with("http:php[url=https://dl.static-php.dev/")
+        .clone();
+    assert!(php.starts_with("http:php[url=https://dl.static-php.dev/"));
+    let executor = fixture(files.clone(), false, false);
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let calls = executor.calls.lock().unwrap();
+    assert!(
+        recorded(&calls).iter().any(|(specs, args)| specs
+            .contains(&format!("{php}@{}", default_version("php")))
+            && starts(args, &["composer", "update", "--no-install"])
+            && contains(
+                args,
+                &["--ignore-platform-req=ext-*", "--ignore-platform-req=lib-*"]
+            )),
+        "{calls:?}"
     );
 }
 

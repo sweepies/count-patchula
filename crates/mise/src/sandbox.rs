@@ -15,6 +15,13 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path};
 /// - `MISE_YES` answers any prompt, and `CI` keeps mise non-interactive.
 /// - `MISE_COLOR=0` keeps output plain.
 /// - `MISE_DATA_DIR` is the Count's tool store, apart from the operator's own.
+/// - `MISE_DISABLE_BACKENDS` turns off the plugin backends, `asdf` and
+///   `vfox`, which clone a plugin and run its scripts. A registry shorthand
+///   that lists one falls through to its next backend (`yarn` installs from
+///   `aqua:yarnpkg/berry`, `poetry` from `pypi:poetry`), or fails when there
+///   is none; a name with one is refused before mise starts (`admit`). No
+///   mise of the Count runs plugin code, whether it installs his own tools
+///   or handles names a repository chose.
 /// - `HOME` and the `XDG_*` directories point into the scratch directory, so
 ///   caches, state, `gh`, netrc and Git credential files cannot be found.
 /// - The AWS SDK mise's s3 backend uses finds no credentials: no `AWS_*`
@@ -34,6 +41,10 @@ pub fn sandbox_env(home: &Path, data: &Path) -> BTreeMap<OsString, OsString> {
         ("MISE_NO_ENV", "1".into()),
         ("MISE_NO_HOOKS", "1".into()),
         ("MISE_YES", "1".into()),
+        (
+            "MISE_DISABLE_BACKENDS",
+            crate::policy::PLUGIN_BACKENDS.join(",").into(),
+        ),
         ("MISE_COLOR", "0".into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
@@ -72,16 +83,9 @@ pub fn sandbox_env(home: &Path, data: &Path) -> BTreeMap<OsString, OsString> {
     .collect()
 }
 
-/// Turns off mise's plugin backends, `asdf` and `vfox`, which clone a plugin
-/// and run its scripts, for a mise that handles tool names a repository
-/// chose: a lookup, or `mise lock` on its configuration. A registry
-/// shorthand that lists one falls through to its next backend, or fails
-/// when there is none; a name with one is refused before mise starts
-/// (`admit`). The Count's own lockfile tools are named by the Count and
-/// install as mise's registry has them.
-pub fn without_plugins(env: &mut BTreeMap<OsString, OsString>) {
-    env.insert(
-        "MISE_DISABLE_BACKENDS".into(),
-        crate::policy::PLUGIN_BACKENDS.join(",").into(),
-    );
+/// Whether `full`, a backend as mise records it beside a tool's installs
+/// (`vfox:jdx/vfox-yarn`), is a plugin backend no mise of the Count runs.
+pub fn plugin_backend(full: &str) -> bool {
+    full.split_once(':')
+        .is_some_and(|(backend, _)| crate::policy::PLUGIN_BACKENDS.contains(&backend))
 }

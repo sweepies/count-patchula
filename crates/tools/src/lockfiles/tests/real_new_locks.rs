@@ -675,10 +675,7 @@ fn pdm_seed(pyproject: &str) -> String {
 fn pdm(dir: &Path, args: &[&str]) -> std::process::Output {
     let home = dir.join(".home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = std::env::var_os("MISE_DATA_DIR").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/mise"),
-        PathBuf::from,
-    );
+    let store = mise_store();
     let mut command = Command::new("mise");
     command
         .args([

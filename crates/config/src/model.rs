@@ -8,7 +8,6 @@ use crate::{ConfigRegex, Filter, Pattern, Patterns};
 
 patchula_words::words!(Rebase { Conflicts => "conflicts", Behind => "behind" });
 patchula_words::words!(NpmEngine { Aube => "aube", Npm => "npm" });
-patchula_words::words!(PhpBuild { Static => "static", Compiled => "compiled" });
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -150,5 +149,4 @@ pub struct Lockfiles {
     pub group: String,
     pub tidy_go: bool,
     pub npm_engine: NpmEngine,
-    pub php: PhpBuild,
 }

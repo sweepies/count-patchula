@@ -33,9 +33,9 @@ pub(super) enum Run {
     /// `rustup run <version> bin`, with the run's own Cargo home.
     Rustup(&'static str),
     /// The pinned mise itself, with the project configuration the outer
-    /// `--no-config` turns off: `env -u MISE_NO_CONFIG mise args`. The
-    /// tools it reads are the repository's, so the run always has the
-    /// plugin backends off (`patchula_mise::without_plugins`).
+    /// `--no-config` turns off: `env -u MISE_NO_CONFIG mise args`. Like
+    /// every mise of the Count, it runs no plugin backend
+    /// (`patchula_mise::sandbox_env`).
     Mise,
     /// Through `/bin/sh -c`, for a tool whose exit status and streams the
     /// run must keep whole rather than letting the executor turn a nonzero
@@ -113,15 +113,12 @@ impl Tool {
                 }
                 None => Vec::new(),
             },
-            // The static build is the default; compiled PHP is built on
-            // first use.
+            // The prebuilt static PHP and Composer's own download.
             Install::Php => match (
                 defaults["tools"]["php"].as_str(),
                 defaults["tools"]["composer"].as_str(),
             ) {
-                (Some(php), Some(composer)) => {
-                    super::php::tools(patchula_config::PhpBuild::Static, php, composer)
-                }
+                (Some(php), Some(composer)) => super::php::tools(php, composer),
                 _ => Vec::new(),
             },
             // Static nix exists for Linux only; elsewhere flake locks fail

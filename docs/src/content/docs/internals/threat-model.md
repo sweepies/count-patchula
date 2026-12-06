@@ -81,8 +81,9 @@ Every lockfile tool runs with an allowlisted environment, its own HOME and no
 inherited configuration, and the Count's own checkout runs apart from it.
 On top of that, each tool keeps the rule like this:
 
-- **mise** (lookups and `mise lock`): plugin backends are disabled, and every
-  tool name and option passes the lookup's checks before mise starts. For an
+- **mise** (lookups, `mise lock` and the Count's own tool installs): plugin
+  backends are disabled, and every tool name and option a repository chose
+  passes the lookup's checks before mise starts. For an
   `npm:` or `pipx:` tool, `mise lock` resolves the new version's dependency
   graph from a project mise writes itself, with scripts off (embedded aube
   with `ignore_scripts`, `uv lock --no-build --no-config`). The updated
