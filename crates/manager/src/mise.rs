@@ -460,6 +460,50 @@ pub(super) fn task_files<'a>(
     (found, warning)
 }
 
+/// Why mise refuses `tools`, a task's tool table, or `None` when it takes
+/// it. mise 2026.12.0 reads each task tool as a version string, or a table
+/// with exactly one of `version`, `path`, `prefix` and `ref`, as a string
+/// (`TaskToolValue` and `ParsedToolMap` in
+/// `crates/mise-config/src/task.rs`); a list of versions, which `[tools]`
+/// takes, is neither. Where the refusal lands depends on the file: a file
+/// task's header loses its whole `tools` (`header_decl` in
+/// `src/task/mod.rs`), and a TOML task file or a configuration is refused
+/// whole.
+pub fn task_tools_refusal(tools: &toml_edit::Item) -> Option<String> {
+    let Some(tools) = tools.as_table_like() else {
+        return Some("its `tools` is not a table".into());
+    };
+    tools.iter().find_map(|(name, item)| {
+        let refuse = |why: &str| Some(format!("its tool `{name}` {why}"));
+        if item.as_str().is_some() {
+            return None;
+        }
+        let Some(table) = item.as_table_like() else {
+            return refuse("is neither a version nor a table");
+        };
+        let selectors: Vec<_> = ["version", "path", "prefix", "ref"]
+            .into_iter()
+            .filter_map(|key| table.get(key).map(|value| (key, value)))
+            .collect();
+        match selectors[..] {
+            [(_, value)] if value.as_str().is_some() => None,
+            [(key, _)] => refuse(&format!("has a `{key}` that is not a string")),
+            [] => refuse("names none of `version`, `path`, `prefix` and `ref`"),
+            _ => refuse("names more than one of `version`, `path`, `prefix` and `ref`"),
+        }
+    })
+}
+
+/// The refusal of the first task among `tasks` whose `tools` mise refuses.
+fn tasks_refusal<'a>(
+    tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
+) -> Option<String> {
+    tasks.into_iter().find_map(|(task, item)| {
+        let why = task_tools_refusal(item.get("tools")?)?;
+        Some(format!("task `{task}`: {why}"))
+    })
+}
+
 struct Reader<'a, 'b> {
     path: &'a str,
     text: &'a Lines<'b>,
@@ -513,25 +557,50 @@ pub(super) fn extract(
         // A file in a task directory that no configuration reads as a task
         // file is nothing mise reads.
     } else if !path.ends_with(".toml") {
-        // A file task names its tools in its `#MISE` header.
-        let entries = task_header_entries(text);
-        for entry in &entries {
-            let Ok(header) = Document::parse(entry.toml.as_str()) else {
-                continue;
-            };
-            reader.header = Some(entry.clone());
-            reader.task_tools(header.as_item(), "/task");
+        // A file task names its tools in its `#MISE` header, whose entries
+        // mise merges into one table before it reads `tools`. A tool it
+        // refuses there costs the header every tool.
+        let entries: Vec<_> = task_header_entries(text)
+            .into_iter()
+            .filter_map(|entry| Some((Document::parse(entry.toml.clone()).ok()?, entry)))
+            .collect();
+        let refusal = entries
+            .iter()
+            .find_map(|(header, _)| task_tools_refusal(header.as_item().get("tools")?));
+        if let Some(why) = refusal {
+            reader.skipped.push(Skipped {
+                manager: Manager::Mise,
+                file: path.into(),
+                line: None,
+                value: "tools".into(),
+                reason: format!("mise ignores this file task's tools: {why}"),
+            });
+        } else {
+            for (header, entry) in &entries {
+                reader.header = Some(entry.clone());
+                reader.task_tools(header.as_item(), "/task");
+            }
+            reader.header = None;
         }
-        reader.header = None;
     } else {
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         if included_by.is_some() {
+            if let Some(why) = tasks_refusal(doc.iter()) {
+                return Err(format!("mise refuses this task file: {why}"));
+            }
             // A task file holds tasks as top-level tables, written without the
             // `tasks.` prefix.
             for (task, item) in doc.iter() {
                 reader.task_tools(item, &format!("/{}", pointer_token(task)));
             }
         } else {
+            if let Some(why) = doc
+                .get("tasks")
+                .and_then(|v| v.as_table_like())
+                .and_then(|tasks| tasks_refusal(tasks.iter()))
+            {
+                return Err(format!("mise refuses this configuration: {why}"));
+            }
             if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
                 reader.tools_in(tools, "");
             }

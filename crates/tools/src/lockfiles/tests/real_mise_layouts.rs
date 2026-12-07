@@ -534,10 +534,8 @@ fn real_mise_layouts_folder_environment_and_included_files_need_a_file_set() {
 
 /// mise 2026.12.0 ignores a file task's tool given as a list of versions,
 /// with a warning ("invalid type: sequence, expected a task tool definition
-/// as a string or table"), and refuses a TOML task file with one; the
-/// Count extracts each version, and locks them.
+/// as a string or table"), and so does the Count.
 #[test]
-#[ignore = "the Count reads a task tool given as a list, which mise ignores"]
 fn real_mise_layouts_task_tool_lists() {
     by_default("a task tool given as a list");
 }

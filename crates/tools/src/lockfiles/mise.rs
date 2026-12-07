@@ -907,6 +907,26 @@ fn tools_files(
         .collect())
 }
 
+/// Fails a lock whose configuration or TOML task file at `path` holds a
+/// task whose tools mise refuses: mise refuses the whole file, so no lock
+/// of it can be what mise would write.
+fn refused<'a>(
+    path: &str,
+    tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
+) -> Result<(), String> {
+    for (task, item) in tasks {
+        if let Some(why) = item
+            .get("tools")
+            .and_then(patchula_manager::mise_task_tools_refusal)
+        {
+            return Err(format!(
+                "mise.lock is not regenerated: mise refuses {path}, whose task `{task}`: {why}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The selected tools a task installs for itself.
 fn task_declarations(
     task: &toml_edit::Item,
@@ -1124,12 +1144,14 @@ impl Runner {
             let doc = toml_edit::Document::parse(text)
                 .map_err(|e| e.to_string())?
                 .into_mut();
-            for task in doc
+            let tasks: Vec<(&str, &toml_edit::Item)> = doc
                 .get("tasks")
                 .and_then(toml_edit::Item::as_table_like)
                 .into_iter()
-                .flat_map(|tasks| tasks.iter().map(|(_, task)| task))
-            {
+                .flat_map(|tasks| tasks.iter())
+                .collect();
+            refused(path, tasks.iter().copied())?;
+            for (_, task) in tasks {
                 task_declarations(task, &selected, &mut task_tools);
             }
             // The task files the configuration reads: those it includes, by
@@ -1162,17 +1184,30 @@ impl Runner {
             if include.ends_with(".toml") {
                 // A TOML task file holds tasks as top-level tables.
                 let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
+                refused(include, doc.iter())?;
                 for (_, task) in doc.iter() {
                     task_declarations(task, &selected, &mut task_tools);
                 }
                 continue;
             }
             // A file task names its tools in its `#MISE` header; an entry
-            // mise would not parse names nothing, there as here.
-            for entry in patchula_manager::mise_task_header_entries(&text) {
-                if let Ok(header) = toml_edit::Document::parse(entry.toml) {
-                    task_declarations(header.as_item(), &selected, &mut task_tools);
-                }
+            // mise would not parse names nothing, there as here, and a tool
+            // mise refuses costs the header every tool.
+            let headers: Vec<_> = patchula_manager::mise_task_header_entries(&text)
+                .into_iter()
+                .filter_map(|entry| toml_edit::Document::parse(entry.toml).ok())
+                .collect();
+            if headers.iter().any(|header| {
+                header
+                    .as_item()
+                    .get("tools")
+                    .and_then(patchula_manager::mise_task_tools_refusal)
+                    .is_some()
+            }) {
+                continue;
+            }
+            for header in &headers {
+                task_declarations(header.as_item(), &selected, &mut task_tools);
             }
         }
         // A tool a task installs is locked beside the tools the configuration

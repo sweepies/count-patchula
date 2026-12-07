@@ -246,7 +246,11 @@ includes none, every file in mise's default task directories beside it
 (`mise-tasks`, `.mise-tasks`, `.mise/tasks`, `.config/mise/tasks`,
 `mise/tasks`); names starting with `.` are skipped, as mise skips them. In a
 TOML task file every top-level table is a task, so a table named `tools` is a
-task, not the tool section. The Count reads the default task directories
+task, not the tool section. mise reads a task's tool as a version or a table
+with one of `version`, `path`, `prefix` or `ref`; anything else, such as a
+list of versions, makes mise drop a file task's whole `tools` and refuse a
+TOML task file or a config whole, and the Count reads none of their tools
+either. The Count reads the default task directories
 unless `files` says otherwise. A task file anywhere else is read only when the
 `mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
 lists it. That entry replaces the defaults, so keep them when you add the task
