@@ -1141,8 +1141,12 @@ impl Runner {
                 .and_then(toml_edit::Item::as_array)
                 .map(|named| named.iter().filter_map(toml_edit::Value::as_str).collect());
             let paths: Vec<&str> = baseline.keys().map(String::as_str).collect();
+            // A configuration in a folder (`.config/mise.toml`) reads its
+            // task files from the folder it configures.
+            let root =
+                patchula_manager::mise_config_root(path).unwrap_or_else(|| super::directory(path));
             includes.extend(patchula_manager::mise_task_files(
-                super::directory(path),
+                root,
                 named.as_deref(),
                 &paths,
             ));
@@ -1163,11 +1167,12 @@ impl Runner {
                 }
                 continue;
             }
-            // A file task names its tools in its `#MISE` header lines.
-            for (_, header) in patchula_manager::mise_task_headers(&text) {
-                let header = toml_edit::Document::parse(header.to_owned())
-                    .map_err(|e| format!("{include}: {e}"))?;
-                task_declarations(header.as_item(), &selected, &mut task_tools);
+            // A file task names its tools in its `#MISE` header; an entry
+            // mise would not parse names nothing, there as here.
+            for entry in patchula_manager::mise_task_header_entries(&text) {
+                if let Ok(header) = toml_edit::Document::parse(entry.toml) {
+                    task_declarations(header.as_item(), &selected, &mut task_tools);
+                }
             }
         }
         // A tool a task installs is locked beside the tools the configuration

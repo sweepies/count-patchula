@@ -2525,10 +2525,11 @@ fn mise_task_tools_are_extracted_from_config_and_included_task_files() {
 }
 
 /// A file task's `#MISE tools` header names tools as a TOML task does, in
-/// every header form mise reads. With no FileSet, the Count reads mise's
-/// default task directories, which a config that includes nothing reads.
-/// A hidden file or folder, a line after another keyword, and a script
-/// outside the task directories name none.
+/// every header form mise reads, an entry folded over several lines and a
+/// header after a byte order mark included. With no FileSet, the Count reads
+/// mise's default task directories, which a config that includes nothing
+/// reads. A hidden file or folder, a line after another keyword or a tab,
+/// prose after `#MISE`, and a script outside the task directories name none.
 #[test]
 fn mise_file_task_headers_name_task_tools() {
     let mut config = config();
@@ -2545,7 +2546,11 @@ fn mise_file_task_headers_name_task_tools() {
         ),
         (
             "mise-tasks/lint".into(),
-            "#!/bin/sh\n# [MISE] tools={hk=\"1.2.0\"}\n# NOMISE tools={gh=\"2.0.0\"}\n".into(),
+            "#!/bin/sh\n# [MISE] tools={hk=\"1.2.0\"}\n# NOMISE tools={gh=\"2.0.0\"}\n#MISE\ttools={gh=\"2.0.0\"}\n".into(),
+        ),
+        (
+            "mise-tasks/release".into(),
+            "\u{feff}#MISE description=\"Release\"\n#MISE This task releases things\n#MISE depends=[\n#MISE   \"lint\",\n#MISE ]\n#MISE tools.uv=[\n#MISE   \"0.13.1\",\n#MISE ]\n".into(),
         ),
         ("mise-tasks/.hidden".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
         ("mise-tasks/.private/x".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
@@ -2582,6 +2587,7 @@ fn mise_file_task_headers_name_task_tools() {
                 Some("mise.toml")
             ),
             ("mise-tasks/lint", "hk", "1.2.0", Some("mise.toml")),
+            ("mise-tasks/release", "uv", "0.13.1", Some("mise.toml")),
             ("mise.toml", "jq", "1.7.1", None),
         ]
     );
@@ -2622,6 +2628,51 @@ fn mise_includes_replace_the_default_task_directories() {
         .map(|(file, name, package, _)| (file.as_str(), name.as_str(), package.as_str()))
         .collect();
     assert_eq!(found, [("ops/deploy", "gh", "gh")]);
+}
+
+/// A configuration in a folder reads the task directories of the folder it
+/// configures; an include that names a script names nothing, as mise reads
+/// file tasks only from included directories; and a file in a task
+/// directory no configuration reads, a TOML one included, is nothing mise
+/// reads, so it names no tools and warns of nothing.
+#[test]
+fn mise_task_files_are_the_ones_mise_reads() {
+    let found = |files: &[(&str, &str)]| -> Vec<(String, String)> {
+        let mut config = config();
+        config.managers = vec![Manager::Mise];
+        let files: patchula_manager::Files = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+            .collect();
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+        extraction
+            .dependencies
+            .into_iter()
+            .map(|d| (d.file, d.name))
+            .collect()
+    };
+    assert_eq!(
+        found(&[
+            (".config/mise/mise.toml", "[tools]\njq = \"1.7.1\"\n"),
+            ("mise-tasks/build", "#MISE tools={gh=\"2.1.0\"}\n"),
+        ]),
+        [
+            (".config/mise/mise.toml".to_owned(), "jq".to_owned()),
+            ("mise-tasks/build".to_owned(), "gh".to_owned()),
+        ]
+    );
+    assert_eq!(
+        found(&[
+            (
+                "mise.toml",
+                "[task_config]\nincludes = [\"mise-tasks/deploy\"]\n"
+            ),
+            ("mise-tasks/deploy", "#MISE tools={gh=\"2.1.0\"}\n"),
+            ("mise-tasks/legacy.toml", "[tools]\nrun = \"echo hi\"\n"),
+        ]),
+        []
+    );
 }
 
 fn mise_files(paths: &[&str]) -> patchula_config::Config {
