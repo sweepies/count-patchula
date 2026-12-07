@@ -73,6 +73,11 @@ The Count is one binary, `patchula`. Releases have static builds for Linux
   the Count installs his own pinned mise the first time a command needs it.
   Without mise, mise tools and lockfiles fail and everything else works. Tools go into the [tool
   store](/guide/lockfiles/#the-tool-store); keep it on a persistent volume.
+  packslip installs only beneath directories no one but their owner can
+  write, unless they are sticky, so the Count removes group and world write
+  from each directory above the store that his own user owns, such as a
+  volume root provisioned `0777`. One another user owns and others can write
+  stops the install, named in the error.
 - `git`, for the partial clones a lockfile tool works in.
 - A writable cache directory. By default it is `patchula/` in your user cache
   directory: `$XDG_CACHE_HOME/patchula` or `~/.cache/patchula` on Linux, and

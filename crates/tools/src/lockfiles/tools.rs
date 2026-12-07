@@ -54,6 +54,34 @@ fn store_mise(tools: &Path) -> Option<PathBuf> {
     mise.is_file().then_some(mise)
 }
 
+/// packslip installs only beneath directories no one but their owner (the
+/// installing user or root) can write, unless they carry the sticky bit. A
+/// volume provisioned with a world-writable root, as Kubernetes local
+/// volumes often are, fails that, so each directory above `dir` that `uid`,
+/// the Count's own user, owns loses group and world write. One another user
+/// owns is left as it is, for packslip to refuse by name.
+#[cfg(unix)]
+pub(super) fn tighten_ancestors(dir: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    for ancestor in dir.ancestors() {
+        let mode = match std::fs::metadata(ancestor) {
+            Ok(meta) if meta.uid() == uid => meta.mode(),
+            Ok(_) => continue,
+            Err(error) => return Err(format!("{}: {error}", ancestor.display())),
+        };
+        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            std::fs::set_permissions(ancestor, std::fs::Permissions::from_mode(mode & 0o7755))
+                .map_err(|e| format!("{}: {e}", ancestor.display()))?;
+            tracing::info!(
+                directory = %ancestor.display(),
+                "removed group and world write so packslip installs mise beneath it"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Make sure a host without mise has the pinned one: with packslip on PATH,
 /// install mise into the tool store, verified against mise's signer. Returns
 /// the mise lockfile tools will run with, or `None` when there is no mise and
@@ -89,9 +117,31 @@ pub(super) async fn install_mise(
         std::fs::remove_dir_all(&install).map_err(|e| e.to_string())?;
     }
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    // packslip keeps its download cache and trust state under HOME; the pin is
-    // passed on every install, so neither needs to outlive it.
-    let home = tempfile::tempdir().map_err(|e| e.to_string())?;
+    // packslip keeps its download cache and trust state under HOME and its
+    // temporary files under TMPDIR; the pin is passed on every install, so
+    // neither needs to outlive it. Both live in the store rather than the
+    // system temporary directory, which packslip refuses whenever others can
+    // write it without the sticky bit, as a Kubernetes emptyDir with an
+    // fsGroup allows.
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix(".packslip-");
+    // Private whatever the umask: packslip refuses a HOME others can write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let home = scratch.tempdir_in(&root).map_err(|e| e.to_string())?;
+    let temp = home.path().join("tmp");
+    std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata(home.path())
+            .map_err(|e| e.to_string())?
+            .uid();
+        tighten_ancestors(&root, uid)?;
+    }
     let spec = patchula_process::CommandSpec {
         program: packslip.into(),
         args: vec![
@@ -112,6 +162,7 @@ pub(super) async fn install_mise(
         env: [
             ("PATH", Some("/usr/local/bin:/usr/bin:/bin".into())),
             ("HOME", Some(home.path().as_os_str().into())),
+            ("TMPDIR", Some(temp.as_os_str().into())),
             ("NO_COLOR", Some("1".into())),
         ]
         .into_iter()
@@ -134,7 +185,9 @@ pub(super) async fn install_mise(
     })?;
     let mise = store_mise(tools)
         .ok_or_else(|| format!("packslip installed mise {version} without bin/mise"))?;
-    // Only the pinned version is ever started, so earlier ones are removed.
+    drop(home);
+    // Only the pinned version is ever started, so earlier ones are removed,
+    // with any scratch an interrupted install left.
     for entry in std::fs::read_dir(&root)
         .map_err(|e| e.to_string())?
         .flatten()
