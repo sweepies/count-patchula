@@ -13,6 +13,12 @@ def main [...targets: string] {
     aarch64-apple-darwin: darwin-arm64
   }
   mkdir target/dist
+  # The binary reports the version its tag publishes: v<version>-rc.<n> for a
+  # prerelease, which is built from the release's own commit
+  # (crates/build_version.rs).
+  if $env.GITHUB_REF_TYPE? == "tag" {
+    $env.PATCHULA_VERSION = ^mise run --quiet release:check-tag $env.GITHUB_REF_NAME --version $version | str trim
+  }
   for target in ($targets | enumerate) {
     let platform = $platforms | get -o $target.item
     if $platform == null {

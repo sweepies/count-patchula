@@ -275,7 +275,7 @@ fn cli_reference_doc_matches_usage_spec() {
 /// The snapshot holds `{version}` there instead, padded to the same column, so
 /// a release does not change it.
 fn without_version(pages: &str) -> String {
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    const VERSION: &str = env!("PATCHULA_VERSION");
     const PLACEHOLDER: &str = "{version}";
     let prefix = format!("patchula {VERSION}");
     pages

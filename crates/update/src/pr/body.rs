@@ -67,7 +67,7 @@ const RENDER: &str = "notes-render-v7";
 /// the avatar pinned to the running release like the rebasing banner.
 const FOOTER: &str = concat!(
     "---\n\n<p>\n<a href=\"https://count-patchula.sweepy.dev\"><img align=\"left\" src=\"https://raw.githubusercontent.com/sweepies/count-patchula/v",
-    env!("CARGO_PKG_VERSION"),
+    env!("PATCHULA_VERSION"),
     "/assets/logo/bat.svg\" width=\"52\" alt=\"Count Patchula\"></a>\n<strong><a href=\"https://count-patchula.sweepy.dev\">Count Patchula</a></strong> opened this PR<br>\n<sub>The Count keeps watch over this repo. He works for free, but if you find him helpful, <a href=\"https://github.com/sponsors/sweepies\">consider supporting his development</a>.</sub><br clear=\"left\">\n</p>\n"
 );
 /// What one run's pull request bodies share: the re-check timing, the

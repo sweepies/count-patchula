@@ -98,7 +98,7 @@ pub fn record(request: &reqwest::Request, body: &Value) {
 /// it is masked to `v<version>`: a release bump must not move a snapshot.
 fn normalize(line: &str) -> String {
     let line = line.replace(
-        concat!("/count-patchula/v", env!("CARGO_PKG_VERSION"), "/assets/"),
+        concat!("/count-patchula/v", env!("PATCHULA_VERSION"), "/assets/"),
         "/count-patchula/v<version>/assets/",
     );
     static COUNTER_ID: OnceLock<regex::Regex> = OnceLock::new();

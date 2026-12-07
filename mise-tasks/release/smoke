@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-#MISE description="In the release workflow: unpack one platform's archive from dist and check that its patchula runs and reports the archive's version"
+#MISE description="In the release workflow: unpack one platform's archive from dist and check that its patchula runs and reports the version its tag publishes (the archive's for a build without one)"
 #USAGE arg "<platform>" help="The archive's platform, such as linux-x64-musl"
 
 def main [platform: string] {
@@ -9,7 +9,14 @@ def main [platform: string] {
   }
   let archive = $archives | first
   let name = $archive | path basename
-  let version = $name | parse $"patchula-v{version}-($platform).tar.gz" | first | get version
+  let crate = $name | parse $"patchula-v{version}-($platform).tar.gz" | first | get version
+  # A prerelease tag, v<version>-rc.<n>, is the version its binary reports;
+  # the archives keep the crate version.
+  let version = if $env.GITHUB_REF_TYPE? == "tag" {
+    ^mise run --quiet release:check-tag $env.GITHUB_REF_NAME --version $crate | str trim
+  } else {
+    $crate
+  }
   let out = mktemp --directory --tmpdir patchula-smoke.XXXXXX
   ^tar --extract --gzip --file $archive --directory $out
   let patchula = $out | path join bin patchula

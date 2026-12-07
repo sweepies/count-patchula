@@ -23,7 +23,7 @@ pub const PALETTE: Palette = Palette::DEFAULT
 #[derive(Cli)]
 #[usage(
     bin = "patchula",
-    version,
+    version = env!("PATCHULA_VERSION"),
     completion,
     arg_required_else_help,
     unknown_flags = "error",
