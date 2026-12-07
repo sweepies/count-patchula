@@ -67,7 +67,9 @@ main it keeps a `release-next` PR at the next version (git-cliff, `cliff.toml`),
 and tags the merge, which starts `release.yml`. It doesn't merge the PR on its
 own. Never bump the version yourself: it lives only
 in `Cargo.toml`'s `workspace.package`, the docs write the current release as
-`@@version@@`, and the help snapshot holds `{version}`.
+`@@version@@`, and the help snapshot holds `{version}`. Code that prints the
+version reads `env!("PATCHULA_VERSION")` (`crates/build_version.rs`): the
+release build sets it from the tag, so a prerelease reports `X.Y.Z-rc.N`.
 
 Every release is preceded by a prerelease that the owner watches on their App
 server:

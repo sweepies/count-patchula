@@ -20,7 +20,7 @@ pub(crate) enum Rebuild {
 /// with.
 pub(crate) const IMAGE: &str = concat!(
     "https://raw.githubusercontent.com/sweepies/count-patchula/v",
-    env!("CARGO_PKG_VERSION"),
+    env!("PATCHULA_VERSION"),
     "/assets/rebasing.svg"
 );
 

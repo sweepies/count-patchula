@@ -306,7 +306,7 @@ fn redact(text: &str) -> String {
 #[test]
 fn the_first_live_dashboard_renders_grouped_and_readable() {
     let text = redact(&render()).replace(
-        concat!("/count-patchula/v", env!("CARGO_PKG_VERSION"), "/assets/"),
+        concat!("/count-patchula/v", env!("PATCHULA_VERSION"), "/assets/"),
         "/count-patchula/v{version}/assets/",
     );
     assert_eq!(text, include_str!("snapshots/dashboard-first-run.md"));

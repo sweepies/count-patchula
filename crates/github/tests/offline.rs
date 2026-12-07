@@ -683,10 +683,7 @@ impl Transport for Concurrent {
     fn send(&self, request: reqwest::Request) -> Exchange<'_> {
         Box::pin(async move {
             assert!(request.headers()["authorization"].is_sensitive());
-            assert_eq!(
-                request.headers()["user-agent"],
-                concat!("patchula/", env!("CARGO_PKG_VERSION"))
-            );
+            assert_eq!(request.headers()["user-agent"], patchula_http::USER_AGENT);
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.maximum.fetch_max(active, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(10)).await;

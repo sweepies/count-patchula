@@ -34,7 +34,7 @@ const FOOTER_HEAD: &str = footer_head!();
 const FOOTER_TAIL: &str = footer_tail!();
 /// Footer matching the Count's pull request bodies, with the avatar pinned to
 /// the running release.
-const FOOTER: &str = concat!(footer_head!(), env!("CARGO_PKG_VERSION"), footer_tail!());
+const FOOTER: &str = concat!(footer_head!(), env!("PATCHULA_VERSION"), footer_tail!());
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(

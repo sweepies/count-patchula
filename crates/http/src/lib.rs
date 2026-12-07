@@ -122,7 +122,7 @@ pub trait Transport: Send + Sync {
 }
 
 /// The User-Agent every request the Count sends carries.
-pub const USER_AGENT: &str = concat!("patchula/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("patchula/", env!("PATCHULA_VERSION"));
 
 /// One shared reqwest connection pool per batch; clones share its pool.
 #[derive(Clone)]

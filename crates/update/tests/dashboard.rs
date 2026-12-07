@@ -103,7 +103,7 @@ fn dashboard_snapshot_and_identity_do_not_depend_on_wording() {
             "HELD_UPDATE",
         )
         .replace(
-            concat!("/count-patchula/v", env!("CARGO_PKG_VERSION"), "/assets/"),
+            concat!("/count-patchula/v", env!("PATCHULA_VERSION"), "/assets/"),
             "/count-patchula/v{version}/assets/",
         );
     assert_eq!(snapshot, include_str!("snapshots/dashboard.md"));
@@ -1096,7 +1096,7 @@ impl patchula_http::Transport for DashboardIssue {
 async fn a_new_release_alone_does_not_rewrite_an_unchanged_dashboard() {
     let repo = repository();
     let body = dashboard::render(&repo, &[], &[], &[], Recheck::NextRun, None);
-    let pinned = format!("/count-patchula/v{}/", env!("CARGO_PKG_VERSION"));
+    let pinned = format!("/count-patchula/v{}/", env!("PATCHULA_VERSION"));
     assert!(body.contains(&pinned) && body.contains(MARKER), "{body}");
     let older = body.replace(&pinned, "/count-patchula/v0.0.1/");
     let config = patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
