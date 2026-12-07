@@ -453,10 +453,6 @@ fn sections(text: &str) -> Result<(&str, Vec<Section<'_>>), String> {
     Ok((preamble, sections))
 }
 
-/// The committed lockfile with each `take` tool's sections replaced by the
-/// generated lockfile's and the `package-pins` rows of `unpin` removed, every
-/// other byte kept. A taken tool the committed lock lacks is inserted before
-/// the first tool that sorts after it.
 /// `text`, a lockfile `mise lock` wrote, without each entry of a tool in
 /// `requested` whose recorded requests (`specifiers`) are none of the ones
 /// its declaration makes, along with that entry's platform tables. Relocking
@@ -521,6 +517,10 @@ fn without_unrequested(
     Ok(out)
 }
 
+/// The committed lockfile with each `take` tool's sections replaced by the
+/// generated lockfile's and the `package-pins` rows of `unpin` removed, every
+/// other byte kept. A taken tool the committed lock lacks is inserted before
+/// the first tool that sorts after it.
 fn graft(
     original: &str,
     generated: &str,
