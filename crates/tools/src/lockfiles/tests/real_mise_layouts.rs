@@ -593,7 +593,7 @@ fn real_mise_layouts_match_this_repository() {
         )]),
     )
     .unwrap();
-    // A tool whose `os` leaves Linux out is one mise skips here and the
+    // A tool whose `os` leaves this host out is one mise skips here and the
     // Count keeps up to date for the systems it names.
     let elsewhere: BTreeSet<String> = files["mise.toml"]
         .parse::<toml_edit::DocumentMut>()
@@ -604,7 +604,7 @@ fn real_mise_layouts_match_this_repository() {
         .filter(|(_, spec)| {
             spec.get("os")
                 .and_then(toml_edit::Item::as_array)
-                .is_some_and(|os| !os.iter().any(|os| os.as_str() == Some("linux")))
+                .is_some_and(|os| !os.iter().filter_map(|os| os.as_str()).any(on_this_host))
         })
         .map(|(name, _)| name.to_owned())
         .collect();
@@ -613,6 +613,35 @@ fn real_mise_layouts_match_this_repository() {
         .filter(|(file, name, _)| !(file == "mise.toml" && elsewhere.contains(name)))
         .collect();
     assert_eq!(count, real, "{}", difference(&count, &real));
+}
+
+/// Whether a tool's `os` entry, an OS or `os/arch`, takes this host, as
+/// mise's `os_selector_matches` reads it (`crates/mise-util/src/platform.rs`
+/// in mise 2026.12.0): aliases normalized, and `unix` for every system but
+/// Windows.
+fn on_this_host(entry: &str) -> bool {
+    let normalize_os = |os: &str| match os {
+        "darwin" | "macos" => "macos".to_owned(),
+        "windows" | "win" => "windows".to_owned(),
+        other => other.to_owned(),
+    };
+    let normalize_arch = |arch: &str| match arch {
+        "x86_64" | "amd64" | "x64" => "x64".to_owned(),
+        "aarch64" | "arm64" => "arm64".to_owned(),
+        other => other.to_owned(),
+    };
+    let host_os = std::env::consts::OS;
+    let host_arch = normalize_arch(std::env::consts::ARCH);
+    let (os, arch) = entry
+        .split_once('/')
+        .map_or((entry, None), |(os, arch)| (os, Some(arch)));
+    let os = normalize_os(os);
+    let family = if host_os == "windows" {
+        "windows"
+    } else {
+        "unix"
+    };
+    (os == host_os || os == family) && arch.is_none_or(|arch| normalize_arch(arch) == host_arch)
 }
 
 /// A layout for the lock placement check: its files, with `{url}` standing
