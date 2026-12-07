@@ -999,3 +999,107 @@ async fn real_mise_layouts_maintain_an_environment_lock() {
     );
     assert_eq!(plan.contents()["mise.ci.lock"], expected);
 }
+
+/// Lockfile maintenance of `lock` in a repository of `files`, with `{url}`
+/// standing for the loopback artifact's URL, writes what `mise lock` writes
+/// there (under `MISE_ENV` when `env` is set) for the configurations mise
+/// layers into it. The committed lock lacks the platform entry of `tool`,
+/// which both fill in from the declaration that wins.
+async fn maintain_like_mise(
+    files: &[(&str, &str)],
+    env: Option<&str>,
+    lock: &str,
+    tool: &str,
+    config: Config,
+) {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), text.replace("{url}", &url)))
+        .collect();
+    let temp = tempfile::tempdir().unwrap();
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &files);
+    let sandbox = sandbox.canonicalize().unwrap();
+    let vars: Vec<(&str, &str)> = env.iter().map(|env| ("MISE_ENV", *env)).collect();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &vars,
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let expected = std::fs::read_to_string(sandbox.join(lock))
+        .unwrap_or_else(|_| panic!("mise wrote no {lock}: {:?}", locks_below(&sandbox)));
+    let header = format!("[tools.\"{tool}\".\"platforms.linux-x64\"]");
+    let start = expected
+        .find(&header)
+        .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    let mut tree: BTreeMap<String, String> = files.into_iter().collect();
+    tree.insert(lock.to_owned(), stale);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(tree.clone(), false, false)),
+    }));
+    let mut snapshot = snapshot(&tree);
+    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents().get(lock),
+        Some(&expected),
+        "{:?}",
+        plan.action()
+    );
+}
+
+/// An `http:` tool named `shared` at `version`.
+fn shared(version: &str) -> String {
+    format!("[tools]\n\"http:shared\" = {{ version = \"{version}\", url = \"{{url}}\" }}\n")
+}
+
+/// A configuration in a folder includes task files from the folder it
+/// configures: `mise/config.toml` including `mise/tasks.toml` makes that a
+/// task file of the repository root, not a tool list beside
+/// `mise/mise.lock`, even when the `mise` file set lists it.
+#[tokio::test]
+async fn real_mise_layouts_include_task_files_from_the_configured_folder() {
+    let config = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"mise/config.toml\"; \"mise/tasks.toml\" } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let configuration = format!(
+        "{}\n[task_config]\nincludes = [\"mise/tasks.toml\"]\n",
+        shared("1.0.0")
+    );
+    maintain_like_mise(
+        &[
+            ("mise/config.toml", configuration.as_str()),
+            (
+                "mise/tasks.toml",
+                "[build]\nrun = \"true\"\ntools = { \"http:task\" = { version = \"1.0.0\", url = \"{url}\" } }\n",
+            ),
+        ],
+        None,
+        "mise/mise.lock",
+        "http:shared",
+        config,
+    )
+    .await;
+}

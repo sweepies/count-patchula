@@ -896,8 +896,12 @@ fn tools_files(
             .flatten()
             .filter_map(toml_edit::Value::as_str)
         {
+            // A configuration in a folder (`.config/mise.toml`) includes
+            // from the folder it configures.
+            let root = patchula_manager::mise_config_root(path)
+                .map_or_else(|| super::directory(path), |root| root.trim_end_matches('/'));
             included.extend(patchula_manager::included_files(
-                super::directory(path),
+                root,
                 include,
                 baseline.keys().map(String::as_str),
             ));
@@ -910,10 +914,11 @@ fn tools_files(
         .collect())
 }
 
-/// Fails a lock whose configuration or TOML task file at `path` holds a
-/// task whose tools mise refuses: mise refuses the whole file, so no lock
-/// of it can be what mise would write.
+/// Fails the lock at `lock_path` when its configuration or TOML task file
+/// at `path` holds a task whose tools mise refuses: mise refuses the whole
+/// file, so no lock of it can be what mise would write.
 fn refused<'a>(
+    lock_path: &str,
     path: &str,
     tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
 ) -> Result<(), String> {
@@ -923,7 +928,7 @@ fn refused<'a>(
             .and_then(patchula_manager::mise_task_tools_refusal)
         {
             return Err(format!(
-                "mise.lock is not regenerated: mise refuses {path}, whose task `{task}`: {why}"
+                "{lock_path} is not regenerated: mise refuses {path}, whose task `{task}`: {why}"
             ));
         }
     }
@@ -1198,7 +1203,7 @@ impl Runner {
                 .into_iter()
                 .flat_map(|tasks| tasks.iter())
                 .collect();
-            refused(path, tasks.iter().copied())?;
+            refused(&lock_path, path, tasks.iter().copied())?;
             for (_, task) in tasks {
                 task_declarations(task, &selected, &mut task_tools);
             }
@@ -1232,7 +1237,7 @@ impl Runner {
             if include.ends_with(".toml") {
                 // A TOML task file holds tasks as top-level tables.
                 let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
-                refused(include, doc.iter())?;
+                refused(&lock_path, include, doc.iter())?;
                 for (_, task) in doc.iter() {
                     task_declarations(task, &selected, &mut task_tools);
                 }
