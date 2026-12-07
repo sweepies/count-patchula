@@ -1338,3 +1338,60 @@ async fn real_mise_layouts_refuse_an_escaped_template() {
         plan.action()
     );
 }
+
+/// A committed lock's `tool-stubs` never reach mise: maintenance relocks the
+/// tools as `mise lock` writes them, and keeps the list as committed.
+#[tokio::test]
+async fn real_mise_layouts_hand_mise_no_tool_stubs() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let manifest = format!(
+        "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\"http:other\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n"
+    );
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &[("mise.toml".to_owned(), manifest.clone())]);
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let fresh = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    let stubs = "tool-stubs = [\"bin/stub\"]\n";
+    let expected = fresh.replacen("lockfile_version", &format!("{stubs}lockfile_version"), 1);
+    assert_ne!(expected, fresh);
+    let header = "[tools.\"http:own\".\"platforms.linux-x64\"]";
+    let start = expected.find(header).unwrap();
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    let stub = format!(
+        "#!/usr/bin/env -S mise tool-stub\ntool = \"http:stub\"\nversion = \"1.0.0\"\nurl = \"{url}\"\n"
+    );
+    let tree = BTreeMap::from([
+        ("mise.toml".to_owned(), manifest.clone()),
+        ("mise.lock".to_owned(), stale),
+        ("bin/stub".to_owned(), stub.clone()),
+    ]);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(tree.clone(), false, false)),
+    }));
+    let mut first = snapshot(&tree);
+    let config = config();
+    let mut plan = maintenance(&repo(), &config, &first, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut first, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(plan.contents().get("mise.lock"), Some(&expected));
+}

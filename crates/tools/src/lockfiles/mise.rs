@@ -1027,6 +1027,71 @@ fn follows_a_source(sources: &Sources) -> bool {
     !sources.npm.is_empty() || !sources.pypi.is_empty() || !sources.go.is_empty()
 }
 
+/// The files mise keeps in a sidecar directory: each graph's project and
+/// lock (`files` of `AubeLock` and `UvLock` in mise's
+/// `src/lockfile/graph.rs`).
+const SIDECAR_FILES: [&str; 4] = [
+    "package.json",
+    "aube-lock.yaml",
+    "pyproject.toml",
+    "uv.lock",
+];
+
+/// The lockfile key that lists the tool stubs a lockfile records.
+const TOOL_STUBS: &str = "tool-stubs";
+
+/// `text`, a lockfile, without its `tool-stubs` list.
+fn without_tool_stubs(text: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("invalid mise.lock: {e}"))?;
+    if doc.remove(TOOL_STUBS).is_none() {
+        return Ok(text.to_owned());
+    }
+    Ok(doc.to_string())
+}
+
+/// Why `mise lock` cannot lock a declaration as written, as it runs here:
+/// a `path:` version, which names a local directory; and in safe mode
+/// (`safe`), the options safe mode refuses or skips for a tool a project
+/// declares: `install_env`, the `http:` backend's expressions and a
+/// `file://` artifact URL. `None` when it can.
+fn unlockable(spec: &toml_edit::Item, safe: bool) -> Option<String> {
+    fn walk(value: &toml_edit::Value, key: Option<&str>, safe: bool) -> Option<String> {
+        match value {
+            toml_edit::Value::String(text) => {
+                let text = text.value();
+                if key.is_none_or(|key| key == "version") && text.starts_with("path:") {
+                    return Some("is a `path:` version, which mise lock does not lock".into());
+                }
+                (safe && text.starts_with("file://")).then(|| {
+                    "downloads a `file://` URL, which mise lock does not read in safe mode".into()
+                })
+            }
+            toml_edit::Value::Array(values) => {
+                values.iter().find_map(|value| walk(value, key, safe))
+            }
+            toml_edit::Value::InlineTable(table) => table.iter().find_map(|(key, value)| {
+                let refused = [
+                    "install_env",
+                    "version_expr",
+                    "version_date_expr",
+                    "version_date_next_expr",
+                    "checksum_expr",
+                ];
+                if safe && refused.contains(&key) {
+                    return Some(format!(
+                        "sets `{key}`, which mise lock refuses in safe mode"
+                    ));
+                }
+                walk(value, Some(key), safe)
+            }),
+            _ => None,
+        }
+    }
+    walk(spec.as_value()?, None, safe)
+}
+
 impl Runner {
     /// What sends `mise lock` to the sources the selected tools are
     /// followed to: the npm user configuration (`followed_npmrc`), the
@@ -1366,6 +1431,11 @@ impl Runner {
         // Every declaration as mise decodes it: what follows checks and
         // writes these values, never the text toml_edit keeps.
         let tools = decoded_tools(&tools)?;
+        for (name, spec) in tools.iter() {
+            if let Some(why) = unlockable(spec, !follows_a_source(&sources)) {
+                return Err(format!("mise.lock is not regenerated: {name} {why}").into());
+            }
+        }
         // mise locks each tool with its options as it would list it, so each
         // passes the checks a lookup makes before mise sees it.
         let requested = tools
@@ -1420,7 +1490,11 @@ impl Runner {
             return Err("mise lock tool configuration contains a template".into());
         }
         std::fs::write(cwd.join(&config_name), &sanitized).map_err(|e| e.to_string())?;
-        std::fs::write(cwd.join(lockfile), original).map_err(|e| e.to_string())?;
+        // mise reads the committed lockfile without its `tool-stubs`, which
+        // name files mise would read as tool stubs; they are written back as
+        // committed.
+        std::fs::write(cwd.join(lockfile), without_tool_stubs(original)?)
+            .map_err(|e| e.to_string())?;
         // The selected tools' committed sidecars go with the lockfile; any
         // other entry's sidecar is missing, which mise keeps as it is. A
         // sidecar two entries share could not be replaced for one of them.
@@ -1452,6 +1526,12 @@ impl Runner {
                 .into());
             }
             for (path, text) in files_below(baseline, &repository) {
+                if !SIDECAR_FILES.contains(&path) {
+                    return Err(format!(
+                        "mise.lock keeps {repository}/{path} in a dependency sidecar, which holds mise's own files alone"
+                    )
+                    .into());
+                }
                 write(&cwd, &format!("{dir}/{path}"), text)?;
             }
         }
@@ -1644,7 +1724,10 @@ impl Runner {
         // included, holds, but for a package pin a selected tool's new entry
         // took over.
         let unpin = carried_pins(&before, &after, &selected);
-        let kept = without_pins(&without_tools(&before), &unpin);
+        let mut kept = without_pins(&without_tools(&before), &unpin);
+        if let Some(top) = kept.as_object_mut() {
+            top.remove(TOOL_STUBS);
+        }
         if kept != without_tools(&after) {
             return Err(format!(
                 "mise lock changed lockfile metadata: {}",
@@ -2017,6 +2100,68 @@ mod tests {
             doc.to_string(),
             "[tools]\njq = \"1.7\"\n\"http:x\" = { version = \"1.0.0\", url = \"https://x.example/a\" }\n"
         );
+    }
+
+    /// What `mise lock` cannot lock as it runs here fails before mise starts,
+    /// with the reason: a `path:` version always, and in safe mode the
+    /// options safe mode refuses for a project's tool.
+    #[test]
+    fn what_mise_lock_cannot_lock_fails_first() {
+        let spec = |text: &str| {
+            toml_edit::Document::parse(format!("x = {text}"))
+                .unwrap()
+                .into_mut()["x"]
+                .clone()
+        };
+        for (text, safe_only) in [
+            ("\"path:./bin\"", false),
+            ("{ version = \"path:./bin\" }", false),
+            ("{ version = \"1.0\", install_env = { A = \"1\" } }", true),
+            ("{ version = \"1.0\", version_expr = \"x\" }", true),
+            ("{ version = \"1.0\", version_date_expr = \"x\" }", true),
+            (
+                "{ version = \"1.0\", version_date_next_expr = \"x\" }",
+                true,
+            ),
+            ("{ version = \"1.0\", checksum_expr = \"x\" }", true),
+            (
+                "{ version = \"1.0\", url = \"file:///srv/x.tar.gz\" }",
+                true,
+            ),
+            (
+                "{ version = \"1.0\", platforms = { linux-x64 = { url = \"file:///x\" } } }",
+                true,
+            ),
+        ] {
+            assert!(unlockable(&spec(text), true).is_some(), "{text}");
+            assert_eq!(
+                unlockable(&spec(text), false).is_some(),
+                !safe_only,
+                "{text}"
+            );
+        }
+        for text in [
+            "\"1.0\"",
+            "{ version = \"1.0\", url = \"https://x.example/a.tar.gz\", postinstall = \"x\" }",
+            "[\"1.0\", \"2.0\"]",
+        ] {
+            assert!(unlockable(&spec(text), true).is_none(), "{text}");
+        }
+    }
+
+    /// The lockfile mise reads holds no `tool-stubs`, and keeps every other
+    /// byte.
+    #[test]
+    fn mise_reads_no_tool_stubs() {
+        let lock = format!(
+            "tool-stubs = [\"bin/x\"]\n{}",
+            include_str!("fixtures/mise.lock")
+        );
+        let read = without_tool_stubs(&lock).unwrap();
+        assert!(!read.contains("tool-stubs"), "{read}");
+        assert!(read.contains("[[tools.node]]"), "{read}");
+        let plain = include_str!("fixtures/mise.lock");
+        assert_eq!(without_tool_stubs(plain).unwrap(), plain);
     }
 
     /// Only a run that hands mise a followed npm registry, Python index or

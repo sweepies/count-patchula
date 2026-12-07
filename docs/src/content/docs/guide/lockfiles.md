@@ -82,6 +82,17 @@ plugin backend first, such as `yarn` or `poetry`, is locked with its next
 backend (`aqua:yarnpkg/berry`, `pypi:poetry`), and the lock entry's `backend`
 records that one.
 
+`mise lock` runs in mise's safe mode, unless an updated tool follows an npm
+registry, Python index or Go proxy, as below. Safe mode does not lock some
+declarations, so an update of one fails with the reason before mise starts:
+a tool with `install_env`, an `http:` tool with its own `version_expr`,
+`version_date_expr`, `version_date_next_expr` or `checksum_expr`, or one that
+downloads a `file://` URL. A `path:` version is never locked. mise reads the
+committed lockfile without its `tool-stubs`, which are written back as
+committed, and a selected tool's sidecar directory that holds anything but
+mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and `uv.lock`
+fails the update.
+
 `mise lock` runs on a tools-only configuration, without the project's
 `[env]` and settings, so a tool the Count follows to another source
 ([package backends](/guide/sources/#package-backends-and-the-projects-settings))
