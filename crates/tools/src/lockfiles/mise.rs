@@ -1018,15 +1018,6 @@ fn decoded_tools(tools: &toml_edit::Table) -> Result<toml_edit::Table, String> {
     Ok(out)
 }
 
-/// Whether the run hands mise a source a selected tool follows: an npm
-/// registry, Python index or Go proxy, whose netrc login mise's safe mode
-/// withholds from every tool a project declares. Every other run is in safe
-/// mode, which renders no template and runs no task from the configuration
-/// written here, as defence in depth on top of the checks it passed.
-fn follows_a_source(sources: &Sources) -> bool {
-    !sources.npm.is_empty() || !sources.pypi.is_empty() || !sources.go.is_empty()
-}
-
 /// The files mise keeps in a sidecar directory: each graph's project and
 /// lock (`files` of `AubeLock` and `UvLock` in mise's
 /// `src/lockfile/graph.rs`).
@@ -1051,54 +1042,64 @@ fn without_tool_stubs(text: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// Why `mise lock` cannot lock a declaration as written, as it runs here:
-/// a `path:` version, which names a local directory; and in safe mode
-/// (`safe`), the options safe mode refuses or skips for a tool a project
-/// declares: `install_env`, the `http:` backend's expressions and a
-/// `file://` artifact URL. `None` when it can.
-fn unlockable(spec: &toml_edit::Item, safe: bool) -> Option<String> {
-    fn walk(value: &toml_edit::Value, key: Option<&str>, safe: bool) -> Option<String> {
+/// Why `mise lock`, in safe mode, cannot lock a declaration as written: a
+/// `path:` version, which names a local directory, and the options safe
+/// mode refuses or skips for a tool a project declares: `install_env`, the
+/// `http:` backend's expressions and a `file://` artifact URL. `None` when
+/// it can.
+fn unlockable(spec: &toml_edit::Item) -> Option<String> {
+    const REFUSED: [&str; 5] = [
+        "install_env",
+        "version_expr",
+        "version_date_expr",
+        "version_date_next_expr",
+        "checksum_expr",
+    ];
+    fn walk(value: &toml_edit::Value, key: Option<&str>) -> Option<String> {
         match value {
             toml_edit::Value::String(text) => {
                 let text = text.value();
                 if key.is_none_or(|key| key == "version") && text.starts_with("path:") {
                     return Some("is a `path:` version, which mise lock does not lock".into());
                 }
-                (safe && text.starts_with("file://")).then(|| {
+                text.starts_with("file://").then(|| {
                     "downloads a `file://` URL, which mise lock does not read in safe mode".into()
                 })
             }
-            toml_edit::Value::Array(values) => {
-                values.iter().find_map(|value| walk(value, key, safe))
-            }
+            toml_edit::Value::Array(values) => values.iter().find_map(|value| walk(value, key)),
             toml_edit::Value::InlineTable(table) => table.iter().find_map(|(key, value)| {
-                let refused = [
-                    "install_env",
-                    "version_expr",
-                    "version_date_expr",
-                    "version_date_next_expr",
-                    "checksum_expr",
-                ];
-                if safe && refused.contains(&key) {
+                if REFUSED.contains(&key) {
                     return Some(format!(
                         "sets `{key}`, which mise lock refuses in safe mode"
                     ));
                 }
-                walk(value, Some(key), safe)
+                walk(value, Some(key))
             }),
             _ => None,
         }
     }
-    walk(spec.as_value()?, None, safe)
+    walk(spec.as_value()?, None)
+}
+
+/// Whether `version` names one version exactly, which `mise lock` locks
+/// without listing versions: three numeric parts, an optional leading `v`,
+/// and an optional pre-release or build suffix.
+fn exact(version: &str) -> bool {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Runner {
     /// What sends `mise lock` to the sources the selected tools are
-    /// followed to: the npm user configuration (`followed_npmrc`), the
-    /// Python index and Go proxies (`followed_sources`), and a `.netrc` with
-    /// the operator's credentials for those, which mise reads for its own
-    /// requests (`MISE_NETRC_FILE`) and uv for the graph (`NETRC`). Files
-    /// are written for the run, named after the lockfile it writes.
+    /// followed to: the npm user configuration (`followed_npmrc`), with the
+    /// operator's credentials for those registries, and the Python index and
+    /// Go proxies (`followed_sources`). Files are written for the run, named
+    /// after the lockfile it writes.
     fn followed_registries(
         &self,
         driver: &Path,
@@ -1120,18 +1121,74 @@ impl Runner {
             ));
             entries.extend(used);
         }
-        let (variables, urls) = followed_sources(selected, manifest, sources)?;
+        let (variables, _) = followed_sources(selected, manifest, sources)?;
         env.extend(variables);
-        let (netrc, used) = self.netrc_for(&urls);
-        if !netrc.is_empty() {
-            let file = driver.join(format!("mise-lock-{name}.netrc"));
-            written.write(&file, &netrc)?;
-            let file = file.to_string_lossy().into_owned();
-            env.push(("MISE_NETRC_FILE".into(), file.clone()));
-            env.push(("NETRC".into(), file));
-            entries.extend(used);
-        }
         Ok((env, credentials::Held::of(entries), written))
+    }
+
+    /// Fails a run that would need the operator's login for a followed
+    /// Python index or Go proxy. `mise lock` runs in safe mode, which sends
+    /// mise's own requests for a tool the project declares without a netrc
+    /// login: it lists versions there for a range or a bump, and reads a
+    /// pipx tool's files there for its dependency graph. An exact version
+    /// needs neither, nor does an npm registry, whose login aube reads from
+    /// the npm user configuration.
+    fn refuse_logged_in_sources(
+        &self,
+        selected: &BTreeSet<String>,
+        manifest: &BTreeMap<String, String>,
+        sources: &Sources,
+        requests: &BTreeMap<String, BTreeSet<String>>,
+        old_tools: &serde_json::Map<String, Value>,
+        maintenance: bool,
+    ) -> Result<(), String> {
+        let urls = |key: &str| -> Vec<String> {
+            if let Some(recorded) = sources.pypi.get(key) {
+                pypi_indexes(recorded)
+                    .map(|(_, urls)| urls)
+                    .unwrap_or_default()
+            } else if let Some(chain) = sources.go.get(key) {
+                go_proxies(chain)
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for key in selected {
+            let Some(url) = urls(key)
+                .into_iter()
+                .find(|url| !self.netrc_for(std::slice::from_ref(url)).0.is_empty())
+            else {
+                continue;
+            };
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or(url);
+            let name = manifest.get(key).map_or(key.as_str(), String::as_str);
+            let lists = maintenance
+                || requests.get(key).is_none_or(|requests| {
+                    requests.is_empty() || !requests.iter().all(|r| exact(r))
+                });
+            let graph = sources.pypi.contains_key(key)
+                && old_tools
+                    .get(key)
+                    .is_some_and(|entries| graph_kinds(entries).contains("uv"));
+            if lists || graph {
+                let what = if lists {
+                    "to list its versions"
+                } else {
+                    "to read its dependency graph"
+                };
+                return Err(format!(
+                    "mise.lock is not regenerated: mise lock runs in safe mode, which sends no login to {host}, the private registry {name} follows, {what}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Each lockfile the mise jobs of one directory name: `mise.lock`, and
@@ -1432,7 +1489,7 @@ impl Runner {
         // writes these values, never the text toml_edit keeps.
         let tools = decoded_tools(&tools)?;
         for (name, spec) in tools.iter() {
-            if let Some(why) = unlockable(spec, !follows_a_source(&sources)) {
+            if let Some(why) = unlockable(spec) {
                 return Err(format!("mise.lock is not regenerated: {name} {why}").into());
             }
         }
@@ -1489,6 +1546,26 @@ impl Runner {
         if sanitized.contains("{{") {
             return Err("mise lock tool configuration contains a template".into());
         }
+        // What each selected tool's declaration requests, by lock key.
+        let requested: BTreeMap<String, BTreeSet<String>> = selected
+            .iter()
+            .map(|key| {
+                let requests = request_list(&doc["tools"][manifest[key].as_str()])
+                    .into_iter()
+                    .flatten()
+                    .map(|request| request.version)
+                    .collect();
+                (key.clone(), requests)
+            })
+            .collect();
+        self.refuse_logged_in_sources(
+            &selected,
+            &manifest,
+            &sources,
+            &requested,
+            old_tools,
+            maintenance,
+        )?;
         std::fs::write(cwd.join(&config_name), &sanitized).map_err(|e| e.to_string())?;
         // mise reads the committed lockfile without its `tool-stubs`, which
         // name files mise would read as tool stubs; they are written back as
@@ -1574,9 +1651,9 @@ impl Runner {
         if let Some(env) = env {
             run_env.push(("MISE_ENV".into(), env.to_owned()));
         }
-        if !follows_a_source(&sources) {
-            run_env.push(("MISE_SAFE".into(), "1".into()));
-        }
+        // Always safe mode, which renders no template and runs no task from
+        // the configuration written here, on top of the checks it passed.
+        run_env.push(("MISE_SAFE".into(), "1".into()));
         self.tool(
             driver,
             Invocation {
@@ -1600,18 +1677,6 @@ impl Runner {
             return Err("mise lock modified the requested tool declarations".into());
         }
         let generated = std::fs::read_to_string(cwd.join(lockfile)).map_err(|e| e.to_string())?;
-        // What each selected tool's declaration requests, by lock key.
-        let requested: BTreeMap<String, BTreeSet<String>> = selected
-            .iter()
-            .map(|key| {
-                let requests = request_list(&doc["tools"][manifest[key].as_str()])
-                    .into_iter()
-                    .flatten()
-                    .map(|request| request.version)
-                    .collect();
-                (key.clone(), requests)
-            })
-            .collect();
         let generated = without_unrequested(&generated, &requested)?;
         let after = parsed(&generated)?;
         // Each sidecar directory the selected tools' new entries point at,
@@ -2113,7 +2178,7 @@ mod tests {
                 .into_mut()["x"]
                 .clone()
         };
-        for (text, safe_only) in [
+        for (text, _) in [
             ("\"path:./bin\"", false),
             ("{ version = \"path:./bin\" }", false),
             ("{ version = \"1.0\", install_env = { A = \"1\" } }", true),
@@ -2133,19 +2198,14 @@ mod tests {
                 true,
             ),
         ] {
-            assert!(unlockable(&spec(text), true).is_some(), "{text}");
-            assert_eq!(
-                unlockable(&spec(text), false).is_some(),
-                !safe_only,
-                "{text}"
-            );
+            assert!(unlockable(&spec(text)).is_some(), "{text}");
         }
         for text in [
             "\"1.0\"",
             "{ version = \"1.0\", url = \"https://x.example/a.tar.gz\", postinstall = \"x\" }",
             "[\"1.0\", \"2.0\"]",
         ] {
-            assert!(unlockable(&spec(text), true).is_none(), "{text}");
+            assert!(unlockable(&spec(text)).is_none(), "{text}");
         }
     }
 
@@ -2164,16 +2224,15 @@ mod tests {
         assert_eq!(without_tool_stubs(plain).unwrap(), plain);
     }
 
-    /// Only a run that hands mise a followed npm registry, Python index or
-    /// Go proxy, which needs the operator's netrc login, leaves safe mode.
+    /// A version mise locks without listing: three numeric parts.
     #[test]
-    fn only_a_followed_source_leaves_safe_mode() {
-        assert!(!follows_a_source(&Sources::default()));
-        let pypi = Sources {
-            pypi: [("pipx:x".to_owned(), "https://py.acme.dev/simple".to_owned())].into(),
-            ..Sources::default()
-        };
-        assert!(follows_a_source(&pypi));
+    fn exact_versions_need_no_listing() {
+        for version in ["1.2.3", "v1.2.3", "1.2.3-rc.1", "1.2.3+build"] {
+            assert!(exact(version), "{version}");
+        }
+        for version in ["1.2", "1", "latest", "^1.2.3", "1.2.x", "lts", "1.2.3.4"] {
+            assert!(!exact(version), "{version}");
+        }
     }
 
     #[test]

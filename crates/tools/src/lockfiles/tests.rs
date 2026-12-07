@@ -3631,26 +3631,27 @@ fn mise_tool_job(package: &str, registry: &str) -> Job {
     job
 }
 
-/// A pypi tool's `mise lock` lists it from the first index of the list it
-/// is followed to, as mise reads `pypi.registry_url`, and resolves its
-/// dependencies across the whole list with its strategy; a go tool's lists
-/// from its `GOPROXY` list. The operator's credentials for those hosts, and
-/// only those, go with the run in a `.netrc` mise and uv read.
-/// A cargo tool's update locks its exact target with nothing more: mise
-/// lists cargo versions from crates.io whatever the registry.
-#[tokio::test]
-async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
+/// An update of followed pypi, go and cargo tools, each declared as `new`
+/// declares it, with the operator's basic credentials for the followed
+/// hosts. With `graph`, the pipx tool's committed entry records a dependency
+/// graph. Returns the plan and what each `mise lock` saw.
+async fn followed_update(new: &str, graph: bool) -> (Plan, Vec<SourceRun>) {
     let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
     let entry = |tool: &str| {
         format!(
             "[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
         )
     };
+    let mut pipx = entry("pipx:black");
+    if graph {
+        pipx.push_str(
+            "uv = { path = \".mise/locks/pipx-black/22.0.0\", digest = \"sha256:00\" }\n",
+        );
+    }
     let lock = format!(
-        "lockfile_version = 1\n\n{}\n{}\n{}",
+        "lockfile_version = 1\n\n{}\n{}\n{pipx}",
         entry("cargo:acme-tool"),
         entry("go:example.com/acme/tool"),
-        entry("pipx:black")
     );
     let files = BTreeMap::from([
         ("mise.toml".to_string(), old.to_string()),
@@ -3704,7 +3705,7 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         ])
         .edit(
             "mise.toml",
-            old.replace("22.0.0", "24.0.0"),
+            new.to_owned(),
             FileAction {
                 path: "mise.toml".into(),
                 blob_sha: blob_sha(old),
@@ -3713,8 +3714,25 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         )
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let runs = executor.runs.lock().unwrap().clone();
+    (p, runs)
+}
+
+/// A pypi tool's `mise lock` lists it from the first index of the list it
+/// is followed to, as mise reads `pypi.registry_url`, and resolves its
+/// dependencies across the whole list with its strategy; a go tool's lists
+/// from its `GOPROXY` list. mise lock runs in safe mode and gets no netrc
+/// login: an exact version needs none. A cargo tool's update locks its exact
+/// target with nothing more: mise lists cargo versions from crates.io
+/// whatever the registry.
+#[tokio::test]
+async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
+    let (p, runs) = followed_update(
+        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+        false,
+    )
+    .await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    let runs = executor.runs.lock().unwrap();
     assert_eq!(runs.len(), 1);
     let (env, netrc) = &runs[0];
     assert_eq!(
@@ -3730,24 +3748,49 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         env["GOPROXY"],
         "https://proxy.acme.test|https://proxy.golang.org,direct"
     );
-    assert_eq!(env["NETRC"], env["MISE_NETRC_FILE"]);
     assert!(
-        !env.keys().any(|key| key.starts_with("CARGO_REGISTR")),
+        !env.keys()
+            .any(|key| key.starts_with("CARGO_REGISTR") || key.contains("NETRC")),
         "{env:?}"
     );
-    let netrc = netrc.as_deref().unwrap();
-    assert!(
-        netrc.contains("machine py.acme.test login ci password pw\n"),
-        "{netrc}"
-    );
-    assert!(netrc.contains("machine extra.acme.test "), "{netrc}");
-    assert!(netrc.contains("machine proxy.acme.test "), "{netrc}");
-    assert!(
-        !netrc.contains("crates.acme.test") && !netrc.contains("other.acme.test"),
-        "{netrc}"
-    );
-    // The file goes with the run.
-    assert!(!Path::new(&env["NETRC"]).exists());
+    assert!(netrc.is_none());
+}
+
+/// mise lock runs in safe mode, which sends mise's own requests for a
+/// project's tool without a netrc login. A followed Python index or Go proxy
+/// the operator has a login for is one mise cannot list a range from, or
+/// read a pipx tool's dependency graph from, so such an update fails before
+/// mise starts, saying why.
+#[tokio::test]
+async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
+    for (new, graph, host) in [
+        (
+            "[tools]\n\"pipx:black\" = '24'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "py.acme.test",
+        ),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "proxy.acme.test",
+        ),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            true,
+            "py.acme.test",
+        ),
+    ] {
+        let (p, runs) = followed_update(new, graph).await;
+        assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+        assert!(
+            p.action().reason.as_deref().is_some_and(
+                |reason| reason.contains(&format!("safe mode, which sends no login to {host}"))
+            ),
+            "{:?}",
+            p.action()
+        );
+        assert!(runs.is_empty(), "{runs:?}");
+    }
 }
 
 /// Lockfile maintenance bumps every tool, and mise would bump a cargo tool

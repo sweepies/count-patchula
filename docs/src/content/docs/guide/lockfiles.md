@@ -82,8 +82,7 @@ plugin backend first, such as `yarn` or `poetry`, is locked with its next
 backend (`aqua:yarnpkg/berry`, `pypi:poetry`), and the lock entry's `backend`
 records that one.
 
-`mise lock` runs in mise's safe mode, unless an updated tool follows an npm
-registry, Python index or Go proxy, as below. Safe mode does not lock some
+`mise lock` always runs in mise's safe mode. Safe mode does not lock some
 declarations, so an update of one fails with the reason before mise starts:
 a tool with `install_env`, an `http:` tool with its own `version_expr`,
 `version_date_expr`, `version_date_next_expr` or `checksum_expr`, or one that
@@ -122,11 +121,15 @@ is relocked from that source by handing it to mise the way mise reads it:
   Lockfile maintenance leaves the tool as it is locked rather than bump it
   from crates.io.
 
-The operator's basic credentials for the Python indexes and the Go proxies go
-in a `.netrc` for the run, which mise reads through `MISE_NETRC_FILE` and uv
-through `NETRC`; only an entry whose prefix is a bare host qualifies, as for
-Go and uv. Tools of one backend that one run would send to two sources, such
-as a followed pipx tool beside one from PyPI, fail the update.
+Safe mode sends no netrc login with mise's own requests for a project's
+tool, so a Python index or Go proxy the operator has a login for is one mise
+cannot list versions from or read a pipx tool's dependency graph from. An
+update there locks only an exact version, of a tool whose committed entry
+holds no dependency graph; any other, and lockfile maintenance of such a
+tool, fails before mise starts, naming the host. An npm registry keeps its
+login, which mise's embedded aube reads from the user `.npmrc`. Tools of one
+backend that one run would send to two sources, such as a followed pipx tool
+beside one from PyPI, fail the update.
 
 The Count finds a tool's lock entry under the name mise records it by: without
 bracketed options or a `core:` prefix, and with `nodejs`, `golang` and
@@ -812,9 +815,9 @@ go first, `public` last.
 Lockfile tools get a [registry entry's](/guide/sources/#private-registries)
 credentials only when the entry sets `tools = true`; APM, Nix and the Gradle
 wrapper read no private registries and get none. `mise lock` gets them only
-for a registry, index or proxy it relocks a [followed tool](#tools-by-lockfile)
-from: a user `.npmrc` for npm, and a `.netrc` for Python indexes and Go
-proxies. In the server,
+for an npm registry it relocks a [followed tool](#tools-by-lockfile) from,
+in a user `.npmrc`; it runs in safe mode, which would send a Python index or
+Go proxy no login. In the server,
 `allowedInstallations` decides which installations' tools are given them,
 and the CLI gives them to every repository it runs on. Any repository given
 an entry's credentials can fetch through them by naming that registry, so

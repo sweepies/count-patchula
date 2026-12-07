@@ -299,7 +299,9 @@ same source; configurations that disagree fail the lookup, and so do two
 configurations of one folder that set a value differently. A value that is
 a template (`{{…}}`), not a plain string, a URL with a `$` variable or
 credentials, or anything but `https` fails as for npm. A `mise.lock` beside
-a followed tool is regenerated from the same source, as for npm; see
+a followed tool is regenerated from the same source, as for npm, but in
+mise's safe mode, which sends a Python index or Go proxy no login: where the
+operator has one for it, only an exact version is relocked. See
 [lockfiles](/guide/lockfiles/) for what `mise lock` is handed.
 
 Every tool fails its lookup where a mise configuration there holds
