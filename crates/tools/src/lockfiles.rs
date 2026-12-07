@@ -323,7 +323,7 @@ impl Runner {
             // locking declarations other than the ones it records.
             let Some((path, mode)) = linked.iter().find(|(path, _)| {
                 reads(work, *ecosystem, directory, path)
-                    || (*ecosystem == Ecosystem::Mise && mise::listed_toml(&scanner, path))
+                    || (*ecosystem == Ecosystem::Mise && mise::listed(&scanner, path))
             }) else {
                 continue;
             };

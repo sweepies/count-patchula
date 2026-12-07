@@ -4280,6 +4280,91 @@ impl Executor for LockEdit {
     }
 }
 
+/// A file task's `#MISE tools` header requests its tools in the relock as a
+/// TOML task does. A branch that moves node in `mise.toml` and in the
+/// header locks only the new version; one that leaves the header at the old
+/// version keeps the old version's entry, which the header still requests.
+#[tokio::test]
+async fn mise_lock_reads_file_task_headers() {
+    let manifest = "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n";
+    let task = "#!/bin/sh\n#MISE tools={node=\"22.0.0\"}\nnode build.js\n";
+    for (moves_task, fault) in [(true, ""), (false, "keep-old")] {
+        let files = BTreeMap::from([
+            ("mise.toml".to_string(), manifest.to_string()),
+            ("mise-tasks/build".to_string(), task.to_string()),
+            (
+                "mise.lock".to_string(),
+                include_str!("fixtures/mise.lock").to_string(),
+            ),
+        ]);
+        let executor = Arc::new(MiseFixture {
+            git: fixture(files.clone(), false, false),
+            fault,
+            calls: Mutex::new(Vec::new()),
+            tomls: Mutex::new(Vec::new()),
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runner = test_runner(temp.path(), executor.clone());
+        let mut snapshot = snapshot(&files);
+        let config = config();
+        let dep = patchula_manager::Scanner::new(&config)
+            .unwrap()
+            .extract(&patchula_manager::all_read(&files))
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .find(|d| d.name == "node" && d.file == "mise.toml")
+            .unwrap();
+        let update = Update {
+            new_version: Some("24.0.0".into()),
+            new_value: Some("24.0.0".into()),
+            ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
+        };
+        let job = job(&dep, &update, &snapshot).unwrap().unwrap();
+        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        let mut draft = Draft::from(p).update();
+        draft = draft.lock_jobs(vec![job]).edit(
+            "mise.toml",
+            manifest.replace("22.0.0", "24.0.0"),
+            FileAction {
+                path: "mise.toml".into(),
+                blob_sha: blob_sha(manifest),
+                diff: String::new(),
+            },
+        );
+        if moves_task {
+            draft = draft.edit(
+                "mise-tasks/build",
+                task.replace("22.0.0", "24.0.0"),
+                FileAction {
+                    path: "mise-tasks/build".into(),
+                    blob_sha: blob_sha(task),
+                    diff: String::new(),
+                },
+            );
+        }
+        p = draft.build();
+        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+        assert_ne!(
+            p.action().status,
+            BranchStatus::Error,
+            "{moves_task}: {:?}",
+            p.action()
+        );
+        let tomls = executor.tomls.lock().unwrap().clone();
+        assert_eq!(tomls.len(), 1, "{tomls:?}");
+        assert_eq!(tomls[0].contains("22.0.0"), !moves_task, "{}", tomls[0]);
+        let written = &p.contents()["mise.lock"];
+        assert_eq!(
+            written.contains("version = \"22.0.0\""),
+            !moves_task,
+            "{written}"
+        );
+    }
+}
+
 /// mise can keep the old version's entry beside the new one when it relocks
 /// one tool (a `packslip:` backend, as of mise 2026.12). An entry no
 /// declaration requests is dropped, as a whole-configuration `mise lock`

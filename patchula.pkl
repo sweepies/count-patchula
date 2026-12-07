@@ -17,6 +17,7 @@ files {
       "**/.tool-versions"
       "crates/tools/src/lockfiles/defaults.toml"
       "tasks.toml"
+      "mise-tasks/**"
     }
   }
 }
