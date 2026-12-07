@@ -19,7 +19,7 @@ becomes `version: "3"`.
 | `npm` | `package.json`, `pnpm-workspace.yaml` and `.yarnrc.yml` catalogs, `.nvmrc`, `.node-version`, `.npmrc` registries | `package-lock.json`, `npm-shrinkwrap.json`, `aube-lock.yaml`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | `bun` | `package.json` when `npm` is off | `bun.lock` |
 | `github-actions` | `.github/workflows/*.yml`, `.forgejo/workflows/*.yml`, `.gitea/workflows/*.yml` (each also `.yaml`), `action.yml`, `action.yaml` | |
-| `mise` | every configuration mise reads (`mise.toml`, `.config/mise/config.toml`, `mise.<env>.toml`, …) but local ones, `.tool-versions` | `mise.lock`, `mise.<env>.lock` |
+| `mise` | every configuration mise reads (`mise.toml`, `.config/mise/config.toml`, `mise.<env>.toml`, …) but local ones, `.tool-versions` | `mise.lock`, `mise.<env>.lock`, for configurations; mise locks no `.tool-versions` |
 | `cargo` | `Cargo.toml`, `rust-toolchain`, `rust-toolchain.toml` | `Cargo.lock` |
 | `go` | `go.mod` | `go.sum` |
 | `dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile` | |

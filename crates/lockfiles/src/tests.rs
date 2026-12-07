@@ -89,8 +89,8 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
 /// A mise configuration's tools are recorded by the lockfile mise writes
 /// them to: `mise.lock` beside it, an environment configuration's
 /// `mise.<env>.lock`, the folder above `conf.d` for a fragment; a task
-/// file's by its configuration's, and a `.tool-versions` or a tool list by
-/// the `mise.lock` beside it.
+/// file's by its configuration's, and a tool list by the `mise.lock` beside
+/// it; a `.tool-versions` by none.
 #[test]
 fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
     let lock = |file: &str, included_by: Option<&str>| {
@@ -127,7 +127,6 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
             "app/.config/mise/config.staging.toml",
             "app/.config/mise/mise.staging.lock",
         ),
-        (".tool-versions", "mise.lock"),
         ("crates/x/defaults.toml", "crates/x/mise.lock"),
     ] {
         assert_eq!(lock(file, None), expected, "{file}");
@@ -140,6 +139,18 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
         lock("tasks.toml", Some(".config/mise.toml")),
         ".config/mise.lock"
     );
+    // mise folds no `.tool-versions` into a lockfile.
+    for file in [".tool-versions", "app/.tool-versions"] {
+        let dep = patchula_manager::Dependency {
+            file: file.into(),
+            ..patchula_manager::testing::dependency(
+                Manager::Mise,
+                patchula_words::DependencyKind::Tool,
+                Source::Mise,
+            )
+        };
+        assert_eq!(mise_lock(&dep), None, "{file}");
+    }
 }
 
 /// Maintenance claims every lockfile mise writes for a configuration the

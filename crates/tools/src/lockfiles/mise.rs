@@ -1118,16 +1118,13 @@ impl Runner {
         let mut task_tools = Vec::new();
         let mut includes: Vec<&str> = Vec::new();
         // The configurations whose tools mise writes to a lockfile of this
-        // name at or above the directory (`mise_lockfile_of`), and for
-        // `mise.lock` the `.tool-versions` files there. A local
-        // configuration is the checkout's own, never read.
+        // name at or above the directory (`mise_lockfile_of`). A local
+        // configuration is the checkout's own, never read, and mise folds
+        // no `.tool-versions` into a lockfile.
         let mut paths: Vec<_> = baseline
             .keys()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
-                if leaf == ".tool-versions" {
-                    return env.is_none() && within(directory, super::directory(path));
-                }
                 !patchula_manager::mise_local_config(leaf)
                     && patchula_manager::mise_lockfile_of(path).is_some_and(|lock| {
                         lock.rsplit('/').next() == Some(lockfile)
@@ -1175,8 +1172,8 @@ impl Runner {
             }
         }
         // Each tool declared by configurations that write this lockfile
-        // itself, rather than one above it or a `.tool-versions`, with the
-        // root mise gives them (`mise_owner_root`).
+        // itself, rather than one above it, with the root mise gives them
+        // (`mise_owner_root`).
         let mut own: BTreeMap<String, &str> = BTreeMap::new();
         for path in paths {
             let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
@@ -1184,22 +1181,18 @@ impl Runner {
             // root together and writes an entry for each that writes this
             // lockfile, the one it layers last first; a configuration of
             // another root replaces them (`get_tools_to_lock` in mise's
-            // `src/cli/lock.rs`). One that writes another lockfile, or a
-            // `.tool-versions`, which mise folds into no lockfile there,
-            // gives way to the configuration mise layers after it.
-            let writes_here = !path.ends_with(".tool-versions")
-                && patchula_manager::mise_lockfile_of(path).as_deref() == Some(lock_path.as_str());
+            // `src/cli/lock.rs`). One that writes another lockfile gives way
+            // to the configuration mise layers after it.
+            let writes_here =
+                patchula_manager::mise_lockfile_of(path).as_deref() == Some(lock_path.as_str());
             let owner = patchula_manager::mise_owner_root(path).unwrap_or_default();
             for (name, pin) in pins(path, &text)? {
                 if !selected.contains(&lock_key(&name)) {
                     continue;
                 }
-                let item = match pin {
-                    Pin::Words(words) if words.len() == 1 => toml_edit::value(words[0].as_str()),
-                    Pin::Words(words) => {
-                        toml_edit::value(words.into_iter().collect::<toml_edit::Array>())
-                    }
-                    Pin::Spec(spec) => spec,
+                // A TOML configuration's pins are its `[tools]` entries.
+                let Pin::Spec(item) = pin else {
+                    continue;
                 };
                 match tools.get(&name) {
                     // The declaration mise layers last comes first, as mise
@@ -1217,9 +1210,6 @@ impl Runner {
                 } else {
                     own.remove(&name);
                 }
-            }
-            if path.ends_with(".tool-versions") {
-                continue;
             }
             let doc = toml_edit::Document::parse(text)
                 .map_err(|e| e.to_string())?

@@ -42,7 +42,11 @@ beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
 `.config/mise.ci.toml` in that environment's `mise.ci.lock` beside it, which
 `mise lock` writes under `MISE_ENV=ci`. A `mise.toml` in a subdirectory is
 locked by a `mise.lock` of its own, and with none beside it the Count updates
-the manifest alone. Configurations that write one lockfile and declare one tool
+the manifest alone. mise folds no `.tool-versions` into a lockfile, so a tool
+there moves in `.tool-versions` alone, and a `mise.lock` beside one records the
+configurations' tools only. mise reads an idiomatic version file such as
+`.node-version` only for a tool `idiomatic_version_file_enable_tools` names;
+the Count locks none of those. Configurations that write one lockfile and declare one tool
 lock it as mise does: each version, the one mise layers last first, from
 configurations mise roots together (a folder's `conf.d` files and
 `config.toml`, `mise.toml` and `.mise.toml`); a `conf.d` folder's

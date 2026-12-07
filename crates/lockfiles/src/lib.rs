@@ -238,18 +238,23 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
 /// mise's lockfile name for a directory's base configurations.
 const MISE_LOCK: &str = "mise.lock";
 
-/// The lockfile that records `dep`, when it is a mise tool: the one mise
-/// writes its configuration's tools to (`mise_lockfile_of`), such as
-/// `mise.lock` beside it or `mise.ci.lock` for `mise.ci.toml`, a task
-/// file's being that of the configuration that includes it. A
-/// `.tool-versions`, or a tool list the repository gives the manager, is
-/// recorded by the `mise.lock` beside it.
+/// The lockfile that records `dep`, when it is a mise tool a lockfile
+/// records: the one mise writes its configuration's tools to
+/// (`mise_lockfile_of`), such as `mise.lock` beside it or `mise.ci.lock` for
+/// `mise.ci.toml`, a task file's being that of the configuration that
+/// includes it. A tool list the repository gives the manager is recorded by
+/// the `mise.lock` beside it. mise folds no `.tool-versions` into a
+/// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
+/// have none.
 pub fn mise_lock(dep: &Dependency) -> Option<String> {
-    (dep.manager == Manager::Mise).then(|| {
-        let config = dep.included_by.as_deref().unwrap_or(&dep.file);
+    if dep.manager != Manager::Mise || leaf(&dep.file) == ".tool-versions" {
+        return None;
+    }
+    let config = dep.included_by.as_deref().unwrap_or(&dep.file);
+    Some(
         patchula_manager::mise_lockfile_of(config)
-            .unwrap_or_else(|| join(directory(config), MISE_LOCK))
-    })
+            .unwrap_or_else(|| join(directory(config), MISE_LOCK)),
+    )
 }
 
 /// Why a `Pipfile.lock` beside a project holds its updates. `pipenv lock`
@@ -270,10 +275,9 @@ pub fn job(
 ) -> Result<Option<Job>, String> {
     let root = match dep.manager {
         Manager::Mise => {
-            let lock = mise_lock(dep).expect("a mise dependency");
-            if !paths.contains(&lock) {
+            let Some(lock) = mise_lock(dep).filter(|lock| paths.contains(lock)) else {
                 return Ok(None);
-            }
+            };
             let mut job = Job::new(
                 Ecosystem::Mise,
                 directory(&lock),

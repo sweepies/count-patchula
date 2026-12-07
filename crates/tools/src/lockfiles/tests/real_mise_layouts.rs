@@ -99,6 +99,31 @@ fn layouts() -> Vec<Layout> {
         envs: &[],
     });
     out.push(Layout {
+        name: "idiomatic version files",
+        files: vec![
+            config("mise.toml"),
+            (".node-version".into(), "20.10.0\n".into()),
+            (".nvmrc".into(), "20.10.0\n".into()),
+            (".python-version".into(), "3.12.0\n".into()),
+            ("app/.ruby-version".into(), "3.3.0\n".into()),
+        ],
+        envs: &[],
+    });
+    out.push(Layout {
+        name: "idiomatic version files mise is told to read",
+        files: vec![
+            (
+                "mise.toml".into(),
+                format!(
+                    "{}\n[settings]\nidiomatic_version_file_enable_tools = [\"node\"]\n",
+                    config_tools("mise.toml")
+                ),
+            ),
+            (".node-version".into(), "20.10.0\n".into()),
+        ],
+        envs: &[],
+    });
+    out.push(Layout {
         name: ".tool-versions beside mise.toml",
         files: vec![
             config("mise.toml"),
@@ -495,6 +520,24 @@ fn real_mise_layouts_dot_mise_toml() {
 fn real_mise_layouts_tool_versions() {
     by_default(".tool-versions");
     by_default(".tool-versions beside mise.toml");
+}
+
+/// mise reads an idiomatic version file only for a tool
+/// `idiomatic_version_file_enable_tools` names, which is none by default,
+/// and the Count's mise manager reads none.
+#[test]
+fn real_mise_layouts_idiomatic_version_files() {
+    by_default("idiomatic version files");
+}
+
+/// With `idiomatic_version_file_enable_tools = ["node"]`, mise reads node
+/// from `.node-version` and locks it in the lockfile of the configuration
+/// around it; the Count's mise manager reads no idiomatic version file, and
+/// its npm manager moves `.node-version` with no lock job.
+#[test]
+#[ignore = "the Count does not lock a node mise reads from .node-version when idiomatic_version_file_enable_tools names it"]
+fn real_mise_layouts_idiomatic_version_files_mise_is_told_to_read() {
+    by_default("idiomatic version files mise is told to read");
 }
 
 #[test]
@@ -1182,6 +1225,28 @@ async fn real_mise_layouts_include_task_files_from_the_configured_folder() {
         "mise/mise.lock",
         "http:shared",
         config,
+    )
+    .await;
+}
+
+/// mise folds no `.tool-versions` into a lockfile: a `mise.lock` beside one
+/// records the configuration's tools alone, as the Count's maintenance
+/// writes it.
+#[tokio::test]
+async fn real_mise_layouts_lock_no_tool_versions() {
+    let configuration = format!(
+        "{}\"http:other\" = {{ version = \"1.0.0\", url = \"{{url}}\" }}\n",
+        shared("1.0.0")
+    );
+    maintain_like_mise(
+        &[
+            ("mise.toml", configuration.as_str()),
+            (".tool-versions", "node 20.10.0\nhttp:shared 2.0.0\n"),
+        ],
+        None,
+        "mise.lock",
+        "http:other",
+        config(),
     )
     .await;
 }
