@@ -1117,19 +1117,19 @@ impl Runner {
         let mut tools = toml_edit::Table::new();
         let mut task_tools = Vec::new();
         let mut includes: Vec<&str> = Vec::new();
-        // The configurations whose tools mise writes to a lockfile of this
-        // name at or above the directory (`mise_lockfile_of`). A local
-        // configuration is the checkout's own, never read, and mise folds
-        // no `.tool-versions` into a lockfile.
+        // The configurations whose tools mise writes to this lockfile
+        // (`mise_lockfile_of`), and no other: mise locks a configuration's
+        // tools in its own lockfile alone (`get_tools_to_lock` in mise's
+        // `src/cli/lock.rs` reads the configurations that map to it). A
+        // local configuration is the checkout's own, never read, and mise
+        // folds no `.tool-versions` into a lockfile.
         let mut paths: Vec<_> = baseline
             .keys()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
                 !patchula_manager::mise_local_config(leaf)
-                    && patchula_manager::mise_lockfile_of(path).is_some_and(|lock| {
-                        lock.rsplit('/').next() == Some(lockfile)
-                            && within(directory, super::directory(&lock))
-                    })
+                    && patchula_manager::mise_lockfile_of(path).as_deref()
+                        == Some(lock_path.as_str())
             })
             .collect();
         // In the order mise layers them, so a later declaration of a tool
@@ -1171,20 +1171,15 @@ impl Runner {
                 }
             }
         }
-        // Each tool declared by configurations that write this lockfile
-        // itself, rather than one above it, with the root mise gives them
-        // (`mise_owner_root`).
+        // Each tool declared so far, with the root mise gives the
+        // configurations that declared it (`mise_owner_root`).
         let mut own: BTreeMap<String, &str> = BTreeMap::new();
         for path in paths {
             let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
             // mise keeps a tool's requests from the configurations of one
-            // root together and writes an entry for each that writes this
-            // lockfile, the one it layers last first; a configuration of
-            // another root replaces them (`get_tools_to_lock` in mise's
-            // `src/cli/lock.rs`). One that writes another lockfile gives way
-            // to the configuration mise layers after it.
-            let writes_here =
-                patchula_manager::mise_lockfile_of(path).as_deref() == Some(lock_path.as_str());
+            // root together and writes an entry for each, the one it layers
+            // last first; a configuration of another root replaces them
+            // (`get_tools_to_lock` in mise's `src/cli/lock.rs`).
             let owner = patchula_manager::mise_owner_root(path).unwrap_or_default();
             for (name, pin) in pins(path, &text)? {
                 if !selected.contains(&lock_key(&name)) {
@@ -1197,7 +1192,7 @@ impl Runner {
                 match tools.get(&name) {
                     // The declaration mise layers last comes first, as mise
                     // writes the entries.
-                    Some(declared) if writes_here && own.get(&name) == Some(&owner) => {
+                    Some(declared) if own.get(&name) == Some(&owner) => {
                         let both = merged(&name, &item, declared)?.unwrap_or(item);
                         tools.insert(&name, both);
                     }
@@ -1205,11 +1200,7 @@ impl Runner {
                         tools.insert(&name, item);
                     }
                 }
-                if writes_here {
-                    own.insert(name, owner);
-                } else {
-                    own.remove(&name);
-                }
+                own.insert(name, owner);
             }
             let doc = toml_edit::Document::parse(text)
                 .map_err(|e| e.to_string())?

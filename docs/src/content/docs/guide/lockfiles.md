@@ -34,8 +34,9 @@ commit. If the tool fails, nothing is published.
 | `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
-A `mise.lock` records the configuration in its own directory and above it,
-as mise does. Each configuration is locked where mise locks it: `mise.lock`
+A lockfile records the configurations mise writes to it and no others, as mise
+does: a configuration above it, or in another folder of the same directory, is
+locked in its own. Each configuration is locked where mise locks it: `mise.lock`
 beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
 `mise/mise.lock`, a `conf.d` fragment in the lock of the folder holding
 `conf.d`), and an environment configuration such as `mise.ci.toml` or
@@ -49,9 +50,10 @@ configurations' tools only. mise reads an idiomatic version file such as
 the Count locks none of those. Configurations that write one lockfile and declare one tool
 lock it as mise does: each version, the one mise layers last first, from
 configurations mise roots together (a folder's `conf.d` files and
-`config.toml`, `mise.toml` and `.mise.toml`); a `conf.d` folder's
-`mise.toml`, `.config/mise/mise.toml` or a configuration above replaces the
-declaration of the others, or gives way to it, in mise's order. Tools with no
+`config.toml`, `mise.toml` and `.mise.toml`). Of the configurations that
+write a lockfile, one mise roots in its own folder, a `conf.d` folder's
+`mise.toml` or `.config/mise/mise.toml`, records its declaration alone when mise
+layers it last, and none when another does. Tools with no
 platform entries, such as `rust`, lock for the platforms the rest of the
 lockfile records. A tool list mise never loads as configuration
 ([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`

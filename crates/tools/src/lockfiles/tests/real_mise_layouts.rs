@@ -1250,3 +1250,30 @@ async fn real_mise_layouts_lock_no_tool_versions() {
     )
     .await;
 }
+
+/// A lockfile records the configurations mise writes to it and no others:
+/// `.config/mise.lock`, `mise/mise.lock` and `.mise/mise.lock` hold their
+/// folder's declaration of a tool the root `mise.toml` declares at another
+/// version, which mise locks in the root's own lockfile.
+#[tokio::test]
+async fn real_mise_layouts_lock_only_the_configurations_that_write_it() {
+    let root = shared("1.0.0");
+    let folder = format!(
+        "{}\"http:other\" = {{ version = \"1.0.0\", url = \"{{url}}\" }}\n",
+        shared("2.0.0")
+    );
+    for (config_path, lock) in [
+        (".config/mise.toml", ".config/mise.lock"),
+        ("mise/config.toml", "mise/mise.lock"),
+        (".mise/config.toml", ".mise/mise.lock"),
+    ] {
+        maintain_like_mise(
+            &[("mise.toml", root.as_str()), (config_path, folder.as_str())],
+            None,
+            lock,
+            "http:other",
+            config(),
+        )
+        .await;
+    }
+}
