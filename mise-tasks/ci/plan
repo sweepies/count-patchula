@@ -83,8 +83,10 @@ const GRAPHQL_READERS = [patchula-github patchula-datasource patchula-engine pat
 # runner's shared tool path, which builds every tool's argv, environment,
 # caches and credentials (lockfiles.rs, process.rs, caches.rs,
 # credentials.rs, context.rs) and checks out the files a run reads
-# (checkout.rs); the mise lock job (mise.rs); the job contract
-# (crates/lockfiles); the mise crate; the task; and the contract itself.
+# (checkout.rs); the mise lock job (mise.rs) and the manager's mise rules it
+# reads configurations, task files and lockfile names through
+# (crates/manager/src/mise.rs); the job contract (crates/lockfiles); the
+# mise crate; the task; and the contract itself.
 # No other ecosystem's lockfile code is on that path.
 const MISE_RELOCK_FILES = [
   crates/tools/src/lockfiles.rs
@@ -100,6 +102,7 @@ const MISE_RELOCK_FILES = [
   crates/tools/src/lockfiles/tests/real_mise_relock.rs
   crates/lockfiles/Cargo.toml
   crates/lockfiles/src/lib.rs
+  crates/manager/src/mise.rs
   mise-tasks/test/tools
 ]
 const MISE_RELOCK_PREFIXES = ["crates/mise/"]
