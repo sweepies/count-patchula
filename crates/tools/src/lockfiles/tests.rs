@@ -7327,6 +7327,7 @@ async fn packslip_is_not_run_beneath_a_writable_directory_another_user_owns() {
     let tools = volume.join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o2775)).unwrap();
+    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
     let owner = std::fs::metadata(&volume).unwrap().uid();
     let error = tools::tighten_ancestors(&tools, owner + 1).unwrap_err();
     assert!(

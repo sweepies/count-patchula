@@ -633,7 +633,9 @@ Kubernetes storage drivers create the volume root for root, and `fsGroup`
 then makes it group-writable (`root:10001`, mode `2775`). There the server
 logs `cannot install mise yet` naming the directory, and mise lookups and
 lockfiles fail. Give the volume to user 10001 once, for example with an init
-container:
+container. It runs as root, so it overrides a pod-level `runAsNonRoot: true`,
+and a namespace that enforces the restricted Pod Security Standard rejects it:
+there, chown the volume another way.
 
 ```yaml
 initContainers:
@@ -642,6 +644,7 @@ initContainers:
     command: ["chown", "10001:10001", "/var/lib/patchula"]
     securityContext:
       runAsUser: 0
+      runAsNonRoot: false
     volumeMounts:
       - name: data
         mountPath: /var/lib/patchula
