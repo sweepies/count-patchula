@@ -1245,13 +1245,11 @@ impl Runner {
                 .into_iter()
                 .filter_map(|entry| toml_edit::Document::parse(entry.toml).ok())
                 .collect();
-            if headers.iter().any(|header| {
-                header
-                    .as_item()
-                    .get("tools")
-                    .and_then(patchula_manager::mise_task_tools_refusal)
-                    .is_some()
-            }) {
+            if patchula_manager::mise_task_header_refusal(
+                headers.iter().map(|header| header.as_table()),
+            )
+            .is_some()
+            {
                 continue;
             }
             for header in &headers {

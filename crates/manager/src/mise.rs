@@ -494,6 +494,35 @@ pub fn task_tools_refusal(tools: &toml_edit::Item) -> Option<String> {
     })
 }
 
+/// Why mise drops a file task's `tools`, from its header's entries: mise
+/// merges every entry into one table before it reads them, tables key by
+/// key and any other value over the one before (`merge_header_value` in
+/// `src/task/mod.rs`), so two entries can make a tool mise refuses.
+pub fn task_header_refusal<'a>(
+    entries: impl IntoIterator<Item = &'a toml_edit::Table>,
+) -> Option<String> {
+    fn merge(into: &mut toml_edit::Table, from: &dyn toml_edit::TableLike) {
+        for (key, item) in from.iter() {
+            if let (Some(new), Some(old)) = (
+                item.as_table_like(),
+                into.get(key).and_then(toml_edit::Item::as_table_like),
+            ) {
+                let mut table = toml_edit::Table::new();
+                merge(&mut table, old);
+                merge(&mut table, new);
+                into.insert(key, toml_edit::Item::Table(table));
+            } else {
+                into.insert(key, item.clone());
+            }
+        }
+    }
+    let mut header = toml_edit::Table::new();
+    for entry in entries {
+        merge(&mut header, entry);
+    }
+    task_tools_refusal(header.get("tools")?)
+}
+
 /// The refusal of the first task among `tasks` whose `tools` mise refuses.
 fn tasks_refusal<'a>(
     tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
@@ -564,9 +593,7 @@ pub(super) fn extract(
             .into_iter()
             .filter_map(|entry| Some((Document::parse(entry.toml.clone()).ok()?, entry)))
             .collect();
-        let refusal = entries
-            .iter()
-            .find_map(|(header, _)| task_tools_refusal(header.as_item().get("tools")?));
+        let refusal = task_header_refusal(entries.iter().map(|(header, _)| header.as_table()));
         if let Some(why) = refusal {
             reader.skipped.push(Skipped {
                 manager: Manager::Mise,
@@ -2139,6 +2166,22 @@ impl crate::Ecosystem for Descriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mise merges a file task's header entries before it reads `tools`,
+    /// so a tool table split over two entries is one table: two selectors
+    /// there are refused, one is not.
+    #[test]
+    fn header_entries_merge_before_their_tools_are_read() {
+        let entries = |lines: &[&str]| -> Option<String> {
+            let docs: Vec<toml_edit::DocumentMut> =
+                lines.iter().map(|line| line.parse().unwrap()).collect();
+            task_header_refusal(docs.iter().map(|doc| doc.as_table()))
+        };
+        assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.gh.path = \"/x\""]).is_some());
+        assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.uv = \"0.13.1\""]).is_none());
+        assert!(entries(&["tools = { gh = \"2.0.0\" }", "tools.uv = [\"0.13.1\"]"]).is_some());
+        assert!(entries(&["description = \"x\""]).is_none());
+    }
 
     /// A mise dependency sidecar is mise's alone: no manager selects it,
     /// and only mise may write it, whatever its file name means elsewhere.

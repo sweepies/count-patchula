@@ -16,7 +16,8 @@ pub use mise::{
     loaded_by_name as mise_loaded_by_name, local_config as mise_local_config,
     lockfile as mise_lockfile, lockfile_of as mise_lockfile_of, sidecar as mise_sidecar,
     task_files_of as mise_task_files, task_header_entries as mise_task_header_entries,
-    task_tools_refusal as mise_task_tools_refusal, tools_file as mise_tools_file,
+    task_header_refusal as mise_task_header_refusal, task_tools_refusal as mise_task_tools_refusal,
+    tools_file as mise_tools_file,
 };
 mod cargo;
 mod chart_values;
