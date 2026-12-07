@@ -1070,6 +1070,88 @@ fn shared(version: &str) -> String {
     format!("[tools]\n\"http:shared\" = {{ version = \"{version}\", url = \"{{url}}\" }}\n")
 }
 
+/// Configurations that share a lockfile and declare one tool at different
+/// versions. mise writes an entry for each configuration of one root, the
+/// one it layers last first: a folder's `conf.d` files and `config.toml`,
+/// `mise.toml` and `.mise.toml`, an environment's files. A configuration
+/// mise roots in its own folder, a `conf.d` folder's `mise.toml` or
+/// `.config/mise/mise.toml`, replaces the others' declaration, or gives way
+/// to theirs. Each lockfile also records a tool no other file declares.
+#[tokio::test]
+async fn real_mise_layouts_lock_every_declaration_mise_writes() {
+    let declare = |version: &str, other: bool| {
+        let mut text = shared(version);
+        if other {
+            text.push_str("\"http:other\" = { version = \"1.0.0\", url = \"{url}\" }\n");
+        }
+        text
+    };
+    // Each case: its files, the `MISE_ENV` it locks under, and the lock.
+    type Case<'a> = (Vec<(&'a str, String)>, Option<&'a str>, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            vec![
+                ("mise/config.toml", declare("1.0.0", true)),
+                ("mise/conf.d/x.toml", declare("2.0.0", false)),
+                ("mise/conf.d/y.toml", declare("3.0.0", false)),
+            ],
+            None,
+            "mise/mise.lock",
+        ),
+        (
+            vec![
+                (".mise.toml", declare("1.0.0", true)),
+                ("mise.toml", declare("2.0.0", false)),
+            ],
+            None,
+            "mise.lock",
+        ),
+        (
+            vec![
+                (
+                    ".config/mise/conf.d/folder/mise.toml",
+                    declare("1.0.0", true),
+                ),
+                (".config/mise/mise.toml", declare("2.0.0", false)),
+                (".config/mise/config.toml", declare("3.0.0", false)),
+            ],
+            None,
+            ".config/mise/mise.lock",
+        ),
+        (
+            vec![
+                ("mise/config.toml", declare("1.0.0", true)),
+                ("mise/conf.d/folder/mise.toml", declare("2.0.0", false)),
+            ],
+            None,
+            "mise/mise.lock",
+        ),
+        (
+            vec![
+                ("mise.ci.toml", declare("1.0.0", true)),
+                (".mise.ci.toml", declare("2.0.0", false)),
+            ],
+            Some("ci"),
+            "mise.ci.lock",
+        ),
+        (
+            vec![
+                ("mise/config.ci.toml", declare("1.0.0", true)),
+                ("mise/conf.d/folder/mise.ci.toml", declare("2.0.0", false)),
+            ],
+            Some("ci"),
+            "mise/mise.ci.lock",
+        ),
+    ];
+    for (files, env, lock) in cases {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        maintain_like_mise(&files, env, lock, "http:other", config()).await;
+    }
+}
+
 /// A configuration in a folder includes task files from the folder it
 /// configures: `mise/config.toml` including `mise/tasks.toml` makes that a
 /// task file of the repository root, not a tool list beside

@@ -1209,6 +1209,106 @@ pub fn lockfile_of(path: &str) -> Option<String> {
     })
 }
 
+/// The files mise reads tools from in a directory, lowest precedence
+/// first, as `DEFAULT_CONFIG_FILENAMES` in mise 2026.12.0's
+/// `src/config/mod.rs` lays them out (`MISE_CONFIG_FILENAMES`, then
+/// `env_config_patterns` for an environment); `*` is any one name, and
+/// `{env}` an environment.
+const LAYERS: &[&str] = &[
+    ".tool-versions",
+    ".config/mise/conf.d/*",
+    ".config/mise/conf.d/*/mise.toml",
+    ".config/mise/config.toml",
+    ".config/mise/mise.toml",
+    ".config/mise.toml",
+    ".mise/conf.d/*",
+    ".mise/conf.d/*/mise.toml",
+    ".mise/config.toml",
+    "mise/conf.d/*",
+    "mise/conf.d/*/mise.toml",
+    "mise/config.toml",
+    "mise.toml",
+    ".mise.toml",
+    ".config/mise/conf.d/*/mise.{env}.toml",
+    ".config/mise/config.{env}.toml",
+    ".config/mise.{env}.toml",
+    "mise/conf.d/*/mise.{env}.toml",
+    "mise/config.{env}.toml",
+    "mise.{env}.toml",
+    ".mise/conf.d/*/mise.{env}.toml",
+    ".mise/config.{env}.toml",
+    ".mise.{env}.toml",
+];
+
+/// Where mise layers the tools file at `path` among the others, as a key
+/// that sorts lowest precedence first: a directory nearer the root before
+/// one below it, then the order of `LAYERS` in a directory, then the
+/// path, as mise takes a glob's matches in order. mise reads the files
+/// from the directory it runs in up to the root and lets each override
+/// the ones before it (`load_config_paths`). `None` for a file mise reads
+/// no tools from.
+pub fn layer(path: &str) -> Option<(usize, usize, &str)> {
+    let leaf = leaf(path);
+    let root = if leaf == ".tool-versions" {
+        &path[..path.len() - leaf.len()]
+    } else {
+        config_root(path)?
+    };
+    let depth = root.split('/').filter(|part| !part.is_empty()).count();
+    // The path below its directory, with an environment written `{env}`.
+    let below = &path[root.len()..];
+    let shape = match config_env(leaf) {
+        Some(env) if !local_config(leaf) => {
+            let at = below.len() - leaf.len();
+            format!(
+                "{}{}",
+                &below[..at],
+                leaf.replacen(&format!(".{env}."), ".{env}.", 1)
+            )
+        }
+        _ => below.to_owned(),
+    };
+    let parts: Vec<&str> = shape.split('/').collect();
+    let index = LAYERS.iter().position(|layer| {
+        let pattern: Vec<&str> = layer.split('/').collect();
+        pattern.len() == parts.len()
+            && pattern
+                .iter()
+                .zip(&parts)
+                .all(|(want, part)| *want == "*" || want == part)
+    })?;
+    Some((depth, index, path))
+}
+
+/// The directory mise roots the configuration at `path` in
+/// (`spelled_config_root` in mise 2026.12.0's
+/// `src/config/config_file/config_root.rs`): the project for most names,
+/// but its own folder for a `conf.d` folder's `mise.toml` and for
+/// `.config/mise/mise.toml`. mise keeps one tool's requests from the
+/// configurations of one root together, and lets a configuration of
+/// another root replace them. `None` for a path mise reads no configuration
+/// from.
+pub fn owner_root(path: &str) -> Option<&str> {
+    let root = config_root(path)?;
+    let leaf = leaf(path);
+    let parent = &path[..path.len() - leaf.len()];
+    let folder = parent.trim_end_matches('/');
+    let parent_name = folder.rsplit('/').next().unwrap_or(folder);
+    let above = folder.rsplit_once('/').map_or("", |(up, _)| up);
+    let owner = above.rsplit_once('/').map_or("", |(up, _)| up);
+    let fragment = leaf.starts_with("mise.")
+        && !parent_name.starts_with('.')
+        && above.rsplit('/').next() == Some("conf.d")
+        && matches!(owner.rsplit('/').next(), Some("mise" | ".mise"));
+    let config_mise = matches!(leaf, "mise.toml" | "mise.local.toml")
+        && (folder == ".config/mise" || folder.ends_with("/.config/mise"));
+    Some(if fragment || config_mise {
+        parent
+    } else {
+        root
+    })
+}
+
 /// Whether `path` is a lockfile mise writes for configurations the Count
 /// reads: `mise.lock`, or an environment's `mise.<env>.lock`. A local
 /// configuration's lockfile is the checkout's own, as the configuration is.
@@ -2166,6 +2266,64 @@ impl crate::Ecosystem for Descriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tools files sort in the order mise layers them, lowest precedence
+    /// first: a directory nearer the root first, then `.tool-versions`,
+    /// each folder's `conf.d`, `config.toml` and `mise.toml`,
+    /// `.config/mise.toml`, `mise.toml`, `.mise.toml`, then the
+    /// environment files in mise's order, a glob's matches by name.
+    #[test]
+    fn tools_files_sort_as_mise_layers_them() {
+        let mut paths = vec![
+            "app/mise.toml",
+            ".mise.ci.toml",
+            "mise.ci.toml",
+            "mise/config.ci.toml",
+            ".config/mise.ci.toml",
+            ".config/mise/config.ci.toml",
+            ".mise.toml",
+            "mise.toml",
+            "mise/config.toml",
+            "mise/conf.d/b.toml",
+            "mise/conf.d/a.toml",
+            ".mise/config.toml",
+            ".mise/conf.d/folder/mise.toml",
+            ".config/mise.toml",
+            ".config/mise/mise.toml",
+            ".config/mise/config.toml",
+            ".config/mise/conf.d/folder/mise.toml",
+            ".config/mise/conf.d/x.toml",
+            ".tool-versions",
+            "app/.tool-versions",
+        ];
+        paths.sort_by_key(|path| layer(path).unwrap());
+        assert_eq!(
+            paths,
+            [
+                ".tool-versions",
+                ".config/mise/conf.d/x.toml",
+                ".config/mise/conf.d/folder/mise.toml",
+                ".config/mise/config.toml",
+                ".config/mise/mise.toml",
+                ".config/mise.toml",
+                ".mise/conf.d/folder/mise.toml",
+                ".mise/config.toml",
+                "mise/conf.d/a.toml",
+                "mise/conf.d/b.toml",
+                "mise/config.toml",
+                "mise.toml",
+                ".mise.toml",
+                ".config/mise/config.ci.toml",
+                ".config/mise.ci.toml",
+                "mise/config.ci.toml",
+                "mise.ci.toml",
+                ".mise.ci.toml",
+                "app/.tool-versions",
+                "app/mise.toml",
+            ]
+        );
+        assert_eq!(layer("Cargo.toml"), None);
+    }
 
     /// mise merges a file task's header entries before it reads `tools`,
     /// so a tool table split over two entries is one table: two selectors

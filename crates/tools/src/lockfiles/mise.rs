@@ -776,8 +776,9 @@ fn shared_options(requests: &[Request]) -> Option<BTreeMap<String, Value>> {
         .then_some(first)
 }
 
-/// A tool a task installs again, merged into its declaration in the
-/// configuration. mise locks one version with other options as an entry of its
+/// A tool declared again, by a task or by another configuration that writes
+/// the same lockfile, merged into the declaration before it. mise locks one
+/// version with other options as an entry of its
 /// own, which one declaration cannot express, so options must agree; another
 /// version with the same options is requested beside the first, as a string
 /// or, with options, as one table per version. `None` leaves it as declared.
@@ -1134,7 +1135,9 @@ impl Runner {
                     })
             })
             .collect();
-        paths.sort_by_key(|path| path.len());
+        // In the order mise layers them, so a later declaration of a tool
+        // overrides an earlier one as mise's does.
+        paths.sort_by_key(|path| patchula_manager::mise_config_layer(path));
         // A file the repository gives the mise manager that mise reads
         // neither by its name nor as a task file is a tool list only, and a
         // mise.lock beside it records that list alone: mise reads the lock
@@ -1171,24 +1174,48 @@ impl Runner {
                 }
             }
         }
+        // Each tool declared by configurations that write this lockfile
+        // itself, rather than one above it or a `.tool-versions`, with the
+        // root mise gives them (`mise_owner_root`).
+        let mut own: BTreeMap<String, &str> = BTreeMap::new();
         for path in paths {
             let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
+            // mise keeps a tool's requests from the configurations of one
+            // root together and writes an entry for each that writes this
+            // lockfile, the one it layers last first; a configuration of
+            // another root replaces them (`get_tools_to_lock` in mise's
+            // `src/cli/lock.rs`). One that writes another lockfile, or a
+            // `.tool-versions`, which mise folds into no lockfile there,
+            // gives way to the configuration mise layers after it.
+            let writes_here = !path.ends_with(".tool-versions")
+                && patchula_manager::mise_lockfile_of(path).as_deref() == Some(lock_path.as_str());
+            let owner = patchula_manager::mise_owner_root(path).unwrap_or_default();
             for (name, pin) in pins(path, &text)? {
                 if !selected.contains(&lock_key(&name)) {
                     continue;
                 }
-                match pin {
+                let item = match pin {
+                    Pin::Words(words) if words.len() == 1 => toml_edit::value(words[0].as_str()),
                     Pin::Words(words) => {
-                        if words.len() == 1 {
-                            tools[name.as_str()] = toml_edit::value(words[0].as_str());
-                        } else {
-                            tools[name.as_str()] =
-                                toml_edit::value(words.into_iter().collect::<toml_edit::Array>());
-                        }
+                        toml_edit::value(words.into_iter().collect::<toml_edit::Array>())
                     }
-                    Pin::Spec(spec) => {
-                        tools.insert(name.as_str(), spec);
+                    Pin::Spec(spec) => spec,
+                };
+                match tools.get(&name) {
+                    // The declaration mise layers last comes first, as mise
+                    // writes the entries.
+                    Some(declared) if writes_here && own.get(&name) == Some(&owner) => {
+                        let both = merged(&name, &item, declared)?.unwrap_or(item);
+                        tools.insert(&name, both);
                     }
+                    _ => {
+                        tools.insert(&name, item);
+                    }
+                }
+                if writes_here {
+                    own.insert(name, owner);
+                } else {
+                    own.remove(&name);
                 }
             }
             if path.ends_with(".tool-versions") {

@@ -42,7 +42,12 @@ beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
 `.config/mise.ci.toml` in that environment's `mise.ci.lock` beside it, which
 `mise lock` writes under `MISE_ENV=ci`. A `mise.toml` in a subdirectory is
 locked by a `mise.lock` of its own, and with none beside it the Count updates
-the manifest alone. Tools with no
+the manifest alone. Configurations that write one lockfile and declare one tool
+lock it as mise does: each version, the one mise layers last first, from
+configurations mise roots together (a folder's `conf.d` files and
+`config.toml`, `mise.toml` and `.mise.toml`); a `conf.d` folder's
+`mise.toml`, `.config/mise/mise.toml` or a configuration above replaces the
+declaration of the others, or gives way to it, in mise's order. Tools with no
 platform entries, such as `rust`, lock for the platforms the rest of the
 lockfile records. A tool list mise never loads as configuration
 ([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
