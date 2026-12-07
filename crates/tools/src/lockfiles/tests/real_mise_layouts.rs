@@ -736,7 +736,7 @@ fn locks_below(dir: &Path) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Compares the lockfile each tool of the placement layout `name` lands
-/// in, as the Count's lockfile jobs address it (`mise_root`) and as
+/// in, as the Count's lockfile jobs address it (`mise_lock`) and as
 /// `mise lock` writes it. The Count reads the layout through a file set
 /// that lists every file, so the comparison covers each one.
 async fn check_placement(name: &str) {
@@ -793,10 +793,9 @@ async fn check_placement(name: &str) {
     let count: BTreeSet<(String, String)> = count_dependencies(&tree, &listed_config())
         .iter()
         .map(|dep| {
-            let root = patchula_lockfiles::mise_root(dep).unwrap();
             (
                 dep.name.trim_start_matches("github:acme/").to_owned(),
-                context::join(root, "mise.lock"),
+                patchula_lockfiles::mise_lock(dep).unwrap(),
             )
         })
         .collect();
@@ -817,10 +816,8 @@ async fn real_mise_layouts_lock_task_tools_with_their_configuration() {
 }
 
 /// mise writes an environment configuration's tools to `mise.<env>.lock`
-/// beside it; the Count's lockfile job for a tool there addresses
-/// `mise.lock`.
+/// beside it, and the Count's lockfile job for a tool there addresses it.
 #[tokio::test]
-#[ignore = "the Count addresses mise.lock for an environment configuration, which mise locks in mise.<env>.lock"]
 async fn real_mise_layouts_lock_an_environment_configuration_in_its_own_lock() {
     check_placement("an environment configuration").await;
 }
@@ -900,4 +897,81 @@ async fn real_mise_layouts_maintain_a_lock_beside_a_listed_tool_list() {
         plan.action()
     );
     assert_eq!(plan.contents()["crates/x/mise.lock"], expected);
+}
+
+/// An environment configuration's lockfile, `mise.ci.lock` beside
+/// `mise.ci.toml`: lockfile maintenance relocks it with that configuration's
+/// tools under `MISE_ENV=ci`, and writes what `mise lock` writes there,
+/// while `mise.lock` keeps the base configuration's.
+#[tokio::test]
+async fn real_mise_layouts_maintain_an_environment_lock() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
+    let tool =
+        |name: &str| format!("\"http:{name}\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n");
+    let base = format!("[tools]\n{}", tool("base"));
+    let ci = format!("[tools]\n{}{}", tool("ci-a"), tool("ci-b"));
+    let temp = tempfile::tempdir().unwrap();
+    // What `mise lock` writes for both configurations under `MISE_ENV=ci`.
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(
+        &sandbox,
+        &[
+            ("mise.toml".into(), base.clone()),
+            ("mise.ci.toml".into(), ci.clone()),
+        ],
+    );
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[("MISE_ENV", "ci")],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let base_lock = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    let expected = std::fs::read_to_string(sandbox.join("mise.ci.lock")).unwrap();
+    assert!(
+        !base_lock.contains("ci-a") && expected.contains("ci-a"),
+        "{base_lock}\n{expected}"
+    );
+    // The committed environment lock lacks ci-b's platform entry, which
+    // maintenance fills in.
+    let header = "[tools.\"http:ci-b\".\"platforms.linux-x64\"]";
+    let start = expected
+        .find(header)
+        .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    let files = BTreeMap::from([
+        ("mise.toml".to_string(), base),
+        ("mise.lock".into(), base_lock),
+        ("mise.ci.toml".into(), ci),
+        ("mise.ci.lock".into(), stale),
+    ]);
+    let config = config();
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(files.clone(), false, false)),
+    }));
+    let mut snapshot = snapshot(&files);
+    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents().keys().collect::<Vec<_>>(),
+        ["mise.ci.lock"],
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(plan.contents()["mise.ci.lock"], expected);
 }

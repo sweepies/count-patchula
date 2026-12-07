@@ -2268,6 +2268,7 @@ async fn cargo_jobs_address_the_lock_as_it_stands() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         };
         runner
             .cargo_update(
@@ -5317,6 +5318,7 @@ async fn python_locks_use_uv_and_poetry_with_the_project_interpreter() {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             }])
             .content(
                 "pyproject.toml",
@@ -5552,6 +5554,7 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         }])
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -6352,6 +6355,7 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         }]
     );
     assert_eq!(plan.changes()[0].advisories[0].id, "RUSTSEC-2023-0071");
@@ -6450,6 +6454,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         }]
     );
     // A copy left at the vulnerable version fails the read-back, though
@@ -6702,6 +6707,7 @@ async fn cargo_jobs_move_only_the_crates_io_entry_of_their_package() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         };
         runner
             .cargo_update(
@@ -7630,6 +7636,7 @@ fn an_in_range_release_moves_a_direct_crate_through_its_lockfile_alone() {
             publish_age_allow: false,
             wait_hours: 24,
             registries: Default::default(),
+            lockfile: None,
         }]
     );
     assert_eq!(plan.changes()[0].value, None);
@@ -7815,6 +7822,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     publish_age_allow: false,
                     wait_hours: 0,
                     registries: Default::default(),
+                    lockfile: None,
                 }])
                 .changes(vec![patchula_update::Change {
                     registry: None,
@@ -9235,10 +9243,16 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/.miserc.toml", "00000000000000", false, false, false, false),
     (".config/mise.toml", "00000000000000", true, false, false, false),
     ("sub/dir/.config/mise.toml", "00000000000000", true, false, false, false),
-    ("mise/config.toml", "00000000000000", false, false, false, false),
-    ("sub/dir/mise/config.toml", "00000000000000", false, false, false, false),
-    (".mise/config.toml", "00000000000000", false, false, false, false),
-    ("sub/dir/.mise/config.toml", "00000000000000", false, false, false, false),
+    ("mise/config.toml", "00000000000000", true, false, false, false),
+    ("sub/dir/mise/config.toml", "00000000000000", true, false, false, false),
+    (".mise/config.toml", "00000000000000", true, false, false, false),
+    ("sub/dir/.mise/config.toml", "00000000000000", true, false, false, false),
+    ("mise.ci.toml", "00000000000000", true, false, false, false),
+    ("sub/dir/.config/mise.ci.toml", "00000000000000", true, false, false, false),
+    ("mise.ci.local.toml", "00000000000000", false, false, false, false),
+    ("mise.ci.lock", "00000000000000", true, true, false, false),
+    ("sub/dir/mise.ci.lock", "00000000000000", true, true, false, false),
+    ("mise.local.lock", "00000000000000", false, false, false, false),
     ("pom.xml", "00000000000000", false, false, false, false),
     ("sub/dir/pom.xml", "00000000000000", false, false, false, false),
     ("settings.xml", "00000000000000", false, false, false, false),
@@ -9600,6 +9614,7 @@ async fn cargo_package_job_with_unparseable_versions_still_updates() {
         publish_age_allow: false,
         wait_hours: 0,
         registries: Default::default(),
+        lockfile: None,
     }])
     .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -10056,6 +10071,7 @@ async fn a_flake_job_for_an_input_the_lock_lacks_fails() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         }])
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -10409,6 +10425,7 @@ async fn a_gradle_wrapper_job_takes_the_wrapper_path() {
         publish_age_allow: false,
         wait_hours: 0,
         registries: Default::default(),
+        lockfile: None,
     }])
     .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -10475,6 +10492,7 @@ fn actions_job() -> Job {
         publish_age_allow: false,
         wait_hours: 0,
         registries: Default::default(),
+        lockfile: None,
     }
 }
 

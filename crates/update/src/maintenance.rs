@@ -34,7 +34,7 @@ pub fn maintenance(
         if job.ecosystem == Ecosystem::Mise {
             job.registries = dependencies
                 .iter()
-                .filter(|dep| patchula_lockfiles::mise_root(dep) == Some(job.directory.as_str()))
+                .filter(|dep| patchula_lockfiles::mise_lock(dep) == Some(job.mise_lock()))
                 .filter_map(|dep| {
                     Some((
                         dep.name.clone(),

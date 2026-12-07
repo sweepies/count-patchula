@@ -1112,6 +1112,88 @@ pub fn config_root(path: &str) -> Option<&str> {
     .then_some(dir)
 }
 
+/// The environment of a configuration named `leaf`, as mise's
+/// `extract_env_from_config_path` (`src/lockfile.rs`) reads it with
+/// `^(?:\.?mise|config)\.([^.]+)(?:\.local)?\.toml$`: `ci` for
+/// `mise.ci.toml`, `.mise.ci.toml`, `config.ci.toml` or `mise.ci.local.toml`,
+/// none for a base or plain local one.
+fn config_env(leaf: &str) -> Option<&str> {
+    let stem = leaf.strip_suffix(".toml")?;
+    let stem = stem.strip_suffix(".local").unwrap_or(stem);
+    let env = [".mise.", "mise.", "config."]
+        .iter()
+        .find_map(|prefix| stem.strip_prefix(prefix))?;
+    (!env.is_empty() && !env.contains('.') && env != "local").then_some(env)
+}
+
+/// Whether mise counts a configuration named `leaf` as local, a file each
+/// checkout keeps for itself: one with `.local.` in its name
+/// (`is_local_config` in `src/lockfile.rs`).
+pub fn local_config(leaf: &str) -> bool {
+    leaf.contains(".local.")
+}
+
+/// Whether `path` is a file mise reads tools from by its name, as the Count
+/// does: a configuration (`config_root`) other than a `.miserc.toml`, which
+/// holds settings only, and a local one, which each checkout keeps for
+/// itself (`local_config`); or a `.tool-versions`.
+pub fn tools_file(path: &str) -> bool {
+    let leaf = leaf(path);
+    leaf == ".tool-versions" || (config_file(path) && !miserc(path) && !local_config(leaf))
+}
+
+/// The lockfile mise writes the tools of the configuration at `path` to
+/// (`lockfile_path_for_config` in mise 2026.12.0's `src/lockfile.rs`):
+/// `mise.lock` beside it, `mise.<env>.lock` for an environment
+/// configuration, and `.local` in either name for a local one. A `conf.d`
+/// file, and a `conf.d` folder's `mise.toml`, share the lockfile of the
+/// folder that holds `conf.d`. `None` for a path mise reads no
+/// configuration from.
+pub fn lockfile_of(path: &str) -> Option<String> {
+    config_root(path)?;
+    let leaf = leaf(path);
+    let local = if local_config(leaf) { ".local" } else { "" };
+    let name = match config_env(leaf) {
+        Some(env) => format!("mise.{env}{local}.lock"),
+        None => format!("mise{local}.lock"),
+    };
+    let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let parent_name = parent.rsplit('/').next().unwrap_or(parent);
+    let above =
+        |dir: &'_ str| -> String { dir.rsplit_once('/').map_or("", |(up, _)| up).to_owned() };
+    // `is_conf_d_folder_file` in `src/config/mod.rs`: a `mise.*.toml` in a
+    // folder of a `conf.d` that `mise` or `.mise` holds.
+    let owner = above(&above(parent));
+    let folder_fragment = leaf.starts_with("mise.")
+        && !parent_name.starts_with('.')
+        && above(parent).rsplit('/').next() == Some("conf.d")
+        && matches!(owner.rsplit('/').next(), Some("mise" | ".mise"));
+    let dir = if parent_name == "conf.d" {
+        above(parent)
+    } else if folder_fragment {
+        above(&above(parent))
+    } else {
+        parent.to_owned()
+    };
+    Some(if dir.is_empty() {
+        name
+    } else {
+        format!("{dir}/{name}")
+    })
+}
+
+/// Whether `path` is a lockfile mise writes for configurations the Count
+/// reads: `mise.lock`, or an environment's `mise.<env>.lock`. A local
+/// configuration's lockfile is the checkout's own, as the configuration is.
+pub fn lockfile(path: &str) -> bool {
+    let leaf = leaf(path);
+    leaf == "mise.lock"
+        || leaf
+            .strip_prefix("mise.")
+            .and_then(|rest| rest.strip_suffix(".lock"))
+            .is_some_and(|env| !env.is_empty() && !env.contains('.') && env != "local")
+}
+
 /// Whether `path` is a mise configuration file: one `config_root` names a
 /// directory for.
 pub(crate) fn config_file(path: &str) -> bool {

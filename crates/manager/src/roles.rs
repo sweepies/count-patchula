@@ -275,8 +275,8 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
             // A package backend mise runs in the project reads its settings.
             roles.registry = crate::mise::config_file(path) || crate::mise::backend_settings(path);
             roles.settings = crate::mise::config_file(path);
-            roles.read = named(MISE_SELECTED, path);
-            roles.writable = named(lock_names(Manager::Mise).supported, path);
+            roles.read = crate::mise::tools_file(path);
+            roles.writable = crate::mise::lockfile(path);
         }
         Manager::Nix => {
             roles.writable = named(lock_names(Manager::Nix).supported, path);

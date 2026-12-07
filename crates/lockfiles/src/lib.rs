@@ -76,6 +76,10 @@ pub struct Job {
     /// project's `[env]` or `[settings]` name one the Count follows: `mise
     /// lock` must resolve the tool there too. Only mise jobs carry any.
     pub registries: BTreeMap<String, String>,
+    /// The lockfile a mise job writes in `directory`, when it is not
+    /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
+    /// other job names one.
+    pub lockfile: Option<String>,
 }
 impl Job {
     /// A job that asks `ecosystem`'s tool to move `scope` in `directory`,
@@ -89,7 +93,15 @@ impl Job {
             publish_age_allow: false,
             wait_hours: 0,
             registries: BTreeMap::new(),
+            lockfile: None,
         }
+    }
+    /// The path of the lockfile a mise job writes.
+    pub fn mise_lock(&self) -> String {
+        join(
+            &self.directory,
+            self.lockfile.as_deref().unwrap_or(MISE_LOCK),
+        )
     }
     /// The package a targeted job moves.
     pub fn package(&self) -> Option<&str> {
@@ -115,8 +127,8 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash. `registries` appears only when a job has
-// any, so a job without leaves the hash as it was.
+// feeds the Patchula-Plan hash. `registries` and `lockfile` appear only when
+// a job has them, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -132,7 +144,7 @@ impl Serialize for Job {
                 target.as_deref(),
             ),
         };
-        let mut state = serializer.serialize_struct("Job", 9)?;
+        let mut state = serializer.serialize_struct("Job", 10)?;
         state.serialize_field("ecosystem", &self.ecosystem)?;
         state.serialize_field("directory", &self.directory)?;
         state.serialize_field("package", &package)?;
@@ -145,6 +157,10 @@ impl Serialize for Job {
             state.skip_field("registries")?;
         } else {
             state.serialize_field("registries", &self.registries)?;
+        }
+        match &self.lockfile {
+            Some(lockfile) => state.serialize_field("lockfile", lockfile)?,
+            None => state.skip_field("lockfile")?,
         }
         state.end()
     }
@@ -219,15 +235,20 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
         .map(|path| self::directory(path))
 }
 
-/// The directory whose `mise.lock` records `dep`, when it is a mise tool: a
-/// lockfile records the configuration beside it and above it, never below,
-/// so a nested mise.toml is locked by a mise.lock of its own, and a task
-/// file is locked with the config that includes it.
-pub fn mise_root(dep: &Dependency) -> Option<&str> {
+/// mise's lockfile name for a directory's base configurations.
+const MISE_LOCK: &str = "mise.lock";
+
+/// The lockfile that records `dep`, when it is a mise tool: the one mise
+/// writes its configuration's tools to (`mise_lockfile_of`), such as
+/// `mise.lock` beside it or `mise.ci.lock` for `mise.ci.toml`, a task
+/// file's being that of the configuration that includes it. A
+/// `.tool-versions`, or a tool list the repository gives the manager, is
+/// recorded by the `mise.lock` beside it.
+pub fn mise_lock(dep: &Dependency) -> Option<String> {
     (dep.manager == Manager::Mise).then(|| {
-        dep.included_by
-            .as_deref()
-            .map_or_else(|| directory(&dep.file), directory)
+        let config = dep.included_by.as_deref().unwrap_or(&dep.file);
+        patchula_manager::mise_lockfile_of(config)
+            .unwrap_or_else(|| join(directory(config), MISE_LOCK))
     })
 }
 
@@ -249,23 +270,22 @@ pub fn job(
 ) -> Result<Option<Job>, String> {
     let root = match dep.manager {
         Manager::Mise => {
-            let root = mise_root(dep).expect("a mise dependency");
-            if !lock_names(Manager::Mise)
-                .supported
-                .iter()
-                .any(|lock| paths.contains(&join(root, lock)))
-            {
+            let lock = mise_lock(dep).expect("a mise dependency");
+            if !paths.contains(&lock) {
                 return Ok(None);
             }
             let mut job = Job::new(
                 Ecosystem::Mise,
-                root,
+                directory(&lock),
                 Scope::Package {
                     package: dep.name.clone(),
                     current: Some(dep.current.clone()),
                     target: update.new_version.clone().or(update.new_value.clone()),
                 },
             );
+            job.lockfile = Some(leaf(&lock))
+                .filter(|name| *name != MISE_LOCK)
+                .map(str::to_owned);
             // `mise lock` runs on a tools-only configuration, without the
             // `[env]` that sends the tool to its registry: the job names it.
             if let Some(registry) = &dep.registry {
@@ -544,6 +564,7 @@ pub fn job(
         // the others still carry it into the plan fingerprint.
         wait_hours: update.policy.as_ref().map_or(0, |policy| policy.wait_hours),
         registries: BTreeMap::new(),
+        lockfile: None,
     }))
 }
 
@@ -553,6 +574,9 @@ enum Refresh {
     /// A supported lockfile of any listed manager claims the directory;
     /// the run needs one of them enabled in `config.managers`.
     Locks(&'static [Manager]),
+    /// Any lockfile mise writes for configurations the Count reads:
+    /// `mise.lock`, or an environment's `mise.<env>.lock`.
+    MiseLocks,
     /// `Locks`, but only beside a manifest of the same managers.
     LocksBesideManifest(&'static [Manager]),
     /// The managers' manifest files are the work itself.
@@ -588,6 +612,7 @@ impl Refresh {
                     .any(|m| lock_names(*m).supported.contains(&leaf))
                     && enabled(managers)
             }
+            Self::MiseLocks => patchula_manager::mise_lockfile(leaf) && enabled(&[Manager::Mise]),
             Self::LocksBesideManifest(managers) => {
                 managers
                     .iter()
@@ -612,7 +637,7 @@ fn refresh(ecosystem: Ecosystem) -> Refresh {
         Ecosystem::Cargo => Refresh::Locks(&[Manager::Cargo]),
         Ecosystem::Go => Refresh::Manifests(&[Manager::Go]),
         Ecosystem::Terraform => Refresh::Locks(&[Manager::Terraform]),
-        Ecosystem::Mise => Refresh::Locks(&[Manager::Mise]),
+        Ecosystem::Mise => Refresh::MiseLocks,
         Ecosystem::Python => Refresh::Locks(&[Manager::Pyproject]),
         Ecosystem::GradleWrapper | Ecosystem::FluxBundle => Refresh::Never,
         Ecosystem::Dotnet => Refresh::Locks(&[Manager::Nuget]),
@@ -686,7 +711,11 @@ pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeSet<Job> 
         else {
             continue;
         };
-        jobs.insert(Job::new(ecosystem, directory(path), Scope::Directory));
+        let mut job = Job::new(ecosystem, directory(path), Scope::Directory);
+        if ecosystem == Ecosystem::Mise && leaf != MISE_LOCK {
+            job.lockfile = Some(leaf.to_owned());
+        }
+        jobs.insert(job);
     }
     jobs
 }

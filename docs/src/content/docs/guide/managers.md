@@ -19,7 +19,7 @@ becomes `version: "3"`.
 | `npm` | `package.json`, `pnpm-workspace.yaml` and `.yarnrc.yml` catalogs, `.nvmrc`, `.node-version`, `.npmrc` registries | `package-lock.json`, `npm-shrinkwrap.json`, `aube-lock.yaml`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | `bun` | `package.json` when `npm` is off | `bun.lock` |
 | `github-actions` | `.github/workflows/*.yml`, `.forgejo/workflows/*.yml`, `.gitea/workflows/*.yml` (each also `.yaml`), `action.yml`, `action.yaml` | |
-| `mise` | `mise.toml`, `.mise.toml`, `.tool-versions` | `mise.lock` |
+| `mise` | `mise.toml`, `.mise.toml`, `.tool-versions` | `mise.lock`, `mise.<env>.lock` |
 | `cargo` | `Cargo.toml`, `rust-toolchain`, `rust-toolchain.toml` | `Cargo.lock` |
 | `go` | `go.mod` | `go.sum` |
 | `dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile` | |

@@ -228,6 +228,7 @@ fn lock_jobs_keep_their_serialized_field_layout() {
         publish_age_allow: false,
         wait_hours: 0,
         registries: Default::default(),
+        lockfile: None,
     };
     assert_eq!(
         serde_json::to_string(&targeted).unwrap(),
@@ -241,6 +242,7 @@ fn lock_jobs_keep_their_serialized_field_layout() {
         publish_age_allow: false,
         wait_hours: 0,
         registries: Default::default(),
+        lockfile: None,
     };
     assert_eq!(
         serde_json::to_string(&whole).unwrap(),
@@ -887,6 +889,7 @@ fn an_in_range_release_is_a_lock_only_plan_for_bundler_composer_and_pyproject() 
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             }],
             "{manager}"
         );
@@ -2156,6 +2159,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             };
             let json = serde_json::to_string(&directory).unwrap();
             assert_eq!(
@@ -2177,6 +2181,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             };
             let json = serde_json::to_string(&targeted).unwrap();
             assert_eq!(
@@ -2203,6 +2208,7 @@ mod goldens {
                     publish_age_allow: false,
                     wait_hours: 0,
                     registries: Default::default(),
+                    lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
             ),
@@ -2219,6 +2225,7 @@ mod goldens {
                     publish_age_allow: false,
                     wait_hours: 0,
                     registries: Default::default(),
+                    lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":"1.0.0","target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
             ),
@@ -2235,6 +2242,7 @@ mod goldens {
                     publish_age_allow: false,
                     wait_hours: 0,
                     registries: Default::default(),
+                    lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":null,"target":"2.0.0","lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
             ),
@@ -2247,6 +2255,7 @@ mod goldens {
                     publish_age_allow: false,
                     wait_hours: 0,
                     registries: Default::default(),
+                    lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":null,"current":null,"target":null,"lock_only":true,"publish_age_allow":false,"wait_hours":0}"#,
             ),
@@ -2268,6 +2277,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Cargo,
@@ -2281,6 +2291,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Node,
@@ -2290,6 +2301,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Cargo,
@@ -2303,6 +2315,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Cargo,
@@ -2312,6 +2325,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Nix,
@@ -2325,6 +2339,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Php,
@@ -2334,6 +2349,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
         ];
         let set: BTreeSet<Job> = jobs.into_iter().collect();
@@ -2361,6 +2377,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
             Job {
                 ecosystem: Ecosystem::Node,
@@ -2370,6 +2387,7 @@ mod goldens {
                 publish_age_allow: false,
                 wait_hours: 0,
                 registries: Default::default(),
+                lockfile: None,
             },
         ];
         let built = fingerprint(FingerprintStage::Built {

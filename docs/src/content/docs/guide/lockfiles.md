@@ -29,14 +29,20 @@ commit. If the tool fails, nothing is published.
 | `packages.lock.json` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `Gemfile.lock` | Bundler | `bundle lock --update <gems>`, on a Gemfile the Count [renders](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
 | `composer.lock` | Composer | `composer update <packages> --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins`, plus `--with <package>:<target>` for a lockfile-only update |
-| `mise.lock` | mise | `mise lock` with the lockfile's recorded platforms |
+| `mise.lock`, `mise.<env>.lock` | mise | `mise lock` with the lockfile's recorded platforms, under `MISE_ENV=<env>` for an environment's |
 | `flake.lock` | nix | `nix flake update <input>`, or `nix flake update` for maintenance |
 | `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
 A `mise.lock` records the configuration in its own directory and above it,
-as mise does. A `mise.toml` in a subdirectory is locked by a `mise.lock` of its
-own, and with none beside it the Count updates the manifest alone. Tools with no
+as mise does. Each configuration is locked where mise locks it: `mise.lock`
+beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
+`mise/mise.lock`, a `conf.d` fragment in the lock of the folder holding
+`conf.d`), and an environment configuration such as `mise.ci.toml` or
+`.config/mise.ci.toml` in that environment's `mise.ci.lock` beside it, which
+`mise lock` writes under `MISE_ENV=ci`. A `mise.toml` in a subdirectory is
+locked by a `mise.lock` of its own, and with none beside it the Count updates
+the manifest alone. Tools with no
 platform entries, such as `rust`, lock for the platforms the rest of the
 lockfile records. A tool list mise never loads as configuration
 ([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
