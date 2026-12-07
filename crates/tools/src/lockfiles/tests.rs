@@ -7070,6 +7070,8 @@ async fn removals_wait_for_runs_using_the_tool_store() {
 struct Packslip {
     fail: bool,
     calls: Mutex<Vec<CommandSpec>>,
+    /// The mode of the HOME each call ran with, read while it ran.
+    homes: Mutex<Vec<u32>>,
 }
 impl Executor for Packslip {
     fn run(
@@ -7083,6 +7085,12 @@ impl Executor for Packslip {
                 .position(|arg| arg == "--install-dir")
                 .map(|i| PathBuf::from(&spec.args[i + 1]))
                 .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let home = std::fs::metadata(&spec.env[std::ffi::OsStr::new("HOME")]).unwrap();
+                self.homes.lock().unwrap().push(home.permissions().mode());
+            }
             self.calls.lock().unwrap().push(spec);
             tokio::task::yield_now().await;
             if self.fail {
@@ -7112,6 +7120,7 @@ async fn packslip_installs_the_pinned_mise_into_the_store() {
     let packslip = Packslip {
         fail: false,
         calls: Mutex::new(Vec::new()),
+        homes: Mutex::new(Vec::new()),
     };
     let mise = tools::install_mise(&packslip, Path::new("/usr/bin/packslip"), temp.path())
         .await
@@ -7145,6 +7154,8 @@ async fn packslip_installs_the_pinned_mise_into_the_store() {
         ]
         .contains(&key.to_str().unwrap())
     }));
+    // packslip's home is private, whatever the umask.
+    assert_eq!(packslip.homes.lock().unwrap()[0] & 0o777, 0o700);
     // packslip's home and temporary files sit in the store, never in the
     // system temporary directory, and are gone afterwards.
     for key in ["HOME", "TMPDIR"] {
@@ -7171,6 +7182,7 @@ async fn packslip_installs_beneath_a_world_writable_volume_root() {
     let packslip = Packslip {
         fail: false,
         calls: Mutex::new(Vec::new()),
+        homes: Mutex::new(Vec::new()),
     };
     tools::install_mise(&packslip, Path::new("packslip"), &tools)
         .await
@@ -7202,6 +7214,7 @@ async fn packslip_is_not_run_when_the_store_has_the_pinned_mise() {
     let packslip = Packslip {
         fail: false,
         calls: Mutex::new(Vec::new()),
+        homes: Mutex::new(Vec::new()),
     };
     assert_eq!(
         tools::install_mise(&packslip, Path::new("packslip"), temp.path())
@@ -7220,6 +7233,7 @@ async fn concurrent_bootstraps_install_mise_once() {
     let packslip = Packslip {
         fail: false,
         calls: Mutex::new(Vec::new()),
+        homes: Mutex::new(Vec::new()),
     };
     let (first, second) = tokio::join!(
         tools::install_mise(&packslip, Path::new("packslip"), temp.path()),
@@ -7301,6 +7315,7 @@ async fn a_failed_mise_install_says_why() {
     let packslip = Packslip {
         fail: true,
         calls: Mutex::new(Vec::new()),
+        homes: Mutex::new(Vec::new()),
     };
     let error = tools::install_mise(&packslip, Path::new("packslip"), temp.path())
         .await

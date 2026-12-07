@@ -123,10 +123,15 @@ pub(super) async fn install_mise(
     // system temporary directory, which packslip refuses whenever others can
     // write it without the sticky bit, as a Kubernetes emptyDir with an
     // fsGroup allows.
-    let home = tempfile::Builder::new()
-        .prefix(".packslip-")
-        .tempdir_in(&root)
-        .map_err(|e| e.to_string())?;
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix(".packslip-");
+    // Private whatever the umask: packslip refuses a HOME others can write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let home = scratch.tempdir_in(&root).map_err(|e| e.to_string())?;
     let temp = home.path().join("tmp");
     std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
     #[cfg(unix)]
