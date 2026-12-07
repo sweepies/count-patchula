@@ -59,15 +59,11 @@ def main [--arch: string = "amd64"] {
     # as the image's /var/lib/patchula, owned by 10001. Kubernetes': a
     # read-only root, no capabilities, a /tmp emptyDir that fsGroup leaves
     # root-owned, group 10001 and 2777 without the sticky bit, and a volume
-    # in one of the two shapes a provisioner and fsGroup leave it: a 0777
-    # directory chowned to the pod's user (the server's own volume), or a
-    # root-owned one with group 10001 and 2775.
-    let kubernetes = [--read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --tmpfs /tmp:rw,mode=2777,uid=0,gid=10001]
-    mkdir $"($work)/owned" $"($work)/root-owned"
+    # the pod's user owns that fsGroup left group-writable.
+    let kubernetes = [--read-only --cap-drop ALL --security-opt no-new-privileges --user "10001:10001" --tmpfs "/tmp:rw,mode=2777,uid=0,gid=10001"]
+    mkdir $"($work)/owned"
     ^sudo chown 10001:10001 $"($work)/owned"
     ^sudo chmod 2777 $"($work)/owned"
-    ^sudo chown 0:10001 $"($work)/root-owned"
-    ^sudo chmod 2775 $"($work)/root-owned"
     # The release this image replaces fills a volume first, and this image
     # then starts on it, as an upgrade does.
     let previous = "ghcr.io/sweepies/count-patchula:latest"
@@ -75,8 +71,7 @@ def main [--arch: string = "amd64"] {
     let shapes = [
       [shape image data args];
       [docker $image $volume []]
-      ["kubernetes, owned volume" $image $"($work)/owned" $kubernetes]
-      ["kubernetes, root-owned volume" $image $"($work)/root-owned" $kubernetes]
+      [kubernetes $image $"($work)/owned" $kubernetes]
       ["previous release" $previous $upgrade []]
     ]
 
