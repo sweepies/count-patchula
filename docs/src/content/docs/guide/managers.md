@@ -237,14 +237,20 @@ are not updated.
 ## mise
 
 Strings, arrays, version tables and `.tool-versions`. A task's own `tools`
-are read too: under `[tasks.<name>]` in `mise.toml` and `.mise.toml`, and in a
-TOML task file that one of those configs includes with `task_config.includes`,
-by file, glob (`tasks/*.toml`) or directory (its TOML files at any depth). In a
-task file every top-level table is a task, so a table named `tools` is a task,
-not the tool section. The Count finds a task file through the config that
-includes it, but only reads files in the `mise` entry of
-[`files`](/guide/configuration/#choosing-files-and-managers). That entry
-replaces the defaults, so keep them when you add the task file:
+are read too: under `[tasks.<name>]` in `mise.toml` and `.mise.toml`, in a
+TOML task file, and in a file task's `#MISE tools={...}` header (any line
+`#MISE`, `# [MISE]`, `// MISE`, `-- MISE` or `:: MISE`, as mise reads it). A
+config's task files are the ones it includes with `task_config.includes`, by
+file, glob (`tasks/*.toml`) or directory (its files at any depth), or, when it
+includes none, every file in mise's default task directories beside it
+(`mise-tasks`, `.mise-tasks`, `.mise/tasks`, `.config/mise/tasks`,
+`mise/tasks`); names starting with `.` are skipped, as mise skips them. In a
+TOML task file every top-level table is a task, so a table named `tools` is a
+task, not the tool section. The Count reads the default task directories
+unless `files` says otherwise. A task file anywhere else is read only when the
+`mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
+lists it. That entry replaces the defaults, so keep them when you add the task
+file:
 
 ```pkl
 files {

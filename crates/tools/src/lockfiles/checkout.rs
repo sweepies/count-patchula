@@ -287,7 +287,7 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let mise_file = mise && super::mise::listed_toml(&scanner, path);
+            let mise_file = mise && super::mise::listed(&scanner, path);
             let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;

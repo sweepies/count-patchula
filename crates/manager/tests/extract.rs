@@ -2524,6 +2524,106 @@ fn mise_task_tools_are_extracted_from_config_and_included_task_files() {
     );
 }
 
+/// A file task's `#MISE tools` header names tools as a TOML task does, in
+/// every header form mise reads. With no FileSet, the Count reads mise's
+/// default task directories, which a config that includes nothing reads.
+/// A hidden file or folder, a line after another keyword, and a script
+/// outside the task directories name none.
+#[test]
+fn mise_file_task_headers_name_task_tools() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let files = read_files([
+        ("mise.toml".into(), "[tools]\njq = \"1.7.1\"\n".into()),
+        (
+            "mise-tasks/docs/preview".into(),
+            "#!/usr/bin/env nu\n#MISE description=\"Preview\"\n#MISE tools={node=\"26.14.0\", aube=\"2.11.2\"}\n#USAGE flag \"--x\"\nprint hi\n".into(),
+        ),
+        (
+            "mise-tasks/build.js".into(),
+            "// MISE tools.bun = \"1.4.3\"\nconsole.log(1)\n".into(),
+        ),
+        (
+            "mise-tasks/lint".into(),
+            "#!/bin/sh\n# [MISE] tools={hk=\"1.2.0\"}\n# NOMISE tools={gh=\"2.0.0\"}\n".into(),
+        ),
+        ("mise-tasks/.hidden".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
+        ("mise-tasks/.private/x".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
+        ("scripts/loose".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
+    ]);
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                d.name.as_str(),
+                d.current.as_str(),
+                d.included_by.as_deref(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.toml")),
+            (
+                "mise-tasks/docs/preview",
+                "aube",
+                "2.11.2",
+                Some("mise.toml")
+            ),
+            (
+                "mise-tasks/docs/preview",
+                "node",
+                "26.14.0",
+                Some("mise.toml")
+            ),
+            ("mise-tasks/lint", "hk", "1.2.0", Some("mise.toml")),
+            ("mise.toml", "jq", "1.7.1", None),
+        ]
+    );
+    // Each location is the version in the header, which an update rewrites
+    // in place.
+    for dep in &extraction.dependencies {
+        let text = read(&files, &dep.file);
+        assert_eq!(
+            text[dep.location.start..dep.location.end].trim_matches('"'),
+            dep.current
+        );
+        let edited = patchula_manager::apply(
+            text,
+            patchula_manager::edits(dep, text, "9.9.9", None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            text.replacen(&format!("\"{}\"", dep.current), "\"9.9.9\"", 1),
+            "{}",
+            dep.file
+        );
+    }
+}
+
+/// A config's `task_config.includes` replaces mise's default task
+/// directories: a file task in an included directory names its tools, one
+/// left in `mise-tasks` names none.
+#[test]
+fn mise_includes_replace_the_default_task_directories() {
+    let found = mise_extract(&[
+        ("mise.toml", "[task_config]\nincludes = [\"ops\"]\n"),
+        ("ops/deploy", "#MISE tools={gh=\"2.1.0\"}\n"),
+        ("mise-tasks/old", "#MISE tools={gh=\"2.0.0\"}\n"),
+    ]);
+    let found: Vec<_> = found
+        .iter()
+        .map(|(file, name, package, _)| (file.as_str(), name.as_str(), package.as_str()))
+        .collect();
+    assert_eq!(found, [("ops/deploy", "gh", "gh")]);
+}
+
 fn mise_files(paths: &[&str]) -> patchula_config::Config {
     let mut config = config();
     config.managers = vec![Manager::Mise];

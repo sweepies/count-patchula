@@ -46,9 +46,10 @@ Lockfile maintenance relocks the entries a configuration or tool list the
 Count reads declares, and leaves an entry nothing declares as it is locked.
 
 Tools a task installs for itself are locked with the rest: those under
-`[tasks.<name>]` in `mise.toml` or `.mise.toml`, and those in a TOML task file the
-config includes with `task_config.includes`. The `mise.lock` beside the config
-that includes a task file locks it, wherever the task file is. A tool declared
+`[tasks.<name>]` in `mise.toml` or `.mise.toml`, and those in the config's task
+files, TOML task files and file tasks' `#MISE tools` headers alike
+([mise](/guide/managers/#mise)). The `mise.lock` beside the config whose task
+file it is locks it, wherever the task file is. A tool declared
 with different versions is locked at each. mise locks the same version with
 different options as a separate entry, which the Count cannot write, so that
 update fails with a message saying so.

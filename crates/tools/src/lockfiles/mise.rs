@@ -853,13 +853,11 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
-/// Whether a mise run may read `path` though no file role names it: a TOML
-/// file the repository's mise file selection takes that mise does not load
-/// by its name, so a tool list or a task file a configuration includes.
-pub(super) fn listed_toml(scanner: &patchula_manager::Scanner, path: &str) -> bool {
-    path.ends_with(".toml")
-        && !patchula_manager::mise_loaded_by_name(path)
-        && scanner.selected(Manager::Mise, path)
+/// Whether a mise run may read `path` though no file role names it: a file
+/// the repository's mise file selection takes that mise does not load by its
+/// name, so a tool list, a TOML task file or a file task.
+pub(super) fn listed(scanner: &patchula_manager::Scanner, path: &str) -> bool {
+    !patchula_manager::mise_loaded_by_name(path) && scanner.selected(Manager::Mise, path)
 }
 
 /// The files in `directory` itself that the repository's mise file
@@ -874,7 +872,9 @@ fn tools_files(
     let scanner = patchula_manager::Scanner::new(config)?;
     let candidates: Vec<&String> = baseline
         .keys()
-        .filter(|path| super::directory(path) == directory && listed_toml(&scanner, path))
+        .filter(|path| {
+            super::directory(path) == directory && path.ends_with(".toml") && listed(&scanner, path)
+        })
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -1132,22 +1132,20 @@ impl Runner {
             {
                 task_declarations(task, &selected, &mut task_tools);
             }
-            // TOML task files the configuration includes, by file, glob or
-            // directory, hold tasks as top-level tables.
-            for include in doc
+            // The task files the configuration reads: those it includes, by
+            // file, glob or directory, or those in mise's default task
+            // directories when it includes none.
+            let named: Option<Vec<&str>> = doc
                 .get("task_config")
                 .and_then(|config| config.get("includes"))
                 .and_then(toml_edit::Item::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(toml_edit::Value::as_str)
-            {
-                includes.extend(patchula_manager::included_files(
-                    super::directory(path),
-                    include,
-                    baseline.keys().map(String::as_str),
-                ));
-            }
+                .map(|named| named.iter().filter_map(toml_edit::Value::as_str).collect());
+            let paths: Vec<&str> = baseline.keys().map(String::as_str).collect();
+            includes.extend(patchula_manager::mise_task_files(
+                super::directory(path),
+                named.as_deref(),
+                &paths,
+            ));
         }
         includes.sort_unstable();
         includes.dedup();
@@ -1157,9 +1155,19 @@ impl Runner {
                 Ok(text) => text,
                 Err(_) => baseline[include].content.clone(),
             };
-            let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
-            for (_, task) in doc.iter() {
-                task_declarations(task, &selected, &mut task_tools);
+            if include.ends_with(".toml") {
+                // A TOML task file holds tasks as top-level tables.
+                let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
+                for (_, task) in doc.iter() {
+                    task_declarations(task, &selected, &mut task_tools);
+                }
+                continue;
+            }
+            // A file task names its tools in its `#MISE` header lines.
+            for (_, header) in patchula_manager::mise_task_headers(&text) {
+                let header = toml_edit::Document::parse(header.to_owned())
+                    .map_err(|e| format!("{include}: {e}"))?;
+                task_declarations(header.as_item(), &selected, &mut task_tools);
             }
         }
         // A tool a task installs is locked beside the tools the configuration

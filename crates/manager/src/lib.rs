@@ -11,7 +11,11 @@ pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
-pub use mise::{included_files, loaded_by_name as mise_loaded_by_name, sidecar as mise_sidecar};
+pub use mise::{
+    in_task_directory as mise_task_directory, included_files,
+    loaded_by_name as mise_loaded_by_name, sidecar as mise_sidecar,
+    task_files_of as mise_task_files, task_headers as mise_task_headers,
+};
 mod cargo;
 mod chart_values;
 mod composer;
