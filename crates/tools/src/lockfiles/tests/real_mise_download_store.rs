@@ -14,13 +14,13 @@ const BODY: &[u8] = b"count-patchula demo artifact\n";
 const ETAG: &str = "\"demo-1\"";
 
 /// Serves `BODY` at any path and records each answer's status.
-struct Artifact {
-    addr: std::net::SocketAddr,
+pub(super) struct Artifact {
+    pub(super) addr: std::net::SocketAddr,
     statuses: Arc<Mutex<Vec<u16>>>,
 }
 
 impl Artifact {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let statuses = Arc::new(Mutex::new(Vec::new()));
@@ -69,7 +69,7 @@ impl Artifact {
 
 /// The pinned mise, in the developer's store as the other task tools are:
 /// installed there when it is missing.
-fn ensure_mise() -> String {
+pub(super) fn ensure_mise() -> String {
     let spec = format!("{}@{}", patchula_mise::PACKAGE, default_version("mise"));
     let probe = Command::new("mise")
         .args(["--no-config", "exec", &spec, "--", "mise", "--version"])

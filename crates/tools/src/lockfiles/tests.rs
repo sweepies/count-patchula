@@ -39,6 +39,8 @@ mod flux_bundles;
 mod real_actions_lock;
 mod real_helm_registries;
 mod real_mise_download_store;
+mod real_mise_layouts;
+mod real_mise_relock;
 mod real_new_locks;
 mod real_node_sources;
 mod real_npm_moves;

@@ -2,6 +2,7 @@
 #MISE description="Run the tests that drive real tools: the lockfile engines, installed as the runner installs them (defaults.toml's versions, from a sandbox config without the repository's, checked against crates/tools/src/lockfiles/mise.lock), and Pkl for checksummed package URIs"
 #USAGE flag "--lock" help="Rewrite crates/tools/src/lockfiles/mise.lock for the sandbox config instead of running the tests"
 #USAGE flag "--check" help="With --lock, fail when the lock is out of date instead of rewriting it"
+#USAGE flag "--relock" help="Run only the real mise relock contract, which locks real tools from their registries, instead of the default tests"
 
 # mise.lock here stays at lockfile revision 1, which mise keeps when it
 # relocks: it records PyPI tools by version alone, so `mise install` puts
@@ -82,9 +83,19 @@ def sandbox [] {
   $dir
 }
 
-def main [--lock, --check] {
+def main [--lock, --check, --relock] {
   if $check and not $lock {
     error make {msg: "--check goes with --lock"}
+  }
+  if $relock and $lock {
+    error make {msg: "--relock and --lock run different things"}
+  }
+  # The relock contract needs only the pinned mise, which it installs, and
+  # the registries of the tools it moves.
+  if $relock {
+    hide-env --ignore-errors MISE_LOCKED
+    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_mise_relock
+    return
   }
   let dir = sandbox
   # Locking in a store of its own: the developer's store remembers the
@@ -110,7 +121,8 @@ def main [--lock, --check] {
     rm --recursive $dir
     # The runner's own mise, which the tests drive, runs unlocked.
     hide-env --ignore-errors MISE_LOCKED
-    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_
+    # The relock contract reaches the network; `--relock` runs it.
+    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_ --skip lockfiles::tests::real_mise_relock
     ^cargo test --locked -p patchula-engine --test pkl_real --no-fail-fast
   }
 }

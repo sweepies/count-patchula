@@ -50,6 +50,7 @@ jobs:
       build_cli: ${{ steps.plan.outputs.build_cli }}
       fixtures: ${{ steps.plan.outputs.fixtures }}
       tools: ${{ steps.plan.outputs.tools }}
+      mise_relock: ${{ steps.plan.outputs.mise_relock }}
       corpus: ${{ steps.plan.outputs.corpus }}
       docs: ${{ steps.plan.outputs.docs }}
       test_shards: ${{ steps.plan.outputs.test_shards }}
@@ -325,7 +326,9 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: *mise-downloads
-          key: &mise-downloads-tools-key mise-downloads-tools-${{ runner.os }}-${{ hashFiles('mise.lock', 'crates/tools/src/lockfiles/mise.lock') }}
+          # defaults.toml pins the mise the tests run, whose downloads the
+          # store keeps too.
+          key: &mise-downloads-tools-key mise-downloads-tools-${{ runner.os }}-${{ hashFiles('mise.lock', 'crates/tools/src/lockfiles/mise.lock', 'crates/tools/src/lockfiles/defaults.toml') }}
           restore-keys: mise-downloads-tools-${{ runner.os }}-
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
@@ -347,6 +350,13 @@ jobs:
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - run: mise run test:tools
+      # The relock contract locks real tools from their registries, so it
+      # runs only for a change to how the Count relocks a mise tool. The token
+      # keeps mise's GitHub requests within the authenticated limit.
+      - if: needs.changes.outputs.mise_relock == 'true'
+        run: mise run test:tools --relock
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - if: github.ref == 'refs/heads/main' && steps.mise-downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         continue-on-error: true
