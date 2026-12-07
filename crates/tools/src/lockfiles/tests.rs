@@ -7314,6 +7314,29 @@ async fn packslip_installs_beneath_a_world_writable_volume_root() {
     assert_eq!(mode(&volume), 0o1777);
 }
 
+/// A group-writable volume root another user owns, as a storage driver
+/// creates it for root and fsGroup opens it to the pod's group, is one the
+/// Count cannot tighten: the install fails before packslip runs, naming the
+/// directory, and leaves it as it was.
+#[cfg(unix)]
+#[tokio::test]
+async fn packslip_is_not_run_beneath_a_writable_directory_another_user_owns() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let volume = temp.path().join("volume");
+    let tools = volume.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o2775)).unwrap();
+    let owner = std::fs::metadata(&volume).unwrap().uid();
+    let error = tools::tighten_ancestors(&tools, owner + 1).unwrap_err();
+    assert!(
+        error.contains(&volume.canonicalize().unwrap().display().to_string()),
+        "{error}"
+    );
+    let mode = std::fs::metadata(&volume).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o2775);
+}
+
 /// A store that already holds the pinned mise is used as it is.
 #[tokio::test]
 async fn packslip_is_not_run_when_the_store_has_the_pinned_mise() {

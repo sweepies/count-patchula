@@ -59,25 +59,32 @@ fn store_mise(tools: &Path) -> Option<PathBuf> {
 /// volume provisioned with a world-writable root, as Kubernetes local
 /// volumes often are, fails that, so each directory above `dir` that `uid`,
 /// the Count's own user, owns loses group and world write. One another user
-/// owns is left as it is, for packslip to refuse by name.
+/// owns, such as a volume root a storage driver creates for root and fsGroup
+/// makes group-writable, cannot be changed: the error names it and the fix.
 #[cfg(unix)]
 pub(super) fn tighten_ancestors(dir: &Path, uid: u32) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     for ancestor in dir.ancestors() {
-        let mode = match std::fs::metadata(ancestor) {
-            Ok(meta) if meta.uid() == uid => meta.mode(),
-            Ok(_) => continue,
-            Err(error) => return Err(format!("{}: {error}", ancestor.display())),
-        };
-        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
-            std::fs::set_permissions(ancestor, std::fs::Permissions::from_mode(mode & 0o7755))
-                .map_err(|e| format!("{}: {e}", ancestor.display()))?;
-            tracing::info!(
-                directory = %ancestor.display(),
-                "removed group and world write so packslip installs mise beneath it"
-            );
+        let meta = std::fs::metadata(ancestor)
+            .map_err(|error| format!("{}: {error}", ancestor.display()))?;
+        let mode = meta.mode();
+        if mode & 0o022 == 0 || mode & 0o1000 != 0 {
+            continue;
         }
+        if meta.uid() != uid {
+            return Err(format!(
+                "{} is owned by uid {} and others can write it, so packslip will not install mise beneath it; give it to the server's user (uid {uid}), for example with `chown {uid}` in an initContainer, or remove its group and world write",
+                ancestor.display(),
+                meta.uid()
+            ));
+        }
+        std::fs::set_permissions(ancestor, std::fs::Permissions::from_mode(mode & 0o7755))
+            .map_err(|e| format!("{}: {e}", ancestor.display()))?;
+        tracing::info!(
+            directory = %ancestor.display(),
+            "removed group and world write so packslip installs mise beneath it"
+        );
     }
     Ok(())
 }
