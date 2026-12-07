@@ -952,6 +952,81 @@ fn task_declarations(
     }
 }
 
+/// Whether `text` holds template syntax mise renders.
+fn templated(text: &str) -> bool {
+    text.contains("{{") || text.contains("{%") || text.contains("{#")
+}
+
+/// `value` rebuilt from what it decodes to, with no decor or escape, so
+/// mise reads exactly the strings checked here. `None` when a string or key
+/// in it holds template syntax once decoded: the text toml_edit keeps can
+/// spell a brace as an escape, which mise decodes before it renders.
+fn decoded_value(value: &toml_edit::Value) -> Option<toml_edit::Value> {
+    use toml_edit::Value;
+    Some(match value {
+        Value::String(text) => {
+            let text = text.value();
+            if templated(text) {
+                return None;
+            }
+            Value::from(text.as_str())
+        }
+        Value::Integer(number) => Value::from(*number.value()),
+        Value::Float(number) => Value::from(*number.value()),
+        Value::Boolean(flag) => Value::from(*flag.value()),
+        Value::Datetime(when) => Value::from(*when.value()),
+        Value::Array(values) => {
+            let mut out = toml_edit::Array::new();
+            for value in values.iter() {
+                out.push(decoded_value(value)?);
+            }
+            Value::Array(out)
+        }
+        Value::InlineTable(table) => {
+            let mut out = toml_edit::InlineTable::new();
+            for (key, value) in table.iter() {
+                if templated(key) {
+                    return None;
+                }
+                out.insert(key, decoded_value(value)?);
+            }
+            Value::InlineTable(out)
+        }
+    })
+}
+
+/// The tool declarations `tools` rebuilt from what they decode to
+/// (`decoded_value`), a table becoming an inline table. Fails when a name or
+/// any string in a declaration holds template syntax.
+fn decoded_tools(tools: &toml_edit::Table) -> Result<toml_edit::Table, String> {
+    let mut out = toml_edit::Table::new();
+    for (name, spec) in tools.iter() {
+        let value = match spec {
+            toml_edit::Item::Value(value) => Some(value.clone()),
+            toml_edit::Item::Table(table) => Some(toml_edit::Value::InlineTable(
+                table.clone().into_inline_table(),
+            )),
+            _ => None,
+        }
+        .filter(|_| !templated(name))
+        .and_then(|value| decoded_value(&value))
+        .ok_or_else(|| {
+            format!("mise.lock is not regenerated: {name} has a templated declaration")
+        })?;
+        out.insert(name, toml_edit::Item::Value(value));
+    }
+    Ok(out)
+}
+
+/// Whether the run hands mise a source a selected tool follows: an npm
+/// registry, Python index or Go proxy, whose netrc login mise's safe mode
+/// withholds from every tool a project declares. Every other run is in safe
+/// mode, which renders no template and runs no task from the configuration
+/// written here, as defence in depth on top of the checks it passed.
+fn follows_a_source(sources: &Sources) -> bool {
+    !sources.npm.is_empty() || !sources.pypi.is_empty() || !sources.go.is_empty()
+}
+
 impl Runner {
     /// What sends `mise lock` to the sources the selected tools are
     /// followed to: the npm user configuration (`followed_npmrc`), the
@@ -1288,6 +1363,9 @@ impl Runner {
                 }
             }
         }
+        // Every declaration as mise decodes it: what follows checks and
+        // writes these values, never the text toml_edit keeps.
+        let tools = decoded_tools(&tools)?;
         // mise locks each tool with its options as it would list it, so each
         // passes the checks a lookup makes before mise sees it.
         let requested = tools
@@ -1415,6 +1493,9 @@ impl Runner {
             self.followed_registries(driver, &lock_path, &selected, &manifest, &sources)?;
         if let Some(env) = env {
             run_env.push(("MISE_ENV".into(), env.to_owned()));
+        }
+        if !follows_a_source(&sources) {
+            run_env.push(("MISE_SAFE".into(), "1".into()));
         }
         self.tool(
             driver,
@@ -1904,6 +1985,50 @@ mod tests {
             let err = followed_sources(&both, &manifest, &sources).unwrap_err();
             assert!(err.contains("installed from different"), "{err}");
         }
+    }
+
+    /// A declaration is checked as mise decodes it: template syntax spelled
+    /// with TOML escapes, in a version, an option or a key, is refused, and
+    /// what is written holds the decoded strings, never the escapes.
+    #[test]
+    fn declarations_are_checked_as_mise_decodes_them() {
+        let tools = |text: &str| {
+            toml_edit::Document::parse(text).unwrap().into_mut()["tools"]
+                .as_table()
+                .unwrap()
+                .clone()
+        };
+        for text in [
+            "[tools]\njq = \"\\u007b\\u007b \\\"1.0\\\" \\u007d\\u007d\"\n",
+            "[tools]\n\"http:x\" = { version = \"1.0.0\", url = \"https://x.example/\\u007b\\u007b env.HOME \\u007d\\u007d\" }\n",
+            "[tools]\n\"http:x\" = { version = \"1.0.0\", \"\\u007b% if true %\\u007d\" = \"x\" }\n",
+            "[tools.jq]\nversion = \"\\u007b# x #\\u007d\"\n",
+            "[tools]\n\"\\u007b\\u007b x \\u007d\\u007d\" = \"1.0\"\n",
+        ] {
+            assert!(decoded_tools(&tools(text)).is_err(), "{text}");
+        }
+        let written = decoded_tools(&tools(
+            "[tools]\njq = \"1.\\u0037\" # pinned\n\"http:x\" = { version = '1.0.0', url = \"https://x.example/\\u0061\" }\n",
+        ))
+        .unwrap();
+        let mut doc = toml_edit::DocumentMut::new();
+        doc["tools"] = toml_edit::Item::Table(written);
+        assert_eq!(
+            doc.to_string(),
+            "[tools]\njq = \"1.7\"\n\"http:x\" = { version = \"1.0.0\", url = \"https://x.example/a\" }\n"
+        );
+    }
+
+    /// Only a run that hands mise a followed npm registry, Python index or
+    /// Go proxy, which needs the operator's netrc login, leaves safe mode.
+    #[test]
+    fn only_a_followed_source_leaves_safe_mode() {
+        assert!(!follows_a_source(&Sources::default()));
+        let pypi = Sources {
+            pypi: [("pipx:x".to_owned(), "https://py.acme.dev/simple".to_owned())].into(),
+            ..Sources::default()
+        };
+        assert!(follows_a_source(&pypi));
     }
 
     #[test]

@@ -83,15 +83,18 @@ On top of that, each tool keeps the rule like this:
 
 - **mise** (lookups, `mise lock` and the Count's own tool installs): plugin
   backends are disabled, and every tool name and option a repository chose
-  passes the lookup's checks before mise starts. For an
-  `npm:` or `pipx:` tool, `mise lock` resolves the new version's dependency
-  graph from a project mise writes itself, with scripts off (embedded aube
-  with `ignore_scripts`, `uv lock --no-build --no-config`). The updated
-  tools' committed sidecar graphs are parsed and checked against their
-  digests, never resolved from, and only pointers below mise's sidecar
+  passes the lookup's checks before mise starts. `mise lock` reads a
+  configuration rebuilt from the declarations as mise decodes them, none
+  holding template syntax, and runs in safe mode unless an updated tool
+  follows an npm registry, Python index or Go proxy, whose netrc login safe
+  mode withholds. For an `npm:` or `pipx:` tool, `mise lock` resolves the new
+  version's dependency graph from a project mise writes itself, with scripts
+  off (embedded aube with `ignore_scripts`, `uv lock --no-build --no-config`).
+  The updated tools' committed sidecar graphs are parsed and checked against
+  their digests, never resolved from, and only pointers below mise's sidecar
   directory are followed. Of mise's cache only its download store is shared
-  between runs, since mise keys it by URL or checksum; the version listings
-  it keys by tool name alone stay in the run.
+  between runs, since mise keys it by URL or checksum; the version listings it
+  keys by tool name alone stay in the run.
 - **npm** (`lockfiles.npmEngine = "npm"`, format v1 locks, and every
   move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the

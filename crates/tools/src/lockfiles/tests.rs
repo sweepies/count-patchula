@@ -3876,7 +3876,7 @@ async fn mise_lock_ignores_configuration_below_the_lockfile() {
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(
         *spy.configs.lock().unwrap(),
-        ["[tools]\nnode = '24.0.0'\n".to_string()]
+        ["[tools]\nnode = \"24.0.0\"\n".to_string()]
     );
 }
 
@@ -4057,7 +4057,7 @@ async fn mise_lock_locks_a_tools_file_by_the_lockfile_beside_it() {
     let (action, contents, tomls) = lock_tools_file(&[]).await;
     assert_eq!(action.status, BranchStatus::Planned, "{action:?}");
     assert!(contents["crates/x/mise.lock"].contains("version = \"24.0.0\""));
-    assert_eq!(tomls, ["[tools]\nnode = '24.0.0'\n"]);
+    assert_eq!(tomls, ["[tools]\nnode = \"24.0.0\"\n"]);
     let (action, _, tomls) =
         lock_tools_file(&[("crates/x/mise.toml", "[tools]\nbun = '1.4.3'\n")]).await;
     assert_eq!(action.status, BranchStatus::Error, "{action:?}");
@@ -8065,7 +8065,7 @@ async fn mise_lock_follows_the_tools_tasks_install() {
     assert_eq!(configs.len(), 1);
     assert_eq!(
         configs[0].split_whitespace().collect::<Vec<_>>(),
-        ["[tools]", "node", "=", "'24.0.0'"]
+        ["[tools]", "node", "=", "\"24.0.0\""]
     );
 }
 
