@@ -77,15 +77,29 @@ const CORPUS_READERS = [patchula-manager patchula-lookup patchula-lockfiles]
 const EXAMPLE_READERS = [patchula-config patchula-manager patchula-lookup patchula-cli]
 # The crates that compile GitHub's GraphQL schema into queries.
 const GRAPHQL_READERS = [patchula-github patchula-datasource patchula-engine patchula-update]
-# The paths that decide how the Count relocks a mise tool with the pinned
-# mise, which the real relock contract (`test:tools --relock`) checks against
-# the tools' registries: the pin and lockfile code, the mise crate, the task
-# and the contract itself.
+# The paths the real relock contract (`test:tools --relock`) runs through,
+# which it checks against the tools' registries: the pinned mise
+# (defaults.toml) and how it is installed and run (tool.rs, tools.rs); the
+# runner's shared tool path, which builds every tool's argv, environment,
+# caches and credentials (lockfiles.rs, process.rs, caches.rs,
+# credentials.rs, context.rs) and checks out the files a run reads
+# (checkout.rs); the mise lock job (mise.rs); the job contract
+# (crates/lockfiles); the mise crate; the task; and the contract itself.
+# No other ecosystem's lockfile code is on that path.
 const MISE_RELOCK_FILES = [
+  crates/tools/src/lockfiles.rs
+  crates/tools/src/lockfiles/caches.rs
+  crates/tools/src/lockfiles/checkout.rs
+  crates/tools/src/lockfiles/context.rs
+  crates/tools/src/lockfiles/credentials.rs
   crates/tools/src/lockfiles/defaults.toml
   crates/tools/src/lockfiles/mise.rs
-  crates/tools/src/lockfiles/test-tools.toml
+  crates/tools/src/lockfiles/process.rs
+  crates/tools/src/lockfiles/tool.rs
+  crates/tools/src/lockfiles/tools.rs
   crates/tools/src/lockfiles/tests/real_mise_relock.rs
+  crates/lockfiles/Cargo.toml
+  crates/lockfiles/src/lib.rs
   mise-tasks/test/tools
 ]
 const MISE_RELOCK_PREFIXES = ["crates/mise/"]
