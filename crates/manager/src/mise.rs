@@ -289,8 +289,10 @@ impl HeaderEntry {
 /// The entries of a file task's `#MISE` header, as mise's
 /// `scan_mise_header_entries` reads them: a line that starts `key =` starts
 /// an entry, and the lines after it join it while it leaves a bracket open
-/// (`#MISE depends=[` .. `#MISE ]`). A header line that starts no entry,
-/// and an entry that never parses as TOML, name nothing.
+/// (`#MISE depends=[` .. `#MISE ]`). An entry is kept whether or not it
+/// parses, and one a line that is no header line cuts short is kept as it
+/// stands, for the parse to refuse, as mise keeps it. A header line that
+/// starts no entry names nothing.
 pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
     // A line starts an entry when the text before its first `=` outside a
     // string is a TOML key path, quoted segments included
@@ -355,26 +357,35 @@ pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
     // The entry being folded, and the line it reached.
     let mut pending: Option<(HeaderEntry, usize)> = None;
     for (number, offset, line) in header_lines(text) {
-        // Any other line between header lines ends an open entry.
-        let entry = match pending.take().filter(|(_, last)| number == last + 1) {
-            Some((mut entry, _)) => {
+        if let Some((mut entry, last)) = pending.take() {
+            if number == last + 1 {
                 entry.toml.push('\n');
                 entry.lines.push((entry.toml.len(), offset));
                 entry.toml.push_str(line);
-                entry
+                if open(&entry.toml) {
+                    pending = Some((entry, number));
+                } else {
+                    out.push(entry);
+                }
+                continue;
             }
-            None if starts_entry(line) => HeaderEntry {
-                toml: line.to_owned(),
-                lines: vec![(0, offset)],
-            },
-            None => continue,
-        };
-        if Document::parse(entry.toml.as_str()).is_ok() {
+            // Any other line between header lines ends an open entry.
             out.push(entry);
-        } else if open(&entry.toml) {
+        }
+        if !starts_entry(line) {
+            continue;
+        }
+        let entry = HeaderEntry {
+            toml: line.to_owned(),
+            lines: vec![(0, offset)],
+        };
+        if open(&entry.toml) {
             pending = Some((entry, number));
+        } else {
+            out.push(entry);
         }
     }
+    out.extend(pending.map(|(entry, _)| entry));
     out
 }
 
@@ -460,6 +471,79 @@ pub(super) fn task_files<'a>(
     (found, warning)
 }
 
+/// Why mise refuses `tools`, a task's tool table, or `None` when it takes
+/// it. mise 2026.12.0 reads each task tool as a version string, or a table
+/// with exactly one of `version`, `path`, `prefix` and `ref`, as a string
+/// (`TaskToolValue` and `ParsedToolMap` in
+/// `crates/mise-config/src/task.rs`); a list of versions, which `[tools]`
+/// takes, is neither. Where the refusal lands depends on the file: a file
+/// task's header loses its whole `tools` (`header_decl` in
+/// `src/task/mod.rs`), and a TOML task file or a configuration is refused
+/// whole.
+pub fn task_tools_refusal(tools: &toml_edit::Item) -> Option<String> {
+    let Some(tools) = tools.as_table_like() else {
+        return Some("its `tools` is not a table".into());
+    };
+    tools.iter().find_map(|(name, item)| {
+        let refuse = |why: &str| Some(format!("its tool `{name}` {why}"));
+        if item.as_str().is_some() {
+            return None;
+        }
+        let Some(table) = item.as_table_like() else {
+            return refuse("is neither a version nor a table");
+        };
+        let selectors: Vec<_> = ["version", "path", "prefix", "ref"]
+            .into_iter()
+            .filter_map(|key| table.get(key).map(|value| (key, value)))
+            .collect();
+        match selectors[..] {
+            [(_, value)] if value.as_str().is_some() => None,
+            [(key, _)] => refuse(&format!("has a `{key}` that is not a string")),
+            [] => refuse("names none of `version`, `path`, `prefix` and `ref`"),
+            _ => refuse("names more than one of `version`, `path`, `prefix` and `ref`"),
+        }
+    })
+}
+
+/// Why mise drops a file task's `tools`, from its header's entries: mise
+/// merges every entry into one table before it reads them, tables key by
+/// key and any other value over the one before (`merge_header_value` in
+/// `src/task/mod.rs`), so two entries can make a tool mise refuses.
+pub fn task_header_refusal<'a>(
+    entries: impl IntoIterator<Item = &'a toml_edit::Table>,
+) -> Option<String> {
+    fn merge(into: &mut toml_edit::Table, from: &dyn toml_edit::TableLike) {
+        for (key, item) in from.iter() {
+            if let (Some(new), Some(old)) = (
+                item.as_table_like(),
+                into.get(key).and_then(toml_edit::Item::as_table_like),
+            ) {
+                let mut table = toml_edit::Table::new();
+                merge(&mut table, old);
+                merge(&mut table, new);
+                into.insert(key, toml_edit::Item::Table(table));
+            } else {
+                into.insert(key, item.clone());
+            }
+        }
+    }
+    let mut header = toml_edit::Table::new();
+    for entry in entries {
+        merge(&mut header, entry);
+    }
+    task_tools_refusal(header.get("tools")?)
+}
+
+/// The refusal of the first task among `tasks` whose `tools` mise refuses.
+fn tasks_refusal<'a>(
+    tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
+) -> Option<String> {
+    tasks.into_iter().find_map(|(task, item)| {
+        let why = task_tools_refusal(item.get("tools")?)?;
+        Some(format!("task `{task}`: {why}"))
+    })
+}
+
 struct Reader<'a, 'b> {
     path: &'a str,
     text: &'a Lines<'b>,
@@ -513,25 +597,53 @@ pub(super) fn extract(
         // A file in a task directory that no configuration reads as a task
         // file is nothing mise reads.
     } else if !path.ends_with(".toml") {
-        // A file task names its tools in its `#MISE` header.
-        let entries = task_header_entries(text);
-        for entry in &entries {
-            let Ok(header) = Document::parse(entry.toml.as_str()) else {
-                continue;
-            };
-            reader.header = Some(entry.clone());
-            reader.task_tools(header.as_item(), "/task");
+        // A file task names its tools in its `#MISE` header, whose entries
+        // mise merges into one table before it reads `tools`. A tool it
+        // refuses there costs the header every tool, and an entry that does
+        // not parse makes mise refuse every task (`parse_mise_header_toml`
+        // in `src/task/mod.rs`).
+        let mut entries = Vec::new();
+        for entry in task_header_entries(text) {
+            let header = Document::parse(entry.toml.clone()).map_err(|e| {
+                format!("mise refuses this file task: a header entry does not parse: {e}")
+            })?;
+            entries.push((header, entry));
         }
-        reader.header = None;
+        let refusal = task_header_refusal(entries.iter().map(|(header, _)| header.as_table()));
+        if let Some(why) = refusal {
+            reader.skipped.push(Skipped {
+                manager: Manager::Mise,
+                file: path.into(),
+                line: None,
+                value: "tools".into(),
+                reason: format!("mise ignores this file task's tools: {why}"),
+            });
+        } else {
+            for (header, entry) in &entries {
+                reader.header = Some(entry.clone());
+                reader.task_tools(header.as_item(), "/task");
+            }
+            reader.header = None;
+        }
     } else {
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         if included_by.is_some() {
+            if let Some(why) = tasks_refusal(doc.iter()) {
+                return Err(format!("mise refuses this task file: {why}"));
+            }
             // A task file holds tasks as top-level tables, written without the
             // `tasks.` prefix.
             for (task, item) in doc.iter() {
                 reader.task_tools(item, &format!("/{}", pointer_token(task)));
             }
         } else {
+            if let Some(why) = doc
+                .get("tasks")
+                .and_then(|v| v.as_table_like())
+                .and_then(|tasks| tasks_refusal(tasks.iter()))
+            {
+                return Err(format!("mise refuses this configuration: {why}"));
+            }
             if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
                 reader.tools_in(tools, "");
             }
@@ -1041,6 +1153,188 @@ pub fn config_root(path: &str) -> Option<&str> {
         || variant(leaf, ".mise")
         || matches!(leaf, ".miserc.toml" | ".miserc.local.toml"))
     .then_some(dir)
+}
+
+/// The environment of a configuration named `leaf`, as mise's
+/// `extract_env_from_config_path` (`src/lockfile.rs`) reads it with
+/// `^(?:\.?mise|config)\.([^.]+)(?:\.local)?\.toml$`: `ci` for
+/// `mise.ci.toml`, `.mise.ci.toml`, `config.ci.toml` or `mise.ci.local.toml`,
+/// none for a base or plain local one.
+fn config_env(leaf: &str) -> Option<&str> {
+    let stem = leaf.strip_suffix(".toml")?;
+    let stem = stem.strip_suffix(".local").unwrap_or(stem);
+    let env = [".mise.", "mise.", "config."]
+        .iter()
+        .find_map(|prefix| stem.strip_prefix(prefix))?;
+    (!env.is_empty() && !env.contains('.') && env != "local").then_some(env)
+}
+
+/// Whether mise counts a configuration named `leaf` as local, a file each
+/// checkout keeps for itself: one with `.local.` in its name
+/// (`is_local_config` in `src/lockfile.rs`).
+pub fn local_config(leaf: &str) -> bool {
+    leaf.contains(".local.")
+}
+
+/// Whether `path` is a file mise reads tools from by its name, as the Count
+/// does: a configuration (`config_root`) other than a `.miserc.toml`, which
+/// holds settings only, and a local one, which each checkout keeps for
+/// itself (`local_config`); or a `.tool-versions`.
+pub fn tools_file(path: &str) -> bool {
+    let leaf = leaf(path);
+    leaf == ".tool-versions" || (config_file(path) && !miserc(path) && !local_config(leaf))
+}
+
+/// The lockfile mise writes the tools of the configuration at `path` to
+/// (`lockfile_path_for_config` in mise 2026.12.0's `src/lockfile.rs`):
+/// `mise.lock` beside it, `mise.<env>.lock` for an environment
+/// configuration, and `.local` in either name for a local one. A `conf.d`
+/// file, and a `conf.d` folder's `mise.toml`, share the lockfile of the
+/// folder that holds `conf.d`. `None` for a path mise reads no
+/// configuration from.
+pub fn lockfile_of(path: &str) -> Option<String> {
+    config_root(path)?;
+    let leaf = leaf(path);
+    let local = if local_config(leaf) { ".local" } else { "" };
+    let name = match config_env(leaf) {
+        Some(env) => format!("mise.{env}{local}.lock"),
+        None => format!("mise{local}.lock"),
+    };
+    let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let parent_name = parent.rsplit('/').next().unwrap_or(parent);
+    let above =
+        |dir: &'_ str| -> String { dir.rsplit_once('/').map_or("", |(up, _)| up).to_owned() };
+    // `is_conf_d_folder_file` in `src/config/mod.rs`: a `mise.*.toml` in a
+    // folder of a `conf.d` that `mise` or `.mise` holds.
+    let owner = above(&above(parent));
+    let folder_fragment = leaf.starts_with("mise.")
+        && !parent_name.starts_with('.')
+        && above(parent).rsplit('/').next() == Some("conf.d")
+        && matches!(owner.rsplit('/').next(), Some("mise" | ".mise"));
+    let dir = if parent_name == "conf.d" {
+        above(parent)
+    } else if folder_fragment {
+        above(&above(parent))
+    } else {
+        parent.to_owned()
+    };
+    Some(if dir.is_empty() {
+        name
+    } else {
+        format!("{dir}/{name}")
+    })
+}
+
+/// The files mise reads tools from in a directory, lowest precedence
+/// first, as `DEFAULT_CONFIG_FILENAMES` in mise 2026.12.0's
+/// `src/config/mod.rs` lays them out (`MISE_CONFIG_FILENAMES`, then
+/// `env_config_patterns` for an environment); `*` is any one name, and
+/// `{env}` an environment.
+const LAYERS: &[&str] = &[
+    ".tool-versions",
+    ".config/mise/conf.d/*",
+    ".config/mise/conf.d/*/mise.toml",
+    ".config/mise/config.toml",
+    ".config/mise/mise.toml",
+    ".config/mise.toml",
+    ".mise/conf.d/*",
+    ".mise/conf.d/*/mise.toml",
+    ".mise/config.toml",
+    "mise/conf.d/*",
+    "mise/conf.d/*/mise.toml",
+    "mise/config.toml",
+    "mise.toml",
+    ".mise.toml",
+    ".config/mise/conf.d/*/mise.{env}.toml",
+    ".config/mise/config.{env}.toml",
+    ".config/mise.{env}.toml",
+    "mise/conf.d/*/mise.{env}.toml",
+    "mise/config.{env}.toml",
+    "mise.{env}.toml",
+    ".mise/conf.d/*/mise.{env}.toml",
+    ".mise/config.{env}.toml",
+    ".mise.{env}.toml",
+];
+
+/// Where mise layers the tools file at `path` among the others, as a key
+/// that sorts lowest precedence first: a directory nearer the root before
+/// one below it, then the order of `LAYERS` in a directory, then the
+/// path, as mise takes a glob's matches in order. mise reads the files
+/// from the directory it runs in up to the root and lets each override
+/// the ones before it (`load_config_paths`). `None` for a file mise reads
+/// no tools from.
+pub fn layer(path: &str) -> Option<(usize, usize, &str)> {
+    let leaf = leaf(path);
+    let root = if leaf == ".tool-versions" {
+        &path[..path.len() - leaf.len()]
+    } else {
+        config_root(path)?
+    };
+    let depth = root.split('/').filter(|part| !part.is_empty()).count();
+    // The path below its directory, with an environment written `{env}`.
+    let below = &path[root.len()..];
+    let shape = match config_env(leaf) {
+        Some(env) if !local_config(leaf) => {
+            let at = below.len() - leaf.len();
+            format!(
+                "{}{}",
+                &below[..at],
+                leaf.replacen(&format!(".{env}."), ".{env}.", 1)
+            )
+        }
+        _ => below.to_owned(),
+    };
+    let parts: Vec<&str> = shape.split('/').collect();
+    let index = LAYERS.iter().position(|layer| {
+        let pattern: Vec<&str> = layer.split('/').collect();
+        pattern.len() == parts.len()
+            && pattern
+                .iter()
+                .zip(&parts)
+                .all(|(want, part)| *want == "*" || want == part)
+    })?;
+    Some((depth, index, path))
+}
+
+/// The directory mise roots the configuration at `path` in
+/// (`spelled_config_root` in mise 2026.12.0's
+/// `src/config/config_file/config_root.rs`): the project for most names,
+/// but its own folder for a `conf.d` folder's `mise.toml` and for
+/// `.config/mise/mise.toml`. mise keeps one tool's requests from the
+/// configurations of one root together, and lets a configuration of
+/// another root replace them. `None` for a path mise reads no configuration
+/// from.
+pub fn owner_root(path: &str) -> Option<&str> {
+    let root = config_root(path)?;
+    let leaf = leaf(path);
+    let parent = &path[..path.len() - leaf.len()];
+    let folder = parent.trim_end_matches('/');
+    let parent_name = folder.rsplit('/').next().unwrap_or(folder);
+    let above = folder.rsplit_once('/').map_or("", |(up, _)| up);
+    let owner = above.rsplit_once('/').map_or("", |(up, _)| up);
+    let fragment = leaf.starts_with("mise.")
+        && !parent_name.starts_with('.')
+        && above.rsplit('/').next() == Some("conf.d")
+        && matches!(owner.rsplit('/').next(), Some("mise" | ".mise"));
+    let config_mise = matches!(leaf, "mise.toml" | "mise.local.toml")
+        && (folder == ".config/mise" || folder.ends_with("/.config/mise"));
+    Some(if fragment || config_mise {
+        parent
+    } else {
+        root
+    })
+}
+
+/// Whether `path` is a lockfile mise writes for configurations the Count
+/// reads: `mise.lock`, or an environment's `mise.<env>.lock`. A local
+/// configuration's lockfile is the checkout's own, as the configuration is.
+pub fn lockfile(path: &str) -> bool {
+    let leaf = leaf(path);
+    leaf == "mise.lock"
+        || leaf
+            .strip_prefix("mise.")
+            .and_then(|rest| rest.strip_suffix(".lock"))
+            .is_some_and(|env| !env.is_empty() && !env.contains('.') && env != "local")
 }
 
 /// Whether `path` is a mise configuration file: one `config_root` names a
@@ -1859,8 +2153,41 @@ impl crate::Ecosystem for Descriptor {
             ..Proposing::BASE
         }
     }
+    /// Every file mise reads tools from by its name (`tools_file`), and
+    /// the files in its default task directories.
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        crate::roles::named(crate::roles::MISE_SELECTED, path) || in_task_directory(path)
+        tools_file(path) || in_task_directory(path)
+    }
+    /// The task files the configurations read so far include from outside
+    /// the default task directories, which the default selection does not
+    /// name; a `mise` file set lists its task files itself.
+    fn more<'a>(&self, config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
+        if config.files.iter().any(|set| set.manager == Manager::Mise) {
+            return None;
+        }
+        let includes: Vec<(&'a str, Vec<String>)> = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".toml") && tools_file(path))
+            .filter_map(|(path, text)| {
+                let doc = Document::parse(text.read().ok()?).ok()?;
+                let named = doc
+                    .get("task_config")?
+                    .get("includes")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|include| include.as_str().map(str::to_owned))
+                    .collect();
+                Some((config_root(path)?, named))
+            })
+            .collect();
+        (!includes.is_empty()).then(move || {
+            Box::new(move |path: &str| {
+                includes.iter().any(|(root, named)| {
+                    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+                    !task_files_of(root, Some(&named), &[path]).is_empty()
+                })
+            }) as PathPredicate<'a>
+        })
     }
     /// A task directory holds whatever a project keeps there; a file that is
     /// not text, or is too large, is no task this reads.
@@ -1894,7 +2221,20 @@ impl crate::Ecosystem for Descriptor {
             files,
         );
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
+        // Without a `mise` file set, the task files the selected
+        // configurations include are read wherever they are.
+        let included: BTreeSet<String> = if scanner
+            .config
+            .files
+            .iter()
+            .any(|set| set.manager == Manager::Mise)
+        {
+            BTreeSet::new()
+        } else {
+            task_files.keys().cloned().collect()
+        };
         Ok(Prepared {
+            also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
                 let result = extract(
                     path,
@@ -1942,6 +2282,80 @@ impl crate::Ecosystem for Descriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tools files sort in the order mise layers them, lowest precedence
+    /// first: a directory nearer the root first, then `.tool-versions`,
+    /// each folder's `conf.d`, `config.toml` and `mise.toml`,
+    /// `.config/mise.toml`, `mise.toml`, `.mise.toml`, then the
+    /// environment files in mise's order, a glob's matches by name.
+    #[test]
+    fn tools_files_sort_as_mise_layers_them() {
+        let mut paths = vec![
+            "app/mise.toml",
+            ".mise.ci.toml",
+            "mise.ci.toml",
+            "mise/config.ci.toml",
+            ".config/mise.ci.toml",
+            ".config/mise/config.ci.toml",
+            ".mise.toml",
+            "mise.toml",
+            "mise/config.toml",
+            "mise/conf.d/b.toml",
+            "mise/conf.d/a.toml",
+            ".mise/config.toml",
+            ".mise/conf.d/folder/mise.toml",
+            ".config/mise.toml",
+            ".config/mise/mise.toml",
+            ".config/mise/config.toml",
+            ".config/mise/conf.d/folder/mise.toml",
+            ".config/mise/conf.d/x.toml",
+            ".tool-versions",
+            "app/.tool-versions",
+        ];
+        paths.sort_by_key(|path| layer(path).unwrap());
+        assert_eq!(
+            paths,
+            [
+                ".tool-versions",
+                ".config/mise/conf.d/x.toml",
+                ".config/mise/conf.d/folder/mise.toml",
+                ".config/mise/config.toml",
+                ".config/mise/mise.toml",
+                ".config/mise.toml",
+                ".mise/conf.d/folder/mise.toml",
+                ".mise/config.toml",
+                "mise/conf.d/a.toml",
+                "mise/conf.d/b.toml",
+                "mise/config.toml",
+                "mise.toml",
+                ".mise.toml",
+                ".config/mise/config.ci.toml",
+                ".config/mise.ci.toml",
+                "mise/config.ci.toml",
+                "mise.ci.toml",
+                ".mise.ci.toml",
+                "app/.tool-versions",
+                "app/mise.toml",
+            ]
+        );
+        assert_eq!(layer("Cargo.toml"), None);
+    }
+
+    /// mise merges a file task's header entries before it reads `tools`,
+    /// so a tool table split over two entries is one table: two selectors
+    /// there are refused, one is not.
+    #[test]
+    fn header_entries_merge_before_their_tools_are_read() {
+        let entries = |lines: &[&str]| -> Option<String> {
+            let docs: Vec<toml_edit::DocumentMut> =
+                lines.iter().map(|line| line.parse().unwrap()).collect();
+            task_header_refusal(docs.iter().map(|doc| doc.as_table()))
+        };
+        assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.gh.path = \"/x\""]).is_some());
+        assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.uv = \"0.13.1\""]).is_none());
+        assert!(entries(&["tools = { gh = \"2.0.0\" }", "tools.uv = [\"0.13.1\"]"]).is_some());
+        assert!(entries(&["description = \"x\""]).is_none());
+    }
 
     /// A mise dependency sidecar is mise's alone: no manager selects it,
     /// and only mise may write it, whatever its file name means elsewhere.

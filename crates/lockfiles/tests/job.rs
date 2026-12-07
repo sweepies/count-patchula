@@ -53,6 +53,7 @@ fn a_mise_tool_is_locked_by_a_mise_lock_at_its_config_root() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         })
     );
 }
@@ -343,6 +344,7 @@ fn a_flake_input_is_moved_by_name() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         })
     );
 }

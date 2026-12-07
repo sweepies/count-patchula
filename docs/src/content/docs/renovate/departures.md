@@ -137,6 +137,12 @@ Rules and branch names use the tool's name: `jq`, not `jqlang/jq`, and `patchula
 
 As a GitHub App, the Count hands mise a read-only token scoped to the repository being read, not the installation's token. A tool released from another private repository the App can read, such as `github:your-org/internal-cli`, is not found from a different repository, where Renovate's installation token would list it.
 
+### Local mise configurations are not read {#mise-local-configs}
+
+- **Renovate:** Reads every `mise*.toml` its file patterns match, `mise.local.toml` and the other `.local` variants included, and knows only `mise.lock`
+- **The Count:** Reads every configuration mise reads but the local ones, any name with `.local.`, and locks an environment configuration such as `mise.ci.toml` in its own `mise.ci.lock`
+- **Why:** mise treats a local configuration as each checkout's own, not committed, so a pin there is no one's to move; and `mise lock` writes an environment configuration's tools to its environment's lockfile, never to `mise.lock`
+
 ### Nix flake inputs {#nix-flake-inputs}
 
 - **Renovate:** The `nix` manager is beta and off by default

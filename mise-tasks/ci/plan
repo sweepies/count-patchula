@@ -77,6 +77,35 @@ const CORPUS_READERS = [patchula-manager patchula-lookup patchula-lockfiles]
 const EXAMPLE_READERS = [patchula-config patchula-manager patchula-lookup patchula-cli]
 # The crates that compile GitHub's GraphQL schema into queries.
 const GRAPHQL_READERS = [patchula-github patchula-datasource patchula-engine patchula-update]
+# The paths the real relock contract (`test:tools --relock`) runs through,
+# which it checks against the tools' registries: the pinned mise
+# (defaults.toml) and how it is installed and run (tool.rs, tools.rs); the
+# runner's shared tool path, which builds every tool's argv, environment,
+# caches and credentials (lockfiles.rs, process.rs, caches.rs,
+# credentials.rs, context.rs) and checks out the files a run reads
+# (checkout.rs); the mise lock job (mise.rs) and the manager's mise rules it
+# reads configurations, task files and lockfile names through
+# (crates/manager/src/mise.rs); the job contract (crates/lockfiles); the
+# mise crate; the task; and the contract itself.
+# No other ecosystem's lockfile code is on that path.
+const MISE_RELOCK_FILES = [
+  crates/tools/src/lockfiles.rs
+  crates/tools/src/lockfiles/caches.rs
+  crates/tools/src/lockfiles/checkout.rs
+  crates/tools/src/lockfiles/context.rs
+  crates/tools/src/lockfiles/credentials.rs
+  crates/tools/src/lockfiles/defaults.toml
+  crates/tools/src/lockfiles/mise.rs
+  crates/tools/src/lockfiles/process.rs
+  crates/tools/src/lockfiles/tool.rs
+  crates/tools/src/lockfiles/tools.rs
+  crates/tools/src/lockfiles/tests/real_mise_relock.rs
+  crates/lockfiles/Cargo.toml
+  crates/lockfiles/src/lib.rs
+  crates/manager/src/mise.rs
+  mise-tasks/test/tools
+]
+const MISE_RELOCK_PREFIXES = ["crates/mise/"]
 
 def main [
   --event: string = "pull_request"
@@ -282,6 +311,7 @@ def shortcut [mode: string, docs: bool, from_ref: string, reason: string]: nothi
     build_cli: false
     fixtures: false
     tools: false
+    mise_relock: false
     corpus: false
     docs: $docs
     test_shards: []
@@ -299,6 +329,7 @@ def everything [crates: table, weights: record, reason: string]: nothing -> reco
     build_cli: true
     fixtures: true
     tools: true
+    mise_relock: true
     corpus: true
     docs: true
     test_shards: (shards ($crates | get name) $weights $FULL_SHARDS true)
@@ -314,6 +345,7 @@ def effect []: record -> record {
     rust_lint: false
     fixtures: false
     tools: false
+    mise_relock: false
     corpus: false
     docs: false
     closure: []
@@ -391,6 +423,7 @@ def combine []: list<record> -> record {
       rust_lint: ($sum.rust_lint or $next.rust_lint)
       fixtures: ($sum.fixtures or $next.fixtures)
       tools: ($sum.tools or $next.tools)
+      mise_relock: ($sum.mise_relock or $next.mise_relock)
       corpus: ($sum.corpus or $next.corpus)
       docs: ($sum.docs or $next.docs)
       closure: ($sum.closure | append $next.closure)
@@ -457,7 +490,8 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
     unknown $"($path) is not a path the planner knows"
   }
   let rules = if (repo-rules-path $path) { {only: [patchula-testkit]} | effect } else { {} | effect }
-  [$found $rules] | combine | update rust_lint {|it| $it.rust_lint or $rust_lint }
+  let relock = if (mise-relock-path $path) { {tools: true, mise_relock: true} | effect } else { {} | effect }
+  [$found $rules $relock] | combine | update rust_lint {|it| $it.rust_lint or $rust_lint }
 }
 
 # The paths patchula-testkit's repo_invariants test reads: crate manifests and
@@ -470,6 +504,10 @@ def repo-rules-path [path: string]: nothing -> bool {
     or $path in [mise.toml tasks.toml]
     or ($path | path basename) in [package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb]
   )
+}
+
+def mise-relock-path [path: string]: nothing -> bool {
+  $path in $MISE_RELOCK_FILES or (starts-with-any $path ...$MISE_RELOCK_PREFIXES)
 }
 
 def crate-effect [path: string, crates: table]: nothing -> record {
@@ -520,6 +558,7 @@ def derive [crates: table, weights: record, effects: list<record>, base: string]
     build_cli: $build_cli
     fixtures: ($sum.full or $sum.fixtures)
     tools: $tools
+    mise_relock: ($sum.full or $sum.mise_relock)
     corpus: $sum.corpus
     docs: $sum.docs
     test_shards: $test_shards
@@ -613,7 +652,7 @@ def summarize [plan: record]: nothing -> string {
     $"| Lint | ($lint); Clippy and rustfmt: (yes-no $plan.rust_lint) |"
     $"| Build | (yes-no $plan.build); debug binary: (yes-no $plan.build_cli); fixture scan: (yes-no $plan.fixtures) |"
     $"| Unit tests | ($plan.test_shards | length) shards |"
-    $"| Real lockfile tools | (yes-no $plan.tools) |"
+    $"| Real lockfile tools | (yes-no $plan.tools); mise relock contract: (yes-no $plan.mise_relock) |"
     $"| Corpus | (yes-no $plan.corpus) |"
     $"| Docs | (yes-no $plan.docs) |"
     ""

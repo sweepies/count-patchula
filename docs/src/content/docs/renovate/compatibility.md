@@ -27,7 +27,7 @@ Managers the Count supports, under Renovate's names:
 | `bun` | `bun`, or `npm` | text `bun.lock` only; binary `bun.lockb` holds the update |
 | `nvm`, `nodenv` | `npm` | `.nvmrc`, `.node-version` |
 | `github-actions` | `github-actions` | includes runner labels; Forgejo and Gitea workflows too, with no manager of their own. Tool versions in action inputs are [listed as skipped](/renovate/departures/#version-inputs), not updated |
-| `mise`, `asdf` | `mise` | `mise.toml`, `.tool-versions`, `mise.lock` |
+| `mise`, `asdf` | `mise` | every mise configuration but local ones, `.tool-versions`, `mise.lock` and `mise.<env>.lock` |
 | `cargo` | `cargo` | `workspace = true` members [move with the root entry](/guide/managers/#declarations-kept-at-a-root) |
 | `rust-toolchain` | `cargo` | |
 | `gomod` | `go` | indirect requirements too; no `/vN` module path migrations |

@@ -322,6 +322,48 @@ impl Runner {
         }
         self.checkout_paths(driver, &clone, base, root, entries.keys())
             .await?;
+        // A mise run reads the task files its configurations include from
+        // anywhere, which only their `task_config.includes` name: those the
+        // first checkout left out follow it.
+        if mise {
+            let tree: Vec<&str> = listed.keys().copied().collect();
+            let mut included = BTreeMap::new();
+            for path in entries
+                .keys()
+                .filter(|path| path.ends_with(".toml") && patchula_manager::mise_tools_file(path))
+            {
+                let Ok(text) = std::fs::read_to_string(root.join(path)) else {
+                    continue;
+                };
+                let Ok(doc) = toml_edit::Document::parse(text) else {
+                    continue;
+                };
+                let Some(named) = doc
+                    .get("task_config")
+                    .and_then(|config| config.get("includes"))
+                    .and_then(toml_edit::Item::as_array)
+                else {
+                    continue;
+                };
+                let named: Vec<&str> = named.iter().filter_map(toml_edit::Value::as_str).collect();
+                let config_root = patchula_manager::mise_config_root(path).unwrap_or_default();
+                for task_file in patchula_manager::mise_task_files(config_root, Some(&named), &tree)
+                {
+                    if entries.contains_key(task_file) || !safe_path(task_file) {
+                        continue;
+                    }
+                    let (mode, kind, oid) = listed[task_file];
+                    if matches!(mode, "100644" | "100755") && kind == "blob" {
+                        included.insert(task_file.to_owned(), (oid.to_owned(), mode.to_owned()));
+                    } else {
+                        linked.insert(task_file.to_owned(), mode.to_owned());
+                    }
+                }
+            }
+            self.checkout_paths(driver, &clone, base, root, included.keys())
+                .await?;
+            entries.extend(included);
+        }
         let files = collect_off_thread(root).await?;
         let mut baseline = BTreeMap::new();
         for (path, content) in files {

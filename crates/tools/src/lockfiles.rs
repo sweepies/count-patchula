@@ -469,11 +469,11 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected file {path}").into());
             }
-            if path.rsplit('/').next() == Some("mise.lock")
+            if patchula_manager::mise_lockfile(&path)
                 && !work
                     .jobs
                     .iter()
-                    .any(|j| j.ecosystem == Ecosystem::Mise && j.directory == directory(&path))
+                    .any(|j| j.ecosystem == Ecosystem::Mise && j.mise_lock() == path)
             {
                 return Err(format!("tool modified unexpected mise lockfile {path}").into());
             }

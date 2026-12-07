@@ -69,6 +69,7 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
             publish_age_allow: false,
             wait_hours: 0,
             registries: Default::default(),
+            lockfile: None,
         }]
     );
     // Without the lockfile there is no job, and without the manager none.
@@ -83,4 +84,92 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
         "app/PklProject.deps.json".to_owned(),
     ]);
     assert!(refresh_jobs(&config, &project).is_empty());
+}
+
+/// A mise configuration's tools are recorded by the lockfile mise writes
+/// them to: `mise.lock` beside it, an environment configuration's
+/// `mise.<env>.lock`, the folder above `conf.d` for a fragment; a task
+/// file's by its configuration's, and a tool list by the `mise.lock` beside
+/// it; a `.tool-versions` by none.
+#[test]
+fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
+    let lock = |file: &str, included_by: Option<&str>| {
+        let dep = patchula_manager::Dependency {
+            file: file.into(),
+            included_by: included_by.map(str::to_owned),
+            ..patchula_manager::testing::dependency(
+                Manager::Mise,
+                patchula_words::DependencyKind::Tool,
+                Source::Mise,
+            )
+        };
+        mise_lock(&dep).unwrap()
+    };
+    for (file, expected) in [
+        ("mise.toml", "mise.lock"),
+        (".mise.toml", "mise.lock"),
+        ("app/mise.toml", "app/mise.lock"),
+        (".config/mise.toml", ".config/mise.lock"),
+        (".config/mise/config.toml", ".config/mise/mise.lock"),
+        (".config/mise/mise.toml", ".config/mise/mise.lock"),
+        (".mise/config.toml", ".mise/mise.lock"),
+        ("mise/config.toml", "mise/mise.lock"),
+        ("mise/conf.d/node.toml", "mise/mise.lock"),
+        (
+            ".config/mise/conf.d/fragment/mise.toml",
+            ".config/mise/mise.lock",
+        ),
+        ("mise.ci.toml", "mise.ci.lock"),
+        (".mise.ci.toml", "mise.ci.lock"),
+        (".config/mise.ci.toml", ".config/mise.ci.lock"),
+        ("mise/config.ci.toml", "mise/mise.ci.lock"),
+        (
+            "app/.config/mise/config.staging.toml",
+            "app/.config/mise/mise.staging.lock",
+        ),
+        ("crates/x/defaults.toml", "crates/x/mise.lock"),
+    ] {
+        assert_eq!(lock(file, None), expected, "{file}");
+    }
+    assert_eq!(
+        lock("mise-tasks/build", Some("mise.ci.toml")),
+        "mise.ci.lock"
+    );
+    assert_eq!(
+        lock("tasks.toml", Some(".config/mise.toml")),
+        ".config/mise.lock"
+    );
+    // mise folds no `.tool-versions` into a lockfile.
+    for file in [".tool-versions", "app/.tool-versions"] {
+        let dep = patchula_manager::Dependency {
+            file: file.into(),
+            ..patchula_manager::testing::dependency(
+                Manager::Mise,
+                patchula_words::DependencyKind::Tool,
+                Source::Mise,
+            )
+        };
+        assert_eq!(mise_lock(&dep), None, "{file}");
+    }
+}
+
+/// Maintenance claims every lockfile mise writes for a configuration the
+/// Count reads, an environment's under its own name, and no local one.
+#[test]
+fn mise_maintenance_claims_environment_lockfiles() {
+    let mut config = patchula_config::defaults().unwrap();
+    config.managers = vec![Manager::Mise];
+    let jobs = refresh_jobs(
+        &config,
+        &paths(&[
+            "mise.lock",
+            "mise.ci.lock",
+            ".config/mise.lock",
+            "mise.local.lock",
+            "mise.ci.local.lock",
+        ]),
+    );
+    let mut found: Vec<_> = jobs.iter().map(Job::mise_lock).collect();
+    found.sort_unstable();
+    assert_eq!(found, [".config/mise.lock", "mise.ci.lock", "mise.lock"]);
 }

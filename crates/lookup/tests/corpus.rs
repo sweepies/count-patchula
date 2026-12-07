@@ -312,6 +312,7 @@ fn proposal_text(
             publish_age_allow: _,
             wait_hours: _,
             registries: _,
+            lockfile,
         })) => {
             let scope = match &scope {
                 Scope::Directory => "directory".into(),
@@ -325,6 +326,11 @@ fn proposal_text(
                     current.as_deref().unwrap_or("-"),
                     target.as_deref().unwrap_or("-")
                 ),
+            };
+            // A mise environment's lockfile is named beside its directory.
+            let directory = match lockfile {
+                Some(lockfile) => format!("{directory}[{lockfile}]"),
+                None => directory,
             };
             format!(
                 "{ecosystem:?}:{directory}:{scope}{}",

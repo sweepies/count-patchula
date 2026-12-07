@@ -29,14 +29,31 @@ commit. If the tool fails, nothing is published.
 | `packages.lock.json` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `Gemfile.lock` | Bundler | `bundle lock --update <gems>`, on a Gemfile the Count [renders](#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code) |
 | `composer.lock` | Composer | `composer update <packages> --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins`, plus `--with <package>:<target>` for a lockfile-only update |
-| `mise.lock` | mise | `mise lock` with the lockfile's recorded platforms |
+| `mise.lock`, `mise.<env>.lock` | mise | `mise lock` with the lockfile's recorded platforms, under `MISE_ENV=<env>` for an environment's |
 | `flake.lock` | nix | `nix flake update <input>`, or `nix flake update` for maintenance |
 | `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
-A `mise.lock` records the configuration in its own directory and above it,
-as mise does. A `mise.toml` in a subdirectory is locked by a `mise.lock` of its
-own, and with none beside it the Count updates the manifest alone. Tools with no
+A lockfile records the configurations mise writes to it and no others, as mise
+does: a configuration above it, or in another folder of the same directory, is
+locked in its own. Each configuration is locked where mise locks it: `mise.lock`
+beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
+`mise/mise.lock`, a `conf.d` fragment in the lock of the folder holding
+`conf.d`), and an environment configuration such as `mise.ci.toml` or
+`.config/mise.ci.toml` in that environment's `mise.ci.lock` beside it, which
+`mise lock` writes under `MISE_ENV=ci`. A `mise.toml` in a subdirectory is
+locked by a `mise.lock` of its own, and with none beside it the Count updates
+the manifest alone. mise folds no `.tool-versions` into a lockfile, so a tool
+there moves in `.tool-versions` alone, and a `mise.lock` beside one records the
+configurations' tools only. mise reads an idiomatic version file such as
+`.node-version` only for a tool `idiomatic_version_file_enable_tools` names;
+the Count locks none of those. Configurations that write one lockfile and declare one tool
+lock it as mise does: each version, the one mise layers last first, from
+configurations mise roots together (a folder's `conf.d` files and
+`config.toml`, `mise.toml` and `.mise.toml`). Of the configurations that
+write a lockfile, one mise roots in its own folder, a `conf.d` folder's
+`mise.toml` or `.config/mise/mise.toml`, records its declaration alone when mise
+layers it last, and none when another does. Tools with no
 platform entries, such as `rust`, lock for the platforms the rest of the
 lockfile records. A tool list mise never loads as configuration
 ([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
@@ -46,13 +63,15 @@ Lockfile maintenance relocks the entries a configuration or tool list the
 Count reads declares, and leaves an entry nothing declares as it is locked.
 
 Tools a task installs for itself are locked with the rest: those under
-`[tasks.<name>]` in `mise.toml` or `.mise.toml`, and those in the config's task
+`[tasks.<name>]` in a configuration, and those in the config's task
 files, TOML task files and file tasks' `#MISE tools` headers alike
 ([mise](/guide/managers/#mise)). The `mise.lock` beside the config whose task
 file it is locks it, wherever the task file is. A tool declared
 with different versions is locked at each. mise locks the same version with
 different options as a separate entry, which the Count cannot write, so that
-update fails with a message saying so.
+update fails with a message saying so. A task file mise refuses, a TOML task file with a
+task tool it cannot read or a file task whose header entry does not parse,
+fails the lock, as it fails `mise lock`.
 
 `mise lock` runs the way a [mise lookup](/guide/sources/#mise-lookups) does:
 each tool it locks, with its options, passes the same name and option checks

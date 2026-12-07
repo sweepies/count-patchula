@@ -1200,6 +1200,7 @@ impl crate::Ecosystem for Descriptor {
         let finish_locks = lock_files;
         let entries = Catalogs::new(files, manager);
         Ok(Prepared {
+            also: None,
             extract: Some(Box::new(move |path, text, out| {
                 let result = if path.ends_with("package.json") {
                     extract(path, text, manager, &extract_locks, &entries)

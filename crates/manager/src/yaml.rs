@@ -789,7 +789,7 @@ impl crate::Ecosystem for Descriptor {
             _ => false,
         }
     }
-    fn more<'a>(&self, files: &'a Files) -> Option<PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
         // The chart beside a values file says which fields it reads.
         (self.manager == Manager::HelmValues)
             .then(|| chart_values::wanted(files))
@@ -805,6 +805,7 @@ impl crate::Ecosystem for Descriptor {
         let manager = self.manager;
         let charts = (manager == Manager::HelmValues).then(|| chart_values::Charts::new(files));
         Ok(Prepared {
+            also: None,
             extract: Some(Box::new(move |path, text, out| {
                 let Some(documents) = yaml.documents.get(path) else {
                     return Ok(());
