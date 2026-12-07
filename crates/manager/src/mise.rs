@@ -231,19 +231,19 @@ pub fn task_files_of<'a>(
     out.into_iter().collect()
 }
 
-/// The `#MISE` header lines of a file task, each as the byte offset of its
-/// text in `text` and that text: a comment marker (`#`, `//`, `--` or
+/// The `#MISE` header lines of a file task, each as its line number, the
+/// byte offset of its text in `text` and that text: a comment marker (`#`, `//`, `--` or
 /// `::`), optional whitespace, then `MISE` or `[MISE]` and a space, as
 /// mise's `src/task/task_script_parser.rs` reads a header. A byte order
 /// mark before the first line is skipped, as mise skips it.
-fn header_lines(text: &str) -> Vec<(usize, &str)> {
+fn header_lines(text: &str) -> Vec<(usize, usize, &str)> {
     let mut out = Vec::new();
     let mut offset = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
         0
     };
-    for line in text[offset..].split_inclusive('\n') {
+    for (number, line) in text[offset..].split_inclusive('\n').enumerate() {
         let body = line.trim_end_matches(['\n', '\r']);
         let rest = ["#", "//", "--", "::"]
             .iter()
@@ -256,7 +256,7 @@ fn header_lines(text: &str) -> Vec<(usize, &str)> {
             .and_then(|rest| rest.strip_prefix(' '));
         if let Some(rest) = rest {
             let toml = rest.trim_start_matches(' ');
-            out.push((offset + (body.len() - toml.len()), toml));
+            out.push((number, offset + (body.len() - toml.len()), toml));
         }
         offset += line.len();
     }
@@ -292,35 +292,72 @@ impl HeaderEntry {
 /// (`#MISE depends=[` .. `#MISE ]`). A header line that starts no entry,
 /// and an entry that never parses as TOML, name nothing.
 pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
+    // A line starts an entry when the text before its first `=` outside a
+    // string is a TOML key path, quoted segments included
+    // (`tools."github:org/tool".version = ...`).
     let starts_entry = |line: &str| {
-        line.split_once('=').is_some_and(|(key, _)| {
-            let key = key.trim();
-            !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_-.\"' ".contains(c))
-        })
-    };
-    // Whether `toml` leaves a bracket open, strings aside.
-    let open = |toml: &str| {
-        let (mut depth, mut quote) = (0i32, None);
-        for c in toml.chars() {
+        let mut quote = None;
+        let at = line.char_indices().find_map(|(at, c)| {
             match (quote, c) {
                 (Some(q), c) if c == q => quote = None,
                 (Some(_), _) => {}
                 (None, '"' | '\'') => quote = Some(c),
-                (None, '[' | '{') => depth += 1,
-                (None, ']' | '}') => depth -= 1,
+                (None, '=') => return Some(at),
                 _ => {}
             }
+            None
+        });
+        at.is_some_and(|at| toml_edit::Key::parse(line[..at].trim()).is_ok())
+    };
+    // Whether `toml` leaves a bracket or a multi-line string open, as
+    // mise's `TomlOpenState` tracks it: strings and comments aside.
+    let open = |toml: &str| {
+        let (mut depth, mut multiline): (i32, Option<&str>) = (0, None);
+        for line in toml.lines() {
+            let mut rest = line;
+            let mut quote = None;
+            while !rest.is_empty() {
+                if let Some(delimiter) = multiline {
+                    match rest.find(delimiter) {
+                        Some(end) => {
+                            rest = &rest[end + 3..];
+                            multiline = None;
+                        }
+                        None => rest = "",
+                    }
+                    continue;
+                }
+                if quote.is_none()
+                    && let Some(delimiter) = ["\"\"\"", "\'\'\'"]
+                        .into_iter()
+                        .find(|d| rest.starts_with(d))
+                {
+                    multiline = Some(delimiter);
+                    rest = &rest[3..];
+                    continue;
+                }
+                let c = rest.chars().next().unwrap_or_default();
+                match (quote, c) {
+                    (Some(q), c) if c == q => quote = None,
+                    (Some(_), _) => {}
+                    (None, '#') => break,
+                    (None, '"' | '\'') => quote = Some(c),
+                    (None, '[' | '{') => depth += 1,
+                    (None, ']' | '}') => depth -= 1,
+                    _ => {}
+                }
+                rest = &rest[c.len_utf8()..];
+            }
         }
-        depth > 0
+        depth > 0 || multiline.is_some()
     };
     let mut out = Vec::new();
-    let mut pending: Option<HeaderEntry> = None;
-    for (offset, line) in header_lines(text) {
-        let entry = match pending.take() {
-            Some(mut entry) => {
+    // The entry being folded, and the line it reached.
+    let mut pending: Option<(HeaderEntry, usize)> = None;
+    for (number, offset, line) in header_lines(text) {
+        // Any other line between header lines ends an open entry.
+        let entry = match pending.take().filter(|(_, last)| number == last + 1) {
+            Some((mut entry, _)) => {
                 entry.toml.push('\n');
                 entry.lines.push((entry.toml.len(), offset));
                 entry.toml.push_str(line);
@@ -335,7 +372,7 @@ pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
         if Document::parse(entry.toml.as_str()).is_ok() {
             out.push(entry);
         } else if open(&entry.toml) {
-            pending = Some(entry);
+            pending = Some((entry, number));
         }
     }
     out
@@ -358,7 +395,11 @@ pub(super) fn task_files<'a>(
     let mut broken = Vec::new();
     let mut tomls = 0;
     // Only a TOML file can be a configuration that includes task files.
-    for (path, text) in files.filter(|(path, _)| path.ends_with(".toml")) {
+    // Nor can a TOML file in a task directory that is no configuration's
+    // name: mise reads it as a task file, if a configuration does.
+    for (path, text) in files.filter(|(path, _)| {
+        path.ends_with(".toml") && (config_file(path) || !in_task_directory(path))
+    }) {
         tomls += 1;
         let doc = match text.read() {
             Ok(text) => Document::parse(text).map_err(|e| format!("{path}: {e}")),

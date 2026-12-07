@@ -2528,8 +2528,10 @@ fn mise_task_tools_are_extracted_from_config_and_included_task_files() {
 /// every header form mise reads, an entry folded over several lines and a
 /// header after a byte order mark included. With no FileSet, the Count reads
 /// mise's default task directories, which a config that includes nothing
-/// reads. A hidden file or folder, a line after another keyword or a tab,
-/// prose after `#MISE`, and a script outside the task directories name none.
+/// reads, and a quoted key path starts an entry. A hidden file or folder, a
+/// line after another keyword or a tab, prose after `#MISE`, a line inside a
+/// multi-line string, an entry a line of code cuts short, and a script
+/// outside the task directories name none.
 #[test]
 fn mise_file_task_headers_name_task_tools() {
     let mut config = config();
@@ -2551,6 +2553,10 @@ fn mise_file_task_headers_name_task_tools() {
         (
             "mise-tasks/release".into(),
             "\u{feff}#MISE description=\"Release\"\n#MISE This task releases things\n#MISE depends=[\n#MISE   \"lint\",\n#MISE ]\n#MISE tools.uv=[\n#MISE   \"0.13.1\",\n#MISE ]\n".into(),
+        ),
+        (
+            "mise-tasks/deploy".into(),
+            "#MISE sources=[\necho deploy\n#MISE tools.\"github:acme/tool\".version = \"1.2.3\"\n#MISE description=\"\"\"\n#MISE tools={gh=\"9.9.9\"}\n#MISE \"\"\"\n".into(),
         ),
         ("mise-tasks/.hidden".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
         ("mise-tasks/.private/x".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
@@ -2574,6 +2580,12 @@ fn mise_file_task_headers_name_task_tools() {
         found,
         [
             ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.toml")),
+            (
+                "mise-tasks/deploy",
+                "github:acme/tool",
+                "1.2.3",
+                Some("mise.toml")
+            ),
             (
                 "mise-tasks/docs/preview",
                 "aube",

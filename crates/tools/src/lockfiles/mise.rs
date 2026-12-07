@@ -1143,8 +1143,8 @@ impl Runner {
             let paths: Vec<&str> = baseline.keys().map(String::as_str).collect();
             // A configuration in a folder (`.config/mise.toml`) reads its
             // task files from the folder it configures.
-            let root =
-                patchula_manager::mise_config_root(path).unwrap_or_else(|| super::directory(path));
+            let root = patchula_manager::mise_config_root(path)
+                .map_or_else(|| super::directory(path), |root| root.trim_end_matches('/'));
             includes.extend(patchula_manager::mise_task_files(
                 root,
                 named.as_deref(),
