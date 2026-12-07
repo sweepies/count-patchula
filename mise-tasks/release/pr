@@ -67,9 +67,11 @@ def parent-of [repo: string, commit: string]: nothing -> string {
 def body [commit: string, version: string]: nothing -> string {
   let tag = ^git describe --tags --match "v[0-9]*" --abbrev=0 $commit | str trim
   let changes = ^git log --format="- %s" $"($tag)..($commit)" | str trim
+  let schema = ^mise run --quiet release:schema-note $commit | str trim
   [
     $"Merging this releases v($version). Once CI passes on main, the release bot tags the merge commit, and the tag builds and publishes the release; communique writes its notes."
     ""
+    ...(if ($schema | is-empty) { [] } else { [$schema ""] })
     "To release, run the Release bot workflow by hand with `prerelease`, which tags this head as a release candidate and publishes the `rc` image; point a server at it and watch it work. Then run the workflow with `release` to merge this. A merge needs a published release candidate of this exact head, so when main moves, cut a new one."
     ""
     $"## Since ($tag)"

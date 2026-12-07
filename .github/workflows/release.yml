@@ -9,7 +9,9 @@ name: Release
 # version alone), and publishes a GitHub prerelease whose notes list its
 # commits. A pull request that changes the image or this workflow builds and
 # checks the Linux archives and the image, with read-only permissions, and
-# publishes nothing.
+# publishes nothing, as does one that changes how the server installs its
+# mise or migrates its cache, which the image smoke test runs as Docker and
+# Kubernetes run the server and as an upgrade from the latest release.
 on:
   push:
     tags: ["v*"]
@@ -19,6 +21,11 @@ on:
       - mise-tasks/image/**
       - mise-tasks/release/smoke
       - .github/workflows/release.yml
+      # What the image smoke test's server shapes and upgrade exercise: how
+      # the server installs its mise, and the cache it migrates.
+      - crates/tools/src/lockfiles/tools.rs
+      - crates/tools/src/lockfiles/defaults.toml
+      - crates/cache/src/migrations/**
 
 permissions:
   contents: read
@@ -318,6 +325,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         # ANTHROPIC_API_KEY comes from GITHUB_ENV.
         run: mise run release:notes "$GITHUB_REF_NAME"
+      # Whoever wrote the notes, a release that migrates the cache says so
+      # first, since an older release cannot read the migrated cache back.
+      - name: Note a cache schema change
+        if: ${{ !contains(github.ref_name, '-rc.') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MISE_LOCKED: "1"
+          MISE_ENABLE_TOOLS: nu
+        run: mise run release:schema-note --release "$GITHUB_REF_NAME"
       - name: Revoke the OpenBao session
         if: always() && vars.BAO_ADDR != '' && !contains(github.ref_name, '-rc.')
         env:
