@@ -301,7 +301,8 @@ a template (`{{…}}`), not a plain string, a URL with a `$` variable or
 credentials, or anything but `https` fails as for npm. A `mise.lock` beside
 a followed tool is regenerated from the same source, as for npm, but in
 mise's safe mode, which sends a Python index or Go proxy no login: where the
-operator has one for it, only an exact version is relocked. See
+operator has one for it, a pypi tool is not relocked and a go tool only at a
+plain exact version. See
 [lockfiles](/guide/lockfiles/) for what `mise lock` is handed.
 
 Every tool fails its lookup where a mise configuration there holds

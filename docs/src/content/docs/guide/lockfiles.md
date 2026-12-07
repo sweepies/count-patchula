@@ -122,11 +122,14 @@ is relocked from that source by handing it to mise the way mise reads it:
   from crates.io.
 
 Safe mode sends no netrc login with mise's own requests for a project's
-tool, so a Python index or Go proxy the operator has a login for is one mise
-cannot list versions from or read a pipx tool's dependency graph from. An
-update there locks only an exact version, of a tool whose committed entry
-holds no dependency graph; any other, and lockfile maintenance of such a
-tool, fails before mise starts, naming the host. An npm registry keeps its
+tool. mise reads a pipx tool's dependency graph from its Python index at any
+version, so a tool that follows an index the operator has a login for is not
+relocked: its update, and its lockfile maintenance, fail before mise starts,
+naming the host. A go tool that follows a proxy the operator has a login for
+is relocked only at a plain exact version (`1.2.3`, with no `v` or suffix),
+which mise locks without listing versions; its `GOPROXY` list then ends at
+that proxy, so a missing login fails rather than reach another proxy or
+`direct`. Any other update of it, and its maintenance, fail the same way. An npm registry keeps its
 login, which mise's embedded aube reads from the user `.npmrc`. Tools of one
 backend that one run would send to two sources, such as a followed pipx tool
 beside one from PyPI, fail the update.

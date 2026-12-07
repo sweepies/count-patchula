@@ -1081,17 +1081,40 @@ fn unlockable(spec: &toml_edit::Item) -> Option<String> {
     walk(spec.as_value()?, None)
 }
 
-/// Whether `version` names one version exactly, which `mise lock` locks
-/// without listing versions: three numeric parts, an optional leading `v`,
-/// and an optional pre-release or build suffix.
+/// Whether `version` names one version the way mise resolves a pipx or go
+/// tool's version without listing versions: a plain `X.Y.Z` of numbers
+/// without leading zeros, with no `v`, pre-release or build suffix. mise
+/// lists anything else, strict `SemVer` with a suffix included, so this
+/// errs toward refusing.
 fn exact(version: &str) -> bool {
-    let version = version.strip_prefix('v').unwrap_or(version);
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let parts: Vec<&str> = core.split('.').collect();
+    let parts: Vec<&str> = version.split('.').collect();
     parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+        })
+}
+
+/// `chain`, a `GOPROXY` list, ending at the first proxy `login` names: a
+/// proxy that needs the operator's login answers without one, and the list
+/// must then fail rather than move on to another proxy or `direct`, which
+/// could serve a module of the same path from elsewhere.
+fn ending_at_login(chain: &str, login: impl Fn(&str) -> bool) -> String {
+    let mut start = 0;
+    let ends = chain
+        .char_indices()
+        .filter(|(_, c)| matches!(c, ',' | '|'))
+        .map(|(at, _)| at)
+        .chain(std::iter::once(chain.len()));
+    for end in ends {
+        let entry = &chain[start..end];
+        if !matches!(entry, "direct" | "off") && login(entry) {
+            return chain[..end].to_owned();
+        }
+        start = end + 1;
+    }
+    chain.to_owned()
 }
 
 impl Runner {
@@ -1122,24 +1145,31 @@ impl Runner {
             entries.extend(used);
         }
         let (variables, _) = followed_sources(selected, manifest, sources)?;
-        env.extend(variables);
+        let login = |proxy: &str| !self.netrc_for(&[proxy.to_owned()]).0.is_empty();
+        env.extend(variables.into_iter().map(|(key, value)| {
+            let value = if key == "GOPROXY" {
+                ending_at_login(&value, login)
+            } else {
+                value
+            };
+            (key, value)
+        }));
         Ok((env, credentials::Held::of(entries), written))
     }
 
     /// Fails a run that would need the operator's login for a followed
     /// Python index or Go proxy. `mise lock` runs in safe mode, which sends
     /// mise's own requests for a tool the project declares without a netrc
-    /// login: it lists versions there for a range or a bump, and reads a
-    /// pipx tool's files there for its dependency graph. An exact version
-    /// needs neither, nor does an npm registry, whose login aube reads from
-    /// the npm user configuration.
+    /// login: it reads a pipx tool's files there for its dependency graph at
+    /// any version, and lists a go tool's versions there for anything but an
+    /// exact version (`exact`) or a bump. An npm registry keeps its login,
+    /// which aube reads from the npm user configuration.
     fn refuse_logged_in_sources(
         &self,
         selected: &BTreeSet<String>,
         manifest: &BTreeMap<String, String>,
         sources: &Sources,
         requests: &BTreeMap<String, BTreeSet<String>>,
-        old_tools: &serde_json::Map<String, Value>,
         maintenance: bool,
     ) -> Result<(), String> {
         let urls = |key: &str| -> Vec<String> {
@@ -1169,20 +1199,20 @@ impl Runner {
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or(url);
             let name = manifest.get(key).map_or(key.as_str(), String::as_str);
-            let lists = maintenance
+            let what = if sources.pypi.contains_key(key) {
+                // mise reads a pipx tool's files there for its dependency
+                // graph whatever the version.
+                Some("to read its dependency graph")
+            } else if maintenance
                 || requests.get(key).is_none_or(|requests| {
                     requests.is_empty() || !requests.iter().all(|r| exact(r))
-                });
-            let graph = sources.pypi.contains_key(key)
-                && old_tools
-                    .get(key)
-                    .is_some_and(|entries| graph_kinds(entries).contains("uv"));
-            if lists || graph {
-                let what = if lists {
-                    "to list its versions"
-                } else {
-                    "to read its dependency graph"
-                };
+                })
+            {
+                Some("to list its versions")
+            } else {
+                None
+            };
+            if let Some(what) = what {
                 return Err(format!(
                     "mise.lock is not regenerated: mise lock runs in safe mode, which sends no login to {host}, the private registry {name} follows, {what}"
                 ));
@@ -1558,14 +1588,7 @@ impl Runner {
                 (key.clone(), requests)
             })
             .collect();
-        self.refuse_logged_in_sources(
-            &selected,
-            &manifest,
-            &sources,
-            &requested,
-            old_tools,
-            maintenance,
-        )?;
+        self.refuse_logged_in_sources(&selected, &manifest, &sources, &requested, maintenance)?;
         std::fs::write(cwd.join(&config_name), &sanitized).map_err(|e| e.to_string())?;
         // mise reads the committed lockfile without its `tool-stubs`, which
         // name files mise would read as tool stubs; they are written back as
@@ -2224,14 +2247,56 @@ mod tests {
         assert_eq!(without_tool_stubs(plain).unwrap(), plain);
     }
 
-    /// A version mise locks without listing: three numeric parts.
+    /// A version mise locks without listing: a plain `X.Y.Z` of numbers.
     #[test]
     fn exact_versions_need_no_listing() {
-        for version in ["1.2.3", "v1.2.3", "1.2.3-rc.1", "1.2.3+build"] {
+        for version in ["1.2.3", "0.1.0", "10.20.30"] {
             assert!(exact(version), "{version}");
         }
-        for version in ["1.2", "1", "latest", "^1.2.3", "1.2.x", "lts", "1.2.3.4"] {
+        for version in [
+            "1.2",
+            "1",
+            "latest",
+            "^1.2.3",
+            "1.2.x",
+            "lts",
+            "1.2.3.4",
+            "v1.2.3",
+            "v1.3",
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-rc.1",
+            "1.2.3+build",
+            "1.2.3-foo_bar",
+            "01.2.3",
+            "1.02.3",
+            "",
+        ] {
             assert!(!exact(version), "{version}");
+        }
+    }
+
+    /// A `GOPROXY` list ends at the first proxy the operator has a login
+    /// for, so a missing login fails the lookup there.
+    #[test]
+    fn a_proxy_with_a_login_ends_the_list() {
+        let login = |proxy: &str| proxy == "https://private.acme.test";
+        for (chain, cut) in [
+            (
+                "https://private.acme.test|https://proxy.golang.org,direct",
+                "https://private.acme.test",
+            ),
+            (
+                "https://public.acme.test,https://private.acme.test,direct",
+                "https://public.acme.test,https://private.acme.test",
+            ),
+            ("https://private.acme.test", "https://private.acme.test"),
+            (
+                "https://proxy.golang.org,direct",
+                "https://proxy.golang.org,direct",
+            ),
+        ] {
+            assert_eq!(ending_at_login(chain, login), cut, "{chain}");
         }
     }
 

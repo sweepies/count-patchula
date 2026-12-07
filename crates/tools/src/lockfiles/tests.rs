@@ -3632,10 +3632,10 @@ fn mise_tool_job(package: &str, registry: &str) -> Job {
 }
 
 /// An update of followed pypi, go and cargo tools, each declared as `new`
-/// declares it, with the operator's basic credentials for the followed
-/// hosts. With `graph`, the pipx tool's committed entry records a dependency
-/// graph. Returns the plan and what each `mise lock` saw.
-async fn followed_update(new: &str, graph: bool) -> (Plan, Vec<SourceRun>) {
+/// declares it, with the operator's basic credentials for the hosts of
+/// `logins`. With `graph`, the pipx tool's committed entry records a
+/// dependency graph. Returns the plan and what each `mise lock` saw.
+async fn followed_update(new: &str, graph: bool, logins: &[&str]) -> (Plan, Vec<SourceRun>) {
     let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
     let entry = |tool: &str| {
         format!(
@@ -3678,13 +3678,8 @@ async fn followed_update(new: &str, graph: bool) -> (Plan, Vec<SourceRun>) {
         .for_tools()
     };
     let temp = tempfile::tempdir().unwrap();
-    let runner = test_runner(temp.path(), executor.clone()).with_registries(&[
-        basic("https://py.acme.test"),
-        basic("https://extra.acme.test"),
-        basic("https://proxy.acme.test"),
-        basic("https://crates.acme.test"),
-        basic("https://other.acme.test"),
-    ]);
+    let logins: Vec<patchula_http::Credential> = logins.iter().map(|host| basic(host)).collect();
+    let runner = test_runner(temp.path(), executor.clone()).with_registries(&logins);
     let mut snapshot = snapshot(&files);
     let config = config();
     let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
@@ -3721,15 +3716,17 @@ async fn followed_update(new: &str, graph: bool) -> (Plan, Vec<SourceRun>) {
 /// A pypi tool's `mise lock` lists it from the first index of the list it
 /// is followed to, as mise reads `pypi.registry_url`, and resolves its
 /// dependencies across the whole list with its strategy; a go tool's lists
-/// from its `GOPROXY` list. mise lock runs in safe mode and gets no netrc
-/// login: an exact version needs none. A cargo tool's update locks its exact
-/// target with nothing more: mise lists cargo versions from crates.io
-/// whatever the registry.
+/// from its `GOPROXY` list, which ends at a proxy the operator has a login
+/// for, so a missing login fails there rather than move on. mise lock runs
+/// in safe mode and gets no netrc login: an exact go version needs none. A
+/// cargo tool's update locks its exact target with nothing more: mise lists
+/// cargo versions from crates.io whatever the registry.
 #[tokio::test]
 async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
     let (p, runs) = followed_update(
         "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
         false,
+        &["https://proxy.acme.test", "https://crates.acme.test", "https://other.acme.test"],
     )
     .await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -3744,43 +3741,52 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         "https://py.acme.test/simple https://extra.acme.test/simple https://pypi.org/simple"
     );
     assert_eq!(env["UV_INDEX_STRATEGY"], "first-index");
-    assert_eq!(
-        env["GOPROXY"],
-        "https://proxy.acme.test|https://proxy.golang.org,direct"
-    );
+    assert_eq!(env["GOPROXY"], "https://proxy.acme.test");
     assert!(
         !env.keys()
             .any(|key| key.starts_with("CARGO_REGISTR") || key.contains("NETRC")),
         "{env:?}"
     );
     assert!(netrc.is_none());
+    // A proxy with no login keeps the list as followed.
+    let (_, runs) = followed_update(
+        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        runs[0].0["GOPROXY"],
+        "https://proxy.acme.test|https://proxy.golang.org,direct"
+    );
 }
 
 /// mise lock runs in safe mode, which sends mise's own requests for a
-/// project's tool without a netrc login. A followed Python index or Go proxy
-/// the operator has a login for is one mise cannot list a range from, or
-/// read a pipx tool's dependency graph from, so such an update fails before
-/// mise starts, saying why.
+/// project's tool without a netrc login. A followed Python index the
+/// operator has a login for is one mise reads a pipx tool's graph from at
+/// any version, and a Go proxy one it lists a go tool from for anything
+/// but a plain exact version, so such an update fails before mise starts,
+/// saying why.
 #[tokio::test]
 async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
-    for (new, graph, host) in [
-        (
-            "[tools]\n\"pipx:black\" = '24'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            "py.acme.test",
-        ),
+    let exact = "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n";
+    for (new, graph, login, host) in [
+        (exact, false, "https://py.acme.test", "py.acme.test"),
+        (exact, true, "https://extra.acme.test", "extra.acme.test"),
         (
             "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
             false,
+            "https://proxy.acme.test",
             "proxy.acme.test",
         ),
         (
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            true,
-            "py.acme.test",
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = 'v24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "https://proxy.acme.test",
+            "proxy.acme.test",
         ),
     ] {
-        let (p, runs) = followed_update(new, graph).await;
+        let (p, runs) = followed_update(new, graph, &[login]).await;
         assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
         assert!(
             p.action().reason.as_deref().is_some_and(
