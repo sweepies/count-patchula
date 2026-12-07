@@ -55,12 +55,16 @@ fn file_task(path: &str, form: &str) -> (String, String) {
     (path.to_owned(), text)
 }
 
-const CONFIG_LOCATIONS: [&str; 5] = [
+const CONFIG_LOCATIONS: [&str; 9] = [
     "mise.toml",
     ".config/mise.toml",
     ".config/mise/config.toml",
+    ".config/mise/mise.toml",
     "mise/config.toml",
+    ".mise/config.toml",
     ".mise.toml",
+    ".config/mise/conf.d/fragment.toml",
+    "mise/conf.d/fragment/mise.toml",
 ];
 
 const TASK_DIRECTORIES: [&str; 5] = [
@@ -109,8 +113,21 @@ fn layouts() -> Vec<Layout> {
             config("mise.ci.toml"),
             config("mise.staging.toml"),
             config(".config/mise.ci.toml"),
+            config("mise/config.ci.toml"),
+            config(".mise.staging.toml"),
         ],
         envs: &["ci", "staging"],
+    });
+    out.push(Layout {
+        name: "local configurations",
+        files: vec![
+            config("mise.toml"),
+            config("mise.local.toml"),
+            config("mise.ci.local.toml"),
+            config(".config/mise.local.toml"),
+            config("mise/config.local.toml"),
+        ],
+        envs: &["ci"],
     });
     let mut defaults = vec![config("mise.toml")];
     defaults.extend(
@@ -389,7 +406,7 @@ fn listed_config() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"**/.mise.toml\"; \"**/.tool-versions\"; \"**/mise.*.toml\"; \"**/.config/mise.*.toml\"; \"**/.config/mise/config.toml\"; \"**/mise/config.toml\"; \"tasks.toml\"; \"more-tasks/**\"; \"**/mise-tasks/**\"; \"**/.mise-tasks/**\"; \"**/.mise/tasks/**\"; \"**/.config/mise/tasks/**\"; \"**/mise/tasks/**\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"**/.mise.toml\"; \"**/.tool-versions\"; \"**/mise.*.toml\"; \"**/.config/mise.*.toml\"; \"**/.mise.*.toml\"; \"**/.config/mise/config.toml\"; \"**/.config/mise/mise.toml\"; \"**/mise/config.toml\"; \"**/mise/config.*.toml\"; \"**/.mise/config.toml\"; \"**/conf.d/**\"; \"tasks.toml\"; \"more-tasks/**\"; \"**/mise-tasks/**\"; \"**/.mise-tasks/**\"; \"**/.mise/tasks/**\"; \"**/.config/mise/tasks/**\"; \"**/mise/tasks/**\" } } }\n".into(),
         )]),
     )
     .unwrap()
@@ -505,31 +522,34 @@ fn real_mise_layouts_task_directories_no_configuration_reads() {
     );
 }
 
-/// By default the Count reads mise configuration only from `mise.toml`,
-/// `.mise.toml` and `.tool-versions`, and task files only from the default
-/// task directories; the other names mise reads, folder and environment
-/// configurations and task files outside those directories, are read once
-/// the `mise` file set lists them (guide/managers.md). Listed, they read
-/// as mise reads them.
+/// Every configuration mise reads, folder, `conf.d` and environment ones
+/// included, and the task files a configuration includes from anywhere,
+/// read as mise reads them without a file set.
 #[test]
-fn real_mise_layouts_folder_environment_and_included_files_need_a_file_set() {
-    let default_names = |file: &str| {
-        let leaf = file.rsplit('/').next().unwrap_or(file);
-        matches!(leaf, "mise.toml" | ".mise.toml" | ".tool-versions")
-            || TASK_DIRECTORIES
-                .iter()
-                .any(|dir| file.starts_with(&format!("{dir}/")))
-    };
+fn real_mise_layouts_folder_environment_and_included_files() {
     for name in [
         ".config/mise/config.toml",
+        ".config/mise/mise.toml",
         "mise/config.toml",
+        ".mise/config.toml",
+        ".config/mise/conf.d/fragment.toml",
+        "mise/conf.d/fragment/mise.toml",
         "every configuration location at once",
         "environment configurations",
         "task includes and TOML task files",
     ] {
-        check_layout(name, &config(), |file| !default_names(file));
+        by_default(name);
         check_layout(name, &listed_config(), |_| false);
     }
+}
+
+/// mise reads a local configuration, which each checkout keeps for itself
+/// and is not committed; the Count reads none.
+#[test]
+fn real_mise_layouts_local_configurations() {
+    check_layout("local configurations", &config(), |file| {
+        patchula_manager::mise_local_config(file.rsplit('/').next().unwrap_or(file))
+    });
 }
 
 /// mise 2026.12.0 ignores a file task's tool given as a list of versions,
@@ -671,7 +691,12 @@ fn placements() -> Vec<Placement> {
         .collect();
     out.push(Placement {
         name: "an environment configuration",
-        files: vec![config("mise.toml"), config("mise.ci.toml")],
+        files: vec![
+            config("mise.toml"),
+            config("mise.ci.toml"),
+            config(".config/mise.ci.toml"),
+            config("mise/config.ci.toml"),
+        ],
         env: Some("ci"),
     });
     out.push(Placement {
@@ -737,8 +762,7 @@ fn locks_below(dir: &Path) -> BTreeMap<String, Vec<String>> {
 
 /// Compares the lockfile each tool of the placement layout `name` lands
 /// in, as the Count's lockfile jobs address it (`mise_lock`) and as
-/// `mise lock` writes it. The Count reads the layout through a file set
-/// that lists every file, so the comparison covers each one.
+/// `mise lock` writes it.
 async fn check_placement(name: &str) {
     let layout = placements()
         .into_iter()
@@ -790,7 +814,7 @@ async fn check_placement(name: &str) {
             (path.clone(), text)
         })
         .collect();
-    let count: BTreeSet<(String, String)> = count_dependencies(&tree, &listed_config())
+    let count: BTreeSet<(String, String)> = count_dependencies(&tree, &config())
         .iter()
         .map(|dep| {
             (

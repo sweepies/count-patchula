@@ -114,6 +114,7 @@ impl crate::Ecosystem for Descriptor {
         let extractors: &[Extractor] = &scanner.config.extractors;
         let npmrcs = &shared.npmrcs;
         Ok(Prepared {
+            also: None,
             extract: Some(Box::new(move |path, text, out| {
                 // A bad extractor fails the whole extraction, as before.
                 let dependencies = extract(path, text, extractors, npmrcs)?;

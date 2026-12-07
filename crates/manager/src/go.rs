@@ -400,7 +400,7 @@ impl crate::Ecosystem for Descriptor {
         }
         Ok(Some(format!("go{}", value.trim_start_matches("go"))))
     }
-    fn more<'a>(&self, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         let wanted = workspace_modules(files);
         (!wanted.is_empty()).then(move || {
             Box::new(move |path: &str| wanted.iter().any(|module| module == path))

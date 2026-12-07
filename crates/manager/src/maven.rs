@@ -398,7 +398,7 @@ impl crate::Ecosystem for Descriptor {
     fn selected(&self, _config: &Config, path: &str) -> bool {
         crate::roles::leaf(path) == "pom.xml"
     }
-    fn more<'a>(&self, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         let referenced: std::collections::BTreeSet<String> = referenced(files)
             .into_iter()
             .flat_map(|(_, targets, _)| targets)

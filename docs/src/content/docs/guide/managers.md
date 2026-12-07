@@ -19,7 +19,7 @@ becomes `version: "3"`.
 | `npm` | `package.json`, `pnpm-workspace.yaml` and `.yarnrc.yml` catalogs, `.nvmrc`, `.node-version`, `.npmrc` registries | `package-lock.json`, `npm-shrinkwrap.json`, `aube-lock.yaml`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | `bun` | `package.json` when `npm` is off | `bun.lock` |
 | `github-actions` | `.github/workflows/*.yml`, `.forgejo/workflows/*.yml`, `.gitea/workflows/*.yml` (each also `.yaml`), `action.yml`, `action.yaml` | |
-| `mise` | `mise.toml`, `.mise.toml`, `.tool-versions` | `mise.lock`, `mise.<env>.lock` |
+| `mise` | every configuration mise reads (`mise.toml`, `.config/mise/config.toml`, `mise.<env>.toml`, …) but local ones, `.tool-versions` | `mise.lock`, `mise.<env>.lock` |
 | `cargo` | `Cargo.toml`, `rust-toolchain`, `rust-toolchain.toml` | `Cargo.lock` |
 | `go` | `go.mod` | `go.sum` |
 | `dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile` | |
@@ -237,7 +237,7 @@ are not updated.
 ## mise
 
 Strings, arrays, version tables and `.tool-versions`. A task's own `tools`
-are read too: under `[tasks.<name>]` in `mise.toml` and `.mise.toml`, in a
+are read too: under `[tasks.<name>]` in a configuration, in a
 TOML task file, and in a file task's `#MISE tools={...}` header (any line
 `#MISE`, `# [MISE]`, `// MISE`, `-- MISE` or `:: MISE`, as mise reads it). A
 config's task files are the ones it includes with `task_config.includes`, by
@@ -250,25 +250,24 @@ task, not the tool section. mise reads a task's tool as a version or a table
 with one of `version`, `path`, `prefix` or `ref`; anything else, such as a
 list of versions, makes mise drop a file task's whole `tools` and refuse a
 TOML task file or a config whole, and the Count reads none of their tools
-either. The Count reads the default task directories
-unless `files` says otherwise. A task file anywhere else is read only when the
-`mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
-lists it. That entry replaces the defaults, so keep them when you add the task
-file:
+either.
 
-```pkl
-files {
-  new FileSet {
-    manager = "mise"
-    paths {
-      "**/mise.toml"
-      "**/.mise.toml"
-      "**/.tool-versions"
-      "tasks.toml"
-    }
-  }
-}
-```
+The Count reads every configuration mise reads tools from, under every name
+mise reads one by (see [mise lookups](/guide/sources/#mise-lookups)):
+`mise.toml`, `.mise.toml` and `.config/mise.toml`, `config.toml` in a
+`mise/`, `.mise/` or `.config/mise/` folder, `.config/mise/mise.toml`, the
+`conf.d/` fragments of those folders, and the environment configurations of
+each, such as `mise.ci.toml` and `.config/mise.ci.toml`. mise reads an
+environment configuration only under `MISE_ENV`; the Count reads them all,
+since each is one a run uses, and each is locked in its own `mise.<env>.lock`
+([lockfiles](/guide/lockfiles/)). A local configuration (`mise.local.toml`,
+`mise.ci.local.toml`, any name with `.local.`) is left out: mise reads it, but
+it is each checkout's own and not committed. `.miserc.toml` holds settings,
+not tools. The task files a configuration includes are read wherever they
+are, and those in the default task directories when it includes none. A
+`mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
+replaces these defaults with the files it lists, task files included, and can
+add a tool list mise never loads (see [mise lookups](/guide/sources/#mise-lookups)).
 
 The Count asks mise
 itself for each tool's versions (`mise ls-remote --json`), so a tool is found

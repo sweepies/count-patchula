@@ -744,6 +744,7 @@ impl crate::Ecosystem for Descriptor {
         let inputs = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Skipped>::new()));
         let found = inputs.clone();
         Ok(Prepared {
+            also: None,
             extract: Some(Box::new(move |path, text, out| {
                 let result = extract(path, text).map(|(dependencies, inputs)| {
                     found.borrow_mut().extend(inputs);

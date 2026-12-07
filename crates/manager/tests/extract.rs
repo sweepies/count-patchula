@@ -7801,3 +7801,96 @@ fn a_cargo_lock_package_is_pulled_in_through_the_workspace_members() {
         .expect("itoa locked");
     assert_eq!(itoa.via, ["skip"]);
 }
+
+/// Without a file set the Count reads every configuration mise reads tools
+/// from, folder, `conf.d` and environment ones included, but no local one,
+/// which each checkout keeps for itself, nor `.miserc.toml`, which holds
+/// settings. A task file a configuration includes from outside the default
+/// task directories is read too, and the engine fetches it in a later round
+/// (`Scanner::more`); a `mise` file set lists its task files itself.
+#[test]
+fn mise_reads_every_configuration_mise_reads() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let tools = |name: &str| format!("[tools]\n\"github:acme/{name}\" = \"1.0.0\"\n");
+    let files = read_files([
+        (
+            "mise.toml".into(),
+            format!(
+                "{}[task_config]\nincludes = [\"ops/tasks.toml\", \"scripts\"]\n",
+                tools("root")
+            ),
+        ),
+        (".config/mise/config.toml".into(), tools("config-dir")),
+        ("mise/config.toml".into(), tools("mise-dir")),
+        (".mise/config.toml".into(), tools("dot-mise-dir")),
+        ("mise/conf.d/fragment.toml".into(), tools("fragment")),
+        (
+            ".config/mise/conf.d/folder/mise.toml".into(),
+            tools("folder-fragment"),
+        ),
+        ("mise.ci.toml".into(), tools("ci")),
+        (".config/mise.ci.toml".into(), tools("config-ci")),
+        ("mise.local.toml".into(), tools("local")),
+        ("mise.ci.local.toml".into(), tools("ci-local")),
+        (".miserc.toml".into(), tools("miserc")),
+        (
+            "ops/tasks.toml".into(),
+            "[deploy]\ntools = { gh = \"2.1.0\" }\n".into(),
+        ),
+        (
+            "scripts/release".into(),
+            "#MISE tools={uv=\"0.13.1\"}\n".into(),
+        ),
+    ]);
+    let scanner = Scanner::new(&config).unwrap();
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| (d.file.as_str(), d.name.as_str(), d.included_by.as_deref()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (".config/mise.ci.toml", "github:acme/config-ci", None),
+            (
+                ".config/mise/conf.d/folder/mise.toml",
+                "github:acme/folder-fragment",
+                None
+            ),
+            (".config/mise/config.toml", "github:acme/config-dir", None),
+            (".mise/config.toml", "github:acme/dot-mise-dir", None),
+            ("mise.ci.toml", "github:acme/ci", None),
+            ("mise.toml", "github:acme/root", None),
+            ("mise/conf.d/fragment.toml", "github:acme/fragment", None),
+            ("mise/config.toml", "github:acme/mise-dir", None),
+            ("ops/tasks.toml", "gh", Some("mise.toml")),
+            ("scripts/release", "uv", Some("mise.toml")),
+        ]
+    );
+    // The configurations alone name the task files they include among the
+    // tree's paths, and nothing else.
+    let read: patchula_manager::Files = files
+        .iter()
+        .filter(|(path, _)| !matches!(path.as_str(), "ops/tasks.toml" | "scripts/release"))
+        .map(|(path, text)| (path.clone(), text.clone()))
+        .collect();
+    let tree = [
+        "ops/tasks.toml",
+        "ops/other.toml",
+        "scripts/release",
+        "scripts/.hidden",
+        "elsewhere/run",
+    ];
+    assert_eq!(
+        scanner.more(&read, tree),
+        ["ops/tasks.toml", "scripts/release"]
+    );
+    config.files = vec![patchula_config::FileSet {
+        manager: Manager::Mise,
+        paths: patchula_config::Patterns::compile(&["**/mise.toml".to_owned()]).unwrap(),
+    }];
+    assert!(Scanner::new(&config).unwrap().more(&read, tree).is_empty());
+}

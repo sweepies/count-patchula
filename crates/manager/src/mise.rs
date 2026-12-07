@@ -2010,8 +2010,41 @@ impl crate::Ecosystem for Descriptor {
             ..Proposing::BASE
         }
     }
+    /// Every file mise reads tools from by its name (`tools_file`), and
+    /// the files in its default task directories.
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        crate::roles::named(crate::roles::MISE_SELECTED, path) || in_task_directory(path)
+        tools_file(path) || in_task_directory(path)
+    }
+    /// The task files the configurations read so far include from outside
+    /// the default task directories, which the default selection does not
+    /// name; a `mise` file set lists its task files itself.
+    fn more<'a>(&self, config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
+        if config.files.iter().any(|set| set.manager == Manager::Mise) {
+            return None;
+        }
+        let includes: Vec<(&'a str, Vec<String>)> = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".toml") && tools_file(path))
+            .filter_map(|(path, text)| {
+                let doc = Document::parse(text.read().ok()?).ok()?;
+                let named = doc
+                    .get("task_config")?
+                    .get("includes")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|include| include.as_str().map(str::to_owned))
+                    .collect();
+                Some((config_root(path)?, named))
+            })
+            .collect();
+        (!includes.is_empty()).then(move || {
+            Box::new(move |path: &str| {
+                includes.iter().any(|(root, named)| {
+                    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+                    !task_files_of(root, Some(&named), &[path]).is_empty()
+                })
+            }) as PathPredicate<'a>
+        })
     }
     /// A task directory holds whatever a project keeps there; a file that is
     /// not text, or is too large, is no task this reads.
@@ -2045,7 +2078,20 @@ impl crate::Ecosystem for Descriptor {
             files,
         );
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
+        // Without a `mise` file set, the task files the selected
+        // configurations include are read wherever they are.
+        let included: BTreeSet<String> = if scanner
+            .config
+            .files
+            .iter()
+            .any(|set| set.manager == Manager::Mise)
+        {
+            BTreeSet::new()
+        } else {
+            task_files.keys().cloned().collect()
+        };
         Ok(Prepared {
+            also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
                 let result = extract(
                     path,

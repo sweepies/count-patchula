@@ -1124,7 +1124,7 @@ impl crate::Ecosystem for Descriptor {
     fn selected(&self, _config: &Config, path: &str) -> bool {
         selected(path)
     }
-    fn more<'a>(&self, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         let (included, applied) = wanted(files);
         Some(Box::new(move |path| {
             logic_source(path)

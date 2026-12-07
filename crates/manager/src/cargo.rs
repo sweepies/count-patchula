@@ -843,7 +843,7 @@ impl crate::Ecosystem for Descriptor {
     fn locked_source(&self) -> Option<Source> {
         Some(Source::Crates)
     }
-    fn more<'a>(&self, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         // The manifests above a crate's, which can patch it as its
         // workspace, whatever `exclude` leaves out.
         let ancestors: std::collections::BTreeSet<String> = files
@@ -882,6 +882,7 @@ impl crate::Ecosystem for Descriptor {
         let state = std::rc::Rc::new(parsed);
         let extract_state = state.clone();
         Ok(Prepared {
+            also: None,
             extract: Some(Box::new(move |path, text, out| {
                 let result = if path.ends_with("rust-toolchain")
                     || path.ends_with("rust-toolchain.toml")

@@ -163,12 +163,6 @@ const NUGET_WRITABLE: &[&str] = &[
     "global.json",
 ];
 
-/// The mise files the Count parses for tools, which a tool run reads but
-/// never modifies. `mise::config_file` also covers the other names mise
-/// reads configuration by (`mise/config.toml`, `.config/mise/conf.d/*.toml`,
-/// environment variants); those get `settings` and `registry` only.
-pub(crate) const MISE_SELECTED: &[&str] = &["mise.toml", ".mise.toml", ".tool-versions"];
-
 pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     let mut roles = EcoRoles::default();
     // A mise dependency sidecar is mise's to write, whatever its name says
@@ -689,7 +683,9 @@ mod tests {
                     ".miserc.toml",
                     ".miserc.local.toml",
                     "mise.production.toml",
+                    "mise.ci.toml",
                     "mise/config.toml",
+                    "mise/conf.d/node.toml",
                     ".config/mise/config.toml",
                     ".config/mise/conf.d/tools.toml",
                 ],
@@ -728,7 +724,14 @@ mod tests {
                 .chain(NUGET_WRITABLE)
                 .chain(HELM_LOCKS),
         );
-        probes.extend(MISE_SELECTED);
+        probes.extend([
+            "mise.toml",
+            ".mise.toml",
+            ".tool-versions",
+            "mise.ci.toml",
+            ".config/mise/config.toml",
+            "mise/conf.d/node.toml",
+        ]);
         probes.extend([
             "src/main.rs",
             "main.go",

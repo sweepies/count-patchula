@@ -16,7 +16,7 @@ pub use mise::{
     loaded_by_name as mise_loaded_by_name, local_config as mise_local_config,
     lockfile as mise_lockfile, lockfile_of as mise_lockfile_of, sidecar as mise_sidecar,
     task_files_of as mise_task_files, task_header_entries as mise_task_header_entries,
-    task_tools_refusal as mise_task_tools_refusal,
+    task_tools_refusal as mise_task_tools_refusal, tools_file as mise_tools_file,
 };
 mod cargo;
 mod chart_values;
@@ -699,7 +699,7 @@ pub(crate) trait Ecosystem {
     }
     /// A predicate for the paths among the tree a later round must read,
     /// from the files read so far.
-    fn more<'a>(&self, _files: &'a Files) -> Option<PathPredicate<'a>> {
+    fn more<'a>(&self, _config: &Config, _files: &'a Files) -> Option<PathPredicate<'a>> {
         None
     }
     /// What lookup, the engine and update must know to propose for `dep`:
@@ -740,6 +740,9 @@ pub(crate) struct Prepared<'a> {
     pub extract: Option<FileExtractor<'a>>,
     /// A finishing step over the whole extraction.
     pub finish: Option<Finisher<'a>>,
+    /// The paths beyond the selected ones `extract` reads, which the
+    /// selected files name: the task files a mise configuration includes.
+    pub also: Option<PathPredicate<'a>>,
 }
 
 impl<'a> Prepared<'a> {
@@ -763,6 +766,7 @@ impl<'a> Prepared<'a> {
                 Ok(())
             })),
             finish: None,
+            also: None,
         }
     }
     /// Attach a finishing step over the whole extraction.
@@ -985,7 +989,7 @@ impl Scanner {
             .config
             .managers
             .iter()
-            .filter_map(|m| ecosystem(*m).more(files))
+            .filter_map(|m| ecosystem(*m).more(&self.config, files))
             .collect();
         paths
             .into_iter()
@@ -1141,7 +1145,8 @@ impl Scanner {
                 let Some(extract) = eco.extract.as_mut() else {
                     continue;
                 };
-                if self.selects(*manager, path) {
+                if self.selects(*manager, path) || eco.also.as_ref().is_some_and(|also| also(path))
+                {
                     extract(path, &text, &mut result)?;
                 }
             }
