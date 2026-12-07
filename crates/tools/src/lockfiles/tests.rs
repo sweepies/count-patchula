@@ -2655,8 +2655,16 @@ impl Executor for MiseFixture {
             if self.fault == "failure" {
                 return Err(Failure::Io("offline fixture failure".into()));
             }
+            let committed = lock.clone();
             if !self.fault.starts_with("stale") {
                 lock = lock.replace("22.0.0", "24.0.0");
+            }
+            // mise 2026.12 keeps the old version's entry beside the new one
+            // when it relocks one tool of some backends.
+            if self.fault == "keep-old" {
+                let old = &committed[committed.find("[[tools.node]]").unwrap()
+                    ..committed.find("[[tools.bun]]").unwrap()];
+                lock = lock.replacen("[[tools.node]]", &format!("{old}[[tools.node]]"), 1);
             }
             // An older mise writes back an entry without a field it does not
             // know.
@@ -4270,6 +4278,27 @@ impl Executor for LockEdit {
             Ok(output)
         })
     }
+}
+
+/// mise can keep the old version's entry beside the new one when it relocks
+/// one tool (a `packslip:` backend, as of mise 2026.12). An entry no
+/// declaration requests is dropped, as a whole-configuration `mise lock`
+/// prunes it, and the lock is the one mise writes without it.
+#[tokio::test]
+async fn mise_lock_drops_an_entry_no_declaration_requests() {
+    let manifest = "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n";
+    let lock = include_str!("fixtures/mise.lock");
+    let (clean, _) = mise_update(manifest, lock, "node", "").await;
+    let (kept, _) = mise_update(manifest, lock, "node", "keep-old").await;
+    assert_ne!(
+        kept.action().status,
+        BranchStatus::Error,
+        "{:?}",
+        kept.action()
+    );
+    let written = &kept.contents()["mise.lock"];
+    assert_eq!(Some(written), clean.contents().get("mise.lock"));
+    assert!(!written.contains("22.0.0"), "{written}");
 }
 
 /// A tool with several requests, as strings or tables, is locked for all of

@@ -457,6 +457,70 @@ fn sections(text: &str) -> Result<(&str, Vec<Section<'_>>), String> {
 /// generated lockfile's and the `package-pins` rows of `unpin` removed, every
 /// other byte kept. A taken tool the committed lock lacks is inserted before
 /// the first tool that sorts after it.
+/// `text`, a lockfile `mise lock` wrote, without each entry of a tool in
+/// `requested` whose recorded requests (`specifiers`) are none of the ones
+/// its declaration makes, along with that entry's platform tables. Relocking
+/// one tool to a new version, mise keeps the old version's entry beside the
+/// new one for some backends (`packslip:` among them, as of 2026.12), where a
+/// whole-configuration `mise lock` prunes it as no longer requested. A tool
+/// whose entries are all unrequested, or one with no readable request, is
+/// left for the caller's checks to refuse.
+fn without_unrequested(
+    text: &str,
+    requested: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<String, String> {
+    let lock = parsed(text)?;
+    let mut stale: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for (key, requests) in requested
+        .iter()
+        .filter(|(_, requests)| !requests.is_empty())
+    {
+        let Some(entries) = lock["tools"][key.as_str()].as_array() else {
+            continue;
+        };
+        let unrequested: BTreeSet<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry["specifiers"].as_array().is_some_and(|specifiers| {
+                    !specifiers
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|specifier| requests.contains(specifier))
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !unrequested.is_empty() && unrequested.len() < entries.len() {
+            stale.insert(key, unrequested);
+        }
+    }
+    if stale.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let (preamble, sections) = sections(text)?;
+    let mut out = String::from(preamble);
+    // Each tool's entries in file order, and whether the current one goes.
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut dropping: BTreeMap<&str, bool> = BTreeMap::new();
+    for section in &sections {
+        if let Some(tool) = section.tool.as_deref()
+            && let Some(unrequested) = stale.get(tool)
+        {
+            if section.text.starts_with("[[") {
+                let index = seen.entry(tool).or_default();
+                dropping.insert(tool, unrequested.contains(index));
+                *index += 1;
+            }
+            if dropping.get(tool).copied().unwrap_or(false) {
+                continue;
+            }
+        }
+        out.push_str(section.text);
+    }
+    Ok(out)
+}
+
 fn graft(
     original: &str,
     generated: &str,
@@ -1260,6 +1324,19 @@ impl Runner {
         }
         let generated =
             std::fs::read_to_string(cwd.join("mise.lock")).map_err(|e| e.to_string())?;
+        // What each selected tool's declaration requests, by lock key.
+        let requested: BTreeMap<String, BTreeSet<String>> = selected
+            .iter()
+            .map(|key| {
+                let requests = request_list(&doc["tools"][manifest[key].as_str()])
+                    .into_iter()
+                    .flatten()
+                    .map(|request| request.version)
+                    .collect();
+                (key.clone(), requests)
+            })
+            .collect();
+        let generated = without_unrequested(&generated, &requested)?;
         let after = parsed(&generated)?;
         // Each sidecar directory the selected tools' new entries point at,
         // with its tool.
@@ -1276,11 +1353,7 @@ impl Runner {
             // mise records each version a declaration requests as a
             // specifier. `arguments` admitted the declaration; one this
             // grammar cannot read names no request to compare.
-            let declared: BTreeSet<String> = request_list(&doc["tools"][name.as_str()])
-                .into_iter()
-                .flatten()
-                .map(|request| request.version)
-                .collect();
+            let declared = &requested[key];
             let recorded: BTreeSet<String> = entries
                 .iter()
                 .filter_map(|entry| entry["specifiers"].as_array())
@@ -1288,7 +1361,7 @@ impl Runner {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            if !declared.is_empty() && recorded != declared {
+            if !declared.is_empty() && recorded != *declared {
                 return Err(format!(
                     "mise lock recorded the requests {recorded:?} for {name}, not the manifest's {declared:?}"
                 )
