@@ -4491,7 +4491,8 @@ async fn mise_node_update_beside(extra: &[(&str, &str)]) -> (BranchAction, Vec<S
 
 /// A task tool mise refuses, such as a list of versions, costs a file
 /// task's header its whole `tools`, so the lock leaves that task's pin out;
-/// it makes mise refuse a TOML task file whole, so no lock of it is written.
+/// it makes mise refuse a TOML task file whole, and a header entry that does
+/// not parse every task, so no lock of either is written.
 #[tokio::test]
 async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
     let (action, tomls) = mise_node_update_beside(&[(
@@ -4513,6 +4514,22 @@ async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
             .reason
             .as_deref()
             .is_some_and(|reason| reason.contains("mise-tasks/defs.toml")),
+        "{action:?}"
+    );
+    assert!(tomls.is_empty(), "{tomls:?}");
+    // A header entry that does not parse makes mise refuse every task, and
+    // so the lock.
+    let (action, tomls) = mise_node_update_beside(&[(
+        "mise-tasks/deploy",
+        "#!/bin/sh\n#MISE sources=[\necho deploy\n#MISE tools = { node = \"22.0.0\" }\n",
+    )])
+    .await;
+    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
+    assert!(
+        action
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("mise-tasks/deploy")),
         "{action:?}"
     );
     assert!(tomls.is_empty(), "{tomls:?}");

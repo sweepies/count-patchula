@@ -67,7 +67,9 @@ files, TOML task files and file tasks' `#MISE tools` headers alike
 file it is locks it, wherever the task file is. A tool declared
 with different versions is locked at each. mise locks the same version with
 different options as a separate entry, which the Count cannot write, so that
-update fails with a message saying so.
+update fails with a message saying so. A task file mise refuses, a TOML task file with a
+task tool it cannot read or a file task whose header entry does not parse,
+fails the lock, as it fails `mise lock`.
 
 `mise lock` runs the way a [mise lookup](/guide/sources/#mise-lookups) does:
 each tool it locks, with its options, passes the same name and option checks

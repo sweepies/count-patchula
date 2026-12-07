@@ -2531,8 +2531,9 @@ fn mise_task_tools_are_extracted_from_config_and_included_task_files() {
 /// mise's default task directories, which a config that includes nothing
 /// reads, and a quoted key path starts an entry. A hidden file or folder, a
 /// line after another keyword or a tab, prose after `#MISE`, a line inside a
-/// multi-line string, an entry a line of code cuts short, and a script
-/// outside the task directories name none.
+/// multi-line string, and a script outside the task directories name none;
+/// an entry a line of code cuts short makes mise refuse the task, which is
+/// skipped whole.
 #[test]
 fn mise_file_task_headers_name_task_tools() {
     let mut config = config();
@@ -2557,7 +2558,11 @@ fn mise_file_task_headers_name_task_tools() {
         ),
         (
             "mise-tasks/deploy".into(),
-            "#MISE sources=[\necho deploy\n#MISE tools.\"github:acme/tool\".version = \"1.2.3\"\n#MISE description=\"\"\"\n#MISE tools={gh=\"9.9.9\"}\n#MISE \"\"\"\n".into(),
+            "#MISE sources=[\necho deploy\n#MISE tools={gh=\"9.9.9\"}\n".into(),
+        ),
+        (
+            "mise-tasks/notes".into(),
+            "#MISE tools.\"github:acme/tool\".version = \"1.2.3\"\n#MISE description=\"\"\"\n#MISE tools={gh=\"9.9.9\"}\n#MISE \"\"\"\n".into(),
         ),
         ("mise-tasks/.hidden".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
         ("mise-tasks/.private/x".into(), "#MISE tools={gh=\"2.0.0\"}\n".into()),
@@ -2582,12 +2587,6 @@ fn mise_file_task_headers_name_task_tools() {
         [
             ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.toml")),
             (
-                "mise-tasks/deploy",
-                "github:acme/tool",
-                "1.2.3",
-                Some("mise.toml")
-            ),
-            (
                 "mise-tasks/docs/preview",
                 "aube",
                 "2.11.2",
@@ -2600,6 +2599,12 @@ fn mise_file_task_headers_name_task_tools() {
                 Some("mise.toml")
             ),
             ("mise-tasks/lint", "hk", "1.2.0", Some("mise.toml")),
+            (
+                "mise-tasks/notes",
+                "github:acme/tool",
+                "1.2.3",
+                Some("mise.toml")
+            ),
             ("mise.toml", "jq", "1.7.1", None),
         ]
     );
@@ -2610,6 +2615,20 @@ fn mise_file_task_headers_name_task_tools() {
             .map(|s| (s.file.as_str(), s.value.as_str()))
             .collect::<Vec<_>>(),
         [("mise-tasks/release", "tools")]
+    );
+    // mise refuses every task when a header entry does not parse, so
+    // `mise-tasks/deploy`, whose `sources=[` a line of code cuts short, is
+    // skipped whole.
+    assert_eq!(
+        extraction
+            .warnings
+            .iter()
+            .map(|w| match &w.scope {
+                patchula_report::Scope::File { path } => path.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>(),
+        ["mise-tasks/deploy"]
     );
     // Each location is the version in the header, which an update rewrites
     // in place.

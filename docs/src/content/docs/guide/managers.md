@@ -249,7 +249,9 @@ TOML task file every top-level table is a task, so a table named `tools` is a
 task, not the tool section. mise reads a task's tool as a version or a table
 with one of `version`, `path`, `prefix` or `ref`; anything else, such as a
 list of versions, makes mise drop a file task's whole `tools` and refuse a
-TOML task file or a config whole, and the Count reads none of their tools
+TOML task file or a config whole; a file task's header entry that does not
+parse as TOML, such as `#MISE depends=[` cut short by a line of code, makes
+mise refuse every task. The Count reads none of their tools
 either.
 
 The Count reads every configuration mise reads tools from, under every name

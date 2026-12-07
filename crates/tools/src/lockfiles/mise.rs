@@ -1260,13 +1260,18 @@ impl Runner {
                 }
                 continue;
             }
-            // A file task names its tools in its `#MISE` header; an entry
-            // mise would not parse names nothing, there as here, and a tool
-            // mise refuses costs the header every tool.
-            let headers: Vec<_> = patchula_manager::mise_task_header_entries(&text)
+            // A file task names its tools in its `#MISE` header. A tool mise
+            // refuses costs the header every tool, and an entry that does not
+            // parse makes mise refuse every task, and so the lock.
+            let headers = patchula_manager::mise_task_header_entries(&text)
                 .into_iter()
-                .filter_map(|entry| toml_edit::Document::parse(entry.toml).ok())
-                .collect();
+                .map(|entry| toml_edit::Document::parse(entry.toml))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    format!(
+                        "{lock_path} is not regenerated: mise refuses {include}, a header entry of which does not parse: {e}"
+                    )
+                })?;
             if patchula_manager::mise_task_header_refusal(
                 headers.iter().map(|header| header.as_table()),
             )

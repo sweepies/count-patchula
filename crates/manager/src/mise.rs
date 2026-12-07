@@ -289,8 +289,10 @@ impl HeaderEntry {
 /// The entries of a file task's `#MISE` header, as mise's
 /// `scan_mise_header_entries` reads them: a line that starts `key =` starts
 /// an entry, and the lines after it join it while it leaves a bracket open
-/// (`#MISE depends=[` .. `#MISE ]`). A header line that starts no entry,
-/// and an entry that never parses as TOML, name nothing.
+/// (`#MISE depends=[` .. `#MISE ]`). An entry is kept whether or not it
+/// parses, and one a line that is no header line cuts short is kept as it
+/// stands, for the parse to refuse, as mise keeps it. A header line that
+/// starts no entry names nothing.
 pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
     // A line starts an entry when the text before its first `=` outside a
     // string is a TOML key path, quoted segments included
@@ -355,26 +357,35 @@ pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
     // The entry being folded, and the line it reached.
     let mut pending: Option<(HeaderEntry, usize)> = None;
     for (number, offset, line) in header_lines(text) {
-        // Any other line between header lines ends an open entry.
-        let entry = match pending.take().filter(|(_, last)| number == last + 1) {
-            Some((mut entry, _)) => {
+        if let Some((mut entry, last)) = pending.take() {
+            if number == last + 1 {
                 entry.toml.push('\n');
                 entry.lines.push((entry.toml.len(), offset));
                 entry.toml.push_str(line);
-                entry
+                if open(&entry.toml) {
+                    pending = Some((entry, number));
+                } else {
+                    out.push(entry);
+                }
+                continue;
             }
-            None if starts_entry(line) => HeaderEntry {
-                toml: line.to_owned(),
-                lines: vec![(0, offset)],
-            },
-            None => continue,
-        };
-        if Document::parse(entry.toml.as_str()).is_ok() {
+            // Any other line between header lines ends an open entry.
             out.push(entry);
-        } else if open(&entry.toml) {
+        }
+        if !starts_entry(line) {
+            continue;
+        }
+        let entry = HeaderEntry {
+            toml: line.to_owned(),
+            lines: vec![(0, offset)],
+        };
+        if open(&entry.toml) {
             pending = Some((entry, number));
+        } else {
+            out.push(entry);
         }
     }
+    out.extend(pending.map(|(entry, _)| entry));
     out
 }
 
@@ -588,11 +599,16 @@ pub(super) fn extract(
     } else if !path.ends_with(".toml") {
         // A file task names its tools in its `#MISE` header, whose entries
         // mise merges into one table before it reads `tools`. A tool it
-        // refuses there costs the header every tool.
-        let entries: Vec<_> = task_header_entries(text)
-            .into_iter()
-            .filter_map(|entry| Some((Document::parse(entry.toml.clone()).ok()?, entry)))
-            .collect();
+        // refuses there costs the header every tool, and an entry that does
+        // not parse makes mise refuse every task (`parse_mise_header_toml`
+        // in `src/task/mod.rs`).
+        let mut entries = Vec::new();
+        for entry in task_header_entries(text) {
+            let header = Document::parse(entry.toml.clone()).map_err(|e| {
+                format!("mise refuses this file task: a header entry does not parse: {e}")
+            })?;
+            entries.push((header, entry));
+        }
         let refusal = task_header_refusal(entries.iter().map(|(header, _)| header.as_table()));
         if let Some(why) = refusal {
             reader.skipped.push(Skipped {
