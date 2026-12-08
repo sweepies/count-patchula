@@ -135,14 +135,17 @@ entry](/guide/sources/#private-registries) that claims it, the longest prefix
 that covers it, holds a token or a user and password, or one whose secret
 could not be read; an entry without credentials marks its prefix open and is
 no login. The requests are a go tool's version lists on the proxy, for each
-module path mise tries, written with a capital as `!` and the letter; an npm
-tool's packument on the registry, `@scope%2fname` for a scoped package; and
-for a Python index, anything at or below it. An npm registry keeps its login,
-which mise's embedded aube reads from the user `.npmrc`, when the entry that
-claims the tool's requests is the one given to tools for the registry itself;
-any other, such as an entry below the registry for one scope, fails the update
-before mise starts. Tools of one backend that one run would send to two
-sources, such as a followed pipx tool beside one from PyPI, fail the update.
+module path mise tries, written with a capital as `!` and the letter, from the
+proxies before any `off`; an npm tool's packument on the registry,
+`@scope%2Fname` for a scoped package, as aube asks for it; and for a Python
+index, anything at or below it. An npm registry keeps its login, which mise's
+embedded aube reads from the user `.npmrc`, when the entry that claims the
+tool's requests is the one given to tools for the registry itself; any other,
+such as an entry below the registry for one package, fails the update before
+mise starts. A dependency whose packument only an entry below the registry
+claims is asked for without a login, and the update fails inside the run.
+Tools of one backend that one run would send to two sources, such as a
+followed pipx tool beside one from PyPI, fail the update.
 
 The Count finds a tool's lock entry under the name mise records it by: without
 bracketed options or a `core:` prefix, and with `nodejs`, `golang` and

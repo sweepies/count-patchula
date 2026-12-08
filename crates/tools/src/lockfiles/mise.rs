@@ -159,9 +159,11 @@ fn pypi_indexes(recorded: &str) -> Option<(Option<&str>, Vec<String>)> {
 /// The proxies of a recorded `GOPROXY` list, when each entry is `direct`,
 /// `off` or an https proxy.
 fn go_proxies(chain: &str) -> Option<Vec<&str>> {
+    // mise reads the list up to `off` (`parse_goproxy_value`).
     chain
         .split([',', '|'])
-        .filter(|entry| !matches!(*entry, "direct" | "off"))
+        .take_while(|entry| *entry != "off")
+        .filter(|entry| *entry != "direct")
         .map(|proxy| https(proxy).map(|_| proxy))
         .collect()
 }
@@ -1108,7 +1110,11 @@ fn ending_at_login(chain: &str, login: impl Fn(&str) -> bool) -> String {
         .chain(std::iter::once(chain.len()));
     for end in ends {
         let entry = &chain[start..end];
-        if !matches!(entry, "direct" | "off") && login(entry) {
+        // mise reads nothing after `off`.
+        if entry == "off" {
+            break;
+        }
+        if entry != "direct" && login(entry) {
             return chain[..end].to_owned();
         }
         start = end + 1;
@@ -1223,21 +1229,13 @@ impl Runner {
             })
     }
 
-    /// The entries that give the npm `package`'s requests at `registry` a
-    /// login: its packument, at `@scope%2fname` for a scoped package as
-    /// npm clients ask, or at `@scope/name`.
-    fn npm_logins(&self, registry: &str, package: &str) -> Vec<&patchula_http::Credential> {
+    /// The entry that gives the npm `package`'s requests at `registry` a
+    /// login: the one that claims its packument, at the name with its `/`
+    /// written `%2F`, as aube asks for it (`packument_url` in
+    /// aube-registry).
+    fn npm_login(&self, registry: &str, package: &str) -> Option<&patchula_http::Credential> {
         let base = registry.trim_end_matches('/');
-        let paths = match package.split_once('/') {
-            Some((scope, name)) if scope.starts_with('@') => {
-                vec![format!("{scope}%2f{name}"), format!("{scope}/{name}")]
-            }
-            _ => vec![package.to_owned()],
-        };
-        paths
-            .iter()
-            .filter_map(|path| self.login_at(&format!("{base}/{path}")))
-            .collect()
+        self.login_at(&format!("{base}/{}", package.replace('/', "%2F")))
     }
 
     /// Fails a run that would need the operator's login for a followed
@@ -1280,11 +1278,9 @@ impl Runner {
             // express, would leave aube to ask without it.
             if let Some((package, registry)) = sources.npm.get(key) {
                 let written = patchula_http::entry_for(&self.registries, registry);
-                if self
-                    .npm_logins(registry, package)
-                    .into_iter()
-                    .any(|login| written.is_none_or(|written| written.scope() != login.scope()))
-                {
+                if self.npm_login(registry, package).is_some_and(|login| {
+                    written.is_none_or(|written| written.scope() != login.scope())
+                }) {
                     let host = reqwest::Url::parse(registry)
                         .ok()
                         .and_then(|url| url.host_str().map(str::to_owned))
@@ -2406,9 +2402,18 @@ mod tests {
                 "https://proxy.golang.org,direct",
                 "https://proxy.golang.org,direct",
             ),
+            // mise reads nothing after `off`.
+            (
+                "https://proxy.golang.org,off,https://private.acme.test",
+                "https://proxy.golang.org,off,https://private.acme.test",
+            ),
         ] {
             assert_eq!(ending_at_login(chain, login), cut, "{chain}");
         }
+        assert_eq!(
+            go_proxies("https://a.acme.test,off,https://b.acme.test"),
+            Some(vec!["https://a.acme.test"])
+        );
     }
 
     #[test]

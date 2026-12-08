@@ -3927,10 +3927,10 @@ async fn npm_update(
 
 /// A followed npm registry gets its login in the npm user configuration,
 /// from the entry that covers it when the operator gives it to tools. An
-/// entry that gives a package's requests a login and that configuration
-/// cannot hold, one not given to tools or one below the registry for a
-/// scope, leaves aube to ask without it, so that update fails before mise
-/// starts; a package no such entry covers runs.
+/// entry that claims the package's packument, as aube asks for it
+/// (`@scope%2Fname`), and that configuration cannot hold, one not given to
+/// tools or one below the registry, leaves aube to ask without it, so that
+/// update fails before mise starts; a package no such entry claims runs.
 #[tokio::test]
 async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
     let token = |prefix: &str| {
@@ -3962,10 +3962,18 @@ async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
             token("https://npm.acme.test/repo/@acme").for_tools(),
             false,
         ),
+        // aube asks for `@acme%2Fcli`, which an entry at `@acme` does not
+        // claim.
         (
             "@acme/cli",
             "https://npm.acme.test/repo/",
             token("https://npm.acme.test/repo/@acme").for_tools(),
+            false,
+        ),
+        (
+            "@acme/cli",
+            "https://npm.acme.test/repo/",
+            token("https://npm.acme.test/repo/@acme%2Fcli").for_tools(),
             true,
         ),
     ] {
@@ -3978,6 +3986,18 @@ async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
         );
         assert_eq!(ran, !refuse, "{package} {registry}");
     }
+    // The host's entry for tools claims `@acme%2Fcli` beside an entry at
+    // `@acme`, and the update runs with it.
+    let (p, ran) = npm_update(
+        "@acme/cli",
+        "https://npm.acme.test/repo/",
+        vec![
+            token("https://npm.acme.test").for_tools(),
+            token("https://npm.acme.test/repo/@acme").for_tools(),
+        ],
+    )
+    .await;
+    assert!(!refused(&p) && ran, "{:?}", p.action());
 }
 
 /// A go module's listing needs a login only where an entry claims one of
