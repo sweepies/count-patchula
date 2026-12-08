@@ -1081,11 +1081,10 @@ fn unlockable(spec: &toml_edit::Item) -> Option<String> {
     walk(spec.as_value()?, None)
 }
 
-/// Whether `version` names one version the way mise resolves a pipx or go
-/// tool's version without listing versions: a plain `X.Y.Z` of numbers
-/// without leading zeros, with no `v`, pre-release or build suffix. mise
-/// lists anything else, strict `SemVer` with a suffix included, so this
-/// errs toward refusing.
+/// Whether `version` is a plain `X.Y.Z` of numbers without leading zeros,
+/// which mise resolves for a go tool without listing versions. mise also
+/// resolves a `v` prefix or a pre-release or build suffix without listing,
+/// but this accepts only the plain form, erring toward refusing.
 fn exact(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     parts.len() == 3
