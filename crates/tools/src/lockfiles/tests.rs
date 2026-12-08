@@ -2633,10 +2633,65 @@ impl Executor for MiseFixture {
             );
             let work =
                 Path::new(&spec.args[spec.args.iter().position(|arg| arg == "--cd").unwrap() + 1]);
-            let text = std::fs::read_to_string(work.join("mise.toml")).unwrap();
-            self.tomls.lock().unwrap().push(text.clone());
-            assert!(!text.contains("tasks") && !text.contains("env") && !text.contains("hooks"));
-            let mut lock = std::fs::read_to_string(work.join("mise.lock")).unwrap();
+            // mise runs in safe mode, in a tree of the Count's own writing:
+            // the configuration beside it holds allowlisted sections alone.
+            // Always safe mode, never a trusted tree.
+            assert_eq!(spec.env[std::ffi::OsStr::new("MISE_SAFE")], "1");
+            assert!(
+                !spec
+                    .env
+                    .contains_key(std::ffi::OsStr::new("MISE_TRUSTED_CONFIG_PATHS"))
+            );
+            let ceiling = Path::new(&spec.env[std::ffi::OsStr::new("MISE_CEILING_PATHS")]);
+            assert!(work.starts_with(ceiling.join("repo")), "{}", work.display());
+            for key in ["MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE"] {
+                assert_eq!(
+                    std::fs::read_to_string(&spec.env[std::ffi::OsStr::new(key)]).unwrap(),
+                    ""
+                );
+            }
+            let text = [".mise.toml", "mise.toml", ".config/mise.toml"]
+                .iter()
+                .find_map(|name| std::fs::read_to_string(work.join(name)).ok())
+                .unwrap();
+            // Every file of the tree the Count wrote, lockfiles and
+            // sidecars aside, in path order.
+            let tree =
+                Path::new(&spec.env[std::ffi::OsStr::new("MISE_CEILING_PATHS")]).join("repo");
+            let written: String = collect(&tree)
+                .unwrap()
+                .into_iter()
+                .filter(|(path, _)| {
+                    !path.ends_with(".lock") && !patchula_manager::mise_sidecar(path)
+                })
+                .map(|(_, text)| text)
+                .collect();
+            self.tomls.lock().unwrap().push(written);
+            let doc: toml_edit::DocumentMut = text.parse().unwrap();
+            for (key, item) in doc.iter() {
+                assert!(
+                    ["tools", "monorepo_root", "monorepo", "task_config", "tasks"].contains(&key),
+                    "{text}"
+                );
+                if key == "tasks" {
+                    for (_, task) in item.as_table_like().unwrap().iter() {
+                        let keys: Vec<&str> = task
+                            .as_table_like()
+                            .unwrap()
+                            .iter()
+                            .map(|(key, _)| key)
+                            .collect();
+                        assert_eq!(keys, ["tools"], "{text}");
+                    }
+                }
+            }
+            // The lockfile beside the configuration mise runs for, in the
+            // configured directory or its `.config`.
+            let lock_at = [work.join("mise.lock"), work.join(".config/mise.lock")]
+                .into_iter()
+                .find(|path| path.exists())
+                .unwrap();
+            let mut lock = std::fs::read_to_string(&lock_at).unwrap();
             if self.fault == "failure" {
                 return Err(Failure::Io("offline fixture failure".into()));
             }
@@ -2647,8 +2702,11 @@ impl Executor for MiseFixture {
             // mise 2026.12 keeps the old version's entry beside the new one
             // when it relocks one tool of some backends.
             if self.fault == "keep-old" {
-                let old = &committed[committed.find("[[tools.node]]").unwrap()
-                    ..committed.find("[[tools.bun]]").unwrap()];
+                let start = committed.find("[[tools.node]]").unwrap();
+                let end = committed[start + 2..]
+                    .find("\n[[")
+                    .map_or(committed.len(), |at| start + 2 + at + 1);
+                let old = &committed[start..end];
                 lock = lock.replacen("[[tools.node]]", &format!("{old}[[tools.node]]"), 1);
             }
             // An older mise writes back an entry without a field it does not
@@ -2722,10 +2780,11 @@ impl Executor for MiseFixture {
             // An npm tool keeps its dependency graph in a sidecar beside the
             // lockfile: mise writes the new version's and removes the old.
             if lock.contains("aube = ") {
-                let locks = if work.ends_with(".config") {
-                    work.join("mise/locks")
+                let beside = lock_at.parent().unwrap();
+                let locks = if beside.ends_with(".config") {
+                    beside.join("mise/locks")
                 } else {
-                    work.join(".mise/locks")
+                    beside.join(".mise/locks")
                 };
                 // Only the selected tool's sidecar comes along.
                 assert!(!locks.join("npm-other").exists());
@@ -2763,7 +2822,7 @@ impl Executor for MiseFixture {
                     std::fs::write(stray.join("aube-lock.yaml"), "stray\n").unwrap();
                 }
             }
-            std::fs::write(work.join("mise.lock"), lock).unwrap();
+            std::fs::write(&lock_at, lock).unwrap();
             Ok(Vec::new())
         })
     }
@@ -2772,14 +2831,7 @@ impl Executor for MiseFixture {
 #[tokio::test]
 async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manifest() {
     for manifest in ["mise.toml", ".mise.toml"] {
-        for fault in [
-            "",
-            "unrelated",
-            "platform",
-            "stale",
-            "specifiers",
-            "failure",
-        ] {
+        for fault in ["", "platform", "stale", "specifiers", "failure"] {
             let old = "[tools]\nnode='22.0.0'\nbun='1.4.3'\n[env]\nUNTRUSTED='no'\n[tasks.untrusted]\nrun='false'\n";
             let files = BTreeMap::from([
                 (manifest.into(), old.into()),
@@ -3252,10 +3304,11 @@ async fn mise_lock_keeps_the_committed_bytes_of_entries_it_did_not_change() {
 }
 
 /// A change mise makes beyond the selected tool holds the update: another
-/// tool's entry changed, added or removed, or the lockfile's own metadata.
+/// tool's entry added, or the lockfile's own metadata. Another tool's
+/// committed entry never reaches mise, so mise cannot change or remove it.
 #[tokio::test]
 async fn mise_lock_holds_changes_the_update_did_not_ask_for() {
-    for fault in ["unrelated", "add-unrelated", "remove-unrelated", "metadata"] {
+    for fault in ["add-unrelated", "metadata"] {
         let (p, _) = mise_update(
             "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n",
             include_str!("fixtures/mise.lock"),
@@ -3278,14 +3331,18 @@ async fn mise_lock_holds_changes_the_update_did_not_ask_for() {
 /// still hands mise the manifest's spelling.
 #[tokio::test]
 async fn mise_lock_finds_a_tool_under_the_name_mise_records() {
-    for (declared, recorded) in [
-        ("github:acme/tool[bin=tool]", "\"github:acme/tool\""),
-        ("nodejs", "node"),
-        ("core:node", "node"),
+    for (declared, recorded, backend) in [
+        (
+            "github:acme/tool[bin=tool]",
+            "\"github:acme/tool\"",
+            "github:acme/tool",
+        ),
+        ("nodejs", "node", "core:node"),
+        ("core:node", "node", "core:node"),
     ] {
         let lock = include_str!("fixtures/mise.lock").replace(
             "[[tools.node]]\nversion = \"22.0.0\"\nbackend = \"core:node\"\nspecifiers = [\"22.0.0\"]\n[tools.node.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n[tools.node.\"platforms.macos-arm64\"]\nurl = \"https://example.invalid/node/22.0.0/macos.tar.gz\"\nchecksum = \"sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n",
-            &format!("[[tools.{recorded}]]\nversion = \"22.0.0\"\nbackend = \"core:node\"\nspecifiers = [\"22.0.0\"]\n[tools.{recorded}.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n"),
+            &format!("[[tools.{recorded}]]\nversion = \"22.0.0\"\nbackend = \"{backend}\"\nspecifiers = [\"22.0.0\"]\n[tools.{recorded}.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n"),
         );
         let (p, calls) = mise_update(
             &format!("[tools]\n\"{declared}\" = '22.0.0'\nbun = '1.4.3'\n"),
@@ -4773,7 +4830,8 @@ async fn mise_node_update_beside(extra: &[(&str, &str)]) -> (BranchAction, Vec<S
 /// A task tool mise refuses, such as a list of versions, costs a file
 /// task's header its whole `tools`, so the lock leaves that task's pin out;
 /// it makes mise refuse a TOML task file whole, and a header entry that does
-/// not parse every task, so no lock of either is written.
+/// not parse every task. The tree keeps a refusal of each, for mise to make
+/// as it would in the repository.
 #[tokio::test]
 async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
     let (action, tomls) = mise_node_update_beside(&[(
@@ -4784,36 +4842,22 @@ async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
     assert_eq!(action.status, BranchStatus::Planned, "{action:?}");
     assert_eq!(tomls.len(), 1, "{tomls:?}");
     assert!(!tomls[0].contains("22.0.0"), "{}", tomls[0]);
-    let (action, tomls) = mise_node_update_beside(&[(
+    let (_, tomls) = mise_node_update_beside(&[(
         "mise-tasks/defs.toml",
         "[build]\ntools = { node = [\"22.0.0\"] }\n",
     )])
     .await;
-    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
     assert!(
-        action
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("mise-tasks/defs.toml")),
-        "{action:?}"
+        tomls[0].contains("[build]\ntools = \"refused by mise\""),
+        "{}",
+        tomls[0]
     );
-    assert!(tomls.is_empty(), "{tomls:?}");
-    // A header entry that does not parse makes mise refuse every task, and
-    // so the lock.
-    let (action, tomls) = mise_node_update_beside(&[(
+    let (_, tomls) = mise_node_update_beside(&[(
         "mise-tasks/deploy",
         "#!/bin/sh\n#MISE sources=[\necho deploy\n#MISE tools = { node = \"22.0.0\" }\n",
     )])
     .await;
-    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
-    assert!(
-        action
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("mise-tasks/deploy")),
-        "{action:?}"
-    );
-    assert!(tomls.is_empty(), "{tomls:?}");
+    assert!(tomls[0].contains("#MISE unparsed = ["), "{}", tomls[0]);
 }
 
 /// mise can keep the old version's entry beside the new one when it relocks
@@ -8256,7 +8300,20 @@ async fn mise_lock_follows_the_tools_tasks_install() {
     assert_eq!(configs.len(), 1);
     assert_eq!(
         configs[0].split_whitespace().collect::<Vec<_>>(),
-        ["[tools]", "node", "=", "\"24.0.0\""]
+        [
+            "[task_config]",
+            "includes",
+            "=",
+            "[\"tasks.toml\"]",
+            "[tasks.lint]",
+            "tools",
+            "=",
+            "{",
+            "node",
+            "=",
+            "\"24.0.0\"",
+            "}"
+        ]
     );
 }
 
@@ -8366,10 +8423,10 @@ async fn mise_lock_follows_task_files_found_by_path_glob_or_directory() {
     }
 }
 
-/// mise locks one version with other options as an entry of its own, which a
-/// single declaration cannot say, so the conflict is reported.
+/// mise locks one version with other options as an entry of its own: both
+/// declarations reach mise as written, the task's in its task.
 #[tokio::test]
-async fn mise_lock_refuses_a_task_that_declares_a_tool_with_other_options() {
+async fn mise_lock_hands_mise_a_task_that_declares_a_tool_with_other_options() {
     let old = "[tools]\nnode = { version = '22.0.0', os = ['linux'] }\n[tasks.lint]\ntools = { node = '22.0.0' }\n";
     let files = BTreeMap::from([
         ("mise.toml".to_string(), old.to_string()),
@@ -8419,16 +8476,14 @@ async fn mise_lock_refuses_a_task_that_declares_a_tool_with_other_options() {
         )
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-    assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    let tomls = executor.tomls.lock().unwrap().clone();
     assert!(
-        p.action()
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("different options")),
-        "{:?}",
-        p.action()
+        tomls[0].contains("node = { version = \"24.0.0\", os = [\"linux\"] }")
+            && tomls[0].contains("[tasks.lint]\ntools = { node = \"24.0.0\" }"),
+        "{}",
+        tomls[0]
     );
-    assert!(!p.contents().contains_key("mise.lock"));
 }
 
 /// Locks `node` in `/tools/node` of `old` after it moves from 22.0.0 to
@@ -8510,24 +8565,12 @@ async fn mise_lock_requests_every_version_of_a_declaration_with_options() {
     .await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(configs.len(), 1);
-    let config: toml_edit::Document<String> = configs[0].parse().unwrap();
-    let node = config["tools"]["node"].as_array().unwrap();
-    let requested: Vec<_> = node
-        .iter()
-        .map(|entry| {
-            let entry = entry.as_inline_table().unwrap();
-            (
-                entry.get("version").unwrap().as_str().unwrap().to_owned(),
-                entry.get("os").unwrap().to_string().trim().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        requested,
-        [
-            ("24.0.0".to_owned(), "[\"linux\"]".to_owned()),
-            ("20.0.0".to_owned(), "[\"linux\"]".to_owned())
-        ]
+    // Each declaration reaches mise as written, the task's in its task.
+    assert!(
+        configs[0].contains("node = { version = \"24.0.0\", os = [\"linux\"] }")
+            && configs[0].contains("tools = { node = { version = \"20.0.0\", os = [\"linux\"] } }"),
+        "{}",
+        configs[0]
     );
 }
 

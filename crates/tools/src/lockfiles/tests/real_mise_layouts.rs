@@ -535,7 +535,7 @@ fn real_mise_layouts_idiomatic_version_files() {
 /// around it; the Count's mise manager reads no idiomatic version file, and
 /// its npm manager moves `.node-version` with no lock job.
 #[test]
-#[ignore = "the Count does not lock a node mise reads from .node-version when idiomatic_version_file_enable_tools names it"]
+#[ignore = "the Count's mise manager reads no idiomatic version file, though its lock job locks one mise is told to read"]
 fn real_mise_layouts_idiomatic_version_files_mise_is_told_to_read() {
     by_default("idiomatic version files mise is told to read");
 }
@@ -1055,6 +1055,65 @@ async fn maintain_like_mise(
     tool: &str,
     config: Config,
 ) {
+    let key = if tool
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        tool.to_owned()
+    } else {
+        format!("\"{tool}\"")
+    };
+    let header = format!("[tools.{key}.\"platforms.linux-x64\"]");
+    maintain_from(files, env, lock, config, false, |expected| {
+        let start = expected
+            .find(&header)
+            .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+        let end = expected[start + header.len()..]
+            .find("\n[")
+            .map_or(expected.len(), |at| start + header.len() + at + 1);
+        format!("{}{}", &expected[..start], &expected[end..])
+    })
+    .await;
+}
+
+/// Lockfile maintenance of `lock` in a repository of `files`, whose
+/// committed lock is `committed` of what `mise lock` writes there, writes
+/// what `mise lock` writes there; with `relock`, what `mise lock --bump`
+/// writes over that committed lock.
+async fn maintain_from(
+    files: &[(&str, &str)],
+    env: Option<&str>,
+    lock: &str,
+    config: Config,
+    relock: bool,
+    committed: impl Fn(&str) -> String,
+) {
+    maintain_with(
+        files,
+        env,
+        lock,
+        config,
+        relock,
+        &["--platform", "linux-x64"],
+        "",
+        committed,
+    )
+    .await;
+}
+
+/// `maintain_from`, with `mise lock` run for the expected lock with
+/// `platforms`, its platform arguments, in the directory `cd`.
+#[allow(clippy::too_many_arguments)]
+async fn maintain_with(
+    files: &[(&str, &str)],
+    env: Option<&str>,
+    lock: &str,
+    config: Config,
+    relock: bool,
+    platforms: &[&str],
+    cd: &str,
+    committed: impl Fn(&str) -> String,
+) {
     ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
@@ -1068,24 +1127,36 @@ async fn maintain_like_mise(
     let sandbox = sandbox.canonicalize().unwrap();
     let vars: Vec<(&str, &str)> = env.iter().map(|env| ("MISE_ENV", *env)).collect();
     real_mise(
-        &sandbox,
+        &sandbox.join(cd),
         &temp.path().join("sandbox/scratch"),
         &vars,
         true,
-        &["lock", "--platform", "linux-x64"],
+        &[&["lock"][..], platforms].concat(),
     );
-    let expected = std::fs::read_to_string(sandbox.join(lock))
+    let fresh = std::fs::read_to_string(sandbox.join(lock))
         .unwrap_or_else(|_| panic!("mise wrote no {lock}: {:?}", locks_below(&sandbox)));
-    let header = format!("[tools.\"{tool}\".\"platforms.linux-x64\"]");
-    let start = expected
-        .find(&header)
-        .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
-    let end = expected[start + header.len()..]
-        .find("\n[")
-        .map_or(expected.len(), |at| start + header.len() + at + 1);
-    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    let stale = committed(&fresh);
+    assert_ne!(stale, fresh);
+    // What `mise lock` writes over the committed lock, in a copy of the
+    // repository that holds it.
+    let expected = if relock {
+        let again = temp.path().join("again/repo");
+        write_layout(&again, &files);
+        write_tree(&again, &BTreeMap::from([(lock.to_owned(), stale.clone())]));
+        let again = again.canonicalize().unwrap();
+        real_mise(
+            &again.join(cd),
+            &temp.path().join("again/scratch"),
+            &vars,
+            true,
+            &[&["lock"][..], platforms, &["--bump"]].concat(),
+        );
+        std::fs::read_to_string(again.join(lock)).unwrap()
+    } else {
+        fresh
+    };
     let mut tree: BTreeMap<String, String> = files.into_iter().collect();
-    tree.insert(lock.to_owned(), stale);
+    tree.insert(lock.to_owned(), stale.clone());
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
         git: Some(fixture(tree.clone(), false, false)),
     }));
@@ -1094,18 +1165,21 @@ async fn maintain_like_mise(
         .unwrap()
         .unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
-    assert_eq!(
-        plan.action().status,
-        BranchStatus::Planned,
-        "{:?}",
-        plan.action()
-    );
-    assert_eq!(
-        plan.contents().get(lock),
-        Some(&expected),
-        "{:?}",
-        plan.action()
-    );
+    // A lock mise leaves as committed is one maintenance leaves too.
+    let want = if expected == stale {
+        BranchStatus::Skipped
+    } else {
+        BranchStatus::Planned
+    };
+    assert_eq!(plan.action().status, want, "{:?}", plan.action());
+    if want == BranchStatus::Planned {
+        assert_eq!(
+            plan.contents().get(lock),
+            Some(&expected),
+            "{:?}",
+            plan.action()
+        );
+    }
 }
 
 /// An `http:` tool named `shared` at `version`.
@@ -1278,21 +1352,287 @@ async fn real_mise_layouts_lock_only_the_configurations_that_write_it() {
     }
 }
 
-/// A tool version written as a template behind TOML escapes, which mise
-/// would decode and render, is refused before mise runs: maintenance leaves
-/// the committed lock as it is.
+/// Configurations that write one lockfile and declare a tool with other
+/// options each: mise locks an entry for each.
 #[tokio::test]
-async fn real_mise_layouts_refuse_an_escaped_template() {
+async fn real_mise_layouts_lock_one_tool_declared_with_other_options() {
+    maintain_like_mise(
+        &[
+            (
+                "mise.toml",
+                "[tools]\n\"http:shared\" = { version = \"1.0.0\", url = \"{url}\", os = [\"linux\"] }\n\"http:other\" = { version = \"1.0.0\", url = \"{url}\" }\n",
+            ),
+            (".mise.toml", &shared("2.0.0")),
+        ],
+        None,
+        "mise.lock",
+        "http:other",
+        config(),
+    )
+    .await;
+}
+
+/// A committed lock holding an entry for `http:stale`, which `files`
+/// declare only in `.tool-versions` or nowhere, as an older Count wrote it:
+/// maintenance writes what `mise lock --bump` writes over it.
+async fn maintain_a_stale_entry(tool_versions: bool) {
+    let configuration = format!(
+        "{}\"http:other\" = {{ version = \"1.0.0\", url = \"{{url}}\" }}\n",
+        shared("1.0.0")
+    );
+    let mut files = vec![("mise.toml", configuration.as_str())];
+    if tool_versions {
+        files.push((".tool-versions", "http:stale 1.0.0\n"));
+    }
+    maintain_from(&files, None, "mise.lock", config(), true, |fresh| {
+        let start = fresh.find("[[tools.\"http:other\"]]").unwrap();
+        let entry = &fresh[start..];
+        let end = entry[2..].find("\n[[").map_or(entry.len(), |at| at + 3);
+        format!(
+            "{}\n\n{}\n",
+            fresh.trim_end(),
+            entry[..end].replace("http:other", "http:stale").trim_end()
+        )
+    })
+    .await;
+}
+
+/// `mise lock --bump --platform`, as maintenance runs it, keeps a complete
+/// entry of a tool `.tool-versions` declares, and so does maintenance.
+#[tokio::test]
+async fn real_mise_layouts_keep_an_entry_only_tool_versions_declares() {
+    maintain_a_stale_entry(true).await;
+}
+
+/// It keeps a complete entry of a tool nothing declares too.
+#[tokio::test]
+async fn real_mise_layouts_keep_an_entry_nothing_declares() {
+    maintain_a_stale_entry(false).await;
+}
+
+/// A `conf.d` folder's `mise.toml` includes task files from its own folder.
+#[tokio::test]
+async fn real_mise_layouts_include_task_files_from_a_conf_d_folder() {
+    let fragment = format!(
+        "{}\n[task_config]\nincludes = [\"tasks.toml\"]\n",
+        shared("1.0.0")
+    );
+    maintain_like_mise(
+        &[
+            ("mise/conf.d/x/mise.toml", fragment.as_str()),
+            (
+                "mise/conf.d/x/tasks.toml",
+                "[build]\nrun = \"true\"\ntools = { \"http:task\" = { version = \"1.0.0\", url = \"{url}\" } }\n",
+            ),
+        ],
+        None,
+        "mise/mise.lock",
+        "http:shared",
+        config(),
+    )
+    .await;
+}
+
+/// A monorepo root with `[monorepo] lockfile = true` keeps its projects'
+/// tools in its own lockfile.
+#[tokio::test]
+async fn real_mise_layouts_lock_monorepo_projects_at_the_root() {
+    maintain_like_mise(
+        &[
+            (
+                "mise.toml",
+                "monorepo_root = true\n\n[monorepo]\nconfig_roots = [\"packages/api\"]\nlockfile = true\n\n[tools]\n\"http:root\" = { version = \"1.0.0\", url = \"{url}\" }\n",
+            ),
+            (
+                "packages/api/mise.toml",
+                "[tools]\n\"http:api\" = { version = \"1.0.0\", url = \"{url}\" }\n",
+            ),
+        ],
+        None,
+        "mise.lock",
+        "http:api",
+        config(),
+    )
+    .await;
+}
+
+/// With `idiomatic_version_file_enable_tools = ["node"]`, mise locks the
+/// node `.node-version` names in the lockfile of the configuration around
+/// it, and so does maintenance, which hands mise the setting.
+#[tokio::test]
+async fn real_mise_layouts_lock_a_tool_an_idiomatic_version_file_declares() {
+    maintain_like_mise(
+        &[
+            (
+                "mise.toml",
+                "[tools]\n\"http:other\" = { version = \"1.0.0\", url = \"{url}\" }\n\n[settings]\nidiomatic_version_file_enable_tools = [\"node\"]\n",
+            ),
+            (".node-version", "20.10.0\n"),
+        ],
+        None,
+        "mise.lock",
+        "node",
+        config(),
+    )
+    .await;
+}
+
+/// A Go module proxy on loopback that answers only requests carrying a
+/// login, recording whether each request carried one.
+struct PrivateProxy {
+    addr: std::net::SocketAddr,
+    logins: Arc<Mutex<Vec<bool>>>,
+}
+
+impl PrivateProxy {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let logins = Arc::new(Mutex::new(Vec::new()));
+        let seen = logins.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let _ = reader.read_line(&mut request);
+                let mut login = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    login |= line
+                        .split_once(':')
+                        .is_some_and(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+                }
+                seen.lock().unwrap().push(login);
+                let body = if request.contains("/@v/list") {
+                    "v1.0.0\nv1.1.0\n"
+                } else {
+                    "{\"Version\":\"v1.1.0\",\"Time\":\"2024-01-01T00:00:00Z\"}"
+                };
+                let head = if login {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                };
+                let _ = stream.write_all(head.as_bytes());
+            }
+        });
+        Self { addr, logins }
+    }
+}
+
+/// In safe mode, mise sends a followed Go proxy's listing requests without
+/// the operator's netrc login, trusted paths or not, though it sends it
+/// outside safe mode. The lock job always runs in safe mode, so it refuses a
+/// run that would need that login rather than fail at the proxy.
+#[test]
+fn real_mise_layouts_send_a_followed_proxy_no_login_in_safe_mode() {
+    let proxy = PrivateProxy::start();
+    let temp = tempfile::tempdir().unwrap();
+    let netrc = temp.path().join("netrc");
+    std::fs::write(&netrc, "machine 127.0.0.1\nlogin ci\npassword s3cret\n").unwrap();
+    let mut results = Vec::new();
+    for (name, safe) in [("trusted", false), ("safe", true)] {
+        let dir = temp.path().join(name).join("repo");
+        write_layout(
+            &dir,
+            &[(
+                "mise.toml".into(),
+                "[tools]\n\"go:example.com/acme/tool\" = \"1.1\"\n".into(),
+            )],
+        );
+        let dir = dir.canonicalize().unwrap();
+        proxy.logins.lock().unwrap().clear();
+        let proxy_url = format!("http://{}", proxy.addr);
+        let netrc = netrc.to_string_lossy().into_owned();
+        let mut env = vec![
+            ("GOPROXY", proxy_url.as_str()),
+            ("MISE_NETRC_FILE", netrc.as_str()),
+        ];
+        if safe {
+            env.push(("MISE_SAFE", "1"));
+        }
+        let mut command = Command::new(pinned_mise());
+        command
+            .arg("--cd")
+            .arg(&dir)
+            .args([
+                "lock",
+                "--platform",
+                "linux-x64",
+                "go:example.com/acme/tool",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", temp.path().join(name).join("home"))
+            .env("MISE_DATA_DIR", temp.path().join(name).join("data"))
+            .env("MISE_CACHE_DIR", temp.path().join(name).join("cache"))
+            .env("MISE_GLOBAL_CONFIG_FILE", temp.path().join("global.toml"))
+            .env("MISE_SYSTEM_CONFIG_FILE", temp.path().join("system.toml"))
+            .env("MISE_CEILING_PATHS", dir.parent().unwrap())
+            .env("MISE_TRUSTED_CONFIG_PATHS", &dir)
+            .env("MISE_DISABLE_BACKENDS", "asdf,vfox")
+            .env("MISE_AUTO_INSTALL", "false");
+        for (key, value) in &env {
+            command.env(key, value);
+        }
+        // The lock itself fails without a Go toolchain; the listing comes
+        // first.
+        let _ = run_with_deadline(&mut command, std::time::Duration::from_secs(120));
+        let logins = proxy.logins.lock().unwrap().clone();
+        results.push((name, logins.iter().any(|login| *login), logins));
+    }
+    assert!(results[0].1, "trusted: {:?}", results[0].2);
+    assert!(
+        !results[1].2.is_empty() && results[1].2.iter().all(|login| !login),
+        "safe: {:?}",
+        results[1].2
+    );
+}
+
+/// Hands the lock job's mise the operator's own configuration around it:
+/// a system and a global configuration, unless the job names its own.
+struct Operator {
+    inner: Pinned,
+    configuration: PathBuf,
+}
+impl Executor for Operator {
+    fn run(
+        &self,
+        mut spec: CommandSpec,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
+        for key in ["MISE_SYSTEM_CONFIG_FILE", "MISE_GLOBAL_CONFIG_FILE"] {
+            spec.env
+                .entry(key.into())
+                .or_insert_with(|| self.configuration.clone().into_os_string());
+        }
+        self.inner.run(spec)
+    }
+}
+
+/// The lock job's mise reads no configuration but the repository's: not a
+/// configuration in a directory above its scratch tree, as the runner's
+/// cache can sit below an operator's project, and not a system or global
+/// one. Each here is one mise cannot parse, so reading it fails the run.
+#[tokio::test]
+async fn real_mise_layouts_read_no_configuration_around_the_lock_job() {
     ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
-    let temp = tempfile::tempdir().unwrap();
     let files = vec![(
         "mise.toml".to_owned(),
         format!(
             "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\"http:other\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n"
         ),
     )];
+    let temp = tempfile::tempdir().unwrap();
     let sandbox = temp.path().join("sandbox/repo");
     write_layout(&sandbox, &files);
     let sandbox = sandbox.canonicalize().unwrap();
@@ -1303,16 +1643,379 @@ async fn real_mise_layouts_refuse_an_escaped_template() {
         true,
         &["lock", "--platform", "linux-x64"],
     );
-    let committed = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
-    // The same declaration, its version now spelled as a template.
-    let manifest = files[0].1.replacen(
-        "version = \"1.0.0\"",
-        "version = \"\\u007b\\u007b \\\"1.0.0\\\" \\u007d\\u007d\"",
-        1,
+    let expected = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    let header = "[tools.\"http:own\".\"platforms.linux-x64\"]";
+    let start = expected.find(header).unwrap();
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    // Above the runner's cache, and the operator's own.
+    let unreadable = "[tools\nnot = toml\n";
+    std::fs::write(temp.path().join("mise.toml"), unreadable).unwrap();
+    let configuration = temp.path().join("operator.toml");
+    std::fs::write(&configuration, unreadable).unwrap();
+    let mut tree: BTreeMap<String, String> = files.into_iter().collect();
+    tree.insert("mise.lock".into(), stale);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Operator {
+        inner: Pinned {
+            git: Some(fixture(tree.clone(), false, false)),
+        },
+        configuration,
+    }));
+    let mut snapshot = snapshot(&tree);
+    let config = config();
+    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
     );
+    assert_eq!(plan.contents().get("mise.lock"), Some(&expected));
+}
+
+/// Runs the pinned mise's `mise lock` in `dir`, offline but for loopback,
+/// with no configuration above `dir`, none of the operator's, and `env`,
+/// whatever it exits with.
+fn lock_in(dir: &Path, scratch: &Path, env: &[(&str, &str)], args: &[&str]) {
+    std::fs::create_dir_all(scratch).unwrap();
+    let empty = scratch.join("none.toml");
+    std::fs::write(&empty, "").unwrap();
+    let mut command = Command::new(pinned_mise());
+    command
+        .arg("--cd")
+        .arg(dir)
+        .arg("lock")
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", scratch.join("home"))
+        .env("MISE_DATA_DIR", scratch.join("data"))
+        .env("MISE_CACHE_DIR", scratch.join("cache"))
+        .env("MISE_GLOBAL_CONFIG_FILE", &empty)
+        .env("MISE_SYSTEM_CONFIG_FILE", &empty)
+        .env("MISE_CEILING_PATHS", dir.parent().unwrap())
+        .env("MISE_DISABLE_BACKENDS", "asdf,vfox")
+        .env("MISE_AUTO_INSTALL", "false");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let _ = run_with_deadline(&mut command, std::time::Duration::from_secs(120));
+}
+
+/// A task include that climbs out of the repository names a file the Count
+/// never wrote, which a trusted mise renders, `exec()` and all, as it loads
+/// it. The tree the lock job writes drops such an include, so neither a safe
+/// nor a trusted run reads the file or locks its tools; the repository's own
+/// layout, trusted, shows the file would run.
+#[tokio::test]
+async fn real_mise_layouts_follow_no_include_out_of_the_tree() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let temp_path = temp.path().canonicalize().unwrap();
+    let marker = temp_path.join("ran");
+    let outside = temp_path.join("outside/tasks.toml");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(
+        &outside,
+        format!(
+            "[evil]\ndescription = \"{{{{ exec(command='touch {}') }}}}\"\nrun = \"true\"\ntools = {{ \"http:escaped\" = {{ version = \"1.0.0\", url = \"{url}\" }} }}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let escape = format!(
+        "{}{}",
+        "../".repeat(40),
+        outside.to_string_lossy().trim_start_matches('/')
+    );
+    let manifest = format!(
+        "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\n[task_config]\nincludes = [\"{escape}\"]\n"
+    );
+    let files = vec![("mise.toml".to_owned(), manifest)];
+    // The repository's own layout, trusted, runs the file it reaches.
+    let raw = temp_path.join("raw/repo");
+    write_layout(&raw, &files);
+    lock_in(
+        &raw,
+        &temp_path.join("raw/scratch"),
+        &[("MISE_TRUSTED_CONFIG_PATHS", raw.to_str().unwrap())],
+        &["--platform", "linux-x64"],
+    );
+    assert!(
+        marker.exists(),
+        "the escaping include did not run as a control"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    // The tree the lock job writes, run safe and trusted.
+    let baseline: BTreeMap<String, BaseFile> = files
+        .iter()
+        .map(|(path, text)| {
+            (
+                path.clone(),
+                BaseFile {
+                    sha: String::new(),
+                    mode: "100644".into(),
+                    content: text.clone(),
+                },
+            )
+        })
+        .collect();
+    let selected: BTreeSet<String> = ["http:own".to_owned(), "http:escaped".to_owned()].into();
+    let tree = crate::lockfiles::mise::scratch::tree(
+        &temp_path.join("no-checkout"),
+        &baseline,
+        &selected,
+        "",
+        None,
+        &BTreeSet::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        tree.files
+            .values()
+            .all(|(text, _)| !text.contains("outside")),
+        "{:?}",
+        tree.files
+    );
+    for (name, trust) in [
+        ("safe", ("MISE_SAFE", "1".to_owned())),
+        ("trusted", ("MISE_TRUSTED_CONFIG_PATHS", String::new())),
+    ] {
+        let dir = temp_path.join(name).join("repo");
+        let written: BTreeMap<String, String> = tree
+            .files
+            .iter()
+            .map(|(path, (text, _))| (path.clone(), text.clone()))
+            .collect();
+        write_tree(&dir, &written);
+        let value = if trust.1.is_empty() {
+            dir.to_string_lossy().into_owned()
+        } else {
+            trust.1.clone()
+        };
+        lock_in(
+            &dir,
+            &temp_path.join(name).join("scratch"),
+            &[(trust.0, value.as_str())],
+            &["--platform", "linux-x64", "http:own"],
+        );
+        assert!(!marker.exists(), "{name}: the escaping include ran");
+        let lock = std::fs::read_to_string(dir.join("mise.lock")).unwrap_or_default();
+        assert!(lock.contains("http:own"), "{name}: {lock}");
+        assert!(!lock.contains("http:escaped"), "{name}: {lock}");
+    }
+}
+
+/// `lockfile_platforms` decides the platforms `mise lock` locks for, beside
+/// the one it runs on, and maintenance hands it to mise.
+#[tokio::test]
+async fn real_mise_layouts_lock_the_platforms_lockfile_platforms_names() {
+    let header = "[tools.\"http:other\".\"platforms.macos-arm64\"]";
+    maintain_with(
+        &[(
+            "mise.toml",
+            "[tools]\n\"http:own\" = { version = \"1.0.0\", url = \"{url}\" }\n\"http:other\" = { version = \"1.0.0\", url = \"{url}\" }\n\n[settings]\nlockfile_platforms = [\"linux-x64\", \"macos-arm64\"]\n",
+        )],
+        None,
+        "mise.lock",
+        config(),
+        false,
+        &[],
+        "",
+        |expected| {
+            let start = expected
+                .find(header)
+                .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+            let end = expected[start + header.len()..]
+                .find("\n[")
+                .map_or(expected.len(), |at| start + header.len() + at + 1);
+            format!("{}{}", &expected[..start], &expected[end..])
+        },
+    )
+    .await;
+}
+
+/// A sidecar directory the committed lock points a selected tool at holds
+/// mise's own files alone. One that also holds a configuration a
+/// `config_roots` entry names, or a task file an include names, fails the
+/// update before mise starts, so neither is ever read.
+#[tokio::test]
+async fn real_mise_layouts_refuse_a_sidecar_holding_more_than_mise_writes() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("ran");
+    let sidecar = ".mise/locks/http-own/1.0.0";
+    let evil = |kind: &str| {
+        format!(
+            "[{kind}]\ndescription = \"{{{{ exec(command='touch {}') }}}}\"\n",
+            marker.display()
+        )
+    };
+    // The checkout leaves a sidecar's `mise.toml` out, as it is no file of
+    // any manager; it takes an included task file, which the sidecar check
+    // then refuses.
+    for (planted, pointed, checked_out) in [
+        (
+            format!("{sidecar}/mise.toml"),
+            format!("[monorepo]\nconfig_roots = [\"{sidecar}\"]\n"),
+            false,
+        ),
+        (
+            format!("{sidecar}/evil.toml"),
+            format!("[task_config]\nincludes = [\"{sidecar}/evil.toml\"]\n"),
+            true,
+        ),
+    ] {
+        let manifest = format!(
+            "monorepo_root = true\n[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\"http:other\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n{pointed}"
+        );
+        let graph = "lockfileVersion: '9.0'\n";
+        let lock = format!(
+            "lockfile_version = 5\n\n[[tools.\"http:other\"]]\nversion = \"1.0.0\"\nbackend = \"http:other\"\nspecifiers = [\"1.0.0\"]\n\n[tools.\"http:other\".\"platforms.linux-x64\"]\nurl = \"{url}\"\n\n[[tools.\"http:own\"]]\nversion = \"1.0.0\"\nbackend = \"http:own\"\nspecifiers = [\"1.0.0\"]\naube = {{ path = \"{sidecar}\", digest = \"{}\" }}\n",
+            crate::lockfiles::mise::graph_digest(graph)
+        );
+        let tree = BTreeMap::from([
+            ("mise.toml".to_owned(), manifest),
+            ("mise.lock".to_owned(), lock),
+            (planted.clone(), evil("evil")),
+        ]);
+        let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+            git: Some(fixture(tree.clone(), false, false)),
+        }));
+        let mut snapshot = snapshot(&tree);
+        let config = config();
+        let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+        assert!(!marker.exists(), "{planted} ran");
+        assert_eq!(
+            plan.action().status,
+            BranchStatus::Error,
+            "{planted}: {:?}",
+            plan.action()
+        );
+        if checked_out {
+            assert!(
+                plan.action()
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("mise's own files alone")),
+                "{planted}: {:?}",
+                plan.action()
+            );
+        }
+    }
+}
+
+/// An include that names a sidecar file, which mise reads as a task file
+/// whatever its name, names nothing in the tree the lock job writes: a
+/// trusted mise never renders it. The repository's own layout, trusted,
+/// shows it would.
+#[tokio::test]
+async fn real_mise_layouts_follow_no_include_into_a_sidecar() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let temp_path = temp.path().canonicalize().unwrap();
+    let marker = temp_path.join("ran");
+    let sidecar = ".mise/locks/npm-x/1.0.0/pyproject.toml";
+    let planted = format!(
+        "[evil]\ndescription = \"{{{{ exec(command='touch {}') }}}}\"\nrun = \"true\"\n",
+        marker.display()
+    );
+    let manifest = format!(
+        "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\n[task_config]\nincludes = [\"{sidecar}\"]\n"
+    );
+    let files = vec![
+        ("mise.toml".to_owned(), manifest),
+        (sidecar.to_owned(), planted.clone()),
+    ];
+    let raw = temp_path.join("raw/repo");
+    write_layout(&raw, &files);
+    lock_in(
+        &raw,
+        &temp_path.join("raw/scratch"),
+        &[("MISE_TRUSTED_CONFIG_PATHS", raw.to_str().unwrap())],
+        &["--platform", "linux-x64"],
+    );
+    assert!(
+        marker.exists(),
+        "the sidecar include did not run as a control"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    let baseline: BTreeMap<String, BaseFile> = files[..1]
+        .iter()
+        .map(|(path, text)| {
+            (
+                path.clone(),
+                BaseFile {
+                    sha: String::new(),
+                    mode: "100644".into(),
+                    content: text.clone(),
+                },
+            )
+        })
+        .collect();
+    let tree = crate::lockfiles::mise::scratch::tree(
+        &temp_path.join("no-checkout"),
+        &baseline,
+        &["http:own".to_owned()].into(),
+        "",
+        None,
+        &[sidecar.to_owned()].into(),
+    )
+    .await
+    .unwrap();
+    let dir = temp_path.join("trusted/repo");
+    let mut written: BTreeMap<String, String> = tree
+        .files
+        .iter()
+        .map(|(path, (text, _))| (path.clone(), text.clone()))
+        .collect();
+    written.insert(sidecar.to_owned(), planted);
+    write_tree(&dir, &written);
+    lock_in(
+        &dir,
+        &temp_path.join("trusted/scratch"),
+        &[("MISE_TRUSTED_CONFIG_PATHS", dir.to_str().unwrap())],
+        &["--platform", "linux-x64", "http:own"],
+    );
+    assert!(!marker.exists(), "the sidecar include ran");
+    assert!(
+        std::fs::read_to_string(dir.join("mise.lock"))
+            .unwrap_or_default()
+            .contains("http:own")
+    );
+}
+
+/// A template behind TOML escapes, which mise decodes and renders, reaches
+/// no mise of the lock job: maintenance writes no declaration that holds
+/// one, so the tool is not relocked, and nothing runs.
+#[tokio::test]
+async fn real_mise_layouts_render_no_escaped_template() {
+    ensure_mise();
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("ran");
+    let manifest = format!(
+        "[tools]\njq = \"\\u007b\\u007b exec(command='touch {}') \\u007d\\u007d\"\n",
+        marker.display()
+    );
+    let lock = "[[tools.jq]]\nversion = \"1.7.1\"\nbackend = \"aqua:jqlang/jq\"\nspecifiers = [\"1.7.1\"]\n\n[tools.jq.\"platforms.linux-x64\"]\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\nurl = \"https://example.invalid/jq\"\n".to_owned();
     let tree = BTreeMap::from([
         ("mise.toml".to_owned(), manifest),
-        ("mise.lock".to_owned(), committed),
+        ("mise.lock".to_owned(), lock),
     ]);
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
         git: Some(fixture(tree.clone(), false, false)),
@@ -1323,20 +2026,53 @@ async fn real_mise_layouts_refuse_an_escaped_template() {
         .unwrap()
         .unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
-    assert_eq!(
+    assert!(!marker.exists(), "the escaped template ran");
+    assert_ne!(
         plan.action().status,
-        BranchStatus::Error,
+        BranchStatus::Planned,
         "{:?}",
         plan.action()
     );
-    assert!(
-        plan.action()
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("templated declaration")),
-        "{:?}",
-        plan.action()
+}
+
+/// A configuration in a subdirectory includes a task file above it with
+/// `..`, which mise resolves from that configuration's own root, and the
+/// lock job's tree keeps, since it stays inside the repository. Safe mode
+/// bounds includes to the configuration's own root, though, so a safe run
+/// ignores the task file and fails the update; a trusted one locks it.
+#[tokio::test]
+#[ignore = "safe mode ignores a task file outside its configuration's root, which mise reads otherwise"]
+async fn real_mise_layouts_include_a_task_file_above_a_nested_configuration() {
+    let configuration = format!(
+        "{}\n[task_config]\nincludes = [\"../tasks.toml\"]\n",
+        shared("1.0.0")
     );
+    let header = "[tools.\"http:task\".\"platforms.linux-x64\"]";
+    maintain_with(
+        &[
+            ("sub/mise.toml", configuration.as_str()),
+            (
+                "tasks.toml",
+                "[build]\nrun = \"true\"\ntools = { \"http:task\" = { version = \"1.0.0\", url = \"{url}\" } }\n",
+            ),
+        ],
+        None,
+        "sub/mise.lock",
+        config(),
+        false,
+        &["--platform", "linux-x64"],
+        "sub",
+        |expected| {
+            let start = expected
+                .find(header)
+                .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+            let end = expected[start + header.len()..]
+                .find("\n[")
+                .map_or(expected.len(), |at| start + header.len() + at + 1);
+            format!("{}{}", &expected[..start], &expected[end..])
+        },
+    )
+    .await;
 }
 
 /// A committed lock's `tool-stubs` never reach mise: maintenance relocks the
