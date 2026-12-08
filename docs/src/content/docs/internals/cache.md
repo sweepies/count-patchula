@@ -237,8 +237,12 @@ representation: the namespace is `name@v{VERSION}~{fingerprint}`, so a
 dependency bump misses exactly the states that list the crate, with no
 version bump. Exempt states carry no fingerprint. A derivation may only read code in its row's listed
 files and trees; over-include rather than miss, and batch cosmetic edits in
-listed files. The parity test also scans every `impl State` in the
-workspace's non-test sources — `#[cfg(test)]` modules and `tests/`
+listed files. Keep a derivation out of files that hold another state's
+`VERSION`, since such a file changes on every bump of that state: the engine's
+catalog lookups live in `catalogs.rs`, apart from the extraction and config
+states in `lib.rs` and `catalog-controls` in `controls.rs`, so an extraction,
+config or control bump keeps every cached catalog.
+The parity test also scans every `impl State` in the workspace's non-test sources — `#[cfg(test)]` modules and `tests/`
 directories do not count — and requires each to be either a row in
 `tests/state-versions.tsv` or an entry with a reason in
 `tests/state-exempt.tsv`; an unlisted state, a listing whose impl is gone

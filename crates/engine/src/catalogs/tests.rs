@@ -1,4 +1,5 @@
 use super::*;
+use crate::controls::Controls;
 use patchula_http::{Exchange, Response};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -948,4 +949,15 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
             usize::from(!reused)
         );
     }
+}
+
+/// Forge tag catalogs run in their own fan-out; registry keys don't.
+#[test]
+fn forge_tag_catalogs_are_chained() {
+    let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
+    assert!(chained(&key(Source::GithubTags, "actions/checkout")));
+    assert!(chained(&key(Source::GithubReleases, "cli/cli")));
+    assert!(chained(&key(Source::ForgeTags, "codeberg.org/o/r")));
+    assert!(!chained(&key(Source::Npm, "a")));
+    assert!(!chained(&key(Source::Crates, "serde")));
 }
