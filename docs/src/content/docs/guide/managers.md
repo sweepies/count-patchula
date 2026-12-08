@@ -30,7 +30,7 @@ becomes `version: "3"`.
 | `helm-values` | `values*.yaml`, `*values.yaml` (each also `.yml`) | |
 | `helm` | `Chart.yaml`, `requirements.yaml` | `Chart.lock` or `requirements.lock`, with `helm dependency update` |
 | `terraform` | `*.tf`, `.terraform-version` | `.terraform.lock.hcl` |
-| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, `poetry.lock`, `pdm.lock`, a uv-exported `pylock.toml`; `Pipfile.lock` holds the update |
+| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, a uv-exported `pylock.toml`; `poetry.lock` and `pdm.lock` are refused, and `Pipfile.lock` holds the update |
 | `pre-commit` | `.pre-commit-config.yaml` | |
 | `devcontainer` | `devcontainer.json`, `.devcontainer.json` | |
 | `woodpecker` | `.woodpecker.yml`, `.woodpecker.yaml`, `.woodpecker/*.yml` and `*.yaml` | |
@@ -697,11 +697,15 @@ dependencies, PEP 735 dependency groups, uv's dev, constraint and override
 dependencies, and Poetry's dependencies and groups. Edits touch only the
 version specifier. URL requirements, unversioned names and Poetry `git`/`path`
 sources are skipped. Names are PEP 503 normalised and resolved from `uv.lock` or
-`poetry.lock`; `.python-version` pins CPython. Neither uv nor Poetry may build
-a package to lock it, so an update whose lock would need a build (a workspace
-package with `dynamic` metadata, or a dependency with only a source
-distribution) is skipped with the reason; see
-[lockfiles](/guide/lockfiles/#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code).
+`poetry.lock`; `.python-version` pins CPython. uv may not build a package to
+lock it, so an update whose `uv.lock` would need a build (a workspace package
+with `dynamic` metadata, or a dependency with only a source distribution) is
+skipped with the reason; see
+[lockfiles](/guide/lockfiles/#uv-and-bundler-run-no-repository-or-package-code).
+`poetry.lock` and `pdm.lock` are never regenerated: Poetry and PDM
+can build packages and load plugins while they lock, so an update that would
+move one is skipped with the reason; see
+[what is refused](/guide/lockfiles/#what-is-refused).
 
 pip requirements files are not maintained: each is listed as skipped, with
 the reason. pip takes each package from whatever index the
@@ -817,7 +821,7 @@ the checkout. An update whose Gemfile needs a form the Count does not render
 (a `gemspec`, a gem from git, a path or a forge, or any line it does not
 read), or whose `Gemfile.lock` has a `GIT`, `PATH` or `PLUGIN SOURCE`
 section, is skipped with the reason; see
-[lockfiles](/guide/lockfiles/#uv-poetry-pdm-and-bundler-run-no-repository-or-package-code).
+[lockfiles](/guide/lockfiles/#uv-and-bundler-run-no-repository-or-package-code).
 
 `composer` reads `require` and `require-dev`, skipping platform packages
 (`php`, `ext-*`, `lib-*`), `dev-` branches and `*`. A package is looked up in

@@ -42,7 +42,7 @@ use std::{
 /// Whether `path`, materialized for a run of `descriptor`'s ecosystem, could
 /// steer what its tools fetch: a manifest, lockfile or settings file of the
 /// ecosystem, anywhere in the snapshot. A sibling project reached through a
-/// `ProjectReference`, a `.sln`, a `file:../x`, a uv or Poetry path
+/// `ProjectReference`, a `.sln`, a `file:../x`, a uv path
 /// dependency or a Composer path repository can steer the run as much as one
 /// inside its directory, so the directory does not bound it.
 fn steers(descriptor: &Tool, path: &str) -> bool {
@@ -700,7 +700,7 @@ impl Runner {
                     call.bin.name().to_owned(),
                 ]);
             }
-            Run::Direct => spec.args.push(call.bin.program().into()),
+            Run::Direct => spec.args.push(call.bin.name().into()),
             Run::Mise => {
                 spec.args.extend([
                     "env".into(),

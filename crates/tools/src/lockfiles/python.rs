@@ -1,36 +1,36 @@
-//! Python lockfiles: `uv lock` for `uv.lock`, `poetry lock` for
-//! `poetry.lock`, `pdm lock` for `pdm.lock`, and the `uv export` that wrote a
-//! `pylock.toml`, none of which may build a package.
+//! Python lockfiles: `uv lock` for `uv.lock` and the `uv export` that wrote
+//! a `pylock.toml`, neither of which may build a package. `poetry.lock` and
+//! `pdm.lock` are refused.
 //!
-//! Each tool reads a package's metadata by building it whenever the metadata
+//! A tool reads a package's metadata by building it whenever the metadata
 //! is not static, which runs the package's build backend: code the
 //! repository or the package chose. uv runs with `--no-build`, which stops
 //! every build except the workspace's own packages, so a workspace package
 //! whose metadata is not static is refused before uv starts. Poetry and PDM
-//! have no such setting for locking, so each only ever runs under the
-//! Count's launcher (`poetry_guard.py`, `pdm_guard.py`), which stops the
-//! process at any entry point that would build, load a plugin or run a
-//! script, and only at the version the launcher's canary covers.
+//! have no such setting for locking, and both load plugins (PDM also runs
+//! the project's hook scripts), so neither runs: an update that needs
+//! either lock moved is skipped with that reason instead.
 use super::*;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
     steers: &[Manager::Pyproject],
-    tools: &["python", "uv", "poetry", "pdm"],
+    tools: &["python", "uv"],
     install: Install::Plain,
     proof: Proof::DeclaredAndResolved,
     run: Run::Direct,
     output: Output::Default,
 };
 
-/// The Count's Poetry launcher, written beside each run.
-const POETRY_GUARD: &str = include_str!("poetry_guard.py");
-/// The launcher's exit statuses: Poetry would have built a package or
-/// loaded a plugin, or this Poetry is not one the launcher covers.
-const POETRY_REFUSED: &str = "exit status: 86";
-const POETRY_UNGUARDED: &str = "exit status: 87";
-/// The Count's PDM launcher, written beside each run; it exits with the
-/// same statuses.
-const PDM_GUARD: &str = include_str!("pdm_guard.py");
+/// The locks no tool regenerates, with the tool that writes each.
+const REFUSED: &[(&str, &str)] = &[("poetry.lock", "Poetry"), ("pdm.lock", "PDM")];
+
+/// Why the `leaf` that `tool` writes, in `directory`, is not regenerated.
+pub(super) fn refused(leaf: &str, tool: &str, directory: &str) -> Failure {
+    Failure::Refused(format!(
+        "{leaf} in {} is not regenerated: {tool} can build packages and load plugins while it locks, and the Count never runs repository or package code; uv locks without building, so a uv.lock is kept up to date",
+        context::describe_dir(directory)
+    ))
+}
 
 /// The `uv export` options a `pylock.toml` header may record that the run
 /// repeats: they choose what the export includes, never where packages come
@@ -63,7 +63,7 @@ const UV_EXPORT_OPTIONS: &[&str] = &[
     "--no-emit-package",
 ];
 
-/// The interpreter both tools resolve against: the nearest `.python-version`,
+/// The interpreter uv resolves against: the nearest `.python-version`,
 /// otherwise the repository mise pin or the runner default.
 fn python(
     baseline: &BTreeMap<String, BaseFile>,
@@ -287,32 +287,6 @@ pub(super) fn uv_export(text: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// Why Poetry stopped, when the launcher stopped it.
-fn poetry_refused(failure: &patchula_process::Failure) -> Option<&'static str> {
-    match failure {
-        patchula_process::Failure::Exited { status, .. } if status == POETRY_REFUSED => {
-            Some("Poetry would have to build a package to read its metadata, or load a plugin")
-        }
-        patchula_process::Failure::Exited { status, .. } if status == POETRY_UNGUARDED => {
-            Some("the Poetry that would run is not one its guard covers")
-        }
-        _ => None,
-    }
-}
-
-/// Why PDM stopped, when the launcher stopped it.
-fn pdm_refused(failure: &patchula_process::Failure) -> Option<&'static str> {
-    match failure {
-        patchula_process::Failure::Exited { status, .. } if status == POETRY_REFUSED => {
-            Some("PDM would have to build a package to read its metadata, or run a script")
-        }
-        patchula_process::Failure::Exited { status, .. } if status == POETRY_UNGUARDED => {
-            Some("the PDM that would run is not one its guard covers")
-        }
-        _ => None,
-    }
-}
-
 impl Runner {
     pub(super) async fn python_locks(
         &self,
@@ -320,33 +294,16 @@ impl Runner {
         jobs: &[&Job],
     ) -> Result<(), Failure> {
         let cwd = context.cwd();
+        if let Some((leaf, tool)) = REFUSED.iter().find(|(leaf, _)| cwd.join(leaf).is_file()) {
+            return Err(refused(leaf, tool, context.directory));
+        }
         let python = python(context.baseline, context.directory, context.versions)?;
         // uv reads basic credentials by host from `~/.netrc`, gone when the
-        // locks are done, and Poetry by source name; Poetry's HTTP client may
-        // read `~/.netrc` too.
+        // locks are done.
         let (netrc, hosts, netrc_entries) = self.netrc();
         let _netrc = context.write_netrc(&netrc, &hosts)?;
-        let sources = [std::fs::read_to_string(cwd.join("pyproject.toml"))
-            .map(|text| super::credentials::poetry_sources(&text))
-            .unwrap_or_default()];
-        let (poetry, poetry_entries) = self.poetry_env(&sources);
-        // PDM fills each source it searches from its configuration by name,
-        // so the run's own configuration carries the credentials.
-        let pdm_indexes = std::fs::read_to_string(cwd.join("pyproject.toml"))
-            .ok()
-            .and_then(|pyproject| {
-                let pdm_toml = std::fs::read_to_string(cwd.join("pdm.toml")).ok();
-                patchula_manager::pdm_indexes(&pyproject, pdm_toml.as_deref())
-            })
-            .unwrap_or_default();
-        let (pdm_config, pdm_entries) = self.pdm_config(&[pdm_indexes
-            .iter()
-            .filter(|index| !index.find_links)
-            .map(|index| (index.name.clone(), index.url.clone()))
-            .collect()]);
         let targeted = jobs.iter().any(|j| j.package().is_some());
-        let mut pdm_private = context::Private::default();
-        for &leaf in lock_names(Manager::Pyproject).supported {
+        for leaf in ["uv.lock", "pylock.toml"] {
             if !cwd.join(leaf).is_file() {
                 continue;
             }
@@ -395,7 +352,7 @@ impl Runner {
                     public: context.public,
                     args,
                 }
-            } else if leaf == "pylock.toml" {
+            } else {
                 let text = std::fs::read_to_string(cwd.join(leaf)).map_err(|e| e.to_string())?;
                 let selection =
                     uv_export(&text).map_err(|why| refusal(leaf, context.directory, &why))?;
@@ -442,200 +399,24 @@ impl Runner {
                     public: context.public,
                     args,
                 }
-            } else if leaf == "pdm.lock" {
-                // PDM reads its legacy `.pdm.toml` over `pdm.toml`, which the
-                // Count does not, so the indexes it would search, and the
-                // credentials written for them, could differ.
-                let legacy = cwd.join(patchula_manager::PDM_LEGACY_CONFIG);
-                if std::fs::symlink_metadata(&legacy).is_ok() {
-                    return Err(Failure::Refused(format!(
-                        "{leaf} in {} is not regenerated: PDM reads the project's legacy .pdm.toml over pdm.toml, and the Count does not read it",
-                        context::describe_dir(context.directory)
-                    )));
-                }
-                let version = context.version("pdm")?;
-                if version != default_version("pdm")? {
-                    return Err(refusal(
-                        leaf,
-                        context.directory,
-                        &format!(
-                            "the repository pins PDM {version}, and the guard that keeps PDM from building packages covers only {}",
-                            default_version("pdm")?
-                        ),
-                    ));
-                }
-                let guard = context.driver.join("pdm_guard.py");
-                std::fs::write(&guard, PDM_GUARD).map_err(|e| e.to_string())?;
-                let config = context.driver.join("home/pdm-config.toml");
-                pdm_private.write(&config, &pdm_config)?;
-                let mut args = vec![
-                    "-I".to_string(),
-                    guard.to_string_lossy().into_owned(),
-                    version.clone(),
-                ];
-                let packages: Vec<_> = jobs.iter().filter_map(|j| j.package()).collect();
-                // `pdm update --no-sync` moves the named packages, or all
-                // of them, as far as their constraints allow and only
-                // locks; `pdm lock --update-reuse` keeps every pin the
-                // changed constraints leave valid.
-                if context.maintenance {
-                    args.extend(["update".into(), "--no-sync".into(), "--update-all".into()]);
-                } else if packages.is_empty() {
-                    args.extend(["lock".into(), "--update-reuse".into()]);
-                } else {
-                    args.extend(["update".into(), "--no-sync".into(), "--update-reuse".into()]);
-                    args.extend(packages.iter().map(|p| (*p).to_owned()));
-                }
-                args.extend([
-                    // Every pre and post hook, so no script runs.
-                    "--skip".into(),
-                    ":all".into(),
-                    "--project".into(),
-                    cwd.to_string_lossy().into_owned(),
-                ]);
-                Invocation {
-                    descriptor: &DESCRIPTOR,
-                    tools: vec![
-                        ("pdm".into(), version),
-                        ("python".into(), python.clone()),
-                        ("uv".into(), context.version("uv")?),
-                    ],
-                    bin: caches::Bin::Pdm,
-                    cwd: None,
-                    env: vec![
-                        (
-                            "PDM_CONFIG_FILE".into(),
-                            config.to_string_lossy().into_owned(),
-                        ),
-                        ("PDM_USE_VENV".into(), "false".into()),
-                        ("PDM_USE_UV".into(), "false".into()),
-                        ("PDM_CHECK_UPDATE".into(), "false".into()),
-                        ("PDM_IGNORE_SAVED_PYTHON".into(), "1".into()),
-                        ("PDM_NON_INTERACTIVE".into(), "1".into()),
-                        (
-                            "PYTHON_KEYRING_BACKEND".into(),
-                            "keyring.backends.null.Keyring".into(),
-                        ),
-                    ],
-                    held: credentials::Held::of(pdm_entries.iter().copied()),
-                    refused: Some(pdm_refused),
-                    public: context.public,
-                    args,
-                }
-            } else {
-                let version = context.version("poetry")?;
-                if version != default_version("poetry")? {
-                    return Err(refusal(
-                        leaf,
-                        context.directory,
-                        &format!(
-                            "the repository pins Poetry {version}, and the guard that keeps Poetry from building packages covers only {}",
-                            default_version("poetry")?
-                        ),
-                    ));
-                }
-                let guard = context.driver.join("poetry_guard.py");
-                std::fs::write(&guard, POETRY_GUARD).map_err(|e| e.to_string())?;
-                // `poetry lock` keeps existing pins and re-resolves changed
-                // constraints; `--regenerate` refreshes everything within them.
-                let mut args = vec![
-                    "-I".to_string(),
-                    guard.to_string_lossy().into_owned(),
-                    version.clone(),
-                    "lock".into(),
-                    "--no-interaction".into(),
-                    "--no-plugins".into(),
-                    "--directory".into(),
-                    cwd.to_string_lossy().into_owned(),
-                ];
-                if context.maintenance {
-                    args.push("--regenerate".into());
-                }
-                Invocation {
-                    descriptor: &DESCRIPTOR,
-                    tools: vec![
-                        ("poetry".into(), version),
-                        ("python".into(), python.clone()),
-                    ],
-                    bin: caches::Bin::Poetry,
-                    cwd: None,
-                    env: [
-                        ("POETRY_VIRTUALENVS_CREATE".into(), "false".into()),
-                        ("POETRY_NO_INTERACTION".into(), "1".into()),
-                    ]
-                    .into_iter()
-                    .chain(poetry.iter().cloned())
-                    .collect(),
-                    held: credentials::Held::of(
-                        poetry_entries.iter().chain(netrc_entries.iter()).copied(),
-                    ),
-                    refused: Some(poetry_refused),
-                    public: context.public,
-                    args,
-                }
             };
             // The run's refusal, in the Count's own words, names the lock.
             let refuse = |failure: Failure| match failure {
                 Failure::Refused(why) => refusal(leaf, context.directory, &why),
                 failure => failure,
             };
-            // Poetry moves a package as far as its constraint allows and cannot be
-            // told a version, so a package whose declaration stays as it is has
-            // the constraint pinned for one resolution and restored for the next.
-            let manifest = std::fs::read_to_string(cwd.join("pyproject.toml")).ok();
-            let mut pinned = if matches!(leaf, "poetry.lock" | "pdm.lock") {
-                pin::apply(
-                    context.root,
-                    context.directory,
-                    context.config,
-                    Manager::Pyproject,
-                    jobs,
-                )?
-            } else {
-                context::Replaced::default()
-            };
             let locks_before = python_lock_paths(context.root, context.directory);
-            self.tool(context.driver, invocation.clone())
+            self.tool(context.driver, invocation)
                 .await
                 .map_err(refuse)?;
-            if !pinned.is_empty() {
-                pinned.restore()?;
-                let mut relock = invocation;
-                // PDM's second resolution keeps what the first locked: a
-                // repeated `pdm update` would move past the target.
-                if leaf == "pdm.lock" {
-                    relock.args.truncate(3);
-                    relock.args.extend(
-                        ["lock", "--update-reuse", "--skip", ":all", "--project"]
-                            .map(str::to_owned),
-                    );
-                    relock.args.push(cwd.to_string_lossy().into_owned());
-                }
-                self.tool(context.driver, relock).await.map_err(refuse)?;
-            }
             if !cwd.join(leaf).is_file() {
                 return Err(format!("tool did not produce {leaf}").into());
             }
-            // Only the lock moves: `pdm update` rewrites a constraint it is
-            // asked to, and a `uv export` with no committed `uv.lock` locks
-            // one first, which the repository never had.
-            if std::fs::read_to_string(cwd.join("pyproject.toml")).ok() != manifest {
-                return Err(format!("{leaf}: the tool changed pyproject.toml").into());
-            }
+            // Only the lock moves: a `uv export` with no committed `uv.lock`
+            // locks one first, which the repository never had.
             for path in python_lock_paths(context.root, context.directory) {
                 if !locks_before.contains(&path) && path != cwd.join(leaf) {
                     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-                }
-            }
-            // PDM records the interpreter it picked in `.pdm-python`, which
-            // a repository that did not commit one never had.
-            let saved = join(context.directory, ".pdm-python");
-            if leaf == "pdm.lock" && !context.baseline.contains_key(&saved) {
-                match std::fs::remove_file(context.root.join(&saved)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(e.to_string().into());
-                    }
-                    _ => {}
                 }
             }
             // A targeted upgrade must move the lock just like a manifest edit.

@@ -1,5 +1,5 @@
 //! Moving a locked package to a chosen version without touching its declaration.
-//! Bundler and Poetry can only move a package as far as its constraint allows,
+//! Bundler can only move a package as far as its constraint allows,
 //! so the constraint is pinned to the target for one resolution. The manifest
 //! is then restored and the lock resolved again, which keeps the locked
 //! version and writes the declared constraint back into the lock.

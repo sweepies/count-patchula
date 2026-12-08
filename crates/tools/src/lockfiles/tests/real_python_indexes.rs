@@ -1,6 +1,6 @@
 //! The index the Count gives each Python package, checked against the index
-//! real uv and Poetry take it from, and the keys the Count reads checked
-//! against the tools' own lists.
+//! real uv takes it from, and the keys the Count reads checked against
+//! uv's own lists.
 //!
 //! A local server stands in for any number of package indexes, each serving
 //! every project at 1.0.0. PyPI itself is out of reach behind a dead proxy,
@@ -24,19 +24,12 @@ use patchula_words::Manager;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-#[derive(Clone, Copy, Debug)]
-enum Tool {
-    Uv,
-    Poetry,
-}
 
 /// One generated project: its files, with `{base}` for the server.
 struct Case {
     name: String,
-    tool: Tool,
     files: Vec<(String, String)>,
     /// The `pyproject.toml` whose dependencies the tool resolves.
     project: String,
@@ -188,56 +181,9 @@ fn uv_case(declaration: UvDeclaration, role: Role, member: bool) -> Case {
             "uv {declaration:?} {role:?}{}",
             if member { " in a workspace member" } else { "" }
         ),
-        tool: Tool::Uv,
         files,
         project,
     }
-}
-
-fn poetry_cases() -> Vec<Case> {
-    let mut cases = Vec::new();
-    for inline in [false, true] {
-        for (role, pin_name) in [
-            ("primary", None),
-            ("supplemental", None),
-            ("explicit", Some("corp")),
-            ("explicit", Some("Corp")),
-            ("supplemental", Some("corp")),
-        ] {
-            let source = if inline {
-                format!(
-                    "source = [{{ name = \"corp\", url = \"{{base}}/corp/simple\", priority = \"{role}\" }}]\n"
-                )
-            } else {
-                String::new()
-            };
-            let sources_table = if inline {
-                String::new()
-            } else {
-                format!(
-                    "[[tool.poetry.source]]\nname = \"corp\"\nurl = \"{{base}}/corp/simple\"\npriority = \"{role}\"\n"
-                )
-            };
-            let fixture_a = match pin_name {
-                Some(name) => format!("{{ version = \"^1.0\", source = \"{name}\" }}"),
-                None => "\"^1.0\"".to_owned(),
-            };
-            let text = format!(
-                "[tool.poetry]\npackage-mode = false\n{source}[tool.poetry.dependencies]\npython = \">=3.12\"\nfixture-a = {fixture_a}\nfixture-b = \"^1.0\"\n{sources_table}"
-            );
-            cases.push(Case {
-                name: format!(
-                    "Poetry {role}{}{}",
-                    pin_name.map_or(String::new(), |n| format!(" pinned as {n}")),
-                    if inline { " inline" } else { "" }
-                ),
-                tool: Tool::Poetry,
-                files: vec![("pyproject.toml".to_owned(), text)],
-                project: "pyproject.toml".to_owned(),
-            });
-        }
-    }
-    cases
 }
 
 /// Cases beyond the generated ones: where uv reads overrides, `no-sources`,
@@ -248,7 +194,6 @@ fn uv_special_cases() -> Vec<Case> {
         "[[tool.uv.index]]\nname = \"corp\"\nurl = \"{base}/corp/simple\"\nexplicit = true\n";
     let case = |name: &str, files: Vec<(&str, String)>, project: &str| Case {
         name: name.into(),
-        tool: Tool::Uv,
         files: files
             .into_iter()
             .map(|(path, text)| (path.to_owned(), text))
@@ -328,7 +273,7 @@ enum Observed {
 }
 
 #[test]
-fn real_python_index_choices_match_uv_and_poetry() {
+fn real_python_index_choices_match_uv() {
     let base = serve();
     let temp = tempfile::tempdir().unwrap();
     let mut config = config();
@@ -336,13 +281,11 @@ fn real_python_index_choices_match_uv_and_poetry() {
     let scanner = patchula_manager::Scanner::new(&config).unwrap();
     let mut cases = vec![Case {
         name: "uv without indexes".into(),
-        tool: Tool::Uv,
         files: vec![("pyproject.toml".into(), project_table("fixture"))],
         project: "pyproject.toml".into(),
     }];
     cases.extend(uv_cases());
     cases.extend(uv_special_cases());
-    cases.extend(poetry_cases());
     let mut mismatches = Vec::new();
     let mut compared = 0;
     for (number, case) in cases.iter().enumerate() {
@@ -360,12 +303,10 @@ fn real_python_index_choices_match_uv_and_poetry() {
             }
             // The tool resolves first; the Count then reads the project with
             // the lockfile the tool wrote, as it would in the repository.
-            let (observed, log) = resolve(case.tool, &dir, temp.path(), package, &base);
+            let (observed, log) = resolve(&dir, temp.path(), package, &base);
             let mut files = files;
-            for lock in ["uv.lock", "poetry.lock"] {
-                if let Ok(text) = std::fs::read_to_string(dir.join(lock)) {
-                    files.insert(lock.to_owned(), text);
-                }
+            if let Ok(text) = std::fs::read_to_string(dir.join("uv.lock")) {
+                files.insert("uv.lock".to_owned(), text);
             }
             let Some(expected) = expected(
                 &scanner,
@@ -388,8 +329,8 @@ fn real_python_index_choices_match_uv_and_poetry() {
             };
             if !agrees {
                 mismatches.push(format!(
-                    "{} / {package}: the Count says {expected:?}, {:?} did {observed:?}\n{log}",
-                    case.name, case.tool,
+                    "{} / {package}: the Count says {expected:?}, uv did {observed:?}\n{log}",
+                    case.name,
                 ));
             }
         }
@@ -412,14 +353,6 @@ fn only(path: &str, text: &str, package: &str, base: &str) -> String {
         .and_then(toml_edit::Item::as_array_mut)
     {
         deps.retain(|dep| dep.as_str().is_some_and(|d| d.starts_with(package)));
-    }
-    if let Some(deps) = doc
-        .get_mut("tool")
-        .and_then(|t| t.get_mut("poetry"))
-        .and_then(|p| p.get_mut("dependencies"))
-        .and_then(toml_edit::Item::as_table_mut)
-    {
-        deps.retain(|name, _| name == "python" || name == package);
     }
     doc.to_string()
 }
@@ -463,38 +396,20 @@ fn expected(
     }
 }
 
-/// What the tool did with `package`, and its output.
-fn resolve(
-    tool_kind: Tool,
-    dir: &Path,
-    temp: &Path,
-    package: &str,
-    base: &str,
-) -> (Observed, String) {
-    let python = default_spec("python");
-    let (output, lock, index_key) = match tool_kind {
-        Tool::Uv => (
-            tool(dir, temp, &[python, default_spec("uv")], &["uv", "lock"]),
-            "uv.lock",
-            "registry",
-        ),
-        Tool::Poetry => (
-            tool(
-                dir,
-                temp,
-                &[python, default_spec("poetry")],
-                &["poetry", "lock"],
-            ),
-            "poetry.lock",
-            "url",
-        ),
-    };
+/// What uv did with `package`, and its output.
+fn resolve(dir: &Path, temp: &Path, package: &str, base: &str) -> (Observed, String) {
+    let output = tool(
+        dir,
+        temp,
+        &[default_spec("python"), default_spec("uv")],
+        &["uv", "lock"],
+    );
     let log = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let text = std::fs::read_to_string(dir.join(lock)).ok();
+    let text = std::fs::read_to_string(dir.join("uv.lock")).ok();
     let locked_package = text
         .as_deref()
         .is_some_and(|lock| locked(lock, package, &["name"]).is_some());
@@ -503,11 +418,11 @@ fn resolve(
     }
     let index = text
         .as_deref()
-        .and_then(|lock| locked(lock, package, &["source", index_key]))
+        .and_then(|lock| locked(lock, package, &["source", "registry"]))
         .and_then(|url| {
             let rest = url.strip_prefix(base)?.trim_start_matches('/');
             let index = rest.split('/').next()?;
-            // A Poetry or uv URL source points at a file, not an index.
+            // A uv URL source points at a file, not an index.
             (!rest.contains("/files/")).then(|| format!("{base}/{index}/simple"))
         });
     (index.map_or(Observed::Elsewhere, Observed::Local), log)
@@ -577,62 +492,7 @@ fn real_uv_settings_and_source_keys_are_the_ones_the_count_classifies() {
     assert_eq!(pip, classified);
 }
 
-/// The keys the Count accepts in Poetry sources and dependency tables are
-/// the ones Poetry's own schemas allow.
-#[test]
-fn real_poetry_source_and_dependency_keys_are_the_schemas() {
-    use patchula_manager::known::{POETRY_DEPENDENCY_KEYS, POETRY_SOURCE_KEYS};
-    let output = Command::new("mise")
-        .args(["where", &default_spec("poetry")])
-        .env("MISE_OFFLINE", "1")
-        .output()
-        .unwrap();
-    let install = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let find = |name: &str| -> serde_json::Value {
-        let mut pending = vec![install.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.file_name().is_some_and(|f| f == name) {
-                    return serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                }
-            }
-        }
-        panic!("no {name} under {}", install.display());
-    };
-    let keys = |schema: &serde_json::Value, definition: &str| -> BTreeSet<String> {
-        schema["definitions"][definition]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("no {definition}"))
-            .keys()
-            .cloned()
-            .collect()
-    };
-    let poetry = find("poetry.json");
-    let sources: BTreeSet<String> = POETRY_SOURCE_KEYS.iter().map(|k| (*k).to_owned()).collect();
-    assert_eq!(keys(&poetry, "repository"), sources);
-    let core = find("poetry-schema.json");
-    let mut dependency = BTreeSet::new();
-    for definition in [
-        "long-dependency",
-        "git-dependency",
-        "file-dependency",
-        "path-dependency",
-        "url-dependency",
-        "dependency-options",
-    ] {
-        dependency.extend(keys(&core, definition));
-    }
-    let known: BTreeSet<String> = POETRY_DEPENDENCY_KEYS
-        .iter()
-        .map(|k| (*k).to_owned())
-        .collect();
-    assert_eq!(dependency, known);
-}
-
-/// `package`'s value at `keys` in a uv or Poetry lock.
+/// `package`'s value at `keys` in a uv lock.
 fn locked(lock: &str, package: &str, keys: &[&str]) -> Option<String> {
     let doc: toml_edit::DocumentMut = lock.parse().ok()?;
     let entry = doc
@@ -668,12 +528,6 @@ fn tool(dir: &Path, temp: &Path, specs: &[String], args: &[&str]) -> std::proces
         .env("UV_CACHE_DIR", temp.join("cache/uv"))
         .env("UV_PYTHON_DOWNLOADS", "never")
         .env("UV_HTTP_RETRIES", "0")
-        .env("POETRY_CONFIG_DIR", temp.join("config/poetry"))
-        .env("POETRY_CACHE_DIR", temp.join("cache/poetry"))
-        .env("POETRY_REQUESTS_MAX_RETRIES", "0")
-        .env("POETRY_VIRTUALENVS_CREATE", "false")
-        .env("POETRY_KEYRING_ENABLED", "false")
-        .env("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost");
     for key in [

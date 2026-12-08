@@ -1,36 +1,23 @@
-//! The real Helm, PDM and uv regenerating `Chart.lock`, `pdm.lock` and a
-//! uv-exported `pylock.toml` through the runner, and canaries for the rule
-//! that PDM runs no code the repository or a package chose.
+//! The real Helm and uv regenerating `Chart.lock` and a uv-exported
+//! `pylock.toml` through the runner.
 //!
-//! A loopback server is a Helm chart repository and a Python package index
-//! at once. The chart repository serves `fixture` at 1.0.0 and 2.0.0; the
-//! index serves `fixture-a` at 1.0.0, 1.5.0 and 2.0.0 as wheels, and `canary-sdist`
-//! as a source distribution only, whose in-tree build backend touches a
-//! marker when it is imported. The PDM canaries check that no marker
-//! appears and that the run is refused; a control run of PDM without the
-//! Count's launcher shows the backend would otherwise have run.
+//! A loopback server is a Helm chart repository serving `fixture` at 1.0.0
+//! and 2.0.0.
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 
-/// The in-tree build backend of the canaries: importing it touches the
-/// marker named in the directory's `marker` file.
-const BACKEND: &str = "import pathlib\npathlib.Path(pathlib.Path(__file__).with_name('marker').read_text().strip()).touch()\n";
-
-/// A loopback chart repository and package index.
+/// A loopback chart repository.
 struct Server {
     base: String,
-    /// Where `canary-sdist`'s backend touches its marker.
-    marker: PathBuf,
 }
 
 impl Server {
-    fn start(marker: PathBuf) -> Arc<Self> {
+    fn start() -> Arc<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Arc::new(Self {
             base: format!("http://{}", listener.local_addr().unwrap()),
-            marker,
         });
         let serving = server.clone();
         std::thread::spawn(move || {
@@ -46,41 +33,6 @@ impl Server {
             "fixture/Chart.yaml".into(),
             format!("apiVersion: v2\nname: fixture\nversion: {version}\n").into_bytes(),
         )]))
-    }
-    fn wheel(project: &str, version: &str) -> (String, Vec<u8>, Vec<u8>) {
-        let dist = project.replace('-', "_");
-        let info = format!("{dist}-{version}.dist-info");
-        let metadata =
-            format!("Metadata-Version: 2.1\nName: {project}\nVersion: {version}\n").into_bytes();
-        let wheel_info = b"Wheel-Version: 1.0\nGenerator: patchula-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n".to_vec();
-        let record = format!("{info}/METADATA,,\n{info}/WHEEL,,\n{info}/RECORD,,\n").into_bytes();
-        let bytes = stored_zip(&[
-            (format!("{info}/METADATA"), metadata.clone()),
-            (format!("{info}/WHEEL"), wheel_info),
-            (format!("{info}/RECORD"), record),
-        ]);
-        (
-            format!("{dist}-{version}-py3-none-any.whl"),
-            bytes,
-            metadata,
-        )
-    }
-    /// `canary-sdist` 1.0.0: an sdist whose metadata only its backend
-    /// gives.
-    fn sdist(&self) -> Vec<u8> {
-        let root = "canary_sdist-1.0.0";
-        real_sparse_registry::gzip(&real_sparse_registry::tar(&[
-            (
-                format!("{root}/pyproject.toml"),
-                b"[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n"
-                    .to_vec(),
-            ),
-            (format!("{root}/backend.py"), BACKEND.as_bytes().to_vec()),
-            (
-                format!("{root}/marker"),
-                self.marker.to_string_lossy().as_bytes().to_vec(),
-            ),
-        ]))
     }
     fn answer(&self, path: &str) -> Option<(&'static str, Vec<u8>)> {
         let base = &self.base;
@@ -107,49 +59,6 @@ impl Server {
             ["charts", file] => {
                 let version = file.strip_prefix("fixture-")?.strip_suffix(".tgz")?;
                 Some(("application/gzip", Self::chart(version)))
-            }
-            ["simple", "fixture-a"] => {
-                let links: String = ["1.0.0", "1.5.0", "2.0.0"]
-                    .iter()
-                    .map(|version| {
-                        let (file, wheel, metadata) = Self::wheel("fixture-a", version);
-                        format!(
-                            "<a href=\"/files/{file}#sha256={}\" data-dist-info-metadata=\"sha256={metadata}\" data-core-metadata=\"sha256={metadata}\">{file}</a>",
-                            patchula_manager::hash(&wheel),
-                            metadata = patchula_manager::hash(&metadata),
-                        )
-                    })
-                    .collect();
-                Some((
-                    "text/html",
-                    format!("<html><body>{links}</body></html>").into_bytes(),
-                ))
-            }
-            ["simple", "canary-sdist"] => {
-                let sdist = self.sdist();
-                Some((
-                    "text/html",
-                    format!(
-                        "<html><body><a href=\"/files/canary_sdist-1.0.0.tar.gz#sha256={}\">canary_sdist-1.0.0.tar.gz</a></body></html>",
-                        patchula_manager::hash(&sdist)
-                    )
-                    .into_bytes(),
-                ))
-            }
-            ["files", "canary_sdist-1.0.0.tar.gz"] => Some(("application/gzip", self.sdist())),
-            ["files", file] => {
-                let (name, metadata) = match file.strip_suffix(".metadata") {
-                    Some(name) => (name, true),
-                    None => (*file, false),
-                };
-                let version = name
-                    .strip_prefix("fixture_a-")?
-                    .strip_suffix("-py3-none-any.whl")?;
-                let (_, wheel, meta) = Self::wheel("fixture-a", version);
-                Some((
-                    "application/octet-stream",
-                    if metadata { meta } else { wheel },
-                ))
             }
             _ => None,
         }
@@ -277,8 +186,7 @@ fn chart(base: &str, version: &str) -> String {
 /// resolves byte for byte as it was.
 #[tokio::test]
 async fn real_helm_regenerates_chart_lock() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
+    let server = Server::start();
     let base = server.base.clone();
     // A lock Helm wrote for 1.0.0, with the digest Helm computes.
     let seed = |version: &str| -> String {
@@ -342,8 +250,7 @@ fn chart_with_local(base: &str, version: &str, local: &str) -> String {
 /// when it names anything else, before Helm runs.
 #[tokio::test]
 async fn real_helm_follows_file_charts_only_inside_the_repository() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
+    let server = Server::start();
     let base = server.base.clone();
     let package = format!("{base}/charts|fixture");
     let plan = |local: &str| {
@@ -497,8 +404,7 @@ fn assert_held(p: &Plan, case: &str, shown: &str) {
 /// held as well.
 #[tokio::test]
 async fn real_helm_reads_requirements_yaml() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
+    let server = Server::start();
     let base = server.base.clone();
     let requirements = format!("dependencies:\n  - {OUTSIDE}\n");
     // The control: Helm resolves the outside chart `requirements.yaml`
@@ -551,8 +457,7 @@ async fn real_helm_reads_requirements_yaml() {
 /// the field.
 #[tokio::test]
 async fn real_helm_chart_yaml_read_as_helm_reads_it() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
+    let server = Server::start();
     let base = server.base.clone();
     let head = "apiVersion: v2\nname: app\nversion: 0.1.0\n";
     // Each chart's `FIXTURE` is the repository's `fixture` at the
@@ -656,300 +561,6 @@ fn real_helm_lock_recording_an_outside_chart_is_discarded() {
     super::super::helm::recorded_outside("app", &baseline, &root, "Chart.lock", &inside).unwrap();
 }
 
-fn pdm_project(base: &str, dependencies: &str, extra: &str) -> String {
-    format!(
-        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = [{dependencies}]\n\n[[tool.pdm.source]]\nname = \"pypi\"\nurl = \"{base}/simple\"\n{extra}"
-    )
-}
-
-/// A `pdm.lock` the real PDM wrote for `pyproject`.
-fn pdm_seed(pyproject: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("pyproject.toml"), pyproject).unwrap();
-    let output = pdm(dir.path(), &["lock", "--skip", ":all"]);
-    assert!(output.status.success(), "{output:?}");
-    std::fs::read_to_string(dir.path().join("pdm.lock")).unwrap()
-}
-
-/// The real PDM without the Count's launcher, in `dir`.
-fn pdm(dir: &Path, args: &[&str]) -> std::process::Output {
-    let home = dir.join(".home");
-    std::fs::create_dir_all(&home).unwrap();
-    let store = mise_store();
-    let mut command = Command::new("mise");
-    command
-        .args([
-            "exec",
-            &default_spec("pdm"),
-            &default_spec("python"),
-            "--",
-            "pdm",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .env("MISE_DATA_DIR", store)
-        .env("MISE_OFFLINE", "1")
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("PDM_USE_VENV", "false")
-        .env("PDM_CHECK_UPDATE", "false")
-        .env("PDM_IGNORE_SAVED_PYTHON", "1");
-    run_with_deadline(&mut command, std::time::Duration::from_secs(120))
-}
-
-/// The real PDM under the launcher moves a package with its manifest edit
-/// and leaves the manifest as the edit wrote it.
-#[tokio::test]
-async fn real_pdm_regenerates_pdm_lock() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
-    let before = pdm_project(&server.base, "\"fixture-a>=1,<2\"", "");
-    let after = pdm_project(&server.base, "\"fixture-a>=2\"", "");
-    let files = BTreeMap::from([
-        ("pyproject.toml".to_string(), before.clone()),
-        ("pdm.lock".to_string(), pdm_seed(&before)),
-        (
-            ".python-version".to_string(),
-            format!("{}\n", default_version("python")),
-        ),
-    ]);
-    let p = run(
-        &files,
-        &[("pyproject.toml", after.clone())],
-        vec![Job::new(
-            Ecosystem::Python,
-            "",
-            Scope::Package {
-                package: "fixture-a".into(),
-                current: Some("1.0.0".into()),
-                target: Some("2.0.0".into()),
-            },
-        )],
-        vec![change(
-            Source::Pypi,
-            "fixture-a",
-            "pyproject.toml",
-            ">=2",
-            "2.0.0",
-        )],
-        false,
-    )
-    .await;
-    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    assert!(
-        p.contents()["pdm.lock"].contains("version = \"2.0.0\""),
-        "{}",
-        p.contents()["pdm.lock"]
-    );
-    assert_eq!(p.contents()["pyproject.toml"], after);
-}
-
-/// A release the declaration already allows moves the lock alone, to
-/// exactly that release though a newer one is allowed too, and the
-/// manifest keeps its constraint.
-#[tokio::test]
-async fn real_pdm_moves_a_package_to_an_exact_release() {
-    let temp = tempfile::tempdir().unwrap();
-    let server = Server::start(temp.path().join("unused"));
-    let project = pdm_project(&server.base, "\"fixture-a>=1\"", "");
-    let files = BTreeMap::from([
-        ("pyproject.toml".to_string(), project.clone()),
-        (
-            "pdm.lock".to_string(),
-            pdm_seed(&pdm_project(&server.base, "\"fixture-a>=1,<1.5\"", "")).replace(
-                &format!(
-                    "{:?}",
-                    pdm_content_hash(&server.base, "\"fixture-a>=1,<1.5\"")
-                ),
-                &format!("{:?}", pdm_content_hash(&server.base, "\"fixture-a>=1\"")),
-            ),
-        ),
-        (
-            ".python-version".to_string(),
-            format!("{}\n", default_version("python")),
-        ),
-    ]);
-    let mut job = Job::new(
-        Ecosystem::Python,
-        "",
-        Scope::Package {
-            package: "fixture-a".into(),
-            current: Some("1.0.0".into()),
-            target: Some("1.5.0".into()),
-        },
-    );
-    job.exact_version = true;
-    let mut lock_only = change(Source::Pypi, "fixture-a", "pyproject.toml", ">=1", "1.5.0");
-    lock_only.current = ">=1".into();
-    lock_only.value = None;
-    let p = run(&files, &[], vec![job], vec![lock_only], false).await;
-    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    assert!(
-        p.contents()["pdm.lock"].contains("version = \"1.5.0\""),
-        "{}",
-        p.contents()["pdm.lock"]
-    );
-    assert!(
-        p.contents()
-            .get("pyproject.toml")
-            .is_none_or(|text| *text == project)
-    );
-}
-
-/// The `content_hash` PDM records for a project with `dependencies`.
-fn pdm_content_hash(base: &str, dependencies: &str) -> String {
-    let lock = pdm_seed(&pdm_project(base, dependencies, ""));
-    lock.lines()
-        .find_map(|line| line.strip_prefix("content_hash = "))
-        .unwrap()
-        .trim_matches('"')
-        .to_owned()
-}
-
-/// Neither a lock hook nor the build backend of a dependency PDM would have
-/// to build runs; the lock the hook would run for still regenerates, and
-/// the build is a refusal.
-#[tokio::test]
-async fn real_pdm_runs_no_hook_or_build_backend() {
-    let temp = tempfile::tempdir().unwrap();
-    let markers = temp.path().join("markers");
-    std::fs::create_dir_all(&markers).unwrap();
-    let server = Server::start(markers.join("index-sdist"));
-    let hooks = format!(
-        "\n[tool.pdm.scripts]\npre_lock = {{ shell = \"touch {m}/pre_lock\" }}\npost_lock = {{ shell = \"touch {m}/post_lock\" }}\n",
-        m = markers.display()
-    );
-    let before = pdm_project(&server.base, "\"fixture-a>=1,<2\"", &hooks);
-    let seed = pdm_seed(&pdm_project(&server.base, "\"fixture-a>=1,<2\"", ""));
-    let python = (
-        ".python-version".to_string(),
-        format!("{}\n", default_version("python")),
-    );
-    let job = || {
-        vec![Job::new(
-            Ecosystem::Python,
-            "",
-            Scope::Package {
-                package: "fixture-a".into(),
-                current: Some("1.0.0".into()),
-                target: Some("2.0.0".into()),
-            },
-        )]
-    };
-    let files = BTreeMap::from([
-        ("pyproject.toml".to_string(), before.clone()),
-        ("pdm.lock".to_string(), seed.clone()),
-        python.clone(),
-    ]);
-    let after = pdm_project(&server.base, "\"fixture-a>=2\"", &hooks);
-    let p = run(
-        &files,
-        &[("pyproject.toml", after)],
-        job(),
-        vec![change(
-            Source::Pypi,
-            "fixture-a",
-            "pyproject.toml",
-            ">=2",
-            "2.0.0",
-        )],
-        false,
-    )
-    .await;
-    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    // A path dependency whose metadata only its backend gives, and an index
-    // package with only a source distribution.
-    let local = |marker: &str| {
-        BTreeMap::from([
-            (
-                "sub/pyproject.toml".to_string(),
-                "[project]\nname = \"sub\"\ndynamic = [\"version\"]\n[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n".to_string(),
-            ),
-            ("sub/backend.py".to_string(), BACKEND.to_string()),
-            (
-                "sub/marker".to_string(),
-                markers.join(marker).to_string_lossy().into_owned(),
-            ),
-        ])
-    };
-    for (name, dependency, extra) in [
-        (
-            "path",
-            "\"fixture-a>=1,<2\", \"sub @ file:///${PROJECT_ROOT}/sub\"",
-            local("path"),
-        ),
-        (
-            "index",
-            "\"fixture-a>=1,<2\", \"canary-sdist\"",
-            BTreeMap::new(),
-        ),
-    ] {
-        let mut files = BTreeMap::from([
-            (
-                "pyproject.toml".to_string(),
-                pdm_project(&server.base, "\"fixture-a>=1,<2\"", ""),
-            ),
-            ("pdm.lock".to_string(), seed.clone()),
-            python.clone(),
-        ]);
-        files.extend(extra.clone());
-        let p = run(
-            &files,
-            &[("pyproject.toml", pdm_project(&server.base, dependency, ""))],
-            vec![Job::new(Ecosystem::Python, "", Scope::Directory)],
-            Vec::new(),
-            false,
-        )
-        .await;
-        assert_eq!(
-            p.action().status,
-            BranchStatus::Skipped,
-            "{name}: {:?}",
-            p.action()
-        );
-        assert!(
-            p.action()
-                .reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("pdm.lock")),
-            "{name}: {:?}",
-            p.action().reason
-        );
-    }
-    // The canaries the runs did not run are real: PDM alone runs the
-    // hooks and the path dependency's backend.
-    let markers_found = || -> Vec<String> {
-        let mut found: Vec<_> = std::fs::read_dir(&markers)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        found.sort();
-        found
-    };
-    assert_eq!(markers_found(), Vec::<String>::new());
-    let control = tempfile::tempdir().unwrap();
-    for (path, text) in local("path") {
-        let file = control.path().join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    std::fs::write(
-        control.path().join("pyproject.toml"),
-        pdm_project(
-            &server.base,
-            "\"sub @ file:///${PROJECT_ROOT}/sub\"",
-            &hooks,
-        ),
-    )
-    .unwrap();
-    // The backend has no build hooks, so the control's lock fails once
-    // importing it has touched its marker, and `post_lock` never comes.
-    let _ = pdm(control.path(), &["lock"]);
-    assert_eq!(markers_found(), ["path", "pre_lock"]);
-}
-
 /// A `pylock.toml` uv exported is exported again from the regenerated
 /// `uv.lock` with the options its header records; one pip wrote is refused.
 #[tokio::test]
@@ -992,54 +603,4 @@ async fn real_uv_exports_pylock_again() {
         p.action()
     );
     assert!(!p.action().files.iter().any(|f| f.path == "pylock.toml"));
-}
-
-/// The keys the Count accepts in a PDM source and in PDM's `pypi`
-/// settings are the ones PDM itself has: its `RepositoryConfig` fields and
-/// its `pypi.*` configuration items.
-#[test]
-fn real_pdm_source_and_pypi_keys_are_pdms_own() {
-    use patchula_manager::known::{PDM_PYPI_KEYS, PDM_SOURCE_KEYS};
-    let output = Command::new("mise")
-        .args(["where", &default_spec("pdm")])
-        .env("MISE_OFFLINE", "1")
-        .output()
-        .unwrap();
-    let install = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    // The interpreter PDM is installed under, from its script's shebang.
-    let script = std::fs::read_to_string(install.join("bin/pdm")).unwrap();
-    let interpreter = script
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("#!"))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let output = Command::new(&interpreter)
-        .args([
-            "-I",
-            "-c",
-            "import dataclasses, json\nfrom pdm._types import RepositoryConfig\nfrom pdm.project.config import Config\nprint(json.dumps({'source': [f.name for f in dataclasses.fields(RepositoryConfig)], 'pypi': [k for k in Config._config_map if k.startswith('pypi.')]}))",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let keys: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let set = |value: &serde_json::Value, strip: &str| -> BTreeSet<String> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|key| key.as_str())
-            .filter(|key| *key != "config_prefix")
-            .map(|key| key.trim_start_matches(strip).to_owned())
-            .collect()
-    };
-    let known = |keys: &[&str]| {
-        keys.iter()
-            .map(|k| (*k).to_owned())
-            .collect::<BTreeSet<_>>()
-    };
-    assert_eq!(set(&keys["source"], ""), known(PDM_SOURCE_KEYS));
-    assert_eq!(set(&keys["pypi"], "pypi."), known(PDM_PYPI_KEYS));
 }

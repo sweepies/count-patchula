@@ -754,9 +754,10 @@ dependency's `registry`:
 
   A lockfile can be stale, recording PyPI for a package the project now
   takes from a private index. The update itself then runs the real `uv
-  lock` or `poetry lock` with the project's settings, which resolves from
-  the index the tool actually uses, so it never installs the public
-  package in its place.
+  lock` with the project's settings, which resolves from the index uv
+  actually uses, so it never installs the public package in its place;
+  `poetry.lock` and `pdm.lock` are never regenerated (see
+  [what is refused](/guide/lockfiles/#what-is-refused)).
 
   A package from git, a path, a URL or a workspace member, by
   `[tool.uv.sources]`, a Poetry dependency, a `name @ url` requirement or
@@ -765,9 +766,9 @@ dependency's `registry`:
 
   Everything the Count cannot read fails closed, for every package, locked
   or not. Every setting uv accepts is either one that configures an index
-  or known not to, and every key a Poetry source or dependency may have is
-  known; tests check both lists against uv and Poetry themselves, and the
-  keys of a PDM source and PDM's `pypi` settings against PDM's own. A Rye
+  or known not to, which tests check against uv itself, and every key a
+  Poetry source or dependency, a PDM source and PDM's `pypi` settings may
+  have is known. A Rye
   source has the keys Rye documents, and Pixi's `pypi-options` the keys
   Pixi accepts. A key the Count does not know, a section that does not fit,
   a `pyproject.toml`, `uv.toml`, `pdm.toml`, `pixi.toml`, `hatch.toml` or
