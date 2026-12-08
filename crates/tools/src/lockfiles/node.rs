@@ -169,17 +169,19 @@ impl Runner {
             public,
         } = context;
         let cwd = root.join(directory);
+        for leaf in ["package-lock.json", "npm-shrinkwrap.json"] {
+            if cwd.join(leaf).is_file() && legacy_npm_lock(&cwd, leaf)? {
+                return Err(Failure::Refused(format!(
+                    "{leaf} in {} is npm lockfile format v1, the legacy npm 6 format the Count does not regenerate; upgrade it to lockfileVersion 2 or 3 with `npm install --package-lock-only`",
+                    context::describe_dir(directory)
+                )));
+            }
+        }
         for leaf in node_locks() {
             if !cwd.join(leaf).is_file() {
                 continue;
             }
             let mut engine = Engine::for_lock(&cwd, leaf, config);
-            if engine == Engine::Aube
-                && matches!(leaf, "package-lock.json" | "npm-shrinkwrap.json")
-                && aube_cannot_write_npm(&cwd, leaf)?
-            {
-                engine = Engine::Npm;
-            }
             // Only a lockfile-only package has a targeted job, and the
             // planner targets only `package-lock.json` entries, so a sibling
             // lock in the directory regenerates as it would without them.
@@ -657,9 +659,9 @@ pub(super) const NPM_PREPARE_GUARD: &str = "if (process.env._PACOTE_NO_PREPARE_ 
 /// from the run's copies of `.yarnrc.yml`, so none can reopen them.
 const YARN_CLOSED_HOSTS: &[&str] = &["github.com", "codeload.github.com"];
 
-/// npm lockfiles aube cannot keep valid: format v1, which aube cannot read.
-/// Native npm owns these locks.
-pub(super) fn aube_cannot_write_npm(cwd: &Path, leaf: &str) -> Result<bool, String> {
+/// Whether an npm lock is format v1 (`lockfileVersion` below 2), which
+/// neither aube nor the Count's npm keeps.
+pub(super) fn legacy_npm_lock(cwd: &Path, leaf: &str) -> Result<bool, String> {
     let lock = std::fs::read_to_string(cwd.join(leaf)).map_err(|e| e.to_string())?;
     Ok(serde_json::from_str::<serde_json::Value>(&lock)
         .ok()

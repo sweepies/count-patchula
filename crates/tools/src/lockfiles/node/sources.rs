@@ -286,7 +286,7 @@ pub(super) fn npm_lock(path: &str, text: &str) -> Lock {
                             serde_json::Value::String(spec) if !allowed(spec) => {
                                 return Some(refusal("npm", path, name, spec));
                             }
-                            // Lockfile v1 nests entries under `dependencies`.
+                            // The legacy `dependencies` section v2 locks keep nests entries.
                             serde_json::Value::Object(_) => {
                                 if let Some(reason) = walk(path, name, spec) {
                                     return Some(reason);
@@ -499,8 +499,8 @@ mod tests {
         for text in [
             r#"{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"1.0.0","resolved":"git+ssh://git@github.com/owner/evil.git#0123"}}}"#,
             r#"{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0","dependencies":{"evil":"github:owner/evil"}}}}"#,
-            r#"{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","dependencies":{"evil":{"version":"github:owner/evil#0123"}}}}}"#,
-            r#"{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","requires":{"evil":"owner/evil"}}}}"#,
+            r#"{"lockfileVersion":2,"dependencies":{"a":{"version":"1.0.0","dependencies":{"evil":{"version":"github:owner/evil#0123"}}}}}"#,
+            r#"{"lockfileVersion":2,"dependencies":{"a":{"version":"1.0.0","requires":{"evil":"owner/evil"}}}}"#,
         ] {
             assert!(
                 matches!(npm_lock("package-lock.json", text), Lock::Refused(_)),

@@ -12,7 +12,7 @@ commit. If the tool fails, nothing is published.
 | Lockfile | Tool | Command |
 |---|---|---|
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube | `aube install --lockfile-only --ignore-scripts`, once per lockfile, with aube's `default-lockfile` set to that file's name |
-| `package-lock.json`, `npm-shrinkwrap.json` | aube, or npm | `npm install --package-lock-only --ignore-scripts` |
+| `package-lock.json`, `npm-shrinkwrap.json` | aube, or npm | `npm install --package-lock-only --ignore-scripts`; format v1 locks are [refused](#what-is-refused) |
 | `yarn.lock` (Classic, v1) | aube | `aube install --lockfile-only --ignore-scripts`, with `default-lockfile` set to `yarn.lock` |
 | `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile` |
 | `bun.lock` | Bun | `bun install --lockfile-only --ignore-scripts` |
@@ -293,8 +293,7 @@ aube's npm lockfiles stay valid for `npm ci`,
 but a later `npm install` may rewrite a few lines (hoisting and `funding`
 metadata). On larger pnpm graphs aube may keep a second copy of a package pnpm
 would deduplicate. `lockfiles.npmEngine = "npm"` restores native npm for
-`package-lock.json`. Native npm is also used automatically for format v1 locks,
-which aube cannot read. Trees with local `file:` dependencies stay with aube,
+`package-lock.json`. Trees with local `file:` dependencies stay with aube,
 which keeps them valid since 2.8.1
 ([aube#1796](https://github.com/aubepkg/aube/issues/1796)).
 
@@ -697,24 +696,29 @@ the run report, and lockfile maintenance is held the same way. The reason
 stands until the repository changes; no pull request is opened or updated
 with a stale lock.
 
-- **npm and Yarn Berry git dependencies.** npm (with `npmEngine = "npm"`, or
-  for a format v1 lock) and Yarn pack a git dependency to prepare it, which
-  runs its `prepare` and pack scripts whatever `--ignore-scripts` or
-  `enableScripts` say. The update is refused when any `package.json` in the
-  repository, its `overrides` or `resolutions`, a Yarn catalog or
-  `packageExtensions` entry, or the lock names a source other than a registry
-  version, range or tag, an `npm:` alias, `jsr:`, `workspace:`, `catalog:`, a
-  local path (`file:`, `link:`, `portal:`, `./`), a Yarn `patch:` of one of
-  those, or an http(s) `.tgz` or `.tar.gz` that is not on a git forge. That
-  refuses git URLs, `github:` and other forge shorthands, `owner/repo`, forge
-  archive URLs and Yarn's `exec:`. Their runs also have no Git transport, a
-  guard in npm's runs stops the process npm starts to prepare a git
-  dependency, and Yarn's runs cannot reach the GitHub hosts its GitHub
-  fetcher downloads from, so a git dependency of a registry package fails
-  the run instead; a regenerated lock that records one is thrown away and the
-  update refused. aube and Bun lock git dependencies without running their
-  scripts, so pnpm, aube, Bun and (through aube) npm and Yarn Classic locks
-  are not refused for them.
+- **npm and Yarn Berry git dependencies.** npm (with `npmEngine = "npm"`) and
+  Yarn pack a git dependency to prepare it, which runs its `prepare` and pack
+  scripts whatever `--ignore-scripts` or `enableScripts` say. The update is
+  refused when any `package.json` in the repository, its `overrides` or
+  `resolutions`, a Yarn catalog or `packageExtensions` entry, or the lock
+  names a source other than a registry version, range or tag, an `npm:` alias,
+  `jsr:`, `workspace:`, `catalog:`, a local path (`file:`, `link:`, `portal:`,
+  `./`), a Yarn `patch:` of one of those, or an http(s) `.tgz` or `.tar.gz`
+  that is not on a git forge. That refuses git URLs, `github:` and other forge
+  shorthands, `owner/repo`, forge archive URLs and Yarn's `exec:`. Their runs
+  also have no Git transport, a guard in npm's runs stops the process npm
+  starts to prepare a git dependency, and Yarn's runs cannot reach the GitHub
+  hosts its GitHub fetcher downloads from, so a git dependency of a registry
+  package fails the run instead; a regenerated lock that records one is thrown
+  away and the update refused. aube and Bun lock git dependencies without
+  running their scripts, so pnpm, aube, Bun and (through aube) npm and Yarn
+  Classic locks are not refused for them.
+- **npm format v1 locks.** A `package-lock.json` or `npm-shrinkwrap.json`
+  whose `lockfileVersion` is below 2 is npm 6's legacy format, which aube
+  cannot read and npm 7 and newer rewrite in a newer format. An update or
+  maintenance that would move one is skipped before any tool runs, whatever
+  `npmEngine` says. `npm install --package-lock-only` with npm 7 or newer
+  upgrades the lock to `lockfileVersion` 2 or 3.
 - **`packages.lock.json`.** `dotnet restore` evaluates MSBuild projects,
   props and targets, the repository's and those of every package it
   restores, so no NuGet lock is regenerated. An update to a project with a

@@ -5048,30 +5048,88 @@ fn readable_locks_must_resolve_the_requested_version() {
     );
 }
 
-/// aube cannot read npm v1 locks; every newer lock stays with aube, including
-/// trees with local `file:` dependencies, which aube keeps valid (aube#1796).
+/// Format v1 is any npm lock whose `lockfileVersion` is below 2.
 #[test]
-fn npm_locks_aube_cannot_write_stay_on_native_npm() {
-    let case = |files: &[(&str, &str)]| {
+fn npm_locks_below_lockfile_version_2_are_legacy() {
+    let case = |lock: &str| {
         let temp = tempfile::tempdir().unwrap();
-        for (path, content) in files {
-            write(temp.path(), path, content).unwrap();
-        }
-        node::aube_cannot_write_npm(temp.path(), "package-lock.json").unwrap()
+        write(temp.path(), "package-lock.json", lock).unwrap();
+        node::legacy_npm_lock(temp.path(), "package-lock.json").unwrap()
     };
-    let v3 = "{\"lockfileVersion\":3}\n";
-    assert!(!case(&[
-        ("package.json", "{\"dependencies\":{\"a\":\"1.0.0\"}}"),
-        ("package-lock.json", v3),
-    ]));
-    assert!(case(&[
-        ("package.json", "{}"),
-        ("package-lock.json", "{\"lockfileVersion\":1}\n"),
-    ]));
-    assert!(!case(&[
-        ("package.json", "{\"dependencies\":{\"a\":\"file:./a\"}}"),
-        ("package-lock.json", v3),
-    ]));
+    assert!(case("{\"lockfileVersion\":1}\n"));
+    assert!(case("{\"lockfileVersion\":0}\n"));
+    for lock in [
+        "{\"lockfileVersion\":2}\n",
+        "{\"lockfileVersion\":3}\n",
+        "{}\n",
+        "{",
+    ] {
+        assert!(!case(lock), "{lock}");
+    }
+}
+
+/// A format v1 `package-lock.json` or `npm-shrinkwrap.json` is refused before
+/// any tool runs, for an update and for maintenance, whichever engine keeps
+/// npm locks.
+#[tokio::test]
+async fn npm_v1_locks_are_refused_without_running_a_tool() {
+    for lock in ["package-lock.json", "npm-shrinkwrap.json"] {
+        for engine in ["", "npmEngine = \"npm\""] {
+            let files = BTreeMap::from([
+                (
+                    "a/package.json".to_string(),
+                    "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}\n".to_string(),
+                ),
+                (
+                    format!("a/{lock}"),
+                    "{\"lockfileVersion\":1,\"dependencies\":{\"left-pad\":{\"version\":\"1.0.0\"}}}\n"
+                        .to_string(),
+                ),
+            ]);
+            for update in [false, true] {
+                let executor = fixture(files.clone(), false, false);
+                let temp = tempfile::tempdir().unwrap();
+                let runner = test_runner(temp.path(), executor.clone());
+                let mut snap = snapshot(&files);
+                let config = config_with(engine);
+                let p = maintenance(&repo(), &config, &snap, &[], None, monday())
+                    .unwrap()
+                    .unwrap();
+                let mut draft = Draft::from(p);
+                draft
+                    .lock_jobs_mut()
+                    .retain(|j| j.ecosystem == Ecosystem::Node);
+                let mut p = if update {
+                    draft
+                        .update()
+                        .content(
+                            "a/package.json",
+                            "{\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n",
+                        )
+                        .build()
+                } else {
+                    draft.build()
+                };
+                assert_eq!(p.lock_jobs().len(), 1, "{lock} {engine}");
+                prepare_one(&runner, &mut p, &mut snap, &config).await;
+                assert_eq!(
+                    p.action().status,
+                    BranchStatus::Skipped,
+                    "{lock} {engine}: {:?}",
+                    p.action()
+                );
+                let reason = p.action().reason.clone().unwrap_or_default();
+                assert!(
+                    reason.contains(&format!("{lock} in a is npm lockfile format v1"))
+                        && reason.contains("npm install --package-lock-only"),
+                    "{reason}"
+                );
+                assert!(p.action().files.is_empty(), "{:?}", p.action());
+                assert!(!p.lockfiles_ready());
+                assert!(ran_no_tool(&executor), "{lock} {engine}: a tool ran");
+            }
+        }
+    }
 }
 
 /// `test:tools` installs each tool `test-tools.toml` lists by the spec the

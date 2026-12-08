@@ -134,8 +134,7 @@ On top of that, each tool keeps the rule like this:
   directory are followed. Of mise's cache only its download store is shared
   between runs, since mise keys it by URL or checksum; the version listings it
   keys by tool name alone stay in the run.
-- **npm** (`lockfiles.npmEngine = "npm"`, format v1 locks, and every
-  move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
+- **npm** (`lockfiles.npmEngine = "npm"`, and every move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the
   pinned npm ships an older pacote. So the update is refused when any
   `package.json` in the tree, its `overrides`, or the lock names a source
