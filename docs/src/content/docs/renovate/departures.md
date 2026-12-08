@@ -143,6 +143,14 @@ Rules and branch names use the tool's name: `jq`, not `jqlang/jq`, and `patchula
 
 As a GitHub App, the Count hands mise a read-only token scoped to the repository being read, not the installation's token. A tool released from another private repository the App can read, such as `github:your-org/internal-cli`, is not found from a different repository, where Renovate's installation token would list it.
 
+### mise tools sent to another registry fail {#mise-redirected-tools}
+
+- **Renovate:** Looks a mise tool up through its backend's datasource, which reads no mise `[env]` or `[settings]`
+- **The Count:** A tool whose installer a mise configuration's `[env]` or `[settings]` may send to another registry, index or proxy (`NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `pypi.registry_url`, `CARGO_REGISTRY_DEFAULT`, `GOPROXY` and the like) fails its lookup, and `mise lock` never relocks it; the configuration's other tools are updated as usual
+- **Why:** Looking the tool up on the public registry could propose someone else's package of the same name (dependency confusion), and the Count does not read the sources a mise configuration names for its installers
+
+See [package backends](/guide/sources/#package-backends-and-the-projects-settings).
+
 ### Local mise configurations are not read {#mise-local-configs}
 
 - **Renovate:** Reads every `mise*.toml` its file patterns match, `mise.local.toml` and the other `.local` variants included, and knows only `mise.lock`

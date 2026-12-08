@@ -95,17 +95,10 @@ impl Runner {
     /// and readers differ on quotes, backslashes and `#`, so a user or
     /// password holding any is left out.
     pub(super) fn netrc(&self) -> (String, Vec<String>, Vec<&Credential>) {
-        self.netrc_where(|_| true)
-    }
-
-    fn netrc_where(
-        &self,
-        keep: impl Fn(&Credential) -> bool,
-    ) -> (String, Vec<String>, Vec<&Credential>) {
         let mut netrc = String::new();
         let mut hosts = Vec::new();
         let mut entries = Vec::new();
-        for entry in self.by_host().filter(|entry| keep(entry)) {
+        for entry in self.by_host() {
             let Auth::Basic { username, password } = &entry.auth else {
                 continue;
             };

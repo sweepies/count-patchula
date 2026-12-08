@@ -71,11 +71,12 @@ pub struct Job {
     /// transitive crates and whole-directory work wait like direct updates.
     /// Non-Cargo ecosystems ignore it.
     pub wait_hours: u32,
-    /// The source mise installs each of the job's npm, pypi, cargo and go
-    /// tools from, by the package name its dependency has, where the
-    /// project's `[env]` or `[settings]` name one the Count follows: `mise
-    /// lock` must resolve the tool there too. Only mise jobs carry any.
-    pub registries: BTreeMap<String, String>,
+    /// The job's mise tools whose lookups failed closed, by the package name
+    /// their dependencies have: the project's configuration may move where
+    /// mise installs them from, and `mise lock` runs without it, so it would
+    /// resolve them elsewhere. Maintenance leaves them as locked, and a job
+    /// that moves one fails. Only mise jobs name any.
+    pub redirected: BTreeSet<String>,
     /// The lockfile a mise job writes in `directory`, when it is not
     /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
     /// other job names one.
@@ -92,7 +93,7 @@ impl Job {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: BTreeMap::new(),
+            redirected: BTreeSet::new(),
             lockfile: None,
         }
     }
@@ -127,7 +128,7 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash. `registries` and `lockfile` appear only when
+// feeds the Patchula-Plan hash. `redirected` and `lockfile` appear only when
 // a job has them, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -153,10 +154,10 @@ impl Serialize for Job {
         state.serialize_field("lock_only", &self.exact_version)?;
         state.serialize_field("publish_age_allow", &self.publish_age_allow)?;
         state.serialize_field("wait_hours", &self.wait_hours)?;
-        if self.registries.is_empty() {
-            state.skip_field("registries")?;
+        if self.redirected.is_empty() {
+            state.skip_field("redirected")?;
         } else {
-            state.serialize_field("registries", &self.registries)?;
+            state.serialize_field("redirected", &self.redirected)?;
         }
         match &self.lockfile {
             Some(lockfile) => state.serialize_field("lockfile", lockfile)?,
@@ -290,11 +291,11 @@ pub fn job(
             job.lockfile = Some(leaf(&lock))
                 .filter(|name| *name != MISE_LOCK)
                 .map(str::to_owned);
-            // `mise lock` runs on a tools-only configuration, without the
-            // `[env]` that sends the tool to its registry: the job names it.
-            if let Some(registry) = &dep.registry {
-                job.registries
-                    .insert(dep.name.clone(), registry.recorded().to_owned());
+            // A lookup that failed closed records why as the registry: the
+            // run must not resolve the tool without the configuration that
+            // moves it.
+            if dep.registry.is_some() {
+                job.redirected.insert(dep.name.clone());
             }
             return Ok(Some(job));
         }
@@ -567,7 +568,7 @@ pub fn job(
         // Cargo reads it, and the planner derives Cargo's from the rules;
         // the others still carry it into the plan fingerprint.
         wait_hours: update.policy.as_ref().map_or(0, |policy| policy.wait_hours),
-        registries: BTreeMap::new(),
+        redirected: BTreeSet::new(),
         lockfile: None,
     }))
 }

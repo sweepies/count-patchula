@@ -68,7 +68,7 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }]
     );

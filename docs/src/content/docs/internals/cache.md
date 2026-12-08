@@ -617,16 +617,6 @@ and the pinned mise version. A listing younger than an hour is reused without
 starting mise. A manual retry replaces it, and only successful lookups are
 stored.
 
-An npm, pypi, cargo or go tool the project sends to another source (its
-package's `registry`: an npm registry, a Python index list, a Cargo sparse
-index or a `GOPROXY` list) starts no mise at all: its documents are read
-like that ecosystem's packages, so the HTTP cache keys each by URL and by
-the operator entry it was read under, and its `catalog` view stays scoped
-like every mise tool's, with the whole source in the package's key. A go
-tool's `.info` dates are kept as `release-dates` under the proxy list and
-module, with the scope of every proxy's operator entry. None of them ever
-shares the public tool's `mise-ls-remote` listing or view.
-
 Whom a listing serves follows the token mise was handed (see
 [scoped tokens](/internals/github-client/#app-tokens)). `Sources::mise_access`
 decides it from the tool and the repository the lookup is made for (its name

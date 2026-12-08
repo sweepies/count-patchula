@@ -398,13 +398,11 @@ impl Client {
     /// https URL; crates a Cargo sparse index (`sparse+https://…/`); Composer
     /// a repository or a `composer: ` list of them; NuGet a v3 feed or a
     /// `merged: ` list of feeds; RubyGems a gem source; Terraform a registry
-    /// host (`patchula_config::takes_registry`); and a mise tool the source
-    /// its backend's package manager installs from (`mise_followed`). An
-    /// ambiguous or unusable registry fails without a request.
+    /// host (`patchula_config::takes_registry`). An ambiguous or unusable
+    /// registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
-        let mut followed = None;
         if let Some(registry) = registry {
             match registry {
                 Registry::Ambiguous { indexes, .. } => {
@@ -412,11 +410,6 @@ impl Client {
                         "{package} could come from several registries ({}); commit a lockfile that records where it comes from",
                         indexes.join(", ")
                     )));
-                }
-                // A mise tool's source is read by its backend, which checks
-                // every URL in it as below.
-                Registry::Named(url) if source == Source::Mise => {
-                    followed = Some(url.as_str());
                 }
                 Registry::Named(url) => {
                     let takes_one = match source {
@@ -465,10 +458,7 @@ impl Client {
                 Some(index) => self.pypi_index(index, package).await,
                 None => self.pypi(package).await,
             },
-            Source::Mise => match followed {
-                Some(registry) => self.mise_followed(registry, package).await,
-                None => self.mise(package).await,
-            },
+            Source::Mise => self.mise(package).await,
             Source::GithubRunners => runners(package),
             Source::Docker => self.docker(package).await,
             Source::Oci => self.oci(package).await,

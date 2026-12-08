@@ -311,7 +311,7 @@ fn proposal_text(
             exact_version,
             publish_age_allow: _,
             wait_hours: _,
-            registries: _,
+            redirected: _,
             lockfile,
         })) => {
             let scope = match &scope {
