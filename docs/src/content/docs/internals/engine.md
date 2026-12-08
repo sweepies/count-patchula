@@ -72,7 +72,10 @@ starts with the stage instead of behind hundreds of registry reads, and a
 batch with many of them never holds the registry reads back. Persisted lookup hints let warm source reads — current refs, the
 mutable tags of GitHub tag catalogs the next run may reuse, and the image
 tags the last run resolved — overlap revalidation, so the first warm run
-after a cold one already prefetches them. Hints only schedule work: the
+after a cold one already prefetches them. The prefetch starts once the first
+wave of scans has read its heads: its GitHub reads would otherwise take every
+request slot ahead of the head checks, which are all a warm scan reads.
+Hints only schedule work: the
 validated extraction and policy decide the report, a manual retry reads a
 hinted answer again, and a prefetched image digest the run no longer wants
 is dropped. The OSV advisory batch needs only the extraction, so it goes out

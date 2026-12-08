@@ -6,6 +6,18 @@ use super::*;
 use chrono::{DateTime, Utc};
 use std::sync::Mutex;
 
+/// A catalog read as the batch shares it, so a write can keep a reused one
+/// without a copy.
+pub(super) type SharedCatalog = std::result::Result<Arc<patchula_datasource::Catalog>, Failure>;
+pub(super) type SharedCatalogs = BTreeMap<LookupKey, SharedCatalog>;
+
+/// `catalogs` as the batch shares them.
+fn shared(catalogs: Catalogs) -> impl Iterator<Item = (LookupKey, SharedCatalog)> {
+    catalogs
+        .into_iter()
+        .map(|(key, result)| (key, result.map(Arc::new)))
+}
+
 /// Independent ref or image digest reads run this many at once; the per-host
 /// governors do the real limiting.
 const DIGEST_FAN_OUT: usize = 100;
@@ -63,6 +75,14 @@ pub(super) type Prefetch<'a> = std::pin::Pin<
         >,
     >,
 >;
+
+/// One scan's head read, counted toward the prefetch's start when it drops.
+struct HeadRead<'a>(&'a tokio::sync::Semaphore);
+impl Drop for HeadRead<'_> {
+    fn drop(&mut self) {
+        self.0.add_permits(1);
+    }
+}
 
 /// `work`'s output, with `prefetch` polled beside it so its requests keep
 /// moving; the prefetch is not waited for. `work` is the critical path, so
@@ -307,13 +327,15 @@ impl Engine {
     /// The hinted digest reads a scan overlaps: the refs the last runs
     /// recorded, the mutable tags they tracked, and the image tags they
     /// resolved, as ref and image digests. A quiet sweep's lookup prefetches
-    /// exactly these beside its stages.
+    /// exactly these beside its stages. It starts once `after` resolves.
     pub(super) fn prefetch<'a>(
         &'a self,
         discovery: &'a Discovery,
         sent: &'a Mutex<BTreeSet<Sent>>,
+        after: impl std::future::Future<Output = ()> + Send + 'a,
     ) -> Prefetch<'a> {
         Box::pin(futures_util::future::maybe_done(Box::pin(async move {
+            after.await;
             let started = Instant::now();
             let _phase = PhaseTrace::new("lookup.prefetch");
             let (digests, image_digests) = self.prefetch_digests(discovery, sent).await;
@@ -376,22 +398,35 @@ impl Engine {
         let override_config = options.config.as_ref();
         let repos = &discovery.repos;
         let overrides = &discovery.overrides;
+        // The prefetch waits for the first scans' heads. Its reads would
+        // otherwise take every GitHub request slot while those scans read
+        // their branch hints, and every scan waits on its head check, which
+        // on a warm run is all it reads.
+        let heads = Arc::new(tokio::sync::Semaphore::new(0));
+        let first = u32::try_from(repos.len().min(self.concurrency)).unwrap_or(u32::MAX);
+        let gate = heads.clone();
+        let heads = &*heads;
         let scans = async {
             let started = Instant::now();
             let _phase = PhaseTrace::new("extraction");
             let local = options.local.as_deref();
             let work: Vec<_> = stream::iter(repos.iter().cloned())
                 .map(|repo| async move {
+                    // Counts the head read when it drops: after the head
+                    // check, or with a scan that ends before one.
+                    let head = HeadRead(heads);
                     let (scanned, early) = match local {
-                        Some(dir) => (
-                            self.scan_local(dir, &repo, override_config)
-                                .await
-                                .map(|work| Work {
-                                    local: true,
-                                    ..work
-                                }),
-                            None,
-                        ),
+                        Some(dir) => {
+                            drop(head);
+                            let scanned =
+                                self.scan_local(dir, &repo, override_config)
+                                    .await
+                                    .map(|work| Work {
+                                        local: true,
+                                        ..work
+                                    });
+                            (scanned, None)
+                        }
                         None => {
                             // A server run reads the inventory first and
                             // scans at the head it answered, so the scan
@@ -427,6 +462,7 @@ impl Engine {
                             };
                             match ahead {
                                 Some((inventory, prefix)) => {
+                                    drop(head);
                                     let scanned = match crate::ScanHead::of(&inventory) {
                                         Ok(head) => {
                                             patchula_http::site::scope(
@@ -439,11 +475,15 @@ impl Engine {
                                     };
                                     (scanned, Some((inventory, prefix)))
                                 }
-                                None => (
-                                    patchula_http::site::scope("scan", self.scan(&repo, config))
-                                        .await,
-                                    None,
-                                ),
+                                None => {
+                                    let scanned = patchula_http::site::scope("scan", async {
+                                        let read = self.scan_head(&repo).await;
+                                        drop(head);
+                                        self.scan_at(&repo, config, read?).await
+                                    })
+                                    .await;
+                                    (scanned, None)
+                                }
                             }
                         }
                     };
@@ -529,7 +569,10 @@ impl Engine {
         };
         // The prefetch is polled beside the scans but not waited for: what
         // the plan asks next (the OSV batch) needs only the extraction.
-        let mut prefetch = self.prefetch(discovery, sent);
+        let mut prefetch = self.prefetch(discovery, sent, async move {
+            // The semaphore is never closed.
+            let _ = gate.acquire_many(first).await;
+        });
         let (work, extraction) = beside(&mut prefetch, scans).await;
         Ok(Scanned {
             work: work?,
@@ -597,14 +640,22 @@ impl Engine {
             .await?;
         let image = micros(started);
         drop(phase);
-        // The catalogs that came from a stored view, with the content hash
-        // of each, for the write's live read; shared across the batch.
-        let mut hashed: BTreeMap<&LookupKey, Option<Arc<str>>> = BTreeMap::new();
+        // The catalogs that came from a stored view and could feed a version
+        // change in the write path, shared across the batch so each is hashed
+        // at most once and every other catalog drops with `lookups`.
+        let mut evaluated: BTreeMap<&LookupKey, Arc<super::write::Evaluated>> = BTreeMap::new();
         for repo in &mut work {
             let mut reused = BTreeMap::new();
             for key in repo
                 .dependencies
                 .iter()
+                .filter(|dep| {
+                    dep.evaluation
+                        .updates
+                        .iter()
+                        .any(|p| p.new_version.is_some())
+                        || !dep.evaluation.held_back.is_empty()
+                })
                 .filter_map(|dep| dep.needs.catalog_key.as_ref())
             {
                 if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
@@ -613,13 +664,10 @@ impl Engine {
                 let Some((key, Ok(catalog))) = lookups.catalogs.get_key_value(key) else {
                     continue;
                 };
-                let content = hashed
+                let entry = evaluated
                     .entry(key)
-                    .or_insert_with(|| patchula_manager::hash_json(catalog).ok().map(Arc::from))
-                    .clone();
-                if let Some(content) = content {
-                    reused.insert(key.clone(), content);
-                }
+                    .or_insert_with(|| Arc::new(super::write::Evaluated::new(catalog.clone())));
+                reused.insert(key.clone(), entry.clone());
             }
             repo.reused = reused;
             // A forced catalog read fresh has this run's evidence; a quota
@@ -1025,7 +1073,7 @@ impl Engine {
             BTreeMap::new()
         });
         let aged = remaining?;
-        lookups.catalogs.extend(aged.catalogs);
+        lookups.catalogs.extend(shared(aged.catalogs));
         lookups.evidence.extend(aged.evidence);
         lookups.credentialed.extend(aged.credentialed);
         lookups.public.extend(aged.public);
@@ -1118,7 +1166,7 @@ impl Engine {
                 )
                 .await?;
             // The fresh reads win over the aged ones they replace.
-            lookups.catalogs.extend(aged.catalogs);
+            lookups.catalogs.extend(shared(aged.catalogs));
             lookups.evidence.extend(aged.evidence);
             lookups.credentialed.extend(aged.credentialed);
             for key in fresh_keys {

@@ -1207,6 +1207,70 @@ async fn an_sbom_attestation_is_found_after_a_provenance_attestation() {
     assert!(steps.0.lock().unwrap().is_empty());
 }
 
+/// A blob that holds no SBOM the Count reads is immutable by its digest, so
+/// the next run reads that verdict from the cache instead of downloading the
+/// blob again.
+#[tokio::test]
+async fn a_blob_that_is_no_sbom_is_not_downloaded_again() {
+    let child = format!("sha256:{}", "c".repeat(64));
+    let unreadable = r#"{"predicateType":"https://spdx.dev/Document","predicate":"{not spdx"}"#;
+    let document = spdx("openssl");
+    let attestation = |blob: &str| {
+        format!(
+            r#"{{"schemaVersion":2,"layers":[{{"mediaType":"application/vnd.in-toto+json","digest":"{}","size":1,"annotations":{{"in-toto.io/predicate-type":"{SPDX_TYPE}"}}}}]}}"#,
+            sha(blob)
+        )
+    };
+    let (first, second) = (attestation(unreadable), attestation(&document));
+    let attached = |manifest: &str| {
+        format!(
+            r#"{{"digest":"{}","platform":{{"os":"unknown","architecture":"unknown"}},"annotations":{{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"{child}"}}}}"#,
+            sha(manifest)
+        )
+    };
+    let index = format!(
+        r#"{{"manifests":[{{"digest":"{child}","platform":{{"os":"linux","architecture":"amd64"}}}},{},{}]}}"#,
+        attached(&first),
+        attached(&second)
+    );
+    let digest = sha(&index);
+    let steps = Arc::new(Steps(Mutex::new(VecDeque::from([
+        (
+            format!("{BASE}/manifests/{digest}"),
+            response(200, &index, &[]),
+        ),
+        (
+            format!("{BASE}/manifests/{}", sha(&first)),
+            response(200, &first, &[]),
+        ),
+        (
+            format!("{BASE}/blobs/{}", sha(unreadable)),
+            response(200, unreadable, &[]),
+        ),
+        (
+            format!("{BASE}/manifests/{}", sha(&second)),
+            response(200, &second, &[]),
+        ),
+        (
+            format!("{BASE}/blobs/{}", sha(&document)),
+            response(200, &document, &[]),
+        ),
+    ]))));
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let client = client(steps.clone(), dir.path()).await;
+        let found = client
+            .image_sbom("registry.example/spec/image", &digest, "linux/amd64")
+            .await
+            .unwrap();
+        let patchula_datasource::ImageSbom::Found(sbom) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(sbom.source, patchula_words::SbomSource::Attestation);
+        assert!(steps.0.lock().unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_single_manifest_is_matched_to_the_platform_its_config_names() {
     let config = r#"{"architecture":"arm64","os":"linux","variant":"v8","config":{}}"#;

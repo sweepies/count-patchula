@@ -508,7 +508,7 @@ impl Engine {
         let scanned = Scanned {
             work,
             extraction: 0,
-            prefetch: self.prefetch(&discovery, &sent),
+            prefetch: self.prefetch(&discovery, &sent, std::future::ready(())),
         };
         let tail = self
             .lookup_tail(&discovery, scanned, now, &sent, false)

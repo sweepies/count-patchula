@@ -1,5 +1,5 @@
 depth_pin_full_write_of_one_plan	16
 depth_pin_full_write_of_three_plans	31
-depth_pin_noop_run	2
-depth_pin_warm_lookup	2
-depth_pin_warm_lookup_with_expired_advisories	2
+depth_pin_noop_run	3
+depth_pin_warm_lookup	3
+depth_pin_warm_lookup_with_expired_advisories	3
