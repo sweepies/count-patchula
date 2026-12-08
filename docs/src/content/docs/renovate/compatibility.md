@@ -132,7 +132,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 | Lockfile | Count Patchula |
 |---|---|
-| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
+| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; format v1 locks (`lockfileVersion: 1`, npm 6) are [refused](/guide/lockfiles/#what-is-refused); with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube |
 | `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/guide/lockfiles/#what-is-refused) |
 | `bun.lock` | Bun |
