@@ -132,6 +132,8 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
         for key in ["MISE_NO_CONFIG", "MISE_NO_ENV", "MISE_NO_HOOKS", "MISE_YES"] {
             assert_eq!(env[key], "1", "{key}");
         }
+        // Safe mode: the repository's option templates run nothing.
+        assert_eq!(env["MISE_SAFE"], "1");
         // Plugin backends are off, and nothing installs behind a lookup.
         assert_eq!(env["MISE_DISABLE_BACKENDS"], "asdf,vfox");
         assert_eq!(env["MISE_AUTO_INSTALL"], "0");
@@ -177,6 +179,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
             "MISE_USE_VERSIONS_HOST",
             "MISE_GITHUB_TOKEN",
             "MISE_GITHUB_GH_CLI_TOKENS",
+            "MISE_SAFE",
         ];
         for key in env.keys() {
             assert!(allowed.contains(&key.as_str()), "unexpected variable {key}");
@@ -507,6 +510,7 @@ async fn options_reach_mise_in_brackets_on_the_tool() {
         replay.calls()[1..]
             .iter()
             .all(|call| call.env["MISE_AUTO_INSTALL"] == "0"
+                && call.env["MISE_SAFE"] == "1"
                 && call.env["MISE_NO_CONFIG"] == "1"
                 && call.env["MISE_NO_HOOKS"] == "1"
                 && call.env["MISE_NO_ENV"] == "1")

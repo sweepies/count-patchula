@@ -151,6 +151,11 @@ impl Lookup {
         // Only the token passed here is used: no `gh` login, credential command
         // or Git credential helper (the last is off by default).
         env.insert("MISE_GITHUB_GH_CLI_TOKENS".into(), "0".into());
+        // Safe mode: a template in a tool's options, which the repository
+        // chose, renders without `exec()` or file reads. A lookup hands mise
+        // no netrc login, which safe mode would withhold: the Count reads a
+        // followed registry itself.
+        env.insert("MISE_SAFE".into(), "1".into());
         if let Some(token) = token {
             env.insert("MISE_GITHUB_TOKEN".into(), token.into());
         }

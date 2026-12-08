@@ -3631,26 +3631,28 @@ fn mise_tool_job(package: &str, registry: &str) -> Job {
     job
 }
 
-/// A pypi tool's `mise lock` lists it from the first index of the list it
-/// is followed to, as mise reads `pypi.registry_url`, and resolves its
-/// dependencies across the whole list with its strategy; a go tool's lists
-/// from its `GOPROXY` list. The operator's credentials for those hosts, and
-/// only those, go with the run in a `.netrc` mise and uv read.
-/// A cargo tool's update locks its exact target with nothing more: mise
-/// lists cargo versions from crates.io whatever the registry.
-#[tokio::test]
-async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
+/// An update of followed pypi, go and cargo tools, each declared as `new`
+/// declares it, with the operator's credentials for the prefixes of
+/// `logins`: a token where one is written `bearer <prefix>`, an entry
+/// without credentials where `anonymous <prefix>`. With `graph`, the pipx tool's committed entry records a
+/// dependency graph. Returns the plan and what each `mise lock` saw.
+async fn followed_update(new: &str, graph: bool, logins: &[&str]) -> (Plan, Vec<SourceRun>) {
     let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
     let entry = |tool: &str| {
         format!(
             "[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
         )
     };
+    let mut pipx = entry("pipx:black");
+    if graph {
+        pipx.push_str(
+            "uv = { path = \".mise/locks/pipx-black/22.0.0\", digest = \"sha256:00\" }\n",
+        );
+    }
     let lock = format!(
-        "lockfile_version = 1\n\n{}\n{}\n{}",
+        "lockfile_version = 1\n\n{}\n{}\n{pipx}",
         entry("cargo:acme-tool"),
         entry("go:example.com/acme/tool"),
-        entry("pipx:black")
     );
     let files = BTreeMap::from([
         ("mise.toml".to_string(), old.to_string()),
@@ -3677,13 +3679,26 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         .for_tools()
     };
     let temp = tempfile::tempdir().unwrap();
-    let runner = test_runner(temp.path(), executor.clone()).with_registries(&[
-        basic("https://py.acme.test"),
-        basic("https://extra.acme.test"),
-        basic("https://proxy.acme.test"),
-        basic("https://crates.acme.test"),
-        basic("https://other.acme.test"),
-    ]);
+    // A login written `bearer <prefix>` is a token, any other a user and
+    // password.
+    let logins: Vec<patchula_http::Credential> = logins
+        .iter()
+        .map(|login| {
+            let entry = |prefix: &str, auth| {
+                patchula_http::Credential::new(prefix, auth)
+                    .unwrap()
+                    .for_tools()
+            };
+            if let Some(prefix) = login.strip_prefix("bearer ") {
+                entry(prefix, patchula_http::Auth::Bearer { token: "tk".into() })
+            } else if let Some(prefix) = login.strip_prefix("anonymous ") {
+                entry(prefix, patchula_http::Auth::Anonymous)
+            } else {
+                basic(login)
+            }
+        })
+        .collect();
+    let runner = test_runner(temp.path(), executor.clone()).with_registries(&logins);
     let mut snapshot = snapshot(&files);
     let config = config();
     let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
@@ -3704,7 +3719,7 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         ])
         .edit(
             "mise.toml",
-            old.replace("22.0.0", "24.0.0"),
+            new.to_owned(),
             FileAction {
                 path: "mise.toml".into(),
                 blob_sha: blob_sha(old),
@@ -3713,8 +3728,27 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         )
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let runs = executor.runs.lock().unwrap().clone();
+    (p, runs)
+}
+
+/// A pypi tool's `mise lock` lists it from the first index of the list it
+/// is followed to, as mise reads `pypi.registry_url`, and resolves its
+/// dependencies across the whole list with its strategy; a go tool's lists
+/// from its `GOPROXY` list, which ends at a proxy the operator has a login
+/// for, so a missing login fails there rather than move on. mise lock runs
+/// in safe mode and gets no netrc login: an exact go version needs none. A
+/// cargo tool's update locks its exact target with nothing more: mise lists
+/// cargo versions from crates.io whatever the registry.
+#[tokio::test]
+async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
+    let (p, runs) = followed_update(
+        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+        false,
+        &["https://proxy.acme.test", "https://crates.acme.test", "https://other.acme.test"],
+    )
+    .await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    let runs = executor.runs.lock().unwrap();
     assert_eq!(runs.len(), 1);
     let (env, netrc) = &runs[0];
     assert_eq!(
@@ -3726,28 +3760,293 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         "https://py.acme.test/simple https://extra.acme.test/simple https://pypi.org/simple"
     );
     assert_eq!(env["UV_INDEX_STRATEGY"], "first-index");
-    assert_eq!(
-        env["GOPROXY"],
-        "https://proxy.acme.test|https://proxy.golang.org,direct"
-    );
-    assert_eq!(env["NETRC"], env["MISE_NETRC_FILE"]);
+    assert_eq!(env["GOPROXY"], "https://proxy.acme.test");
     assert!(
-        !env.keys().any(|key| key.starts_with("CARGO_REGISTR")),
+        !env.keys()
+            .any(|key| key.starts_with("CARGO_REGISTR") || key.contains("NETRC")),
         "{env:?}"
     );
-    let netrc = netrc.as_deref().unwrap();
-    assert!(
-        netrc.contains("machine py.acme.test login ci password pw\n"),
-        "{netrc}"
+    assert!(netrc.is_none());
+    // A token, or an entry below the proxy, ends the list there too.
+    for login in [
+        "bearer https://proxy.acme.test",
+        "https://proxy.acme.test/example.com",
+    ] {
+        let (p, runs) = followed_update(
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            &[login],
+        )
+        .await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Planned,
+            "{login}: {:?}",
+            p.action()
+        );
+        assert_eq!(runs[0].0["GOPROXY"], "https://proxy.acme.test", "{login}");
+    }
+    // An entry below the proxy for another module, or an anonymous one for
+    // the index or the proxy, is no login: the update runs and the list stays
+    // as followed.
+    for login in [
+        "https://proxy.acme.test/other-org",
+        "anonymous https://py.acme.test",
+        "anonymous https://proxy.acme.test",
+    ] {
+        let (p, runs) = followed_update(
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            &[login],
+        )
+        .await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Planned,
+            "{login}: {:?}",
+            p.action()
+        );
+        assert_eq!(
+            runs[0].0["GOPROXY"], "https://proxy.acme.test|https://proxy.golang.org,direct",
+            "{login}"
+        );
+    }
+    // A proxy with no login keeps the list as followed.
+    let (_, runs) = followed_update(
+        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        runs[0].0["GOPROXY"],
+        "https://proxy.acme.test|https://proxy.golang.org,direct"
     );
-    assert!(netrc.contains("machine extra.acme.test "), "{netrc}");
-    assert!(netrc.contains("machine proxy.acme.test "), "{netrc}");
-    assert!(
-        !netrc.contains("crates.acme.test") && !netrc.contains("other.acme.test"),
-        "{netrc}"
+}
+
+/// mise lock runs in safe mode, which sends mise's own requests for a
+/// project's tool without a netrc login. A followed Python index the
+/// operator has a login for is one mise reads a pipx tool's graph from at
+/// any version, and a Go proxy one it lists a go tool from for anything
+/// but a plain exact version, so such an update fails before mise starts,
+/// saying why.
+#[tokio::test]
+async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
+    let exact = "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n";
+    for (new, graph, login, host) in [
+        (exact, false, "https://py.acme.test", "py.acme.test"),
+        (exact, true, "https://extra.acme.test", "extra.acme.test"),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "https://proxy.acme.test",
+            "proxy.acme.test",
+        ),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = 'v24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "https://proxy.acme.test",
+            "proxy.acme.test",
+        ),
+        // Any entry that covers the source, or lies below it, is a login:
+        // a token, or a prefix with a path.
+        (exact, false, "bearer https://py.acme.test", "py.acme.test"),
+        (exact, false, "https://py.acme.test/simple", "py.acme.test"),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "bearer https://proxy.acme.test",
+            "proxy.acme.test",
+        ),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "https://proxy.acme.test/example.com/acme",
+            "proxy.acme.test",
+        ),
+    ] {
+        let (p, runs) = followed_update(new, graph, &[login]).await;
+        assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+        assert!(
+            p.action().reason.as_deref().is_some_and(
+                |reason| reason.contains(&format!("safe mode, which sends no login to {host}"))
+            ),
+            "{:?}",
+            p.action()
+        );
+        assert!(runs.is_empty(), "{runs:?}");
+    }
+}
+
+/// An update of the followed npm tool `package` from `registry`, with the
+/// operator entries `entries`. Returns the plan and whether mise ran.
+async fn npm_update(
+    package: &str,
+    registry: &str,
+    entries: Vec<patchula_http::Credential>,
+) -> (Plan, bool) {
+    let tool = format!("npm:{package}");
+    let old = format!("[tools]\n\"{tool}\" = '22.0.0'\n");
+    let lock = format!(
+        "lockfile_version = 1\n\n[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
     );
-    // The file goes with the run.
-    assert!(!Path::new(&env["NETRC"]).exists());
+    let files = BTreeMap::from([
+        ("mise.toml".to_string(), old.clone()),
+        ("mise.lock".to_string(), lock),
+    ]);
+    let executor = Arc::new(MiseFixture {
+        git: fixture(files.clone(), false, false),
+        fault: "",
+        calls: Mutex::new(Vec::new()),
+        tomls: Mutex::new(Vec::new()),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone()).with_registries(&entries);
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    p = Draft::from(p)
+        .update()
+        .lock_jobs(vec![mise_tool_job(&tool, registry)])
+        .edit(
+            "mise.toml",
+            old.replace("22.0.0", "24.0.0"),
+            FileAction {
+                path: "mise.toml".into(),
+                blob_sha: blob_sha(&old),
+                diff: String::new(),
+            },
+        )
+        .build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let ran = !executor.calls.lock().unwrap().is_empty();
+    (p, ran)
+}
+
+/// A followed npm registry gets its login in the npm user configuration,
+/// from the entry that covers it when the operator gives it to tools. An
+/// entry that claims the package's packument, as aube asks for it
+/// (`@scope%2Fname`), and that configuration cannot hold, one not given to
+/// tools or one below the registry, leaves aube to ask without it, so that
+/// update fails before mise starts; a package no such entry claims runs.
+#[tokio::test]
+async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
+    let token = |prefix: &str| {
+        patchula_http::Credential::new(prefix, patchula_http::Auth::Bearer { token: "tk".into() })
+            .unwrap()
+    };
+    let refused = |p: &Plan| {
+        p.action()
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("the operator's login for npm.acme.test"))
+    };
+    for (package, registry, entry, refuse) in [
+        (
+            "@acme/cli",
+            "https://npm.acme.test/",
+            token("https://npm.acme.test").for_tools(),
+            false,
+        ),
+        (
+            "@acme/cli",
+            "https://npm.acme.test/",
+            token("https://npm.acme.test"),
+            true,
+        ),
+        (
+            "lodash",
+            "https://npm.acme.test/repo/",
+            token("https://npm.acme.test/repo/@acme").for_tools(),
+            false,
+        ),
+        // aube asks for `@acme%2Fcli`, which an entry at `@acme` does not
+        // claim.
+        (
+            "@acme/cli",
+            "https://npm.acme.test/repo/",
+            token("https://npm.acme.test/repo/@acme").for_tools(),
+            false,
+        ),
+        (
+            "@acme/cli",
+            "https://npm.acme.test/repo/",
+            token("https://npm.acme.test/repo/@acme%2Fcli").for_tools(),
+            true,
+        ),
+    ] {
+        let (p, ran) = npm_update(package, registry, vec![entry]).await;
+        assert_eq!(
+            refused(&p),
+            refuse,
+            "{package} {registry}: {:?}",
+            p.action()
+        );
+        assert_eq!(ran, !refuse, "{package} {registry}");
+    }
+    // The host's entry for tools claims `@acme%2Fcli` beside an entry at
+    // `@acme`, and the update runs with it.
+    let (p, ran) = npm_update(
+        "@acme/cli",
+        "https://npm.acme.test/repo/",
+        vec![
+            token("https://npm.acme.test").for_tools(),
+            token("https://npm.acme.test/repo/@acme").for_tools(),
+        ],
+    )
+    .await;
+    assert!(!refused(&p) && ran, "{:?}", p.action());
+}
+
+/// A go module's listing needs a login only where an entry claims one of
+/// the version lists mise asks for it, written as a proxy writes a module
+/// path, with a capital as `!` and the letter.
+#[test]
+fn a_go_login_covers_the_module_listing() {
+    let temp = tempfile::tempdir().unwrap();
+    let runner = |prefix: &str| {
+        test_runner(temp.path(), Arc::new(SystemExecutor)).with_registries(&[
+            patchula_http::Credential::new(
+                prefix,
+                patchula_http::Auth::Bearer { token: "tk".into() },
+            )
+            .unwrap()
+            .for_tools(),
+        ])
+    };
+    let proxy = "https://proxy.acme.test";
+    for (prefix, module, login) in [
+        ("https://proxy.acme.test", "example.com/acme/tool", true),
+        (
+            "https://proxy.acme.test/example.com/acme",
+            "example.com/acme/tool/cmd",
+            true,
+        ),
+        (
+            "https://proxy.acme.test/other-org",
+            "example.com/acme/tool",
+            false,
+        ),
+        (
+            "https://proxy.acme.test/github.com/!acme",
+            "github.com/Acme/tool",
+            true,
+        ),
+        (
+            "https://proxy.acme.test/github.com/acme",
+            "github.com/Acme/tool",
+            false,
+        ),
+        ("https://other.acme.test", "example.com/acme/tool", false),
+    ] {
+        assert_eq!(
+            runner(prefix).go_login(proxy, module),
+            login,
+            "{prefix} {module}"
+        );
+    }
 }
 
 /// Lockfile maintenance bumps every tool, and mise would bump a cargo tool
@@ -3876,7 +4175,7 @@ async fn mise_lock_ignores_configuration_below_the_lockfile() {
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(
         *spy.configs.lock().unwrap(),
-        ["[tools]\nnode = '24.0.0'\n".to_string()]
+        ["[tools]\nnode = \"24.0.0\"\n".to_string()]
     );
 }
 
@@ -4057,7 +4356,7 @@ async fn mise_lock_locks_a_tools_file_by_the_lockfile_beside_it() {
     let (action, contents, tomls) = lock_tools_file(&[]).await;
     assert_eq!(action.status, BranchStatus::Planned, "{action:?}");
     assert!(contents["crates/x/mise.lock"].contains("version = \"24.0.0\""));
-    assert_eq!(tomls, ["[tools]\nnode = '24.0.0'\n"]);
+    assert_eq!(tomls, ["[tools]\nnode = \"24.0.0\"\n"]);
     let (action, _, tomls) =
         lock_tools_file(&[("crates/x/mise.toml", "[tools]\nbun = '1.4.3'\n")]).await;
     assert_eq!(action.status, BranchStatus::Error, "{action:?}");
@@ -8065,7 +8364,7 @@ async fn mise_lock_follows_the_tools_tasks_install() {
     assert_eq!(configs.len(), 1);
     assert_eq!(
         configs[0].split_whitespace().collect::<Vec<_>>(),
-        ["[tools]", "node", "=", "'24.0.0'"]
+        ["[tools]", "node", "=", "\"24.0.0\""]
     );
 }
 

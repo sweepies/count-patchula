@@ -1277,3 +1277,121 @@ async fn real_mise_layouts_lock_only_the_configurations_that_write_it() {
         .await;
     }
 }
+
+/// A tool version written as a template behind TOML escapes, which mise
+/// would decode and render, is refused before mise runs: maintenance leaves
+/// the committed lock as it is.
+#[tokio::test]
+async fn real_mise_layouts_refuse_an_escaped_template() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let files = vec![(
+        "mise.toml".to_owned(),
+        format!(
+            "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\"http:other\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n"
+        ),
+    )];
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &files);
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let committed = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    // The same declaration, its version now spelled as a template.
+    let manifest = files[0].1.replacen(
+        "version = \"1.0.0\"",
+        "version = \"\\u007b\\u007b \\\"1.0.0\\\" \\u007d\\u007d\"",
+        1,
+    );
+    let tree = BTreeMap::from([
+        ("mise.toml".to_owned(), manifest),
+        ("mise.lock".to_owned(), committed),
+    ]);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(tree.clone(), false, false)),
+    }));
+    let mut snapshot = snapshot(&tree);
+    let config = config();
+    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Error,
+        "{:?}",
+        plan.action()
+    );
+    assert!(
+        plan.action()
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("templated declaration")),
+        "{:?}",
+        plan.action()
+    );
+}
+
+/// A committed lock's `tool-stubs` never reach mise: maintenance relocks the
+/// tools as `mise lock` writes them, and keeps the list as committed.
+#[tokio::test]
+async fn real_mise_layouts_hand_mise_no_tool_stubs() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let manifest = format!(
+        "[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n\"http:other\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n"
+    );
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &[("mise.toml".to_owned(), manifest.clone())]);
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let fresh = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    let stubs = "tool-stubs = [\"bin/stub\"]\n";
+    let expected = fresh.replacen("lockfile_version", &format!("{stubs}lockfile_version"), 1);
+    assert_ne!(expected, fresh);
+    let header = "[tools.\"http:own\".\"platforms.linux-x64\"]";
+    let start = expected.find(header).unwrap();
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    let stub = format!(
+        "#!/usr/bin/env -S mise tool-stub\ntool = \"http:stub\"\nversion = \"1.0.0\"\nurl = \"{url}\"\n"
+    );
+    let tree = BTreeMap::from([
+        ("mise.toml".to_owned(), manifest.clone()),
+        ("mise.lock".to_owned(), stale),
+        ("bin/stub".to_owned(), stub.clone()),
+    ]);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(tree.clone(), false, false)),
+    }));
+    let mut first = snapshot(&tree);
+    let config = config();
+    let mut plan = maintenance(&repo(), &config, &first, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut first, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(plan.contents().get("mise.lock"), Some(&expected));
+}
