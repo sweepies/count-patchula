@@ -1144,7 +1144,16 @@ impl Runner {
             entries.extend(used);
         }
         let (variables, _) = followed_sources(selected, manifest, sources)?;
-        let login = |proxy: &str| self.has_login(proxy);
+        let modules: Vec<&str> = selected
+            .iter()
+            .filter_map(|key| match patchula_mise::followed(key) {
+                Some(patchula_mise::Followed::Go(path)) if sources.go.contains_key(key) => {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .collect();
+        let login = |proxy: &str| modules.iter().any(|module| self.go_login(proxy, module));
         env.extend(variables.into_iter().map(|(key, value)| {
             let value = if key == "GOPROXY" {
                 ending_at_login(&value, login)
@@ -1156,27 +1165,79 @@ impl Runner {
         Ok((env, credentials::Held::of(entries), written))
     }
 
-    /// Whether the source at `url` needs the operator's login: an operator
-    /// entry covers it, or one lies below it, whatever the entry's
-    /// authentication, prefix or whether its secret could be read. A URL
-    /// the Count cannot read counts as one.
+    /// The operator entry that gives a request for `url` a login: the one
+    /// that claims it, the longest prefix that covers it, unless that entry
+    /// is anonymous, which marks the URL open. An entry whose secret could
+    /// not be read still claims it.
+    fn login_at(&self, url: &str) -> Option<&patchula_http::Credential> {
+        patchula_http::entry_for(&self.entries, url)
+            .filter(|entry| entry.auth != patchula_http::Auth::Anonymous)
+    }
+
+    /// Whether the Python index at `url` needs the operator's login: an
+    /// entry gives it one (`login_at`), or an entry with credentials lies
+    /// below it. A URL the Count cannot read counts as one.
     fn has_login(&self, url: &str) -> bool {
         let Ok(source) = reqwest::Url::parse(url) else {
             return true;
         };
-        patchula_http::entry_for(&self.entries, url).is_some()
+        self.login_at(url).is_some()
             || self.entries.iter().any(|entry| {
-                reqwest::Url::parse(entry.prefix()).is_ok_and(|prefix| {
-                    let base = source.path().trim_end_matches('/');
-                    prefix.scheme() == source.scheme()
-                        && prefix.host_str() == source.host_str()
-                        && prefix.port_or_known_default() == source.port_or_known_default()
-                        && prefix
-                            .path()
-                            .strip_prefix(base)
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
+                entry.auth != patchula_http::Auth::Anonymous
+                    && reqwest::Url::parse(entry.prefix()).is_ok_and(|prefix| {
+                        let base = source.path().trim_end_matches('/');
+                        prefix.scheme() == source.scheme()
+                            && prefix.host_str() == source.host_str()
+                            && prefix.port_or_known_default() == source.port_or_known_default()
+                            && prefix
+                                .path()
+                                .strip_prefix(base)
+                                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    })
             })
+    }
+
+    /// Whether mise's listing of the go module `path` at `proxy` needs the
+    /// operator's login: an entry gives one (`login_at`) to the version list
+    /// of any module path mise tries for it, written as a proxy writes it,
+    /// with each capital letter as `!` and the letter.
+    pub(super) fn go_login(&self, proxy: &str, path: &str) -> bool {
+        patchula_mise::go_module_candidates(path)
+            .into_iter()
+            .any(|module| {
+                let escaped: String = module
+                    .chars()
+                    .flat_map(|c| {
+                        if c.is_ascii_uppercase() {
+                            vec!['!', c.to_ascii_lowercase()]
+                        } else {
+                            vec![c]
+                        }
+                    })
+                    .collect();
+                self.login_at(&format!(
+                    "{}/{escaped}/@v/list",
+                    proxy.trim_end_matches('/')
+                ))
+                .is_some()
+            })
+    }
+
+    /// The entries that give the npm `package`'s requests at `registry` a
+    /// login: its packument, at `@scope%2fname` for a scoped package as
+    /// npm clients ask, or at `@scope/name`.
+    fn npm_logins(&self, registry: &str, package: &str) -> Vec<&patchula_http::Credential> {
+        let base = registry.trim_end_matches('/');
+        let paths = match package.split_once('/') {
+            Some((scope, name)) if scope.starts_with('@') => {
+                vec![format!("{scope}%2f{name}"), format!("{scope}/{name}")]
+            }
+            _ => vec![package.to_owned()],
+        };
+        paths
+            .iter()
+            .filter_map(|path| self.login_at(&format!("{base}/{path}")))
+            .collect()
     }
 
     /// Fails a run that would need the operator's login for a followed
@@ -1213,16 +1274,17 @@ impl Runner {
         for key in selected {
             // A followed npm registry gets the login of the entry that covers
             // it in the npm user configuration, when that entry is one the
-            // operator gives tools and writes as a token or user and
-            // password; any other would leave aube to ask without one.
-            if let Some((_, registry)) = sources.npm.get(key)
-                && self.has_login(registry)
-            {
-                let covering = patchula_http::entry_for(&self.entries, registry);
+            // operator gives tools. An entry that gives the package's
+            // requests a login and is any other, such as one below the
+            // registry for one scope, which that configuration cannot
+            // express, would leave aube to ask without it.
+            if let Some((package, registry)) = sources.npm.get(key) {
                 let written = patchula_http::entry_for(&self.registries, registry);
-                let usable = matches!((covering, written), (Some(covering), Some(written))
-                    if covering.scope() == written.scope() && written.auth.sends());
-                if !usable {
+                if self
+                    .npm_logins(registry, package)
+                    .into_iter()
+                    .any(|login| written.is_none_or(|written| written.scope() != login.scope()))
+                {
                     let host = reqwest::Url::parse(registry)
                         .ok()
                         .and_then(|url| url.host_str().map(str::to_owned))
@@ -1233,7 +1295,14 @@ impl Runner {
                     ));
                 }
             }
-            let Some(url) = urls(key).into_iter().find(|url| self.has_login(url)) else {
+            let module = match patchula_mise::followed(key) {
+                Some(patchula_mise::Followed::Go(path)) => Some(path),
+                _ => None,
+            };
+            let Some(url) = urls(key).into_iter().find(|url| match module {
+                Some(module) if sources.go.contains_key(key) => self.go_login(url, module),
+                _ => self.has_login(url),
+            }) else {
                 continue;
             };
             let host = reqwest::Url::parse(&url)

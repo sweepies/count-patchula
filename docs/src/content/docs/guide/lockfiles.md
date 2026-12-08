@@ -129,15 +129,20 @@ naming the host. A go tool that follows a proxy the operator has a login for
 is relocked only at a plain exact version (`1.2.3`, with no `v` or suffix),
 which mise locks without listing versions; its `GOPROXY` list then ends at
 that proxy, so a missing login fails rather than reach another proxy or
-`direct`. Any other update of it, and its maintenance, fail the same way. The
-operator has a login for a source when any [registry
-entry](/guide/sources/#private-registries) covers it or a path below it: a
-token or a user and password, whatever its prefix, and even one whose secret
-could not be read. An npm registry keeps its login, which mise's embedded aube
-reads from the user `.npmrc`, when the entry that covers it is given to tools;
-any other entry for it fails the update before mise starts. Tools of one
-backend that one run would send to two sources, such as a followed pipx tool
-beside one from PyPI, fail the update.
+`direct`. Any other update of it, and its maintenance, fail the same way. A
+request needs the operator's login when the [registry
+entry](/guide/sources/#private-registries) that claims it, the longest prefix
+that covers it, holds a token or a user and password, or one whose secret
+could not be read; an entry without credentials marks its prefix open and is
+no login. The requests are a go tool's version lists on the proxy, for each
+module path mise tries, written with a capital as `!` and the letter; an npm
+tool's packument on the registry, `@scope%2fname` for a scoped package; and
+for a Python index, anything at or below it. An npm registry keeps its login,
+which mise's embedded aube reads from the user `.npmrc`, when the entry that
+claims the tool's requests is the one given to tools for the registry itself;
+any other, such as an entry below the registry for one scope, fails the update
+before mise starts. Tools of one backend that one run would send to two
+sources, such as a followed pipx tool beside one from PyPI, fail the update.
 
 The Count finds a tool's lock entry under the name mise records it by: without
 bracketed options or a `core:` prefix, and with `nodejs`, `golang` and
