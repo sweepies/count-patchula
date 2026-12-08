@@ -287,7 +287,8 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let mise_file = mise && super::mise::listed(&scanner, path);
+            let mise_file =
+                mise && (super::mise::listed(&scanner, path) || super::mise::idiomatic_file(path));
             let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;
@@ -346,8 +347,19 @@ impl Runner {
                     continue;
                 };
                 let named: Vec<&str> = named.iter().filter_map(toml_edit::Value::as_str).collect();
-                let config_root = patchula_manager::mise_config_root(path).unwrap_or_default();
-                for task_file in patchula_manager::mise_task_files(config_root, Some(&named), &tree)
+                // mise resolves includes from the folder a configuration
+                // configures, and a `conf.d` folder's own from that folder:
+                // both are taken, as a file mise does not read is harmless.
+                let roots: BTreeSet<&str> = [
+                    patchula_manager::mise_config_root(path),
+                    patchula_manager::mise_owner_root(path),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                for task_file in roots
+                    .into_iter()
+                    .flat_map(|root| patchula_manager::mise_task_files(root, Some(&named), &tree))
                 {
                     if entries.contains_key(task_file) || !safe_path(task_file) {
                         continue;

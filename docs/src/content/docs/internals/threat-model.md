@@ -84,21 +84,56 @@ On top of that, each tool keeps the rule like this:
 - **mise** (lookups, `mise lock` and the Count's own tool installs): plugin
   backends are disabled, and every tool name and option a repository chose
   passes the lookup's checks before mise starts. Lookups run in mise's safe
-  mode, so a template in a tool's options runs nothing. `mise lock` reads a
-  configuration rebuilt from the declarations as mise decodes them, none
-  holding template syntax, and always runs in safe mode, so a followed Python
-  index or Go proxy gets no login and an update that needs one is refused, and
-  a `GOPROXY` list ends at a proxy the operator has a login for, so it never
-  falls through to another source; it reads the committed lockfile without its
-  `tool-stubs`, and a selected tool's sidecar directory only when it holds
-  mise's own files. For an `npm:` or `pipx:` tool, `mise lock` resolves the
-  new version's dependency graph from a project mise writes itself, with
-  scripts off (embedded aube with `ignore_scripts`, `uv lock --no-build
-  --no-config`). The updated tools' committed sidecar graphs are parsed and
-  checked against their digests, never resolved from, and only pointers below
-  mise's sidecar directory are followed. Of mise's cache only its download
-  store is shared between runs, since mise keys it by URL or checksum; the
-  version listings it keys by tool name alone stay in the run.
+  mode, so a template in a tool's options runs nothing. `mise lock` reads only
+  what the Count wrote, in a directory of its own in the system's temporary
+  directory, apart from the run's checkout and driver. That is: a copy of the
+  repository's mise files in which each configuration keeps `[tools]`,
+  `monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
+  `[task_config]`'s `includes` and each task's `tools`, a TOML task file keeps
+  each task's `tools`, a file task keeps a `#MISE tools` header and no body,
+  and local configurations, `.miserc.toml` and `.tool-versions` are left out;
+  the committed lockfile's entries for the updated tools alone, with its
+  metadata and package pins and without its `tool-stubs`; and those tools'
+  sidecar directories, which may hold mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
+  `uv.lock` and nothing else. Every other entry stays out of mise's reach and
+  is grafted back as committed. Only the updated tools are declared, each
+  rebuilt from what its TOML decodes to, so mise reads exactly the strings the
+  Count checked: none holds a template, a key included, and none is a `path:`
+  version or `path` selector, and each tool argument is admitted. Every
+  include and `config_roots` path must resolve, lexically, inside the
+  repository from each directory mise may resolve it from (the configured
+  directory, a `conf.d` folder's own folder and the configuration's folder)
+  and stay out of mise's sidecar directory: no template, URL, remote source,
+  absolute or `~` path, brace alternative, `..` above the repository or after
+  a glob, so one that would leave the copy names nothing. A committed entry
+  handed to mise must record a backend its name picks, with no options in
+  brackets, and no URL with a login, which mise would download as recorded to
+  check a weak checksum where it trusts the lockfile, which safe mode keeps it
+  from doing. A setting that changes what mise locks reaches it as a variable
+  the Count checked, taken from the configurations mise loads for that
+  lockfile: `lockfile_platforms` as platform names mise validates, and
+  `idiomatic_version_file_enable_tools` as tools from the Count's own list,
+  whose version files hold one version and nothing else. mise reads no
+  configuration above the copy (`MISE_CEILING_PATHS`), and its global and
+  system configuration are empty files. The copy is the boundary. Safe mode
+  (`MISE_SAFE=1`) is defence in depth on top of it, always: no run trusts the
+  copy. Safe mode sends a project's tool no netrc login, so an update that
+  needs the operator's login for a followed Python index or Go proxy fails
+  before mise starts, and a `GOPROXY` list ends at a proxy the operator has a
+  login for, so it never falls through to another source; an npm registry's
+  login reaches mise's embedded aube through the user `.npmrc`. Afterwards
+  every file the Count wrote must be unchanged, no symlink or file outside the
+  updated tools' sidecars may appear (another lockfile mise wrote is
+  discarded), and in the lockfile only the updated entries change, each
+  recording requests the copy makes and a backend its name picks, never a
+  plugin backend. For an `npm:` or `pipx:` tool, `mise lock` resolves the new
+  version's dependency graph from a project mise writes itself, with scripts
+  off (embedded aube with `ignore_scripts`, `uv lock --no-build --no-config`).
+  The updated tools' committed sidecar graphs are parsed and checked against
+  their digests, never resolved from, and only pointers below mise's sidecar
+  directory are followed. Of mise's cache only its download store is shared
+  between runs, since mise keys it by URL or checksum; the version listings it
+  keys by tool name alone stay in the run.
 - **npm** (`lockfiles.npmEngine = "npm"`, format v1 locks, and every
   move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the

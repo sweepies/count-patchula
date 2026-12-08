@@ -33,44 +33,75 @@ commit. If the tool fails, nothing is published.
 | `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
-A lockfile records the configurations mise writes to it and no others, as mise
-does: a configuration above it, or in another folder of the same directory, is
-locked in its own. Each configuration is locked where mise locks it: `mise.lock`
+mise decides which configurations a lockfile records and how it layers them.
+`mise lock` runs in a copy of the repository's mise files that the Count
+writes: every configuration, TOML task file and file task at its own path,
+each reduced to the sections that decide what mise locks (`[tools]`,
+`monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
+`[task_config]`'s `includes`, each task's `tools`, a file task's
+`#MISE tools` header) and declaring only the tools the update moves. An
+include or `config_roots` path that would leave the repository, such as one
+climbing out with `..`, names nothing there, as it names no task file to the
+mise manager, and so does one into mise's sidecar directory; a tool installed
+from a `path:` version, or declaring an option safe mode refuses
+(`install_env`, an `http:` tool's `version_expr`, `version_date_expr`,
+`version_date_next_expr` or `checksum_expr`, or a `file://` URL), fails the
+update, and one declared with a template, even one written with TOML escapes,
+fails an update and stays as locked in maintenance. Of the committed lockfile,
+only the moved tools' entries reach mise, without its `tool-stubs`, and every
+other entry and the `tool-stubs` list are written back as committed; one recorded from a backend its name does not pick, or with a URL
+that holds a login, fails the update, and so does a sidecar directory holding
+anything but mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
+`uv.lock`. In safe mode, mise ignores a task file an include names outside its
+configuration's own root, such as `../tasks.toml` from `sub/mise.toml`, so a
+lock that needs one fails. The copy lies apart from the checkout, mise reads
+no configuration above it and none of the operator's or the system's, and it
+always runs in safe mode. mise runs
+there from the directory its configurations for the lockfile are rooted in, so
+it locks each configuration where it locks it in the repository: `mise.lock`
 beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
 `mise/mise.lock`, a `conf.d` fragment in the lock of the folder holding
-`conf.d`), and an environment configuration such as `mise.ci.toml` or
-`.config/mise.ci.toml` in that environment's `mise.ci.lock` beside it, which
-`mise lock` writes under `MISE_ENV=ci`. A `mise.toml` in a subdirectory is
-locked by a `mise.lock` of its own, and with none beside it the Count updates
-the manifest alone. mise folds no `.tool-versions` into a lockfile, so a tool
-there moves in `.tool-versions` alone, and a `mise.lock` beside one records the
-configurations' tools only. mise reads an idiomatic version file such as
-`.node-version` only for a tool `idiomatic_version_file_enable_tools` names;
-the Count locks none of those. Configurations that write one lockfile and declare one tool
-lock it as mise does: each version, the one mise layers last first, from
-configurations mise roots together (a folder's `conf.d` files and
-`config.toml`, `mise.toml` and `.mise.toml`). Of the configurations that
-write a lockfile, one mise roots in its own folder, a `conf.d` folder's
-`mise.toml` or `.config/mise/mise.toml`, records its declaration alone when mise
-layers it last, and none when another does. Tools with no
-platform entries, such as `rust`, lock for the platforms the rest of the
-lockfile records. A tool list mise never loads as configuration
-([mise lookups](/guide/sources/#mise-lookups)) is locked by a `mise.lock`
-beside it, if there is one, as if it were the configuration of its directory;
-a `mise.lock` beside both a tool list and a configuration fails the update.
-Lockfile maintenance relocks the entries a configuration or tool list the
-Count reads declares, and leaves an entry nothing declares as it is locked.
+`conf.d`), an environment configuration such as `mise.ci.toml` in that
+environment's `mise.ci.lock` under `MISE_ENV=ci`, and a monorepo project's
+configuration in the root's lockfile when the root sets
+`[monorepo] lockfile = true`. Configurations that write one lockfile and
+declare one tool at several versions, or with other options, get an entry
+each, as mise writes them. A `mise.toml` in a subdirectory is locked by a
+`mise.lock` of its own, and with none beside it the Count updates the manifest
+alone.
+
+mise folds no `.tool-versions` into a lockfile, so a tool there moves in
+`.tool-versions` alone, and a `mise.lock` beside one records the
+configurations' tools only. With `idiomatic_version_file_enable_tools` in the `[settings]` of a
+configuration mise loads for the lockfile, mise locks the tool an idiomatic
+version file such as `.node-version` names in the lockfile of the
+configuration around it, and lockfile maintenance relocks that entry so: the
+Count hands mise the setting, and the file, which must hold one version and
+nothing else. A tool whose version mise can also read from a file in a format
+of its own (`package.json`, `go.mod`, `go.work`, `Gemfile`, `.sdkmanrc`) in
+the directories mise reads, or one with no plain version file, is left out,
+and its entry stays as locked. The mise
+manager reads no idiomatic version file, so an update that moves one (the
+npm manager moves `.node-version`) leaves its `mise.lock` entry to
+maintenance. Tools with no platform entries, such as `rust`, lock for the
+platforms the rest of the lockfile records. A tool list mise never loads as
+configuration ([mise lookups](/guide/sources/#mise-lookups)) is locked by a
+`mise.lock` beside it, if there is one, as if it were the configuration of its
+directory; a `mise.lock` beside both a tool list and a configuration fails the
+update. `lockfile_platforms` in the `[settings]` of a configuration mise loads
+for the lockfile decides the platforms it locks for, with the one the Count
+runs on, as `mise lock` adds its own; otherwise the lockfile's recorded
+platforms do. A value that is no platform mise accepts, or two configurations
+that set a setting differently, fail the update. Lockfile maintenance relocks the entries a configuration or tool list
+declares, and leaves an entry nothing declares as it is locked, as
+`mise lock --bump` does.
 
 Tools a task installs for itself are locked with the rest: those under
 `[tasks.<name>]` in a configuration, and those in the config's task
 files, TOML task files and file tasks' `#MISE tools` headers alike
-([mise](/guide/managers/#mise)). The `mise.lock` beside the config whose task
-file it is locks it, wherever the task file is. A tool declared
-with different versions is locked at each. mise locks the same version with
-different options as a separate entry, which the Count cannot write, so that
-update fails with a message saying so. A task file mise refuses, a TOML task file with a
-task tool it cannot read or a file task whose header entry does not parse,
-fails the lock, as it fails `mise lock`.
+([mise](/guide/managers/#mise)), as mise locks them. A task file mise refuses,
+such as a TOML task file with a task tool it cannot read or a file task whose
+header entry does not parse, fails the lock, as it fails `mise lock`.
 
 `mise lock` runs the way a [mise lookup](/guide/sources/#mise-lookups) does:
 each tool it locks, with its options, passes the same name and option checks
@@ -81,18 +112,8 @@ plugin backend first, such as `yarn` or `poetry`, is locked with its next
 backend (`aqua:yarnpkg/berry`, `pypi:poetry`), and the lock entry's `backend`
 records that one.
 
-`mise lock` always runs in mise's safe mode. Safe mode does not lock some
-declarations, so an update of one fails with the reason before mise starts:
-a tool with `install_env`, an `http:` tool with its own `version_expr`,
-`version_date_expr`, `version_date_next_expr` or `checksum_expr`, or one that
-downloads a `file://` URL. A `path:` version is never locked. mise reads the
-committed lockfile without its `tool-stubs`, which are written back as
-committed, and a selected tool's sidecar directory that holds anything but
-mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and `uv.lock`
-fails the update.
-
-`mise lock` runs on a tools-only configuration, without the project's
-`[env]` and settings, so a tool the Count follows to another source
+That copy holds no `[env]` and no settings, so a tool the Count follows to
+another source
 ([package backends](/guide/sources/#package-backends-and-the-projects-settings))
 is relocked from that source by handing it to mise the way mise reads it:
 

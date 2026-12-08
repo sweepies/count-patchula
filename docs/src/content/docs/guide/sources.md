@@ -212,8 +212,8 @@ own [package registry](#package-registries) is, and listed as mise lists an
 npm tool: without deprecated versions unless every version is. A short name
 counts when the first backend mise's registry lists for it is npm, as
 `aws-cdk` is `npm:aws-cdk`. A `mise.lock` beside it is regenerated from the
-same registry: `mise lock` runs on a tools-only configuration without the
-project's `[env]`, so the Count hands it the registry, and the operator's
+same registry: `mise lock` runs on a copy of the project's mise files without
+their `[env]`, so the Count hands it the registry, and the operator's
 [credentials](#private-registries) for it, in a user configuration.
 
 The lookup fails instead when the Count cannot reproduce the registry: a

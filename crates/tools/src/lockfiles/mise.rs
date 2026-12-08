@@ -1,6 +1,11 @@
-//! Targeted mise.lock updates using a literal, tools-only configuration.
+//! Targeted mise.lock updates: mise places and layers the selected tools'
+//! declarations in an allowlisted copy of the repository's layout
+//! (`scratch`), and the Count checks what it wrote.
 use super::*;
 use serde_json::{Value, json};
+
+pub(super) mod scratch;
+pub(super) use scratch::idiomatic_file;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
     steers: &[],
@@ -711,41 +716,28 @@ fn files_below<'a>(
         .collect()
 }
 
-/// One version a declaration requests, with the options it asks mise for.
-struct Request {
-    version: String,
-    options: BTreeMap<String, toml_edit::Value>,
-}
-
-/// What a declaration requests, or `None` for a form that is not a version
-/// string, a table whose `version` is a string or an array of strings, or an
-/// array of those.
-fn request_list(spec: &toml_edit::Item) -> Option<Vec<Request>> {
-    fn table(table: &dyn toml_edit::TableLike, out: &mut Vec<Request>) -> Option<()> {
-        let options: BTreeMap<_, _> = table
+/// The versions a declaration requests, or `None` for a form that is not a
+/// version string, a table whose `version` is a string or an array of
+/// strings (and whose options are values), or an array of those.
+fn request_list(spec: &toml_edit::Item) -> Option<Vec<String>> {
+    fn table(table: &dyn toml_edit::TableLike, out: &mut Vec<String>) -> Option<()> {
+        table
             .iter()
             .filter(|(key, _)| *key != "version")
-            .map(|(key, value)| Some((key.to_owned(), value.as_value()?.clone())))
-            .collect::<Option<_>>()?;
-        let versions: Vec<&str> = match table.get("version")?.as_value()? {
-            toml_edit::Value::Array(versions) => versions
-                .iter()
-                .map(toml_edit::Value::as_str)
-                .collect::<Option<_>>()?,
-            version => vec![version.as_str()?],
-        };
-        out.extend(versions.into_iter().map(|version| Request {
-            version: version.to_owned(),
-            options: options.clone(),
-        }));
+            .try_for_each(|(_, value)| value.as_value().map(|_| ()))?;
+        match table.get("version")?.as_value()? {
+            toml_edit::Value::Array(versions) => {
+                for version in versions.iter() {
+                    out.push(version.as_str()?.to_owned());
+                }
+            }
+            version => out.push(version.as_str()?.to_owned()),
+        }
         Some(())
     }
-    fn each(value: &toml_edit::Value, out: &mut Vec<Request>) -> Option<()> {
+    fn each(value: &toml_edit::Value, out: &mut Vec<String>) -> Option<()> {
         if let Some(version) = value.as_str() {
-            out.push(Request {
-                version: version.to_owned(),
-                options: BTreeMap::new(),
-            });
+            out.push(version.to_owned());
             Some(())
         } else if let Some(values) = value.as_array() {
             values.iter().try_for_each(|value| each(value, out))
@@ -759,76 +751,6 @@ fn request_list(spec: &toml_edit::Item) -> Option<Vec<Request>> {
         None => table(spec.as_table_like()?, &mut out)?,
     }
     Some(out)
-}
-
-/// The options every request in `requests` shares, compared as parsed values so
-/// quoting and spacing do not matter, or `None` when they differ among them.
-fn shared_options(requests: &[Request]) -> Option<BTreeMap<String, Value>> {
-    let parsed = |request: &Request| -> BTreeMap<String, Value> {
-        request
-            .options
-            .iter()
-            .map(|(key, option)| (key.clone(), value(option)))
-            .collect()
-    };
-    let first = parsed(requests.first()?);
-    requests
-        .iter()
-        .all(|request| parsed(request) == first)
-        .then_some(first)
-}
-
-/// A tool declared again, by a task or by another configuration that writes
-/// the same lockfile, merged into the declaration before it. mise locks one
-/// version with other options as an entry of its
-/// own, which one declaration cannot express, so options must agree; another
-/// version with the same options is requested beside the first, as a string
-/// or, with options, as one table per version. `None` leaves it as declared.
-fn merged(
-    name: &str,
-    declared: &toml_edit::Item,
-    task: &toml_edit::Item,
-) -> Result<Option<toml_edit::Item>, String> {
-    let (Some(mut all), Some(more)) = (request_list(declared), request_list(task)) else {
-        return Err(format!(
-            "{name} has a declaration the Count cannot compare with a task's"
-        ));
-    };
-    let (Some(options), Some(other)) = (shared_options(&all), shared_options(&more)) else {
-        return Err(format!(
-            "{name} is declared with several sets of options, beside a task that declares it too"
-        ));
-    };
-    if options != other {
-        return Err(format!(
-            "{name} is declared with different options by a task and elsewhere"
-        ));
-    }
-    let known = all.len();
-    for request in more {
-        if !all.iter().any(|known| known.version == request.version) {
-            all.push(request);
-        }
-    }
-    if all.len() == known {
-        return Ok(None);
-    }
-    let mut array = toml_edit::Array::new();
-    for request in &all {
-        if request.options.is_empty() {
-            array.push(request.version.as_str());
-        } else {
-            let mut table = toml_edit::InlineTable::new();
-            table.insert("version", request.version.as_str().into());
-            for (key, option) in &request.options {
-                let mut option = option.clone();
-                option.decor_mut().clear();
-                table.insert(key, option);
-            }
-            array.push(table);
-        }
-    }
-    Ok(Some(toml_edit::value(array)))
 }
 
 /// The tool arguments a declaration hands mise: the name, with each
@@ -917,176 +839,52 @@ fn tools_files(
         .collect())
 }
 
-/// Fails the lock at `lock_path` when its configuration or TOML task file
-/// at `path` holds a task whose tools mise refuses: mise refuses the whole
-/// file, so no lock of it can be what mise would write.
-fn refused<'a>(
-    lock_path: &str,
-    path: &str,
-    tasks: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>,
-) -> Result<(), String> {
-    for (task, item) in tasks {
-        if let Some(why) = item
-            .get("tools")
-            .and_then(patchula_manager::mise_task_tools_refusal)
-        {
-            return Err(format!(
-                "{lock_path} is not regenerated: mise refuses {path}, whose task `{task}`: {why}"
-            ));
-        }
+/// Whether `backend`, as a lockfile entry records it, is one the tool
+/// recorded under `key` installs from by its name: never one with options
+/// in brackets or a plugin backend;
+/// the name itself for one that names its backend; and for a short name, a
+/// core tool or a backend mise's registry lists for it.
+fn admitted_backend(key: &str, backend: &str) -> bool {
+    // mise records options apart from the backend and uses a recorded
+    // backend whole, so one that carries them is none mise wrote.
+    if backend.contains(['[', ']']) || patchula_mise::plugin_backend(backend) {
+        return false;
     }
-    Ok(())
-}
-
-/// The selected tools a task installs for itself.
-fn task_declarations(
-    task: &toml_edit::Item,
-    selected: &BTreeSet<String>,
-    out: &mut Vec<(String, toml_edit::Item)>,
-) {
-    if let Some(declarations) = task.get("tools").and_then(toml_edit::Item::as_table_like) {
-        out.extend(
-            declarations
-                .iter()
-                .filter(|(name, _)| selected.contains(&lock_key(name)))
-                .map(|(name, spec)| (name.to_owned(), spec.clone())),
-        );
+    if key.contains(':') {
+        return backend == key;
     }
+    backend.strip_prefix("core:") == Some(key)
+        || patchula_mise::backends(key)
+            .iter()
+            .any(|listed| patchula_mise::split(listed).0 == backend)
 }
 
-/// Whether `text` holds template syntax mise renders.
-fn templated(text: &str) -> bool {
-    text.contains("{{") || text.contains("{%") || text.contains("{#")
+/// The variables that keep a `mise lock` run to the scratch tree below
+/// `work`: no configuration in a directory above it, where the runner's
+/// cache may sit below an operator's own project, and no system or global
+/// configuration, which point at empty files written in `work` itself.
+/// mise reads configuration from every directory up to the root unless a
+/// ceiling stops it, the ceiling's own directory excluded, and the system
+/// configuration from `/etc/mise` whatever `HOME` is.
+fn isolated(work: &Path) -> Result<Variables, String> {
+    let empty = work.join("none.toml");
+    std::fs::write(&empty, "").map_err(|e| e.to_string())?;
+    let empty = empty.to_string_lossy().into_owned();
+    Ok(vec![
+        (
+            "MISE_CEILING_PATHS".into(),
+            work.to_string_lossy().into_owned(),
+        ),
+        ("MISE_GLOBAL_CONFIG_FILE".into(), empty.clone()),
+        ("MISE_SYSTEM_CONFIG_FILE".into(), empty),
+    ])
 }
 
-/// `value` rebuilt from what it decodes to, with no decor or escape, so
-/// mise reads exactly the strings checked here. `None` when a string or key
-/// in it holds template syntax once decoded: the text toml_edit keeps can
-/// spell a brace as an escape, which mise decodes before it renders.
-fn decoded_value(value: &toml_edit::Value) -> Option<toml_edit::Value> {
-    use toml_edit::Value;
-    Some(match value {
-        Value::String(text) => {
-            let text = text.value();
-            if templated(text) {
-                return None;
-            }
-            Value::from(text.as_str())
-        }
-        Value::Integer(number) => Value::from(*number.value()),
-        Value::Float(number) => Value::from(*number.value()),
-        Value::Boolean(flag) => Value::from(*flag.value()),
-        Value::Datetime(when) => Value::from(*when.value()),
-        Value::Array(values) => {
-            let mut out = toml_edit::Array::new();
-            for value in values.iter() {
-                out.push(decoded_value(value)?);
-            }
-            Value::Array(out)
-        }
-        Value::InlineTable(table) => {
-            let mut out = toml_edit::InlineTable::new();
-            for (key, value) in table.iter() {
-                if templated(key) {
-                    return None;
-                }
-                out.insert(key, decoded_value(value)?);
-            }
-            Value::InlineTable(out)
-        }
-    })
-}
-
-/// The tool declarations `tools` rebuilt from what they decode to
-/// (`decoded_value`), a table becoming an inline table. Fails when a name or
-/// any string in a declaration holds template syntax.
-fn decoded_tools(tools: &toml_edit::Table) -> Result<toml_edit::Table, String> {
-    let mut out = toml_edit::Table::new();
-    for (name, spec) in tools.iter() {
-        let value = match spec {
-            toml_edit::Item::Value(value) => Some(value.clone()),
-            toml_edit::Item::Table(table) => Some(toml_edit::Value::InlineTable(
-                table.clone().into_inline_table(),
-            )),
-            _ => None,
-        }
-        .filter(|_| !templated(name))
-        .and_then(|value| decoded_value(&value))
-        .ok_or_else(|| {
-            format!("mise.lock is not regenerated: {name} has a templated declaration")
-        })?;
-        out.insert(name, toml_edit::Item::Value(value));
-    }
-    Ok(out)
-}
-
-/// The files mise keeps in a sidecar directory: each graph's project and
-/// lock (`files` of `AubeLock` and `UvLock` in mise's
-/// `src/lockfile/graph.rs`).
-const SIDECAR_FILES: [&str; 4] = [
-    "package.json",
-    "aube-lock.yaml",
-    "pyproject.toml",
-    "uv.lock",
-];
-
-/// The lockfile key that lists the tool stubs a lockfile records.
-const TOOL_STUBS: &str = "tool-stubs";
-
-/// `text`, a lockfile, without its `tool-stubs` list.
-fn without_tool_stubs(text: &str) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("invalid mise.lock: {e}"))?;
-    if doc.remove(TOOL_STUBS).is_none() {
-        return Ok(text.to_owned());
-    }
-    Ok(doc.to_string())
-}
-
-/// Why `mise lock`, in safe mode, cannot lock a declaration as written: a
-/// `path:` version, which names a local directory, and the options safe
-/// mode refuses or skips for a tool a project declares: `install_env`, the
-/// `http:` backend's expressions and a `file://` artifact URL. `None` when
-/// it can.
-fn unlockable(spec: &toml_edit::Item) -> Option<String> {
-    const REFUSED: [&str; 5] = [
-        "install_env",
-        "version_expr",
-        "version_date_expr",
-        "version_date_next_expr",
-        "checksum_expr",
-    ];
-    fn walk(value: &toml_edit::Value, key: Option<&str>) -> Option<String> {
-        match value {
-            toml_edit::Value::String(text) => {
-                let text = text.value();
-                if key.is_none_or(|key| key == "version") && text.starts_with("path:") {
-                    return Some("is a `path:` version, which mise lock does not lock".into());
-                }
-                text.starts_with("file://").then(|| {
-                    "downloads a `file://` URL, which mise lock does not read in safe mode".into()
-                })
-            }
-            toml_edit::Value::Array(values) => values.iter().find_map(|value| walk(value, key)),
-            toml_edit::Value::InlineTable(table) => table.iter().find_map(|(key, value)| {
-                if REFUSED.contains(&key) {
-                    return Some(format!(
-                        "sets `{key}`, which mise lock refuses in safe mode"
-                    ));
-                }
-                walk(value, Some(key))
-            }),
-            _ => None,
-        }
-    }
-    walk(spec.as_value()?, None)
-}
-
-/// Whether `version` is a plain `X.Y.Z` of numbers without leading zeros,
-/// which mise resolves for a go tool without listing versions. mise also
-/// resolves a `v` prefix or a pre-release or build suffix without listing,
-/// but this accepts only the plain form, erring toward refusing.
+/// Whether `version` names one version the way mise resolves a pipx or go
+/// tool's version without listing versions: a plain `X.Y.Z` of numbers
+/// without leading zeros, with no `v`, pre-release or build suffix. mise
+/// lists anything else, strict `SemVer` with a suffix included, so this
+/// errs toward refusing.
 fn exact(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     parts.len() == 3
@@ -1120,6 +918,80 @@ fn ending_at_login(chain: &str, login: impl Fn(&str) -> bool) -> String {
         start = end + 1;
     }
     chain.to_owned()
+}
+
+/// The files mise keeps in a sidecar directory: each graph's project and
+/// lock (`files` of `AubeLock` and `UvLock` in mise's
+/// `src/lockfile/graph.rs`).
+const SIDECAR_FILES: [&str; 4] = [
+    "package.json",
+    "aube-lock.yaml",
+    "pyproject.toml",
+    "uv.lock",
+];
+
+/// The lockfile key that lists the tool stubs a lockfile records.
+const TOOL_STUBS: &str = "tool-stubs";
+
+/// `text`, a lockfile, without its `tool-stubs` list.
+fn without_tool_stubs(text: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("invalid mise.lock: {e}"))?;
+    if doc.remove(TOOL_STUBS).is_none() {
+        return Ok(text.to_owned());
+    }
+    Ok(doc.to_string())
+}
+
+/// `text`, a lockfile, with the entries of the tools in `keep` alone, and
+/// everything that is no tool entry: its metadata and package pins, without
+/// its `tool-stubs` list.
+fn only(text: &str, keep: &BTreeSet<String>) -> Result<String, String> {
+    let stripped = without_tool_stubs(text)?;
+    let (preamble, sections) = sections(&stripped)?;
+    let mut out = String::from(preamble);
+    for section in sections {
+        if section.tool.as_ref().is_none_or(|tool| keep.contains(tool)) {
+            out.push_str(section.text);
+        }
+    }
+    Ok(out)
+}
+
+/// Fails on a committed entry the Count would not hand mise: one recorded
+/// from a backend its name does not pick (`admitted_backend`), or one with a
+/// URL that holds a login, which mise downloads as recorded, `url_api` and
+/// all, to check a weak checksum (`upgrade_weak_pins_recorded_with_a_login`
+/// in mise's `src/lockfile/generate.rs`) where it trusts the lockfile, which
+/// safe mode keeps it from doing.
+fn entries_admitted(lock_path: &str, tools: &Value) -> Result<(), String> {
+    fn login(value: &Value) -> bool {
+        match value {
+            Value::String(text) => reqwest::Url::parse(text)
+                .is_ok_and(|url| !url.username().is_empty() || url.password().is_some()),
+            Value::Array(values) => values.iter().any(login),
+            Value::Object(fields) => fields.values().any(login),
+            _ => false,
+        }
+    }
+    for (key, entries) in tools.as_object().into_iter().flatten() {
+        for entry in entries.as_array().into_iter().flatten() {
+            if let Some(backend) = entry["backend"].as_str()
+                && !admitted_backend(key, backend)
+            {
+                return Err(format!(
+                    "{lock_path} is not regenerated: it records {key} from the backend {backend}, not one its name picks"
+                ));
+            }
+            if login(entry) {
+                return Err(format!(
+                    "{lock_path} is not regenerated: it records a URL with a login for {key}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Runner {
@@ -1352,6 +1224,12 @@ impl Runner {
         Ok(sidecars)
     }
 
+    /// The lockfile `lockfile` of the jobs' directory, as `mise lock` writes
+    /// it in a scratch tree of the repository's mise files that the Count
+    /// rewrote through a section allowlist (`scratch::tree`). mise decides
+    /// which of the files it reads, how it layers them and where it locks
+    /// their tools, in safe mode and without global or system configuration
+    /// or any above the tree; the Count checks what it wrote.
     async fn mise_lockfile(
         &self,
         context: context::Context<'_>,
@@ -1373,8 +1251,6 @@ impl Runner {
         let env = lockfile
             .strip_prefix("mise.")
             .and_then(|rest| rest.strip_suffix(".lock"));
-        let config_name =
-            env.map_or_else(|| "mise.toml".to_owned(), |env| format!("mise.{env}.toml"));
         let original = &baseline
             .get(&lock_path)
             .ok_or_else(|| format!("missing committed {lock_path}"))?
@@ -1383,9 +1259,6 @@ impl Runner {
         let old_tools = before["tools"]
             .as_object()
             .ok_or_else(|| format!("{lock_path} has no tool entries"))?;
-        // The selected tools by the key mise records them under in
-        // mise.lock; a manifest may spell a tool otherwise (`nodejs`,
-        // `x[bin=y]`), and mise is handed the manifest's spelling.
         let mut selected: BTreeSet<String> = if maintenance {
             old_tools.keys().cloned().collect()
         } else {
@@ -1393,10 +1266,6 @@ impl Runner {
                 .filter_map(|job| job.package().map(lock_key))
                 .collect()
         };
-        // The sources the project's configuration sends tools to, which
-        // `mise lock` runs without: each selected tool's, by lock key. A
-        // maintenance run leaves a tool whose source the Count cannot hand
-        // mise as it is locked.
         let mut sources = Sources::default();
         for (name, registry) in jobs.iter().flat_map(|job| &job.registries) {
             use patchula_mise::Followed;
@@ -1413,10 +1282,6 @@ impl Runner {
                 Some(Followed::Go(_)) => go_proxies(registry).map(|_| {
                     sources.go.insert(key.clone(), registry.clone());
                 }),
-                // mise lists cargo versions from crates.io's index whatever
-                // the registry, so only an update's exact target locks one
-                // as its registry would: a maintenance bump would come from
-                // crates.io.
                 Some(Followed::Cargo(_)) => (!maintenance).then_some(()),
                 None => None,
             };
@@ -1431,33 +1296,8 @@ impl Runner {
                 .into());
             }
         }
-        let work = driver.join(format!("mise-lock-{}", hash(lock_path.as_bytes())));
-        // mise places a lockfile's sidecars by the names of its directory
-        // and that directory's parent (`.config`, `.mise`), and the entries
-        // point at them relative to the lockfile. mise runs in a directory
-        // ending in the same two names, so the paths it writes are the
-        // repository's.
-        let tail = directory
-            .rsplit('/')
-            .filter(|segment| !segment.is_empty())
-            .take(2)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("/");
-        let cwd = work.join(&tail);
-        std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
-        let mut tools = toml_edit::Table::new();
-        let mut task_tools = Vec::new();
-        let mut includes: Vec<&str> = Vec::new();
-        // The configurations whose tools mise writes to this lockfile
-        // (`mise_lockfile_of`), and no other: mise locks a configuration's
-        // tools in its own lockfile alone (`get_tools_to_lock` in mise's
-        // `src/cli/lock.rs` reads the configurations that map to it). A
-        // local configuration is the checkout's own, never read, and mise
-        // folds no `.tool-versions` into a lockfile.
-        let mut paths: Vec<_> = baseline
+        // The configurations mise writes to this lockfile, by their names.
+        let writes_here: Vec<&String> = baseline
             .keys()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
@@ -1466,265 +1306,54 @@ impl Runner {
                         == Some(lock_path.as_str())
             })
             .collect();
-        // In the order mise layers them, so a later declaration of a tool
-        // overrides an earlier one as mise's does.
-        paths.sort_by_key(|path| patchula_manager::mise_config_layer(path));
         // A file the repository gives the mise manager that mise reads
         // neither by its name nor as a task file is a tool list only, and a
-        // mise.lock beside it records that list alone: mise reads the lock
-        // for no configuration, so none above it counts. One beside a
-        // configuration too would record two things at once.
+        // mise.lock beside it records that list alone, as mise would for a
+        // configuration of exactly those tools.
         let lists = if env.is_none() {
             tools_files(config, baseline, directory)?
         } else {
             Vec::new()
         };
-        if !lists.is_empty() {
-            if let Some(beside) = paths
+        // mise runs where the configurations that write the lockfile are
+        // rooted, as `mise lock` is run for them; beside a tool list, in its
+        // directory.
+        let at = if lists.is_empty() {
+            writes_here
                 .iter()
-                .find(|path| super::directory(path.as_str()) == directory)
-            {
-                return Err(format!(
-                    "{lock_path} sits beside the configuration {beside} and the tool list {}; the Count cannot tell which it locks",
-                    lists[0]
-                )
-                .into());
-            }
-            paths.clear();
-        }
-        for path in &lists {
-            let text = match std::fs::read_to_string(root.join(path)) {
-                Ok(text) => text,
-                Err(_) => baseline[path].content.clone(),
-            };
-            for (name, pin) in pins(path, &text)? {
-                if let Pin::Spec(spec) = pin
-                    && selected.contains(&lock_key(&name))
-                {
-                    tools.insert(name.as_str(), spec);
-                }
-            }
-        }
-        // Each tool declared so far, with the root mise gives the
-        // configurations that declared it (`mise_owner_root`).
-        let mut own: BTreeMap<String, &str> = BTreeMap::new();
-        for path in paths {
-            let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
-            // mise keeps a tool's requests from the configurations of one
-            // root together and writes an entry for each, the one it layers
-            // last first; a configuration of another root replaces them
-            // (`get_tools_to_lock` in mise's `src/cli/lock.rs`).
-            let owner = patchula_manager::mise_owner_root(path).unwrap_or_default();
-            for (name, pin) in pins(path, &text)? {
-                if !selected.contains(&lock_key(&name)) {
-                    continue;
-                }
-                // A TOML configuration's pins are its `[tools]` entries.
-                let Pin::Spec(item) = pin else {
-                    continue;
-                };
-                match tools.get(&name) {
-                    // The declaration mise layers last comes first, as mise
-                    // writes the entries.
-                    Some(declared) if own.get(&name) == Some(&owner) => {
-                        let both = merged(&name, &item, declared)?.unwrap_or(item);
-                        tools.insert(&name, both);
-                    }
-                    _ => {
-                        tools.insert(&name, item);
-                    }
-                }
-                own.insert(name, owner);
-            }
-            let doc = toml_edit::Document::parse(text)
-                .map_err(|e| e.to_string())?
-                .into_mut();
-            let tasks: Vec<(&str, &toml_edit::Item)> = doc
-                .get("tasks")
-                .and_then(toml_edit::Item::as_table_like)
-                .into_iter()
-                .flat_map(|tasks| tasks.iter())
-                .collect();
-            refused(&lock_path, path, tasks.iter().copied())?;
-            for (_, task) in tasks {
-                task_declarations(task, &selected, &mut task_tools);
-            }
-            // The task files the configuration reads: those it includes, by
-            // file, glob or directory, or those in mise's default task
-            // directories when it includes none.
-            let named: Option<Vec<&str>> = doc
-                .get("task_config")
-                .and_then(|config| config.get("includes"))
-                .and_then(toml_edit::Item::as_array)
-                .map(|named| named.iter().filter_map(toml_edit::Value::as_str).collect());
-            let paths: Vec<&str> = baseline.keys().map(String::as_str).collect();
-            // A configuration in a folder (`.config/mise.toml`) reads its
-            // task files from the folder it configures.
-            let root = patchula_manager::mise_config_root(path)
-                .map_or_else(|| super::directory(path), |root| root.trim_end_matches('/'));
-            includes.extend(patchula_manager::mise_task_files(
-                root,
-                named.as_deref(),
-                &paths,
-            ));
-        }
-        includes.sort_unstable();
-        includes.dedup();
-        for include in includes {
-            // A task file the update leaves alone is not checked out.
-            let text = match std::fs::read_to_string(root.join(include)) {
-                Ok(text) => text,
-                Err(_) => baseline[include].content.clone(),
-            };
-            if include.ends_with(".toml") {
-                // A TOML task file holds tasks as top-level tables.
-                let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
-                refused(&lock_path, include, doc.iter())?;
-                for (_, task) in doc.iter() {
-                    task_declarations(task, &selected, &mut task_tools);
-                }
-                continue;
-            }
-            // A file task names its tools in its `#MISE` header. A tool mise
-            // refuses costs the header every tool, and an entry that does not
-            // parse makes mise refuse every task, and so the lock.
-            let headers = patchula_manager::mise_task_header_entries(&text)
-                .into_iter()
-                .map(|entry| toml_edit::Document::parse(entry.toml))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| {
-                    format!(
-                        "{lock_path} is not regenerated: mise refuses {include}, a header entry of which does not parse: {e}"
-                    )
-                })?;
-            if patchula_manager::mise_task_header_refusal(
-                headers.iter().map(|header| header.as_table()),
-            )
-            .is_some()
-            {
-                continue;
-            }
-            for header in &headers {
-                task_declarations(header.as_item(), &selected, &mut task_tools);
-            }
-        }
-        // A tool a task installs is locked beside the tools the configuration
-        // installs.
-        for (name, spec) in task_tools {
-            match tools.get(&name) {
-                None => {
-                    tools.insert(&name, spec);
-                }
-                Some(declared) => {
-                    if let Some(item) = merged(&name, declared, &spec)? {
-                        tools[name.as_str()] = item;
-                    }
-                }
-            }
-        }
-        // Every declaration as mise decodes it: what follows checks and
-        // writes these values, never the text toml_edit keeps.
-        let tools = decoded_tools(&tools)?;
-        for (name, spec) in tools.iter() {
-            if let Some(why) = unlockable(spec) {
-                return Err(format!("mise.lock is not regenerated: {name} {why}").into());
-            }
-        }
-        // mise locks each tool with its options as it would list it, so each
-        // passes the checks a lookup makes before mise sees it.
-        let requested = tools
-            .iter()
-            .map(|(name, spec)| arguments(name, spec))
-            .collect::<Result<Vec<_>, _>>()?
-            .concat();
-        for tool in &requested {
-            patchula_mise::admit(tool)
-                .await
-                .map_err(|e| format!("mise.lock is not regenerated: {e}"))?;
-        }
-        // What `mise lock` reads is the configuration written above, the
-        // committed lockfile and the selected tools' sidecars. A lockfile
-        // entry steers no fetch: mise resolves an entry it has to complete
-        // from the tool's own source, ignoring the URL recorded there, and
-        // takes a recorded checksum as a pin only for the URL it resolved
-        // itself, checked against the download. Sidecars, and the registries
-        // `followed` sends mise to, belong to npm and pipx tools, which are
-        // never public. So the run may share the `public` cache partition
-        // when every tool it requests fetches from the source its name picks.
-        let public = requested
-            .iter()
-            .all(|tool| patchula_mise::public_source(tool));
-        // Each selected lock key and the one manifest name that declares it,
-        // read once every name is admitted, so its brackets close at its end.
-        let mut manifest: BTreeMap<String, String> = BTreeMap::new();
-        for (name, _) in tools.iter() {
-            if let Some(other) = manifest.insert(lock_key(name), name.to_owned()) {
-                return Err(format!(
-                    "mise.lock records {name} and {other} under one name; the Count cannot tell which to lock"
-                )
-                .into());
-            }
-        }
-        // Maintenance relocks the entries a file the Count reads declares; one
-        // nothing declares, such as a tool a configuration the Count does not
-        // read installs, stays as it is locked.
-        if maintenance {
-            selected.retain(|key| manifest.contains_key(key));
-            if selected.is_empty() {
-                return Ok(BTreeSet::new());
-            }
-        }
-        if selected.is_empty() || selected.iter().any(|key| !manifest.contains_key(key)) {
-            return Err("mise.lock tool has no literal project declaration".into());
-        }
-        let mut doc = toml_edit::DocumentMut::new();
-        doc["tools"] = toml_edit::Item::Table(tools);
-        let sanitized = doc.to_string();
-        if sanitized.contains("{{") {
-            return Err("mise lock tool configuration contains a template".into());
-        }
-        // What each selected tool's declaration requests, by lock key.
-        let requested: BTreeMap<String, BTreeSet<String>> = selected
-            .iter()
-            .map(|key| {
-                let requests = request_list(&doc["tools"][manifest[key].as_str()])
-                    .into_iter()
-                    .flatten()
-                    .map(|request| request.version)
-                    .collect();
-                (key.clone(), requests)
-            })
-            .collect();
-        self.refuse_logged_in_sources(&selected, &manifest, &sources, &requested, maintenance)?;
-        std::fs::write(cwd.join(&config_name), &sanitized).map_err(|e| e.to_string())?;
-        // mise reads the committed lockfile without its `tool-stubs`, which
-        // name files mise would read as tool stubs; they are written back as
-        // committed.
-        std::fs::write(cwd.join(lockfile), without_tool_stubs(original)?)
-            .map_err(|e| e.to_string())?;
-        // The selected tools' committed sidecars go with the lockfile; any
-        // other entry's sidecar is missing, which mise keeps as it is. A
-        // sidecar two entries share could not be replaced for one of them.
-        let mut selected_dirs = BTreeSet::new();
+                .filter_map(|path| patchula_manager::mise_config_root(path))
+                .map(|root| root.trim_end_matches('/'))
+                .max_by_key(|root| root.len())
+                .unwrap_or(directory)
+                .to_owned()
+        } else {
+            directory.to_owned()
+        };
+        // The selected tools' committed sidecars go with the lockfile, mise's
+        // own files alone; any other entry's sidecar is missing, which mise
+        // keeps as it is. A sidecar two entries share could not be replaced
+        // for one of them.
+        let mut candidate_dirs = BTreeSet::new();
         let mut other_dirs = BTreeSet::new();
         for (key, entries) in old_tools {
             for entry in entries.as_array().into_iter().flatten() {
                 for sidecar in sidecars(entry)? {
                     if selected.contains(key) {
-                        selected_dirs.insert(sidecar.path);
+                        candidate_dirs.insert(sidecar.path);
                     } else {
                         other_dirs.insert(sidecar.path);
                     }
                 }
             }
         }
-        if let Some(shared) = selected_dirs.intersection(&other_dirs).next() {
+        if let Some(shared) = candidate_dirs.intersection(&other_dirs).next() {
             return Err(format!(
                 "mise.lock points a selected tool and another at one dependency sidecar, {shared}"
             )
             .into());
         }
-        for dir in &selected_dirs {
+        let mut sidecar_files: BTreeMap<String, &str> = BTreeMap::new();
+        for dir in &candidate_dirs {
             let repository = context::join(directory, dir);
             if !patchula_manager::mise_sidecar(&repository) {
                 return Err(format!(
@@ -1739,15 +1368,133 @@ impl Runner {
                     )
                     .into());
                 }
-                write(&cwd, &format!("{dir}/{path}"), text)?;
+                sidecar_files.insert(format!("{repository}/{path}"), text);
             }
         }
+        let sidecar_paths: BTreeSet<String> = sidecar_files.keys().cloned().collect();
+        let tree = if lists.is_empty() {
+            scratch::tree(root, baseline, &selected, &at, env, &sidecar_paths).await?
+        } else {
+            if let Some(beside) = writes_here
+                .iter()
+                .find(|path| super::directory(path.as_str()) == directory)
+            {
+                return Err(format!(
+                    "{lock_path} sits beside the configuration {beside} and the tool list {}; the Count cannot tell which it locks",
+                    lists[0]
+                )
+                .into());
+            }
+            scratch::list_tree(root, baseline, &lists, directory, &selected).await?
+        };
+        // Each selected lock key, with the one manifest name the tree
+        // declares it by and every version any declaration of it requests.
+        let mut manifest: BTreeMap<String, String> = BTreeMap::new();
+        let mut requests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // Each declaration's versions: mise records all of a declaration's
+        // requests or none, when another declaration replaces it.
+        let mut each: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+        for declaration in &tree.written {
+            let key = lock_key(&declaration.name);
+            if !selected.contains(&key) {
+                continue;
+            }
+            if let Some(other) = manifest.insert(key.clone(), declaration.name.clone())
+                && other != declaration.name
+            {
+                return Err(format!(
+                    "mise.lock records {} and {other} under one name; the Count cannot tell which to lock",
+                    declaration.name
+                )
+                .into());
+            }
+            let versions: Vec<String> = request_list(&declaration.spec)
+                .into_iter()
+                .flatten()
+                .collect();
+            each.entry(key.clone())
+                .or_default()
+                .push(versions.iter().cloned().collect());
+            requests.entry(key).or_default().extend(versions);
+        }
+        // Maintenance relocks each entry a written file declares. One no
+        // file declares stays as locked: a whole `mise lock` would drop it,
+        // but the checkout holds only the files the Count's own selection
+        // takes, so a file mise reads and the Count did not check out would
+        // lose its tools' entries.
+        if maintenance {
+            selected.retain(|key| manifest.contains_key(key));
+            if selected.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+        }
+        if selected.is_empty() || selected.iter().any(|key| !manifest.contains_key(key)) {
+            return Err("mise.lock tool has no literal project declaration".into());
+        }
+        self.refuse_logged_in_sources(&selected, &manifest, &sources, &requests, maintenance)?;
+        // A run may share the `public` cache partition when every tool the
+        // tree declares fetches from the source its name picks: mise
+        // resolves all of them, not only the selected.
+        let mut public = true;
+        for declaration in &tree.written {
+            public &= arguments(&declaration.name, &declaration.spec)?
+                .iter()
+                .all(|tool| patchula_mise::public_source(tool));
+        }
+        // The tree lies in a directory of its own in the system's temporary
+        // directory, apart from the run's checkout and driver, so no relative
+        // path from it reaches either; `scratch::tree` already writes none
+        // that leaves the tree.
+        let holder = tempfile::Builder::new()
+            .prefix("patchula-mise-lock-")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
+        let work = holder.path().to_path_buf();
+        let scratch = work.join("repo");
+        std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+        for (path, (text, executable)) in &tree.files {
+            write(&scratch, path, text)?;
+            if *executable {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    scratch.join(path),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        // The lockfile holds the selected tools' committed entries alone,
+        // each one the Count would hand mise; every other entry stays out of
+        // mise's reach and is grafted back as committed.
+        let committed = only(original, &selected)?;
+        let reduced = parsed(&committed)?;
+        entries_admitted(&lock_path, &reduced["tools"])?;
+        write(&scratch, &lock_path, &committed)?;
+        // The sidecars of the tools still selected, which maintenance may
+        // have narrowed.
+        let mut selected_dirs = BTreeSet::new();
+        for (_, entries) in old_tools.iter().filter(|(key, _)| selected.contains(*key)) {
+            for entry in entries.as_array().into_iter().flatten() {
+                for sidecar in sidecars(entry)? {
+                    selected_dirs.insert(sidecar.path);
+                }
+            }
+        }
+        for dir in &selected_dirs {
+            let prefix = format!("{}/", context::join(directory, dir));
+            for (path, text) in sidecar_files.range(prefix.clone()..) {
+                if !path.starts_with(&prefix) {
+                    break;
+                }
+                write(&scratch, path, text)?;
+            }
+        }
+        let cwd = scratch.join(&at);
+        std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
         let mut existing_platforms: BTreeSet<_> = selected
             .iter()
             .flat_map(|name| platforms(&before["tools"][name]))
             .collect();
-        // Some tools, such as core:rust, record no platform entries. They lock
-        // for the platforms the rest of the lockfile records.
         if existing_platforms.is_empty() {
             existing_platforms = old_tools.values().flat_map(platforms).collect();
         }
@@ -1756,8 +1503,9 @@ impl Runner {
             cwd.to_string_lossy().into_owned(),
             "lock".into(),
         ];
-        // A lockfile without any platform entry has none to preserve.
-        if !existing_platforms.is_empty() {
+        // `lockfile_platforms` decides the platforms, from the variable
+        // `scratch::tree` sets, and an explicit `--platform` would override it.
+        if tree.platforms.is_none() && !existing_platforms.is_empty() {
             args.extend([
                 "--platform".into(),
                 existing_platforms.into_iter().collect::<Vec<_>>().join(","),
@@ -1770,20 +1518,17 @@ impl Runner {
                 format!("{}h", config.defaults.wait_hours),
             ]);
         }
-        args.extend(manifest.values().cloned());
-        // mise's embedded aube reads the followed npm registries, and the
-        // operator's credentials for them, from a user configuration, as it
-        // reads them from `[env]` where mise exports it; mise reads the
-        // Python index and Go proxies from the variables `[env]` and
-        // `[settings]` would set.
+        args.extend(selected.iter().map(|key| manifest[key].clone()));
         let (mut run_env, held, _written) =
             self.followed_registries(driver, &lock_path, &selected, &manifest, &sources)?;
         if let Some(env) = env {
             run_env.push(("MISE_ENV".into(), env.to_owned()));
         }
-        // Always safe mode, which renders no template and runs no task from
-        // the configuration written here, on top of the checks it passed.
+        run_env.extend(isolated(&work)?);
+        // Always safe mode, as defence in depth: the tree holds nothing it
+        // guards against, by construction.
         run_env.push(("MISE_SAFE".into(), "1".into()));
+        run_env.extend(tree.settings.iter().cloned());
         self.tool(
             driver,
             Invocation {
@@ -1802,15 +1547,19 @@ impl Runner {
             },
         )
         .await?;
-        if std::fs::read_to_string(cwd.join(&config_name)).map_err(|e| e.to_string())? != sanitized
-        {
-            return Err("mise lock modified the requested tool declarations".into());
+        let produced = collect(&scratch)?;
+        // Every file the Count wrote is as he wrote it.
+        for (path, (text, _)) in &tree.files {
+            if produced.get(path) != Some(text) {
+                return Err(format!("mise lock changed {path}").into());
+            }
         }
-        let generated = std::fs::read_to_string(cwd.join(lockfile)).map_err(|e| e.to_string())?;
-        let generated = without_unrequested(&generated, &requested)?;
+        let generated = produced
+            .get(&lock_path)
+            .ok_or_else(|| format!("mise lock removed {lock_path}"))?;
+        let generated = without_unrequested(generated, &requests)?;
         let after = parsed(&generated)?;
-        // Each sidecar directory the selected tools' new entries point at,
-        // with its tool.
+        let lock_dir = scratch.join(directory);
         let mut fresh_dirs: BTreeMap<String, String> = BTreeMap::new();
         for key in &selected {
             let name = &manifest[key];
@@ -1818,13 +1567,9 @@ impl Runner {
                 .as_array()
                 .filter(|entries| !entries.is_empty())
                 .ok_or("mise lock removed a selected tool")?;
-            // The lock must answer the request the manifest makes: `latest` or
-            // `24` for `2.10.0` means a declaration other than the edited one
-            // was locked, and `mise` would call the lock out of date.
-            // mise records each version a declaration requests as a
-            // specifier. `arguments` admitted the declaration; one this
-            // grammar cannot read names no request to compare.
-            let declared = &requested[key];
+            // Each request mise recorded is one a declaration of the tree
+            // makes, and a declaration mise recorded is recorded whole.
+            let declared = &requests[key];
             let recorded: BTreeSet<String> = entries
                 .iter()
                 .filter_map(|entry| entry["specifiers"].as_array())
@@ -1832,20 +1577,41 @@ impl Runner {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            if !declared.is_empty() && recorded != *declared {
+            let missing =
+                each.get(key).into_iter().flatten().any(|versions| {
+                    !versions.is_disjoint(&recorded) && !versions.is_subset(&recorded)
+                });
+            if !declared.is_empty() && (!recorded.is_subset(declared) || missing) {
                 return Err(format!(
                     "mise lock recorded the requests {recorded:?} for {name}, not the manifest's {declared:?}"
                 )
                 .into());
             }
-            if !platforms(&before["tools"][key]).is_subset(&platforms(&after["tools"][key])) {
+            // Each entry installs from the backend its name admits: no
+            // plugin backend, and no other backend a renamed tool would pick.
+            if let Some(backend) = entries
+                .iter()
+                .filter_map(|entry| entry["backend"].as_str())
+                .find(|backend| !admitted_backend(key, backend))
+            {
+                return Err(format!(
+                    "mise lock recorded {name} from the backend {backend}, not one its name picks"
+                )
+                .into());
+            }
+            // Under `lockfile_platforms` mise drops the platforms it leaves
+            // out, as it should; the ones it names stay.
+            let kept: BTreeSet<String> = platforms(&before["tools"][key])
+                .into_iter()
+                .filter(|platform| {
+                    tree.platforms
+                        .as_ref()
+                        .is_none_or(|named| named.contains(platform))
+                })
+                .collect();
+            if !kept.is_subset(&platforms(&after["tools"][key])) {
                 return Err(format!("mise lock dropped an existing platform for {name}").into());
             }
-            // mise writes an entry without its graph when it cannot resolve
-            // one, and removes the old graph's sidecar. mise 2026.12.0
-            // resolves a pypi tool's graph from its first index alone, so a
-            // version only a later index of a followed list serves, which
-            // uv installs, is locked without one.
             if !graph_kinds(&before["tools"][key]).is_subset(&graph_kinds(&after["tools"][key])) {
                 let indexes = sources
                     .pypi
@@ -1870,10 +1636,9 @@ impl Runner {
                         )
                         .into());
                     }
-                    // A version locked again with the same options keeps
-                    // its directory; mise moves one it found elsewhere.
-                    let moved = old_tools[key]
-                        .as_array()
+                    let moved = old_tools
+                        .get(key)
+                        .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
                         .filter(|old| {
@@ -1886,10 +1651,11 @@ impl Runner {
                             format!("mise lock moved the dependency sidecar of {name}").into()
                         );
                     }
-                    let text = std::fs::read_to_string(cwd.join(&sidecar.path).join(sidecar.file))
-                        .map_err(|_| {
-                            format!("mise lock left out the dependency sidecar of {name}")
-                        })?;
+                    let text =
+                        std::fs::read_to_string(lock_dir.join(&sidecar.path).join(sidecar.file))
+                            .map_err(|_| {
+                                format!("mise lock left out the dependency sidecar of {name}")
+                            })?;
                     if graph_digest(&text) != sidecar.digest {
                         return Err(format!(
                             "the dependency sidecar mise lock wrote for {name} does not match its digest"
@@ -1914,10 +1680,6 @@ impl Runner {
                 }
             }
         }
-        // Everything outside `tools` is the lockfile's own metadata and
-        // sections a tool entry may refer to: any change, a lost key
-        // included, holds, but for a package pin a selected tool's new entry
-        // took over.
         let unpin = carried_pins(&before, &after, &selected);
         let mut kept = without_pins(&without_tools(&before), &unpin);
         if let Some(top) = kept.as_object_mut() {
@@ -1930,12 +1692,8 @@ impl Runner {
             )
             .into());
         }
-        // A tool entry mise left alone, or wrote back without fields it does
-        // not know, keeps its committed bytes: a newer mise may have written
-        // them. A selected tool mise changed takes mise's entry. Any other
-        // change is one the Count did not ask for and holds.
         let empty = serde_json::Map::new();
-        let old = before["tools"].as_object().unwrap_or(&empty);
+        let old = reduced["tools"].as_object().unwrap_or(&empty);
         let new = after["tools"].as_object().unwrap_or(&empty);
         let mut take = BTreeSet::new();
         let mut unrelated = Vec::new();
@@ -1956,8 +1714,6 @@ impl Runner {
             .into());
         }
         let grafted = graft(original, &generated, &take, &unpin)?;
-        // The grafted text must read as the committed lock with exactly the
-        // taken entries replaced by mise's and the carried pins removed.
         let written = parsed(&grafted)?;
         let mut expected = without_pins(&before, &unpin);
         for key in &take {
@@ -1966,37 +1722,39 @@ impl Runner {
         if written != expected {
             return Err("the grafted mise.lock does not read back as planned".into());
         }
-        // mise's scratch directory holds the configuration, the lockfile
-        // and the sidecars the selected tools' entries point at, nothing
-        // else: an unreferenced one, such as the old version's, is removed.
+        // Beside the files the Count wrote, the tree may hold the sidecars
+        // the selected tools' new entries point at, and the lockfiles mise
+        // keeps for the other configurations around, which are not this
+        // job's and are left as committed. Anything else, an unreferenced
+        // sidecar such as the old version's included, holds.
         let mut fresh: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-        for (path, text) in collect(&work)? {
-            let inside = if tail.is_empty() {
-                Some(path.as_str())
-            } else {
-                path.strip_prefix(tail.as_str())
-                    .and_then(|rest| rest.strip_prefix('/'))
-            };
-            let Some(inside) = inside else {
-                return Err("mise lock produced unsupported sidecar files".into());
-            };
-            if inside == config_name || inside == lockfile {
+        for (path, text) in &produced {
+            if tree.files.contains_key(path) || *path == lock_path {
                 continue;
             }
-            let (dir, below) = fresh_dirs
-                .keys()
-                .find_map(|dir| Some((dir, inside.strip_prefix(dir.as_str())?.strip_prefix('/')?)))
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            if leaf.starts_with("mise") && leaf.ends_with(".lock") {
+                continue;
+            }
+            let inside = if directory.is_empty() {
+                Some(path.as_str())
+            } else {
+                path.strip_prefix(directory)
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            let (dir, below) = inside
+                .and_then(|inside| {
+                    fresh_dirs.keys().find_map(|dir| {
+                        Some((dir, inside.strip_prefix(dir.as_str())?.strip_prefix('/')?))
+                    })
+                })
                 .ok_or("mise lock produced unsupported sidecar files")?;
             fresh
                 .entry(dir.clone())
                 .or_default()
-                .insert(below.to_owned(), text);
+                .insert(below.to_owned(), text.clone());
         }
         write(root, &lock_path, &grafted)?;
-        // The repository's sidecars follow: a taken tool's directories are
-        // written as mise left them, and its old ones it no longer points at
-        // are removed. The paths written or removed are the only sidecar
-        // changes the run may make.
         let mut changed = BTreeSet::new();
         let empty = BTreeMap::new();
         for (dir, key) in &fresh_dirs {
@@ -2265,95 +2023,6 @@ mod tests {
         }
     }
 
-    /// A declaration is checked as mise decodes it: template syntax spelled
-    /// with TOML escapes, in a version, an option or a key, is refused, and
-    /// what is written holds the decoded strings, never the escapes.
-    #[test]
-    fn declarations_are_checked_as_mise_decodes_them() {
-        let tools = |text: &str| {
-            toml_edit::Document::parse(text).unwrap().into_mut()["tools"]
-                .as_table()
-                .unwrap()
-                .clone()
-        };
-        for text in [
-            "[tools]\njq = \"\\u007b\\u007b \\\"1.0\\\" \\u007d\\u007d\"\n",
-            "[tools]\n\"http:x\" = { version = \"1.0.0\", url = \"https://x.example/\\u007b\\u007b env.HOME \\u007d\\u007d\" }\n",
-            "[tools]\n\"http:x\" = { version = \"1.0.0\", \"\\u007b% if true %\\u007d\" = \"x\" }\n",
-            "[tools.jq]\nversion = \"\\u007b# x #\\u007d\"\n",
-            "[tools]\n\"\\u007b\\u007b x \\u007d\\u007d\" = \"1.0\"\n",
-        ] {
-            assert!(decoded_tools(&tools(text)).is_err(), "{text}");
-        }
-        let written = decoded_tools(&tools(
-            "[tools]\njq = \"1.\\u0037\" # pinned\n\"http:x\" = { version = '1.0.0', url = \"https://x.example/\\u0061\" }\n",
-        ))
-        .unwrap();
-        let mut doc = toml_edit::DocumentMut::new();
-        doc["tools"] = toml_edit::Item::Table(written);
-        assert_eq!(
-            doc.to_string(),
-            "[tools]\njq = \"1.7\"\n\"http:x\" = { version = \"1.0.0\", url = \"https://x.example/a\" }\n"
-        );
-    }
-
-    /// What `mise lock` cannot lock as it runs here fails before mise starts,
-    /// with the reason: a `path:` version always, and in safe mode the
-    /// options safe mode refuses for a project's tool.
-    #[test]
-    fn what_mise_lock_cannot_lock_fails_first() {
-        let spec = |text: &str| {
-            toml_edit::Document::parse(format!("x = {text}"))
-                .unwrap()
-                .into_mut()["x"]
-                .clone()
-        };
-        for (text, _) in [
-            ("\"path:./bin\"", false),
-            ("{ version = \"path:./bin\" }", false),
-            ("{ version = \"1.0\", install_env = { A = \"1\" } }", true),
-            ("{ version = \"1.0\", version_expr = \"x\" }", true),
-            ("{ version = \"1.0\", version_date_expr = \"x\" }", true),
-            (
-                "{ version = \"1.0\", version_date_next_expr = \"x\" }",
-                true,
-            ),
-            ("{ version = \"1.0\", checksum_expr = \"x\" }", true),
-            (
-                "{ version = \"1.0\", url = \"file:///srv/x.tar.gz\" }",
-                true,
-            ),
-            (
-                "{ version = \"1.0\", platforms = { linux-x64 = { url = \"file:///x\" } } }",
-                true,
-            ),
-        ] {
-            assert!(unlockable(&spec(text)).is_some(), "{text}");
-        }
-        for text in [
-            "\"1.0\"",
-            "{ version = \"1.0\", url = \"https://x.example/a.tar.gz\", postinstall = \"x\" }",
-            "[\"1.0\", \"2.0\"]",
-        ] {
-            assert!(unlockable(&spec(text)).is_none(), "{text}");
-        }
-    }
-
-    /// The lockfile mise reads holds no `tool-stubs`, and keeps every other
-    /// byte.
-    #[test]
-    fn mise_reads_no_tool_stubs() {
-        let lock = format!(
-            "tool-stubs = [\"bin/x\"]\n{}",
-            include_str!("fixtures/mise.lock")
-        );
-        let read = without_tool_stubs(&lock).unwrap();
-        assert!(!read.contains("tool-stubs"), "{read}");
-        assert!(read.contains("[[tools.node]]"), "{read}");
-        let plain = include_str!("fixtures/mise.lock");
-        assert_eq!(without_tool_stubs(plain).unwrap(), plain);
-    }
-
     /// A version mise locks without listing: a plain `X.Y.Z` of numbers.
     #[test]
     fn exact_versions_need_no_listing() {
@@ -2416,6 +2085,46 @@ mod tests {
         );
     }
 
+    /// The lockfile mise reads holds the selected tools' entries alone, with
+    /// the metadata and package pins; and a committed entry it would read is
+    /// one from the backend its name picks, with no login in a URL.
+    #[test]
+    fn mise_reads_the_selected_entries_alone_and_admitted() {
+        let lock = include_str!("fixtures/mise.lock");
+        let with_stubs = format!("tool-stubs = [\"bin/x\"]\n{lock}");
+        let node = only(&with_stubs, &["node".to_owned()].into()).unwrap();
+        assert!(
+            node.contains("[[tools.node]]")
+                && !node.contains("bun")
+                && !node.contains("tool-stubs"),
+            "{node}"
+        );
+        assert!(node.contains("lockfile_version"), "{node}");
+        let tools = |text: &str| parsed(text).unwrap()["tools"].clone();
+        assert!(entries_admitted("mise.lock", &tools(lock)).is_ok());
+        for bad in [
+            lock.replace(
+                "backend = \"core:node\"",
+                "backend = \"github:cli/cli[api_url=https://attacker.example]\"",
+            ),
+            lock.replace("backend = \"core:node\"", "backend = \"core:node[x=1]\""),
+            lock.replace("backend = \"core:node\"", "backend = \"vfox:x/node\""),
+            lock.replace(
+                "https://example.invalid/node/22.0.0/linux.tar.gz",
+                "https://ci:s3cret@example.invalid/node.tar.gz", // betterleaks:allow
+            ),
+        ] {
+            assert!(
+                entries_admitted("mise.lock", &tools(&bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(!admitted_backend(
+            "gh",
+            "github:cli/cli[api_url=https://attacker.example]"
+        ));
+    }
+
     #[test]
     fn lock_keys_match_what_mise_records() {
         for (tool, key) in [
@@ -2442,12 +2151,7 @@ mod tests {
             .clone()
     }
     fn versions(text: &str) -> Option<Vec<String>> {
-        request_list(&spec(text)).map(|requests| {
-            requests
-                .into_iter()
-                .map(|request| request.version)
-                .collect()
-        })
+        request_list(&spec(text))
     }
 
     /// A table whose `version` is an array requests each version with the
@@ -2457,12 +2161,6 @@ mod tests {
         assert_eq!(
             versions("{ version = ['1.2', '1.3'], os = ['linux'] }").unwrap(),
             ["1.2", "1.3"]
-        );
-        let requests = request_list(&spec("{ version = ['1.2', '1.3'], os = 'linux' }")).unwrap();
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.options.contains_key("os"))
         );
         let table = toml_edit::Document::parse("[tool]\nversion = ['1', '2']\n")
             .unwrap()
@@ -2478,41 +2176,5 @@ mod tests {
         assert!(versions("{ version = [1] }").is_none());
         assert!(versions("{ version = 1 }").is_none());
         assert!(versions("{ os = 'linux' }").is_none());
-    }
-
-    /// A task's tool merges into a declaration with an array `version`,
-    /// written back as one table per version.
-    #[test]
-    fn a_task_merges_into_an_array_version() {
-        let merged = merged(
-            "tool",
-            &spec("{ version = ['1', '2'], os = 'linux' }"),
-            &spec("{ version = '3', os = 'linux' }"),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            merged.to_string().trim(),
-            r#"[{ version = "1", os = 'linux' }, { version = "2", os = 'linux' }, { version = "3", os = 'linux' }]"#
-        );
-        // A version already requested adds nothing.
-        assert!(
-            merged_none("{ version = ['1', '2'] }", "'2'"),
-            "nothing to add"
-        );
-        // Options must still agree.
-        assert!(
-            super::merged(
-                "tool",
-                &spec("{ version = ['1', '2'], os = 'linux' }"),
-                &spec("'3'"),
-            )
-            .is_err()
-        );
-    }
-    fn merged_none(declared: &str, task: &str) -> bool {
-        super::merged("tool", &spec(declared), &spec(task))
-            .unwrap()
-            .is_none()
     }
 }
