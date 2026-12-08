@@ -179,14 +179,12 @@ On top of that, each tool keeps the rule like this:
   when any `pyproject.toml` of the workspace (the project's own, and every
   one below a uv workspace root above it) declares `dynamic` metadata, or a
   workspace `members` or `exclude` glob leaves the workspace root.
-- **Poetry and PDM**: `poetry.lock` and `pdm.lock` are not regenerated at
-  all. Both tools build a package to read metadata that is not static (a
-  dependency with only a source distribution, a path, URL or VCS dependency
-  with dynamic metadata) and load plugins while they lock, and PDM also
-  runs `pre_lock` and `post_lock` scripts. Neither has a setting that stops
-  every build, so every update or lockfile maintenance either lock would
-  follow is refused before any tool runs, even uv for a `uv.lock` beside
-  it. uv locks without building, so a project that wants its Python lock
+- **Poetry**: `poetry.lock` is not regenerated at all. Poetry builds a
+  package to read metadata that is not static (a dependency with only a
+  source distribution, a path, URL or VCS dependency with dynamic metadata)
+  and loads plugins while it locks. It has no setting that stops every
+  build, so every update or lockfile maintenance the lock would follow is
+  refused before any tool runs, even uv for a `uv.lock` beside it. uv locks without building, so a project that wants its Python lock
   kept current can move to `uv.lock`.
 - **`pylock.toml`**: regenerated only when uv wrote it, by repeating the
   `uv export` its header records with `--no-build` and only options that

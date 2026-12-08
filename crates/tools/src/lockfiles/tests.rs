@@ -5806,18 +5806,14 @@ fn pylock_headers_name_the_export_to_repeat() {
     }
 }
 
-/// Poetry and PDM can build packages and load plugins while they lock, so a
-/// `poetry.lock` or `pdm.lock` is refused: an update or maintenance that
-/// would move one is skipped with that reason, and no lockfile tool runs, not
-/// even uv for a `uv.lock` beside it.
+/// Poetry can build packages and load plugins while it locks, so a
+/// `poetry.lock` is refused: an update or maintenance that would move one is
+/// skipped with that reason, and no lockfile tool runs, not even uv for a
+/// `uv.lock` beside it.
 #[tokio::test]
-async fn poetry_and_pdm_locks_are_refused_without_running_a_tool() {
-    for (lock, tool, beside_uv) in [
-        ("poetry.lock", "Poetry", false),
-        ("pdm.lock", "PDM", false),
-        ("poetry.lock", "Poetry", true),
-        ("pdm.lock", "PDM", true),
-    ] {
+async fn poetry_locks_are_refused_without_running_a_tool() {
+    let (lock, tool) = ("poetry.lock", "Poetry");
+    for beside_uv in [false, true] {
         let mut files = BTreeMap::from([
             (
                 "a/b/pyproject.toml".to_string(),
@@ -9479,14 +9475,6 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/uv.toml", "00000100000000", true, false, false, false),
     ("poetry.toml", "00000100000000", true, false, false, false),
     ("sub/dir/poetry.toml", "00000100000000", true, false, false, false),
-    ("pdm.toml", "00000100000000", true, false, false, false),
-    ("sub/dir/pdm.toml", "00000100000000", true, false, false, false),
-    (".pdm.toml", "00000100000000", true, false, false, false),
-    ("sub/dir/.pdm.toml", "00000100000000", true, false, false, false),
-    ("pixi.toml", "00000100000000", false, false, false, false),
-    ("sub/dir/pixi.toml", "00000100000000", false, false, false, false),
-    ("hatch.toml", "00000100000000", false, false, false, false),
-    ("sub/dir/hatch.toml", "00000100000000", false, false, false, false),
     ("uv.lock", "00000100000000", true, true, false, false),
     ("sub/dir/uv.lock", "00000100000000", true, true, false, false),
     ("poetry.lock", "00000100000000", true, true, false, false),
@@ -9505,8 +9493,6 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/Pipfile", "00000000000000", false, false, false, false),
     ("Pipfile.lock", "00000000000000", false, false, false, false),
     ("sub/dir/Pipfile.lock", "00000000000000", false, false, false, false),
-    ("pdm.lock", "00000100000000", true, true, false, false),
-    ("sub/dir/pdm.lock", "00000100000000", true, true, false, false),
     ("pylock.toml", "00000100000000", true, true, false, false),
     ("sub/dir/pylock.toml", "00000100000000", true, true, false, false),
     ("Gemfile", "00000000100000", true, true, false, false),

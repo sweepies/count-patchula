@@ -1383,14 +1383,6 @@ mod tests {
             ("sub/dir/uv.toml", true, true, Some("sub/dir/uv.toml"), true, true, "pyproject"),
             ("poetry.toml", true, true, Some("poetry.toml"), true, true, "pyproject"),
             ("sub/dir/poetry.toml", true, true, Some("sub/dir/poetry.toml"), true, true, "pyproject"),
-            ("pdm.toml", true, true, Some("pdm.toml"), false, true, "pyproject"),
-            ("sub/dir/pdm.toml", true, true, Some("sub/dir/pdm.toml"), false, true, "pyproject"),
-            (".pdm.toml", true, true, Some(".pdm.toml"), false, true, "pyproject"),
-            ("sub/dir/.pdm.toml", true, true, Some("sub/dir/.pdm.toml"), false, true, "pyproject"),
-            ("pixi.toml", true, true, Some("pixi.toml"), false, true, "pyproject"),
-            ("sub/dir/pixi.toml", true, true, Some("sub/dir/pixi.toml"), false, true, "pyproject"),
-            ("hatch.toml", true, true, Some("hatch.toml"), false, true, "pyproject"),
-            ("sub/dir/hatch.toml", true, true, Some("sub/dir/hatch.toml"), false, true, "pyproject"),
             ("uv.lock", true, false, None, false, true, "pyproject"),
             ("sub/dir/uv.lock", true, false, None, false, true, "pyproject"),
             ("poetry.lock", true, false, None, false, true, "pyproject"),
@@ -1409,8 +1401,6 @@ mod tests {
             ("sub/dir/Pipfile", false, false, None, false, false, ""),
             ("Pipfile.lock", false, false, None, false, false, ""),
             ("sub/dir/Pipfile.lock", false, false, None, false, false, ""),
-            ("pdm.lock", true, false, None, false, true, "pyproject"),
-            ("sub/dir/pdm.lock", true, false, None, false, true, "pyproject"),
             ("pylock.toml", true, false, None, false, true, "pyproject"),
             ("sub/dir/pylock.toml", true, false, None, false, true, "pyproject"),
             ("Gemfile", true, false, None, true, true, ""),
@@ -1734,7 +1724,7 @@ mod tests {
 /// against the real uv.
 pub mod known {
     pub use crate::pypi::settings::{
-        PIXI_OPTIONS_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
+        UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
     };
 }
 

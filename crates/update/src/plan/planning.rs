@@ -303,7 +303,6 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
     // The locks beside or above `packages/app/pyproject.toml`; the closest
     // governs it, and an unsupported one beside a supported one still holds.
     for (locks, held) in [
-        (vec!["packages/app/pdm.lock"], false),
         (vec!["packages/app/pylock.toml"], false),
         (vec!["packages/app/Pipfile.lock"], true),
         (vec!["packages/app/uv.lock"], false),
@@ -312,7 +311,6 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
             true,
         ),
         (vec!["Pipfile.lock", "packages/app/uv.lock"], false),
-        (vec!["Pipfile.lock", "packages/app/pdm.lock"], false),
         (vec!["uv.lock", "packages/app/Pipfile.lock"], true),
         (vec!["Pipfile.lock"], true),
     ] {

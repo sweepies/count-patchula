@@ -41,7 +41,7 @@ Managers the Count supports, under Renovate's names:
 | `terraform` | `terraform` | the public registry and registries on other hosts; no git modules |
 | `terraform-version` | `terraform` | |
 | `pip_requirements`, `pip-compile` | none | not supported on purpose: each file is [listed as skipped](/renovate/departures/#pip-requirements), recommending uv |
-| `pep621`, `poetry` | `pyproject` | `uv.lock` and uv-exported `pylock.toml` regenerated; `poetry.lock` and `pdm.lock` [refused](/renovate/departures/#refused-lockfiles); PDM, Rye, Pixi and Hatch indexes followed |
+| `pep621`, `poetry` | `pyproject` | `uv.lock` and uv-exported `pylock.toml` regenerated; `poetry.lock` [refused](/renovate/departures/#refused-lockfiles); PDM, Rye, Pixi and Hatch [not read](/renovate/departures/#python-project-managers) |
 | `pyenv` | `pyproject` | `.python-version` |
 | `pre-commit` | `pre-commit` | GitHub, GitLab, Codeberg, Gitea and Forgejo hooks |
 | `devcontainer` | `devcontainer` | |
@@ -138,7 +138,8 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `bun.lock` | Bun |
 | `Cargo.lock`, `go.sum`, `.terraform.lock.hcl` | yes |
 | `uv.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
-| `poetry.lock`, `pdm.lock` | no; Poetry and PDM can build packages and load plugins while they lock, so updates that would move one are skipped ([why](/guide/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
+| `poetry.lock` | no; Poetry can build packages and load plugins while it locks, so updates that would move one are skipped ([why](/guide/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
+| `pdm.lock` | no; not read, and an update leaves it as it was ([why](/renovate/departures/#python-project-managers)) |
 | `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/guide/lockfiles/#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | yes, with `helm dependency update`; the chart archives it downloads are not kept |
 | `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/guide/lockfiles/#what-is-refused) |

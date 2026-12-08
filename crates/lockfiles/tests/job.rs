@@ -286,15 +286,12 @@ fn python_version_files_have_no_lock_work_and_unsupported_locks_hold() {
             .map(|j| (j.ecosystem, j.directory)),
         Some((Ecosystem::Python, "app".into()))
     );
-    for lock in ["app/pdm.lock", "app/pylock.toml"] {
-        assert_eq!(
-            job(&dep, &update(), &paths(&[lock]))
-                .unwrap()
-                .map(|j| (j.ecosystem, j.directory)),
-            Some((Ecosystem::Python, "app".into())),
-            "{lock}"
-        );
-    }
+    assert_eq!(
+        job(&dep, &update(), &paths(&["app/pylock.toml"]))
+            .unwrap()
+            .map(|j| (j.ecosystem, j.directory)),
+        Some((Ecosystem::Python, "app".into()))
+    );
     assert_eq!(
         job(&dep, &update(), &paths(&["app/Pipfile.lock"])),
         Err(patchula_lockfiles::PIPFILE_LOCK_REFUSED.into())

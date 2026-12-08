@@ -3,15 +3,12 @@
 //! settings only say whether the project configures any index at all, in
 //! which case a package no lockfile records is not assumed to be PyPI's.
 //!
-//! uv, Poetry, PDM, Rye and Pixi settings are read into types that describe
-//! every key the Count knows and reject the rest, so `[[x]]` and `x = [{...}]`
-//! read alike. Every key uv 0.13.12 accepts is either one that configures
-//! where packages come from or listed as irrelevant; tests with the real uv,
-//! Poetry and PDM check the lists against the tools' own. Hatch passes an
-//! index to pip or uv through an environment's variables, which are read by
-//! name. A section that does not fit its type, a file that does not parse,
-//! and an installer variable the Count does not know make every package's
-//! lookup fail.
+//! uv and Poetry settings are read into types that describe every key the
+//! Count knows and reject the rest, so `[[x]]` and `x = [{...}]` read alike.
+//! Every key uv 0.13.12 accepts is either one that configures where packages
+//! come from or listed as irrelevant; a test with the real uv checks the
+//! lists against uv's own. A section that does not fit its type, or a file
+//! that does not parse, makes every package's lookup fail.
 //!
 //! Errors are never repeated in reports: serde's messages can quote values.
 use crate::origins::{Named, Origin, Origins};
@@ -19,7 +16,6 @@ use crate::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::str::FromStr;
 
 /// A section read strictly: `None` when present but not understood.
 #[derive(Debug)]
@@ -432,363 +428,11 @@ struct PoetrySpec {
     url: Option<Value>,
 }
 
-/// PDM's table. `source` and `resolution` can name an index; every other
-/// key PDM 2.29.8 reads (`build`, `workspace`, `dev-dependencies`,
-/// `distribution`, `package-type`, `package-dir`, `lock`, `scripts`,
-/// `plugins`, `options`, `ignore_package_warnings`, and pdm-backend's) cannot.
-#[derive(Debug, Deserialize)]
-struct Pdm {
-    #[serde(default)]
-    source: Vec<PdmSource>,
-    resolution: Option<PdmResolution>,
-}
-
-/// A PDM source, with PDM 2.29.8's keys (its `RepositoryConfig`, checked
-/// against the real PDM).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct PdmSource {
-    name: String,
-    url: Option<String>,
-    username: Option<Value>,
-    password: Option<Value>,
-    verify_ssl: Option<Value>,
-    #[serde(rename = "type")]
-    kind: Option<PdmSourceType>,
-    ca_certs: Option<Value>,
-    client_cert: Option<Value>,
-    client_key: Option<Value>,
-    // Narrow which packages PDM searches the source for; the Count counts
-    // the source for every package, which can only make a lookup ambiguous.
-    #[serde(default)]
-    include_packages: Vec<String>,
-    #[serde(default)]
-    exclude_packages: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum PdmSourceType {
-    Index,
-    FindLinks,
-}
-
-/// `[tool.pdm.resolution]`: only `overrides` can take a package from
-/// somewhere else, when it names a URL or path rather than a version.
-#[derive(Debug, Deserialize)]
-struct PdmResolution {
-    #[serde(default)]
-    overrides: BTreeMap<String, String>,
-}
-
-/// The `pypi` settings of PDM's project configuration, `pdm.toml`; its other
-/// tables configure PDM itself. The keys are PDM 2.29.8's `pypi.*` settings,
-/// checked against the real PDM, and every other table under `pypi` is a
-/// source by name.
-#[derive(Debug, Default, Deserialize)]
-struct PdmConfig {
-    #[serde(default)]
-    pypi: PdmPypi,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct PdmPypi {
-    url: Option<String>,
-    verify_ssl: Option<Value>,
-    username: Option<Value>,
-    password: Option<Value>,
-    ca_certs: Option<Value>,
-    client_cert: Option<Value>,
-    client_key: Option<Value>,
-    json_api: Option<Value>,
-    #[serde(default)]
-    ignore_stored_index: bool,
-    #[serde(flatten)]
-    sources: BTreeMap<String, Strict<PdmStored>>,
-}
-
-/// A source PDM's configuration stores by name: a PDM source without its
-/// name.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct PdmStored {
-    url: Option<String>,
-    username: Option<Value>,
-    password: Option<Value>,
-    verify_ssl: Option<Value>,
-    #[serde(rename = "type")]
-    kind: Option<PdmSourceType>,
-    ca_certs: Option<Value>,
-    client_cert: Option<Value>,
-    client_key: Option<Value>,
-    #[serde(default)]
-    include_packages: Vec<String>,
-    #[serde(default)]
-    exclude_packages: Vec<String>,
-}
-
-/// PDM's legacy project configuration, which it still reads over
-/// `pdm.toml`; the Count does not, so a project that has one holds.
-pub(crate) const PDM_LEGACY_CONFIG: &str = ".pdm.toml";
-
-/// One index PDM searches for a project, by the name PDM gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PdmIndex {
-    pub name: String,
-    pub url: String,
-    /// A `find_links` source: a page of links, not an index.
-    pub find_links: bool,
-}
-
-/// The indexes PDM 2.29.8 searches for the project `pyproject` describes,
-/// with `pdm_toml` its project configuration, as its `Project.sources`
-/// merges them: each `[[tool.pdm.source]]` by name, filled in from the
-/// configuration's source of the same name; unless the configuration sets
-/// `pypi.ignore_stored_index`, every other stored source too and the
-/// default index (`pypi.url`, PyPI unless set) first, which a source named
-/// `pypi`, declared or stored, takes the place of (filled in from it where
-/// it sets no URL). `None` when either file is not one PDM reads.
-pub(crate) fn pdm_indexes(pyproject: &str, pdm_toml: Option<&str>) -> Option<Vec<PdmIndex>> {
-    let tools = toml_edit::de::from_str::<Value>(pyproject)
-        .ok()
-        .and_then(|value| serde_json::from_value::<PyprojectFile>(value).ok())?
-        .tool
-        .0?;
-    let pdm = match tools.pdm {
-        Some(Strict(Some(pdm))) => Some(pdm),
-        Some(Strict(None)) => return None,
-        None => None,
-    };
-    let config = match pdm_toml {
-        Some(text) => toml_edit::de::from_str::<Value>(text)
-            .ok()
-            .and_then(|value| serde_json::from_value::<PdmConfig>(value).ok())?,
-        None => PdmConfig::default(),
-    };
-    pdm_effective(pdm.as_ref(), &config)
-}
-
-fn pdm_effective(pdm: Option<&Pdm>, config: &PdmConfig) -> Option<Vec<PdmIndex>> {
-    let mut stored = BTreeMap::new();
-    for (name, source) in &config.pypi.sources {
-        stored.insert(name.as_str(), source.0.as_ref()?);
-    }
-    let index = |name: &str, url: Option<&str>, kind: Option<PdmSourceType>| {
-        Some(PdmIndex {
-            name: name.to_owned(),
-            url: url?.to_owned(),
-            find_links: kind == Some(PdmSourceType::FindLinks),
-        })
-    };
-    let default_url = config
-        .pypi
-        .url
-        .as_deref()
-        .unwrap_or("https://pypi.org/simple");
-    let include_stored = !config.pypi.ignore_stored_index;
-    let mut out: Vec<PdmIndex> = Vec::new();
-    let declared = pdm.map_or(&[][..], |pdm| pdm.source.as_slice());
-    for source in declared {
-        let fill = stored.get(source.name.as_str());
-        let url = source
-            .url
-            .as_deref()
-            .or_else(|| fill.and_then(|s| s.url.as_deref()))
-            .or_else(|| (source.name == "pypi").then_some(default_url));
-        let kind = source.kind.or_else(|| fill.and_then(|s| s.kind));
-        // A later source of the same name takes the earlier one's place.
-        out.retain(|other| other.name != source.name);
-        out.extend(index(&source.name, url, kind));
-    }
-    if include_stored {
-        for (name, source) in &stored {
-            if !declared.iter().any(|s| s.name == *name) {
-                // A stored source named `pypi` is the default index, filled
-                // in from `pypi.url` where it sets no URL of its own.
-                let url = source
-                    .url
-                    .as_deref()
-                    .or_else(|| (*name == "pypi").then_some(default_url));
-                out.extend(index(name, url, source.kind));
-            }
-        }
-        if !declared.iter().any(|s| s.name == "pypi") && !stored.contains_key("pypi") {
-            out.insert(0, index("pypi", Some(default_url), None)?);
-        }
-    }
-    Some(out)
-}
-
-/// Rye's table: only `sources` names an index; Rye's other settings
-/// (`managed`, `virtual`, `dev-dependencies`, `excluded-dependencies`,
-/// `universal`, `generate-hashes`, `lock-with-sources`, `scripts`,
-/// `workspace`) do not.
-#[derive(Debug, Deserialize)]
-struct Rye {
-    #[serde(default)]
-    sources: Vec<RyeSource>,
-}
-
-/// A Rye source, with the keys Rye 0.44 documents.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct RyeSource {
-    name: String,
-    url: String,
-    #[serde(rename = "type", default)]
-    kind: RyeSourceType,
-    username: Option<Value>,
-    password: Option<Value>,
-    verify_ssl: Option<Value>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum RyeSourceType {
-    #[default]
-    Index,
-    FindLinks,
-}
-
-/// Pixi's PyPI options, in any feature or target: the indexes and link
-/// pages its PyPI dependencies come from. The keys are the ones Pixi 0.86.0
-/// accepts in `pypi-options` (its error for an unknown key lists them); the
-/// others do not move a package. Conda channels are not read: the Count
-/// looks up no conda package.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct PixiOptions {
-    index_url: Option<String>,
-    #[serde(default)]
-    extra_index_urls: Vec<String>,
-    #[serde(default)]
-    find_links: Vec<PixiFindLinks>,
-    no_build_isolation: Option<Value>,
-    index_strategy: Option<Value>,
-    no_build: Option<Value>,
-    no_binary: Option<Value>,
-    prerelease_mode: Option<Value>,
-    dependency_overrides: Option<BTreeMap<String, Value>>,
-    skip_wheel_filename_check: Option<Value>,
-}
-
-/// The keys of Pixi's `pypi-options`.
-pub const PIXI_OPTIONS_KEYS: &[&str] = &[
-    "index-url",
-    "extra-index-urls",
-    "find-links",
-    "no-build-isolation",
-    "index-strategy",
-    "no-build",
-    "no-binary",
-    "prerelease-mode",
-    "dependency-overrides",
-    "skip-wheel-filename-check",
-];
-
-/// A Pixi `find-links` entry: a URL or a local path.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "fields that are never read exist so their keys are accepted"
-)]
-struct PixiFindLinks {
-    url: Option<String>,
-    path: Option<String>,
-}
-
-/// The pip and uv variables a Hatch environment can set that name an
-/// index, and how each lists its values.
-const HATCH_INDEX_VARIABLES: &[(&str, Listed)] = &[
-    ("PIP_INDEX_URL", Listed::One(Kind::Index)),
-    ("PIP_EXTRA_INDEX_URL", Listed::Spaced(Kind::Index)),
-    ("PIP_FIND_LINKS", Listed::Spaced(Kind::Links)),
-    ("UV_INDEX_URL", Listed::One(Kind::Index)),
-    ("UV_DEFAULT_INDEX", Listed::One(Kind::Index)),
-    ("UV_EXTRA_INDEX_URL", Listed::Spaced(Kind::Index)),
-    ("UV_INDEX", Listed::Spaced(Kind::Index)),
-    ("UV_FIND_LINKS", Listed::Comma(Kind::Links)),
-];
-
-/// pip and uv variables a Hatch environment may set that do not choose
-/// where a package comes from.
-const HATCH_IRRELEVANT_VARIABLES: &[&str] = &[
-    "PIP_DISABLE_PIP_VERSION_CHECK",
-    "PIP_NO_CACHE_DIR",
-    "PIP_CACHE_DIR",
-    "PIP_PRE",
-    "PIP_ONLY_BINARY",
-    "PIP_NO_BINARY",
-    "PIP_PREFER_BINARY",
-    "PIP_TIMEOUT",
-    "PIP_RETRIES",
-    "PIP_PROGRESS_BAR",
-    "PIP_QUIET",
-    "PIP_VERBOSE",
-    "PIP_NO_INPUT",
-    "PIP_REQUIRE_VIRTUALENV",
-    "PIP_NO_BUILD_ISOLATION",
-    "PIP_TRUSTED_HOST",
-    "UV_NO_CACHE",
-    "UV_CACHE_DIR",
-    "UV_PRERELEASE",
-    "UV_RESOLUTION",
-    "UV_INDEX_STRATEGY",
-    "UV_HTTP_TIMEOUT",
-    "UV_NO_BUILD_ISOLATION",
-    "UV_COMPILE_BYTECODE",
-    "UV_LINK_MODE",
-    "UV_NO_PROGRESS",
-    "UV_CONCURRENT_DOWNLOADS",
-    "UV_CONCURRENT_BUILDS",
-    "UV_CONCURRENT_INSTALLS",
-    "UV_INSECURE_HOST",
-    "UV_NATIVE_TLS",
-];
-
-#[derive(Debug, Clone, Copy)]
-enum Kind {
-    Index,
-    Links,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Listed {
-    One(Kind),
-    Spaced(Kind),
-    Comma(Kind),
-}
-
 /// The tools' tables of a `pyproject.toml`.
 #[derive(Debug, Default, Deserialize)]
 struct Tools {
     uv: Option<Strict<UvSettings>>,
     poetry: Option<Strict<Poetry>>,
-    pdm: Option<Strict<Pdm>>,
-    rye: Option<Strict<Rye>>,
-    pixi: Option<Value>,
-    hatch: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -882,32 +526,6 @@ pub(crate) fn discover(path: &str, files: &Files) -> Discovery {
             Some(_) => origins.uncertain.push(unreadable(&file)),
             None => {}
         }
-        let file = join(dir, "pdm.toml");
-        match load::<PdmConfig>(files, &file) {
-            Some(Loaded::Read(config)) => pdm_config(&config, &file, &mut origins),
-            Some(Loaded::Unreadable) => origins.uncertain.push(unreadable(&file)),
-            None => {}
-        }
-        // PDM 2.29.8 still reads the legacy `.pdm.toml` over `pdm.toml`,
-        // one key at a time through its config setter, which rewrites
-        // `pdm.toml` and fails on a stored source. The Count does not
-        // reproduce that, so neither file decides where a package comes
-        // from while it is there.
-        let file = join(dir, PDM_LEGACY_CONFIG);
-        if files.contains_key(&file) {
-            origins.uncertain.push(unreadable(&file));
-        }
-        for (leaf, read) in [
-            ("pixi.toml", pixi_settings as fn(&Value, &str, &mut Origins)),
-            ("hatch.toml", hatch_settings),
-        ] {
-            let file = join(dir, leaf);
-            match load::<Value>(files, &file) {
-                Some(Loaded::Read(value)) => read(&value, &file, &mut origins),
-                Some(Loaded::Unreadable) => origins.uncertain.push(unreadable(&file)),
-                None => {}
-            }
-        }
     }
     let project_dir = dirs[0];
     // uv locks a workspace at its root: the nearest one whose `members` name
@@ -945,12 +563,10 @@ pub(crate) fn discover(path: &str, files: &Files) -> Discovery {
         });
     let uv_lock = join(root.unwrap_or(project_dir), "uv.lock");
     let poetry_lock = join(project_dir, "poetry.lock");
-    let pdm_lock = join(project_dir, "pdm.lock");
     let pylock = join(project_dir, "pylock.toml");
     for (lock, format) in [
         (&uv_lock, LockFormat::Uv),
         (&poetry_lock, LockFormat::Poetry),
-        (&pdm_lock, LockFormat::Pdm),
         (&pylock, LockFormat::Pylock),
     ] {
         if let Some(text) = files.get(lock) {
@@ -960,29 +576,10 @@ pub(crate) fn discover(path: &str, files: &Files) -> Discovery {
             }
         }
     }
-    let resolved_lock = [&uv_lock, &poetry_lock, &pdm_lock, &pylock]
+    let resolved_lock = [&uv_lock, &poetry_lock, &pylock]
         .into_iter()
         .find(|lock| files.contains_key(*lock))
         .cloned();
-    // A project PDM locks takes its packages from the indexes PDM searches,
-    // which `pdm.lock` does not record: those, and no others, are where a
-    // package may come from.
-    if resolved_lock.as_deref() == Some(pdm_lock.as_str()) {
-        let pyproject = files
-            .get(&join(project_dir, "pyproject.toml"))
-            .and_then(|text| text.read().ok());
-        let pdm_toml = files.get(&join(project_dir, "pdm.toml"));
-        let pdm_toml = match pdm_toml.map(|text| text.read()) {
-            Some(Ok(text)) => Some(Some(text)),
-            Some(Err(_)) => None,
-            None => Some(None),
-        };
-        if let (Some(pyproject), Some(pdm_toml)) = (pyproject, pdm_toml)
-            && let Some(indexes) = pdm_indexes(pyproject, pdm_toml)
-        {
-            origins.candidates = Some(indexes.iter().map(pdm_named).collect());
-        }
-    }
     Discovery {
         origins,
         resolved_lock,
@@ -1004,293 +601,6 @@ fn project_settings(tools: &Tools, file: &str, origins: &mut Origins) {
             .uncertain
             .push(unreadable(format!("[tool.poetry] in {file}"))),
         None => {}
-    }
-    match tools.pdm.as_ref() {
-        Some(Strict(Some(pdm))) => pdm_settings(pdm, file, origins),
-        Some(Strict(None)) => origins
-            .uncertain
-            .push(unreadable(format!("[tool.pdm] in {file}"))),
-        None => {}
-    }
-    match tools.rye.as_ref() {
-        Some(Strict(Some(rye))) => {
-            origins
-                .configured
-                .extend(rye.sources.iter().map(|source| match source.kind {
-                    RyeSourceType::Index => super::named(&source.url),
-                    RyeSourceType::FindLinks => find_links(&source.url),
-                }));
-        }
-        Some(Strict(None)) => origins
-            .uncertain
-            .push(unreadable(format!("[tool.rye] in {file}"))),
-        None => {}
-    }
-    if let Some(pixi) = &tools.pixi {
-        pixi_settings(pixi, file, origins);
-    }
-    if let Some(hatch) = &tools.hatch {
-        hatch_settings(hatch, file, origins);
-    }
-}
-
-/// What a PDM index names: a `find_links` page is no index the Count reads.
-fn pdm_named(index: &PdmIndex) -> Named {
-    if index.find_links {
-        find_links(&index.url)
-    } else {
-        super::named(&index.url)
-    }
-}
-
-/// The indexes `[tool.pdm]` configures: each source with a URL (one
-/// without takes it from PDM's configuration, read on its own, or is the
-/// default index), and an override that names a URL or path.
-fn pdm_settings(pdm: &Pdm, file: &str, origins: &mut Origins) {
-    for source in &pdm.source {
-        let Some(url) = &source.url else {
-            continue;
-        };
-        origins.configured.push(pdm_named(&PdmIndex {
-            name: source.name.clone(),
-            url: url.clone(),
-            find_links: source.kind == Some(PdmSourceType::FindLinks),
-        }));
-    }
-    let overrides = pdm.resolution.as_ref().map(|r| &r.overrides);
-    if overrides
-        .into_iter()
-        .flatten()
-        .any(|(_, value)| pdm_direct(value))
-    {
-        origins.configured.push(Named::Unusable(format!(
-            "a PDM override naming a URL or path in {file}"
-        )));
-    }
-}
-
-/// Whether a `[tool.pdm.resolution.overrides]` value can take its package
-/// from somewhere other than an index. PDM 2.29.8
-/// (`get_requirement_from_override`) reads a value with a URL scheme as a
-/// direct reference; then one `packaging`'s `SpecifierSet` accepts as
-/// specifiers, `===` with any string included; and anything else as
-/// `name==value`, which is a version or else a path requirement. A value is
-/// an index release only when it has no scheme and is a specifier set or a
-/// version; every other one is a URL, a path, or a form PDM rejects.
-fn pdm_direct(value: &str) -> bool {
-    url_scheme(value)
-        || !(specifier_set(value)
-            || pep440_rs::VersionSpecifier::from_str(&format!("=={value}")).is_ok())
-}
-
-/// Whether Python's `urlparse` finds a scheme in `value` (CPython 3.12):
-/// after leading C0 controls and spaces are stripped and tabs and newlines
-/// removed, a letter and then letters, digits, `+`, `-` or `.` up to the
-/// first `:`. Older CPythons find a scheme in no other value.
-fn url_scheme(value: &str) -> bool {
-    let value: String = value
-        .trim_start_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
-        .collect();
-    value.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
-}
-
-/// Whether `packaging`'s `SpecifierSet` accepts `value`: comma-separated
-/// specifiers, empty ones skipped, where `===` takes any string without
-/// whitespace, `;` or `)`. That string is taken as printable ASCII only,
-/// and other operators by `pep440_rs`, so a value this accepts PDM reads as
-/// specifiers or rejects.
-fn specifier_set(value: &str) -> bool {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .all(|item| match item.strip_prefix("===") {
-            Some(arbitrary) => arbitrary
-                .trim_start()
-                .chars()
-                .all(|c| c.is_ascii_graphic() && !matches!(c, ';' | ')')),
-            None => pep440_rs::VersionSpecifier::from_str(item).is_ok(),
-        })
-}
-
-/// The indexes PDM's project configuration stores: the default index and
-/// each source by name.
-fn pdm_config(config: &PdmConfig, file: &str, origins: &mut Origins) {
-    origins
-        .configured
-        .extend(config.pypi.url.as_deref().map(super::named));
-    for (name, source) in &config.pypi.sources {
-        match &source.0 {
-            Some(source) => origins.configured.extend(source.url.as_ref().map(|url| {
-                pdm_named(&PdmIndex {
-                    name: name.clone(),
-                    url: url.clone(),
-                    find_links: source.kind == Some(PdmSourceType::FindLinks),
-                })
-            })),
-            None => origins.uncertain.push(unreadable(format!(
-                "{} in {file}",
-                setting("PDM source", name)
-            ))),
-        }
-    }
-}
-
-/// The indexes Pixi settings name, in `[tool.pixi]` or `pixi.toml`: every
-/// `pypi-options` table, in any feature or target, and every PyPI
-/// dependency pinned to an index.
-fn pixi_settings(pixi: &Value, file: &str, origins: &mut Origins) {
-    match pixi {
-        Value::Object(map) => {
-            for (key, value) in map {
-                match key.as_str() {
-                    "pypi-options" => match serde_json::from_value::<PixiOptions>(value.clone()) {
-                        Ok(options) => {
-                            let configured = &mut origins.configured;
-                            configured.extend(options.index_url.as_deref().map(super::named));
-                            configured
-                                .extend(options.extra_index_urls.iter().map(|u| super::named(u)));
-                            configured.extend(
-                                options
-                                    .find_links
-                                    .iter()
-                                    .filter_map(|links| links.url.as_deref())
-                                    .map(find_links),
-                            );
-                        }
-                        Err(_) => origins
-                            .uncertain
-                            .push(unreadable(format!("Pixi PyPI options in {file}"))),
-                    },
-                    "pypi-dependencies" => {
-                        for dependency in value.as_object().into_iter().flat_map(|m| m.values()) {
-                            match dependency.get("index") {
-                                Some(Value::String(index)) => {
-                                    origins.configured.push(super::named(index));
-                                }
-                                Some(_) => origins.uncertain.push(unreadable(format!(
-                                    "a Pixi PyPI dependency's index in {file}"
-                                ))),
-                                None => {}
-                            }
-                        }
-                    }
-                    _ => pixi_settings(value, file, origins),
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                pixi_settings(item, file, origins);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The indexes a Hatch environment gives pip or uv through its variables,
-/// in `[tool.hatch]` or `hatch.toml`: every `env-vars` table, and every
-/// `{ key, value }` entry an override lists, in any environment. A pip or
-/// uv variable the Count does not know, or one whose value is not plain
-/// text, could move any package.
-fn hatch_settings(hatch: &Value, file: &str, origins: &mut Origins) {
-    fn variable(name: &str, value: Option<&Value>, file: &str, origins: &mut Origins) {
-        if !(name.starts_with("PIP_") || name.starts_with("UV_")) {
-            return;
-        }
-        if HATCH_IRRELEVANT_VARIABLES.contains(&name) {
-            return;
-        }
-        let Some((_, listed)) = HATCH_INDEX_VARIABLES
-            .iter()
-            .find(|(known, _)| *known == name)
-        else {
-            origins.uncertain.push(unreadable(format!(
-                "{} in {file}",
-                setting("Hatch environment variable", name)
-            )));
-            return;
-        };
-        let Some(Value::String(text)) = value else {
-            origins.uncertain.push(unreadable(format!(
-                "{} in {file}",
-                setting("Hatch environment variable", name)
-            )));
-            return;
-        };
-        let (kind, values): (Kind, Vec<&str>) = match listed {
-            Listed::One(kind) => (*kind, vec![text.trim()]),
-            Listed::Spaced(kind) => (*kind, text.split_whitespace().collect()),
-            Listed::Comma(kind) => (*kind, text.split([',', ' ']).collect()),
-        };
-        for value in values.into_iter().filter(|v| !v.is_empty()) {
-            // uv names an index `name=url`; a URL's own `=` comes after
-            // its scheme.
-            let value = match value.split_once('=') {
-                Some((name, url)) if !name.contains("://") => url,
-                _ => value,
-            };
-            origins.configured.push(match kind {
-                Kind::Index => super::named(value),
-                Kind::Links => find_links(value),
-            });
-        }
-    }
-    match hatch {
-        Value::Object(map) => {
-            for (key, value) in map {
-                if key == "pip-install-flags" {
-                    origins
-                        .uncertain
-                        .push(unreadable(format!("Hatch installer flags in {file}")));
-                } else if key == "env-vars" {
-                    match value {
-                        Value::Object(vars) => {
-                            for (name, value) in vars {
-                                variable(name, Some(value), file, origins);
-                            }
-                        }
-                        Value::Array(entries) => {
-                            for entry in entries {
-                                match entry.get("key").and_then(Value::as_str) {
-                                    Some(name) => {
-                                        variable(name, entry.get("value"), file, origins);
-                                    }
-                                    None => {
-                                        if let Value::String(entry) = entry {
-                                            let (name, value) =
-                                                entry.split_once('=').unwrap_or((entry, ""));
-                                            variable(
-                                                name,
-                                                Some(&Value::String(value.to_owned())),
-                                                file,
-                                                origins,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                } else {
-                    hatch_settings(value, file, origins);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                hatch_settings(item, file, origins);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1421,9 +731,6 @@ fn poetry_settings(poetry: &Poetry, origins: &mut Origins) {
 enum LockFormat {
     Uv,
     Poetry,
-    /// `pdm.lock`, which records no index: it decides nothing, but must
-    /// parse.
-    Pdm,
     /// A PEP 751 `pylock.toml`, which records each package's index.
     Pylock,
 }
@@ -1433,9 +740,6 @@ enum LockFormat {
 fn locked(text: &str, format: LockFormat) -> Option<BTreeMap<String, Origin>> {
     let doc = text.parse::<toml_edit::Document<String>>().ok()?;
     let mut origins = BTreeMap::<String, Vec<Origin>>::new();
-    if format == LockFormat::Pdm {
-        return Some(BTreeMap::new());
-    }
     let table = if format == LockFormat::Pylock {
         "packages"
     } else {
