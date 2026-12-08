@@ -790,8 +790,7 @@ fn a_separate_yaml_digest_field_the_form_cannot_add_is_refused() {
         Manager::Npm,
         patchula_manager::EditForm::Image {
             syntax: patchula_manager::Syntax::Yaml,
-            digest_pointer: Some("/0/image/digest".into()),
-            digest_field: patchula_manager::DigestField::Existing,
+            digest: patchula_manager::DigestField::Existing("/0/image/digest".into()),
             comment: false,
         },
         "/0/image/tag",
@@ -1144,118 +1143,123 @@ fn an_anchor_used_with_different_meanings_is_skipped() {
     );
 }
 
-/// The edits of every dependency `files` extracts from `path`, applied.
-fn replace_in(
-    manager: Manager,
-    files: &[(&str, &str)],
-    path: &str,
-    value: &str,
-    digest: Option<&str>,
-) -> Result<String, String> {
-    let read: patchula_manager::Files = files
-        .iter()
-        .map(|(path, text)| ((*path).to_owned(), (*text).into()))
-        .collect();
-    let text = read[path].read().unwrap();
-    let mut changes = Vec::new();
-    for dep in Scanner::new(&config(manager))
-        .unwrap()
-        .extract(&read)
-        .unwrap()
-        .dependencies
-        .iter()
-        .filter(|dep| dep.file == path)
-    {
-        changes.extend(edits(dep, text, value, digest)?);
-    }
-    apply(text, changes)
+/// A Helm values image map without a `digest` key takes its digest after
+/// the tag, as Renovate writes it, in block and flow maps, quoted or not.
+#[test]
+fn helm_values_pin_the_digest_after_a_tag_without_a_digest_key() {
+    let digest = format!("sha256:{}", "d".repeat(64));
+    let old = "image:\n  repository: nginx\n  tag: 1.25.0 # web\nsidecar:\n  repository: nginx\n  tag: \"1.25.0\"\njob: {repository: nginx, tag: '1.25.0'}\n";
+    assert_eq!(
+        replace(
+            Manager::HelmValues,
+            "values.yaml",
+            old,
+            "1.27.0",
+            Some(&digest)
+        ),
+        format!(
+            "image:\n  repository: nginx\n  tag: 1.27.0@{digest} # web\nsidecar:\n  repository: nginx\n  tag: \"1.27.0@{digest}\"\njob: {{repository: nginx, tag: '1.27.0@{digest}'}}\n"
+        )
+    );
+    // Pinning alone keeps the tag; an update without a digest moves it alone.
+    assert_eq!(
+        replace(
+            Manager::HelmValues,
+            "values.yaml",
+            old,
+            "1.25.0",
+            Some(&digest)
+        ),
+        old.replace("1.25.0", &format!("1.25.0@{digest}"))
+    );
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", old, "1.27.0", None),
+        old.replace("1.25.0", "1.27.0")
+    );
+    // A tag YAML reads as a number keeps its text, and is quoted only where
+    // the new tag alone would read as one.
+    let numeric = "image:\n  repository: nginx\n  tag: 1.10\n";
+    assert_eq!(
+        replace(
+            Manager::HelmValues,
+            "values.yaml",
+            numeric,
+            "1.10",
+            Some(&digest)
+        ),
+        format!("image:\n  repository: nginx\n  tag: 1.10@{digest}\n")
+    );
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", numeric, "1.11", None),
+        "image:\n  repository: nginx\n  tag: \"1.11\"\n"
+    );
 }
 
-/// A Helm values image map gains a `digest` field only when the chart
-/// beside the values reads it; an empty `digest` key is always filled.
-/// Without a chart that reads it, the image has no digest field and is
-/// never pinned. Kustomize's own `digest` field is always added.
+/// A tag that already holds its digest is read as that tag and digest, and
+/// both move together.
 #[test]
-fn helm_values_gain_a_digest_field_only_where_their_chart_reads_it() {
-    let digest = format!("sha256:{}", "d".repeat(64));
-    let values = "image:\n  repository: nginx\n  tag: 1.25.0 # web\nsidecar:\n  repository: busybox\n  tag: \"1.25.0\"\n  digest: \"\"\njob:\n  repository: redis\n  tag: 1.25.0\n";
-    let template = "image: \"{{ .Values.image.repository }}@{{ .Values.image.digest }}\"\n";
-    let chart = [
-        ("chart/Chart.yaml", "name: app\nversion: 1.0.0\n"),
-        ("chart/templates/deployment.yaml", template),
-        ("chart/values.yaml", values),
-    ];
-    let found = Scanner::new(&config(Manager::HelmValues))
-        .unwrap()
-        .extract(
-            &chart
-                .iter()
-                .map(|(path, text)| ((*path).to_owned(), (*text).into()))
-                .collect(),
-        )
-        .unwrap();
-    let unpinnable: Vec<_> = found
-        .dependencies
-        .iter()
-        .filter(|dep| dep.form.unpinnable().is_some())
-        .map(|dep| dep.name.as_str())
-        .collect();
-    assert_eq!(unpinnable, ["redis"]);
-    // The tag alone moves where no digest field is read.
-    assert_eq!(
-        replace_in(
-            Manager::HelmValues,
-            &chart,
-            "chart/values.yaml",
-            "1.27.0",
-            None
-        )
-        .unwrap(),
-        values.replace("1.25.0", "1.27.0")
+fn helm_values_move_a_digest_held_after_the_tag() {
+    let (a, b) = (
+        format!("sha256:{}", "a".repeat(64)),
+        format!("sha256:{}", "b".repeat(64)),
     );
-    let error = replace_in(
-        Manager::HelmValues,
-        &chart,
-        "chart/values.yaml",
-        "1.27.0",
-        Some(&digest),
-    )
-    .unwrap_err();
-    assert!(error.contains("chart/"), "{error}");
-    let pinned = values.replace("job:\n  repository: redis\n  tag: 1.25.0\n", "");
-    let chart = [chart[0], chart[1], ("chart/values.yaml", pinned.as_str())];
+    let old = format!(
+        "image:\n  registry: docker.io\n  repository: library/nginx\n  tag: \"1.25.0@{a}\"\n"
+    );
+    let deps = scan(Manager::HelmValues, "values.yaml", &old).dependencies;
+    assert_eq!(deps.len(), 1);
     assert_eq!(
-        replace_in(
+        (deps[0].package.as_str(), deps[0].current.as_str()),
+        ("docker.io/library/nginx", "1.25.0")
+    );
+    assert_eq!(deps[0].digest.as_deref(), Some(a.as_str()));
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", &old, "1.27.0", Some(&b)),
+        old.replace(&format!("1.25.0@{a}"), &format!("1.27.0@{b}"))
+    );
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", &old, "1.25.0", Some(&b)),
+        old.replace(&a, &b)
+    );
+    let error = edits(&deps[0], &old, "1.27.0", None).unwrap_err();
+    assert!(error.contains("cannot change a pinned image"), "{error}");
+    // An empty `digest` key beside it does not compete with it.
+    let empty = format!("image:\n  repository: nginx\n  tag: 1.25.0@{a}\n  digest: \"\"\n");
+    assert_eq!(
+        replace(
             Manager::HelmValues,
-            &chart,
-            "chart/values.yaml",
+            "values.yaml",
+            &empty,
             "1.27.0",
-            Some(&digest)
-        )
-        .unwrap(),
+            Some(&b)
+        ),
+        empty.replace(&format!("1.25.0@{a}"), &format!("1.27.0@{b}"))
+    );
+    // A digest after the tag and another in the key: no one of them is
+    // known to be the one the chart reads, so the image is skipped.
+    let both = format!("image:\n  repository: nginx\n  tag: 1.25.0@{a}\n  digest: {b}\n");
+    let found = scan(Manager::HelmValues, "values.yaml", &both);
+    assert!(found.dependencies.is_empty(), "{:?}", found.dependencies);
+    assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+}
+
+/// A `digest` key a Helm values map already has, empty or not, is filled or
+/// replaced in place, and the tag stays a tag. Kustomize's own `digest`
+/// field is added when absent.
+#[test]
+fn existing_digest_keys_are_filled_in_place() {
+    let (a, d) = (
+        format!("sha256:{}", "a".repeat(64)),
+        format!("sha256:{}", "d".repeat(64)),
+    );
+    let old = format!(
+        "image:\n  repository: nginx\n  tag: 1.25.0\n  digest: {a}\nsidecar:\n  repository: nginx\n  tag: \"1.25.0\"\n  digest: \"\"\njob:\n  repository: nginx\n  tag: 1.25.0\n  digest: # set by CI\n"
+    );
+    assert_eq!(
+        replace(Manager::HelmValues, "values.yaml", &old, "1.27.0", Some(&d)),
         format!(
-            "image:\n  repository: nginx\n  tag: 1.27.0 # web\n  digest: {digest}\nsidecar:\n  repository: busybox\n  tag: \"1.27.0\"\n  digest: \"{digest}\"\n"
+            "image:\n  repository: nginx\n  tag: 1.27.0\n  digest: {d}\nsidecar:\n  repository: nginx\n  tag: \"1.27.0\"\n  digest: \"{d}\"\njob:\n  repository: nginx\n  tag: 1.27.0\n  digest: {d} # set by CI\n"
         )
-    );
-    // Values with no chart beside them only fill the field they have.
-    let lone = [("deploy/values.yaml", pinned.as_str())];
-    let found = scan(Manager::HelmValues, "deploy/values.yaml", &pinned);
-    let unpinnable: Vec<_> = found
-        .dependencies
-        .iter()
-        .filter(|dep| dep.form.unpinnable().is_some())
-        .map(|dep| dep.name.as_str())
-        .collect();
-    assert_eq!(unpinnable, ["nginx"]);
-    assert!(
-        replace_in(
-            Manager::HelmValues,
-            &lone,
-            "deploy/values.yaml",
-            "1.27.0",
-            Some(&digest)
-        )
-        .is_err()
     );
     let old = "images:\n  - name: nginx\n    newTag: 1.25.0\n";
     assert_eq!(
@@ -1264,178 +1268,64 @@ fn helm_values_gain_a_digest_field_only_where_their_chart_reads_it() {
             "kustomization.yaml",
             old,
             "1.27.0",
-            Some(&digest)
+            Some(&d)
         ),
-        format!("images:\n  - name: nginx\n    newTag: 1.27.0\n    digest: {digest}\n")
+        format!("images:\n  - name: nginx\n    newTag: 1.27.0\n    digest: {d}\n")
     );
 }
 
-/// A parent chart's values under a vendored subchart's key, its alias or
-/// its name, gain a digest field when the subchart reads it.
+/// A Flux `HelmRelease`'s inline values pin their images after the tag, or
+/// in the `digest` key they have.
 #[test]
-fn helm_values_gain_a_digest_field_their_subchart_reads() {
+fn helm_release_values_pin_the_digest_after_the_tag() {
     let digest = format!("sha256:{}", "d".repeat(64));
-    let values = "prometheus-node-exporter:\n  image:\n    repository: quay.io/prometheus/node-exporter\n    tag: v1.9.0\nksm:\n  image:\n    repository: registry.k8s.io/kube-state-metrics\n    tag: v1.9.0\n";
-    let helper = "{{- define \"prometheus-node-exporter.image\" -}}\n{{- if .Values.image.digest -}}\n{{- printf \"%s@%s\" .Values.image.repository .Values.image.digest -}}\n{{- end -}}\n{{- end -}}\n";
-    let chart = [
-        (
-            "prometheus/Chart.yaml",
-            "name: prometheus\ndependencies:\n  - name: kube-state-metrics\n    alias: ksm\n",
-        ),
-        ("prometheus/values.yaml", values),
-        (
-            "prometheus/charts/prometheus-node-exporter/Chart.yaml",
-            "name: prometheus-node-exporter\n",
-        ),
-        (
-            "prometheus/charts/prometheus-node-exporter/templates/_helpers.tpl",
-            helper,
-        ),
-        (
-            "prometheus/charts/prometheus-node-exporter/templates/daemonset.yaml",
-            "image: {{ include \"prometheus-node-exporter.image\" . }}\n",
-        ),
-        (
-            "prometheus/charts/kube-state-metrics/Chart.yaml",
-            "name: kube-state-metrics\n",
-        ),
-        (
-            "prometheus/charts/kube-state-metrics/templates/deployment.yaml",
-            "image: {{ .Values.image.repository }}@{{ .Values.image.digest }}\n",
-        ),
-    ];
+    let old = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: web\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: web\n  values:\n    image:\n      repository: ghcr.io/example/web\n      tag: v1.25.0\n    worker:\n      image: {repository: ghcr.io/example/web, tag: v1.25.0, digest: ''}\n";
     assert_eq!(
-        replace_in(
-            Manager::HelmValues,
-            &chart,
-            "prometheus/values.yaml",
-            "v1.10.0",
+        replace(
+            Manager::Flux,
+            "apps/web.yaml",
+            old,
+            "v1.27.0",
             Some(&digest)
-        )
-        .unwrap(),
+        ),
         format!(
-            "prometheus-node-exporter:\n  image:\n    repository: quay.io/prometheus/node-exporter\n    tag: v1.10.0\n    digest: {digest}\nksm:\n  image:\n    repository: registry.k8s.io/kube-state-metrics\n    tag: v1.10.0\n    digest: {digest}\n"
+            "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: web\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: web\n  values:\n    image:\n      repository: ghcr.io/example/web\n      tag: v1.27.0@{digest}\n    worker:\n      image: {{repository: ghcr.io/example/web, tag: v1.27.0, digest: '{digest}'}}\n"
         )
-    );
-    // Without the alias, `ksm` is no subchart's key.
-    let chart = [
-        ("prometheus/Chart.yaml", "name: prometheus\n"),
-        chart[1],
-        chart[2],
-        chart[3],
-        chart[4],
-        chart[5],
-        chart[6],
-    ];
-    assert!(
-        replace_in(
-            Manager::HelmValues,
-            &chart,
-            "prometheus/values.yaml",
-            "v1.10.0",
-            Some(&digest)
-        )
-        .is_err()
     );
 }
 
-/// A Bitnami-style chart hands its image map to a shared helper that reads
-/// `.imageRoot.digest`, so an override file beside it gains the field. The
-/// chart's defaults declaring `digest: ""` count the same way.
+/// An image map or tag an alias reuses is pinned once, at its anchor, when
+/// every use keeps its digest after that tag.
 #[test]
-fn helm_values_gain_a_digest_field_a_shared_helper_reads() {
+fn an_aliased_helm_values_image_is_pinned_once_at_its_anchor() {
     let digest = format!("sha256:{}", "d".repeat(64));
-    let helper = "{{- define \"common.images.image\" -}}\n{{- $termination := .imageRoot.tag | toString -}}\n{{- if .imageRoot.digest }}{{- $termination = .imageRoot.digest -}}{{- end -}}\n{{- printf \"%s:%s\" .imageRoot.repository $termination -}}\n{{- end -}}\n";
-    let caller = "{{- define \"web.image\" -}}\n{{ include \"common.images.image\" (dict \"imageRoot\" .Values.image \"global\" .Values.global) }}\n{{- end -}}\n";
-    let overrides = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n";
-    let pinned =
-        format!("image:\n  repository: bitnami/nginx\n  tag: 1.27.0\n  digest: {digest}\n");
-    let pin = |files: &[(&str, &str)]| {
-        replace_in(
-            Manager::HelmValues,
-            files,
-            "web/values-prod.yaml",
-            "1.27.0",
-            Some(&digest),
-        )
-    };
-    let defaults = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n";
-    let chart = [
-        ("web/Chart.yaml", "name: web\nversion: 1.0.0\n"),
-        ("web/charts/common/templates/_images.tpl", helper),
-        ("web/templates/_helpers.tpl", caller),
-        (
-            "web/templates/deployment.yaml",
-            "image: {{ include \"web.image\" . }}\n",
-        ),
-        ("web/values.yaml", defaults),
-        ("web/values-prod.yaml", overrides),
-        ("web/charts/common/Chart.yaml", "name: common\n"),
-    ];
-    assert_eq!(pin(&chart).unwrap(), pinned);
-    // Without the helper, the defaults' empty `digest` key shows it is read.
-    let declared = "image:\n  repository: bitnami/nginx\n  tag: 1.25.0\n  digest: \"\"\n";
-    assert_eq!(
-        pin(&[
-            chart[0],
-            ("web/values.yaml", declared),
-            ("web/values-prod.yaml", overrides),
-        ])
-        .unwrap(),
-        pinned
-    );
-    // A helper only mentioned in a comment reads nothing.
-    let commented =
-        "{{/* include \"common.images.image\" (dict \"imageRoot\" .Values.image) */}}\n";
-    assert!(
-        pin(&[
-            chart[0],
-            chart[1],
-            ("web/templates/_helpers.tpl", commented),
-            chart[4],
-            chart[5],
-            chart[6],
-        ])
-        .is_err()
-    );
-}
-
-/// An image map an alias reuses is edited once, at its anchor, and gains a
-/// digest field only when the chart reads it through every alias.
-#[test]
-fn an_aliased_helm_values_image_gains_a_digest_only_where_every_use_reads_it() {
-    let digest = format!("sha256:{}", "d".repeat(64));
-    let values = "defaults: &img\n  repository: nginx\n  tag: 1.25.0\nimage: *img\n";
-    let reads = |template: &'static str| {
-        [
-            ("Chart.yaml", "name: app\n"),
-            ("templates/a.yaml", template),
-            ("values.yaml", values),
-        ]
-    };
-    assert_eq!(
-        replace_in(
-            Manager::HelmValues,
-            &reads("{{ .Values.image.digest }} {{ .Values.defaults.digest }}"),
-            "values.yaml",
-            "1.27.0",
-            Some(&digest)
-        )
-        .unwrap(),
-        format!(
-            "defaults: &img\n  repository: nginx\n  tag: 1.27.0\n  digest: {digest}\nimage: *img\n"
-        )
-    );
-    assert!(
-        replace_in(
-            Manager::HelmValues,
-            &reads("{{ .Values.image.digest }}"),
-            "values.yaml",
-            "1.27.0",
-            Some(&digest)
-        )
-        .is_err()
-    );
+    for old in [
+        "defaults: &img\n  repository: nginx\n  tag: 1.25.0\nimage: *img\n",
+        "web:\n  repository: nginx\n  tag: &tag 1.25.0\nworker:\n  repository: nginx\n  tag: *tag\n",
+    ] {
+        assert_eq!(
+            scan(Manager::HelmValues, "values.yaml", old)
+                .dependencies
+                .len(),
+            1
+        );
+        assert_eq!(
+            replace(
+                Manager::HelmValues,
+                "values.yaml",
+                old,
+                "1.27.0",
+                Some(&digest)
+            ),
+            old.replace("1.25.0", &format!("1.27.0@{digest}"))
+        );
+    }
+    // One use keeps its digest in a key, the other after the tag: pinning
+    // would write the digest in one place and leave the other behind.
+    let mixed = "web:\n  repository: nginx\n  tag: &tag 1.25.0\n  digest: \"\"\nworker:\n  repository: nginx\n  tag: *tag\n";
+    let found = scan(Manager::HelmValues, "values.yaml", mixed);
+    assert!(found.dependencies.is_empty(), "{:?}", found.dependencies);
+    assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
 }
 
 /// A tag anchor shared by images whose digests sit in separate fields has

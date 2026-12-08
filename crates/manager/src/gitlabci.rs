@@ -86,7 +86,7 @@ impl Scan<'_, '_> {
             image,
             location,
             Syntax::Yaml,
-            None,
+            DigestField::Reference,
         ) {
             self.out.push(dep);
         }

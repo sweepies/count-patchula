@@ -446,8 +446,7 @@ impl Workflow<'_, '_> {
             form: if image {
                 EditForm::Image {
                     syntax: Syntax::Yaml,
-                    digest_pointer: None,
-                    digest_field: DigestField::Existing,
+                    digest: DigestField::Reference,
                     comment: true,
                 }
             } else {

@@ -594,53 +594,19 @@ reads each service's `image`. Kubernetes reads workload images, Kustomize its
 Helm values files their `repository`/`tag`/`digest` maps. A pinned Kustomize
 image without a `digest` gains one beside its tag, since `digest` is
 Kustomize's own field. A Helm values map's `digest` key is filled or replaced
-when it is there, empty or not. One is added only when the chart those values
-belong to sits beside them in the repository (its `Chart.yaml` in the same
-directory) and reads the field: its own `values.yaml` or its
-`values.schema.json` declares it, a template action names it as
-`.Values.image.digest`, a template passes the image map to a helper as a
-`dict` key (`include "common.images.image" (dict "imageRoot" .Values.image)`)
-and the helper reads `.imageRoot.digest`, or a template runs a helper with
-its own `.` or `$` (`include "app.image" .`) and the helper reads
-`.Values.image.digest`. A `{{ block "app.image" . }}…{{ end }}` counts as a
-definition of `app.image` and a call of it in place, so its body reads the
-values it is given. Helm parses every template in the chart and its
-subcharts into one set, and when a helper is defined more than once, only
-the definition Helm parses last runs: the one closest to the top chart, and
-at one depth the one whose path, by chart name or dependency alias, sorts
-first. That definition is the one whose reads count, which also decides
-whether a later `define` replaces a `block`'s body. Comments, text outside
-`{{ }}`, `NOTES.txt`, and reads under a `with` or `range` that moves `.` do
-not count; their `{{ else }}` branches see the outer `.` again and do. A map
-reached only through a function's result, such as `with (merge …)`, or
-handed to a helper any way other than as a `dict` key or the whole `.`, does
-not count either. A map under a subchart's values key, such as
-`prometheus-node-exporter.image`, is the subchart's `image`: it gains the
-field when the subchart, unpacked under `charts/`, reads it by the same
-rules in its own templates, `values.yaml` or `values.schema.json`. The key is
-the dependency's `alias` in `Chart.yaml` (or `requirements.yaml`), or else
-the subchart's own `name`. A field under `global` counts when any subchart
-reads it there. A vendored subchart's own values file, such as
-`app/charts/web/values.yaml`, gains the field when the subchart's templates
-read it, using helpers from anywhere in the tree of the outermost chart that
-vendors it, such as a Bitnami-style `charts/common`. A packaged subchart
-(`charts/*.tgz`) is not read, and neither is a directory under `charts/`
-whose name starts with `_` or `.`, which Helm skips. A chart whose schema allows no
-unlisted keys would refuse `helm install` over a field it does not list, so
-the field is not added either when the schema reaches it through a keyword
-the Count does not evaluate, such as `allOf`, `anyOf`, `oneOf`, `if`,
-`patternProperties` or a `$ref` outside the file (a `#/…` one is followed), and
-one whose templates never read it would deploy the tag alone. Otherwise,
-including every `HelmRelease`'s inline values, the image is not pinned: its
-updates move the tag, and the report lists the pin as skipped with the
-reason. To pin it, add an empty `digest:` key where the chart reads one. ConfigMaps, Secrets
+when it is there, empty or not. A map without one, including a
+`HelmRelease`'s inline values, takes the digest after its tag
+(`tag: 1.27.0@sha256:…`), as Renovate writes it, and a tag that already
+holds a digest moves with it. A map whose tag holds a digest while its
+`digest` key holds another is skipped with the reason, since it is unclear
+which one the chart reads. ConfigMaps, Secrets
 and annotations are not dependencies. Templated images need concrete values;
 Helm templates are not rendered. A version or image reached through a YAML
 alias is edited once, at its anchor; one whose aliases serve different
 packages is skipped with the reason, since no one update suits every use, as
 is a tag anchor shared by images whose digests sit in separate fields, since
-moving it would leave a digest behind. A `digest` key reached through an
-alias is added only when the chart reads it at every alias. Image updates keep the tag's
+moving it would leave a digest behind, or by images of which some keep
+their digest in a `digest` key and others after the tag. Image updates keep the tag's
 [variant](/guide/versioning/#docker-tags).
 
 ### Generated Flux bundles {#flux-bundles}

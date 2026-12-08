@@ -192,15 +192,13 @@ fn image_edits(
     digest: Option<&str>,
 ) -> Result<Vec<Edit>, String> {
     let EditForm::Image {
-        digest_pointer,
-        digest_field,
+        digest: field,
         comment,
         ..
     } = &dep.form
     else {
         unreachable!("image_edits called for non-image edit form");
     };
-    let digest_pointer = digest_pointer.as_deref();
     let comment = *comment;
     if value.is_empty()
         || value.len() > 128
@@ -227,7 +225,8 @@ fn image_edits(
         return Err("cannot change a pinned image without its target digest".into());
     }
     let mut out = Vec::new();
-    let target = if let Some(pointer) = digest_pointer {
+    let target = if let DigestField::Existing(pointer) | DigestField::Insert(pointer) = field {
+        let pointer = pointer.as_str();
         if current != dep.current {
             return Err("image tag location mismatch".into());
         }
@@ -305,15 +304,11 @@ fn image_edits(
                 });
                 return Ok(out);
             }
-            match digest_field {
-                DigestField::Insert => {}
-                DigestField::Existing => {
-                    return Err(
-                        "this field has no digest beside it to add; pin the digest where the tool reads one"
-                            .into(),
-                    );
-                }
-                DigestField::Unread(reason) => return Err(reason.clone()),
+            if matches!(field, DigestField::Existing(_)) {
+                return Err(
+                    "this field has no digest beside it to add; pin the digest where the tool reads one"
+                        .into(),
+                );
             }
             if mapping.flow {
                 out.push(Edit {
@@ -356,6 +351,16 @@ fn image_edits(
             return Ok(out);
         }
         value.into()
+    } else if *field == DigestField::Tag {
+        // The tag alone, with the digest after it: `1.27.0@sha256:…`.
+        if current.split('@').next() != Some(dep.current.as_str()) {
+            return Err("image tag location mismatch".into());
+        }
+        let digest = digest.or(dep.digest.as_deref());
+        format!(
+            "{value}{}",
+            digest.map_or(String::new(), |d| format!("@{d}"))
+        )
     } else {
         let prefix = if current.starts_with("docker://") {
             "docker://"

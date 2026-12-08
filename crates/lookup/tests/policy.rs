@@ -1441,8 +1441,7 @@ fn image(digest: &str) -> Dependency {
         scheme: Scheme::Loose,
         form: EditForm::Image {
             syntax: Syntax::Bare,
-            digest_pointer: None,
-            digest_field: patchula_manager::DigestField::Existing,
+            digest: patchula_manager::DigestField::Reference,
             comment: false,
         },
         ..dependency("unused")
