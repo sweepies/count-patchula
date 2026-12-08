@@ -1,15 +1,14 @@
 //! Python lockfiles: `uv lock` for `uv.lock` and the `uv export` that wrote
-//! a `pylock.toml`, neither of which may build a package. `poetry.lock` and
-//! `pdm.lock` are refused.
+//! a `pylock.toml`, neither of which may build a package. `poetry.lock` is
+//! refused.
 //!
 //! A tool reads a package's metadata by building it whenever the metadata
 //! is not static, which runs the package's build backend: code the
 //! repository or the package chose. uv runs with `--no-build`, which stops
 //! every build except the workspace's own packages, so a workspace package
-//! whose metadata is not static is refused before uv starts. Poetry and PDM
-//! have no such setting for locking, and both load plugins (PDM also runs
-//! the project's hook scripts), so neither runs: an update that needs
-//! either lock moved is skipped with that reason instead.
+//! whose metadata is not static is refused before uv starts. Poetry has no
+//! such setting for locking, and loads plugins, so it never runs: an update
+//! that needs `poetry.lock` moved is skipped with that reason instead.
 use super::*;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
@@ -21,13 +20,10 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     output: Output::Default,
 };
 
-/// The locks no tool regenerates, with the tool that writes each.
-const REFUSED: &[(&str, &str)] = &[("poetry.lock", "Poetry"), ("pdm.lock", "PDM")];
-
-/// Why the `leaf` that `tool` writes, in `directory`, is not regenerated.
-pub(super) fn refused(leaf: &str, tool: &str, directory: &str) -> Failure {
+/// Why the `poetry.lock` in `directory` is not regenerated.
+fn refused(directory: &str) -> Failure {
     Failure::Refused(format!(
-        "{leaf} in {} is not regenerated: {tool} can build packages and load plugins while it locks, and the Count never runs repository or package code; uv locks without building, so a uv.lock is kept up to date",
+        "poetry.lock in {} is not regenerated: Poetry can build packages and load plugins while it locks, and the Count never runs repository or package code; uv locks without building, so a uv.lock is kept up to date",
         context::describe_dir(directory)
     ))
 }
@@ -294,8 +290,8 @@ impl Runner {
         jobs: &[&Job],
     ) -> Result<(), Failure> {
         let cwd = context.cwd();
-        if let Some((leaf, tool)) = REFUSED.iter().find(|(leaf, _)| cwd.join(leaf).is_file()) {
-            return Err(refused(leaf, tool, context.directory));
+        if cwd.join("poetry.lock").is_file() {
+            return Err(refused(context.directory));
         }
         let python = python(context.baseline, context.directory, context.versions)?;
         // uv reads basic credentials by host from `~/.netrc`, gone when the

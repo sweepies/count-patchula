@@ -85,38 +85,20 @@ pub(crate) const NODE_SETTINGS: &[&str] = &[".npmrc", ".yarnrc.yml"];
 pub(crate) const NODE_MANIFEST: &[&str] = &["package.json"];
 /// Python's lockfiles, in the order a run regenerates them: a
 /// `pylock.toml` uv exported is exported again from the new `uv.lock`.
-pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pdm.lock", "pylock.toml"];
+pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pylock.toml"];
 pub(crate) const PNPM_WORKSPACE: &[&str] = &["pnpm-workspace.yaml"];
 pub(crate) const BUN_LOCK: &[&str] = &["bun.lock"];
 /// Bun's own settings, which can name registries beside `NODE_SETTINGS`.
 pub(crate) const BUN_SETTINGS: &[&str] = &["bunfig.toml"];
 /// Python's settings files: `pyproject.toml`'s tool tables and the tool's
 /// own config, including `poetry.toml`, which `poetry lock` reads for its
-/// repositories, and `pdm.toml`, which `pdm lock` reads for its indexes,
-/// with PDM's legacy `.pdm.toml` over it. `pixi.toml` and `hatch.toml` are
-/// read for the indexes they name.
-pub(crate) const PYTHON_SETTINGS: &[&str] = &[
-    "pyproject.toml",
-    "uv.toml",
-    "poetry.toml",
-    "pdm.toml",
-    ".pdm.toml",
-    "pixi.toml",
-    "hatch.toml",
-];
+/// repositories.
+pub(crate) const PYTHON_SETTINGS: &[&str] = &["pyproject.toml", "uv.toml", "poetry.toml"];
 /// pip's own configuration, which `settings` covers but no index lookup
 /// reads.
 const PIP_SETTINGS: &[&str] = &["pip.conf", "pip.ini"];
-/// The Python files a tool run reads but never modifies; `pdm.toml` is
-/// PDM's project configuration, whose indexes its run follows, and a
-/// legacy `.pdm.toml` is checked out so the PDM run can refuse it.
-const PYTHON_READ: &[&str] = &[
-    ".python-version",
-    "uv.toml",
-    "poetry.toml",
-    "pdm.toml",
-    ".pdm.toml",
-];
+/// The Python files a tool run reads but never modifies.
+const PYTHON_READ: &[&str] = &[".python-version", "uv.toml", "poetry.toml"];
 /// A chart's locks: `helm dependency update` writes `requirements.lock`
 /// for a chart of `apiVersion: v1` and `Chart.lock` for any other.
 const HELM_LOCKS: &[&str] = &["Chart.lock", "requirements.lock"];
@@ -570,24 +552,14 @@ mod tests {
         /// in the hygiene check, not in the `public` partition's boundary.
         const UNSCANNED: &[(&[&str], &str)] = &[
             (
-                &["pdm.toml", ".pdm.toml"],
-                "not scanned yet: PDM repository passwords",
-            ),
-            (
                 &[".bundle/config"],
                 "not scanned yet: BUNDLE_<HOST> credentials",
             ),
             (&["settings.xml"], "not scanned yet: Maven server passwords"),
-            (&["pixi.toml"], "names channels and indexes only"),
-            (
-                &["hatch.toml"],
-                "Hatch reads publish credentials from user config",
-            ),
             (
                 &[
                     "uv.lock",
                     "poetry.lock",
-                    "pdm.lock",
                     "pylock.toml",
                     "Chart.lock",
                     "requirements.lock",

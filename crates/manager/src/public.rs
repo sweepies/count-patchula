@@ -473,15 +473,6 @@ fn uv_keys(path: &[String], key: &str) -> Rule {
     }
     Rule::Walk
 }
-/// The index settings a `[pypi-options]` table — pixi.toml's or
-/// `[tool.pixi]`'s — holds.
-fn pypi_options_key(key: &str) -> Rule {
-    match key {
-        "index-url" | "extra-index-urls" => Rule::Registry,
-        "find-links" => Rule::Location { local: true },
-        _ => Rule::Walk,
-    }
-}
 fn pyproject_rule(path: &[String], key: &str) -> Rule {
     if matches!(path, [table] if table == "project") && PROJECT_INERT.contains(&key)
         || TOOL_INERT.iter().any(|table| within(path, key, table))
@@ -491,15 +482,8 @@ fn pyproject_rule(path: &[String], key: &str) -> Rule {
     if let Some(below) = strip(path, &["tool", "uv"]) {
         return uv_keys(below, key);
     }
-    if matches!(path.last().map(String::as_str), Some("pypi-options")) {
-        return pypi_options_key(key);
-    }
-    // `[[tool.poetry.source]]` and `[[tool.pdm.source]]` name a package
-    // index in `url`.
-    if key == "url"
-        && matches!(path, [a, b, c] if a == "tool"
-            && (b == "poetry" || b == "pdm") && c == "source")
-    {
+    // `[[tool.poetry.source]]` names a package index in `url`.
+    if key == "url" && matches!(path, [a, b, c] if a == "tool" && b == "poetry" && c == "source") {
         return Rule::Registry;
     }
     Rule::Walk
@@ -511,19 +495,6 @@ fn uv_rule(path: &[String], key: &str) -> Rule {
 fn poetry_rule(path: &[String], key: &str) -> Rule {
     if matches!(path, [a, _] if a == "repositories") && key == "url" {
         return Rule::Registry;
-    }
-    Rule::Walk
-}
-/// pdm.toml's `[pypi]` `url` is the package index.
-fn pdm_rule(path: &[String], key: &str) -> Rule {
-    if matches!(path, [table] if table == "pypi") && key == "url" {
-        return Rule::Registry;
-    }
-    Rule::Walk
-}
-fn pixi_rule(path: &[String], key: &str) -> Rule {
-    if matches!(path, [table] if table == "pypi-options") {
-        return pypi_options_key(key);
     }
     Rule::Walk
 }
@@ -983,11 +954,7 @@ fn pypi_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
         "pyproject.toml" => toml_public(text, &crate::pypi::PYPI, pyproject_rule),
         "uv.toml" => toml_public(text, &crate::pypi::PYPI, uv_rule),
         "poetry.toml" => toml_public(text, &crate::pypi::PYPI, poetry_rule),
-        "pdm.toml" => toml_public(text, &crate::pypi::PYPI, pdm_rule),
-        // The Count does not read PDM's legacy configuration.
-        ".pdm.toml" => false,
-        "pixi.toml" => toml_public(text, &crate::pypi::PYPI, pixi_rule),
-        "hatch.toml" | "uv.lock" | "poetry.lock" | "pdm.lock" | "pylock.toml" => {
+        "uv.lock" | "poetry.lock" | "pylock.toml" => {
             toml_public(text, &crate::pypi::PYPI, no_rules)
         }
         _ => return None,
@@ -1224,10 +1191,6 @@ mod tests {
             "pyproject.toml",
             "uv.toml",
             "poetry.toml",
-            "pdm.toml",
-            ".pdm.toml",
-            "pixi.toml",
-            "hatch.toml",
             "pip.conf",
             "pip.ini",
             ".python-version",
@@ -1662,11 +1625,6 @@ mod tests {
             ),
             (
                 "pyproject.toml",
-                "[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-                false,
-            ),
-            (
-                "pyproject.toml",
                 "[tool.poetry.dependencies]\nx = { git = \"https://git.acme.dev/x.git\" }\n",
                 false,
             ),
@@ -1714,21 +1672,6 @@ mod tests {
             (
                 "uv.toml",
                 "[[index]]\nurl = \"https://pypi.acme.dev/simple\"\n",
-                false,
-            ),
-            (
-                "pdm.toml",
-                "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n",
-                false,
-            ),
-            (
-                "pixi.toml",
-                "[pypi-options]\nindex-url = \"https://pypi.acme.dev/simple\"\n",
-                false,
-            ),
-            (
-                "hatch.toml",
-                "[envs.default]\nenv-vars = { PIP_INDEX_URL = \"https://pypi.acme.dev/simple\" }\n",
                 false,
             ),
             (

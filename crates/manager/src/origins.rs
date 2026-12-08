@@ -140,11 +140,6 @@ pub(crate) struct Origins {
     /// Packages the declarations take from git, a path, a URL or a
     /// workspace member: never looked up.
     pub outside: BTreeSet<String>,
-    /// Every index the project's tool searches, when its lockfile records
-    /// none and its settings say exactly which: these, in place of the
-    /// public registry and `configured`, are where a package nothing else
-    /// decides may come from.
-    pub candidates: Option<Vec<Named>>,
 }
 
 impl Origins {
@@ -166,20 +161,8 @@ impl Origins {
         if let Some(origin) = Origin::of(declared.into_iter().chain(recorded)) {
             return origin;
         }
-        let candidates: Vec<Named> = match &self.candidates {
-            Some(candidates) => candidates.clone(),
-            None => std::iter::once(Named::Public)
-                .chain(self.configured.iter().cloned())
-                .collect(),
-        };
-        match Origin::of(candidates.into_iter().map(Origin::Index)) {
-            Some(origin) => origin,
-            // A tool that searches no index has none to give the package.
-            None if self.candidates.is_some() => {
-                Origin::Index(Named::Unusable("no index the tool searches".into()))
-            }
-            None => Origin::Index(Named::Public),
-        }
+        let candidates = std::iter::once(Named::Public).chain(self.configured.iter().cloned());
+        Origin::of(candidates.map(Origin::Index)).unwrap_or(Origin::Index(Named::Public))
     }
     /// Whether every registry a tool run could fetch from is a well-known
     /// public one: nothing configured or locked but `Named::Public`, and

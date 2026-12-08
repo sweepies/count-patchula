@@ -30,7 +30,7 @@ becomes `version: "3"`.
 | `helm-values` | `values*.yaml`, `*values.yaml` (each also `.yml`) | |
 | `helm` | `Chart.yaml`, `requirements.yaml` | `Chart.lock` or `requirements.lock`, with `helm dependency update` |
 | `terraform` | `*.tf`, `.terraform-version` | `.terraform.lock.hcl` |
-| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, a uv-exported `pylock.toml`; `poetry.lock` and `pdm.lock` are refused, and `Pipfile.lock` holds the update |
+| `pyproject` | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, a uv-exported `pylock.toml`; `poetry.lock` is refused, and `Pipfile.lock` holds the update |
 | `pre-commit` | `.pre-commit-config.yaml` | |
 | `devcontainer` | `devcontainer.json`, `.devcontainer.json` | |
 | `woodpecker` | `.woodpecker.yml`, `.woodpecker.yaml`, `.woodpecker/*.yml` and `*.yaml` | |
@@ -668,10 +668,11 @@ lock it, so an update whose `uv.lock` would need a build (a workspace package
 with `dynamic` metadata, or a dependency with only a source distribution) is
 skipped with the reason; see
 [lockfiles](/guide/lockfiles/#uv-and-bundler-run-no-repository-or-package-code).
-`poetry.lock` and `pdm.lock` are never regenerated: Poetry and PDM
-can build packages and load plugins while they lock, so an update that would
-move one is skipped with the reason; see
-[what is refused](/guide/lockfiles/#what-is-refused).
+`poetry.lock` is never regenerated: Poetry can build packages and load
+plugins while it locks, so an update that would move one is skipped with the
+reason; see [what is refused](/guide/lockfiles/#what-is-refused). PDM, Rye,
+Pixi and Hatch are not supported: their settings and `pdm.lock` are not
+read, and an update leaves `pdm.lock` as it was.
 
 pip requirements files are not maintained: each is listed as skipped, with
 the reason. pip takes each package from whatever index the

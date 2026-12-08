@@ -3362,56 +3362,6 @@ fn python_packages_come_from_what_their_lockfile_records() {
     assert_eq!(registry("ws/packages/lib/pyproject.toml", "acme-a"), acme);
 }
 
-/// A PDM override takes its package from outside any index when PDM 2.29.8
-/// reads its value as a URL (any value `urlparse` finds a scheme in), and
-/// the forms PDM rejects count so too; one that is a version or specifier,
-/// `===` with any string included, leaves PyPI the only index.
-#[test]
-fn pdm_overrides_naming_a_url_or_path_configure_a_non_index_source() {
-    let direct = [
-        "file:../vendor/acme-b",
-        "FILE:../vendor/acme-b",
-        "file:///srv/acme-b",
-        "git+file:/srv/acme-b",
-        "git+https://github.com/acme/b",
-        "https://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-        "C:/acme-b",
-        "acme-b @ file:../vendor/acme-b",
-        "../vendor/acme-b",
-        " https://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-        "ht\ttps://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-    ];
-    let index = [
-        "1.0",
-        ">=1,<2",
-        "==2.0",
-        "===1.0+local:x/y@z",
-        "===vendor/acme-b",
-        "=== C:/acme-b",
-        ">=1, ===a@b",
-    ];
-    let mut files = Files::new();
-    for (i, value) in direct.iter().chain(&index).enumerate() {
-        files.insert(
-            format!("p{i}/pyproject.toml"),
-            project(&format!(
-                "[tool.pdm.resolution.overrides]\nacme-b = {}\n",
-                toml_edit::Value::from(*value)
-            ))
-            .into(),
-        );
-    }
-    let extraction = python_scan(&files);
-    for (i, value) in direct.iter().chain(&index).enumerate() {
-        let found = python_registry(&extraction, &format!("p{i}/pyproject.toml"), "acme-a");
-        if i < direct.len() {
-            assert!(fails(found.clone()), "{value}: {found:?}");
-        } else {
-            assert_eq!(found, None, "{value}");
-        }
-    }
-}
-
 #[test]
 fn python_settings_the_count_cannot_read_fail_every_lookup() {
     let lock = uv_lock("acme-a", "{ registry = \"https://pypi.acme.dev/simple\" }");
@@ -3429,29 +3379,6 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
             "[project]\nname = \"p\"\ndependencies = [\"acme-a>=1\"]\n[[tool.poetry.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\npriority = \"some-new-priority\"\n".to_owned(),
             None,
         ),
-        (
-            "hatch",
-            project("[tool.hatch.envs.default.env-vars]\nPIP_CONFIG_FILE = \"pip.conf\"\n"),
-            None,
-        ),
-        (
-            "pixi",
-            project("[tool.pixi.feature.test.pypi-options]\nsome-new-option = \"https://pypi.acme.dev/simple\"\n"),
-            None,
-        ),
-        ("pdm", project(""), Some(("pdm.toml", "[pypi.acme]\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"))),
-        // PDM's legacy configuration, which PDM reads over `pdm.toml`.
-        ("pdmlegacy", project(""), Some((".pdm.toml", "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"))),
-        (
-            "pdmsource",
-            project("[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"),
-            None,
-        ),
-        (
-            "rye",
-            project("[[tool.rye.sources]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"),
-            None,
-        ),
         ("braces", "[tool.uv.workspace]\nmembers = [\"libs/{core,old}\"]\n".to_owned(), None),
         ("badlock", project(""), Some(("uv.lock", "version = [\n"))),
     ] {
@@ -3466,18 +3393,7 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
     }
     files.insert("braces/libs/core/pyproject.toml".into(), project("").into());
     let extraction = python_scan(&files);
-    for dir in [
-        "toml",
-        "key",
-        "indexkey",
-        "poetry",
-        "hatch",
-        "pixi",
-        "pdm",
-        "pdmlegacy",
-        "pdmsource",
-        "rye",
-    ] {
+    for dir in ["toml", "key", "indexkey", "poetry"] {
         let file = format!("{dir}/pyproject.toml");
         assert!(
             fails(python_registry(&extraction, &file, "acme-a")),
@@ -3505,148 +3421,6 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
     );
 }
 
-/// PDM, Rye, Pixi and Hatch index settings are read like uv's: a package a
-/// lockfile records comes from where it says, and one nothing records may
-/// come from any configured index. A project PDM locks searches exactly the
-/// indexes PDM would.
-#[test]
-fn pdm_rye_pixi_and_hatch_index_settings_are_read() {
-    let lock = uv_lock("acme-a", "{ registry = \"https://pypi.acme.dev/simple\" }");
-    let mut files = Files::new();
-    let settings = [
-        (
-            "hatch",
-            project(
-                "[tool.hatch.envs.default.overrides]\nplatform.linux.env-vars = [{ key = \"UV_INDEX_URL\", value = \"https://pypi.acme.dev/simple\" }]\n[tool.hatch.envs.test.env-vars]\nPIP_NO_CACHE_DIR = \"1\"\n",
-            ),
-            None,
-        ),
-        (
-            "pixi",
-            project(
-                "[tool.pixi.feature.test.pypi-options]\nindex-url = \"https://pypi.acme.dev/simple\"\nindex-strategy = \"first-index\"\n",
-            ),
-            None,
-        ),
-        (
-            "pdmtoml",
-            project(""),
-            Some((
-                "pdm.toml",
-                "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n[python]\nuse_venv = false\n",
-            )),
-        ),
-        (
-            "pdm",
-            project(
-                "[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\ninclude_packages = [\"acme-*\"]\n[tool.pdm.scripts]\nlint = \"ruff\"\n",
-            ),
-            None,
-        ),
-        (
-            "rye",
-            project(
-                "[tool.rye]\nmanaged = true\n[[tool.rye.sources]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-    ];
-    for (dir, pyproject, extra) in &settings {
-        for (variant, locked) in [("locked", true), ("open", false)] {
-            files.insert(
-                format!("{dir}-{variant}/pyproject.toml"),
-                pyproject.clone().into(),
-            );
-            if let Some((leaf, text)) = extra {
-                files.insert(format!("{dir}-{variant}/{leaf}"), (*text).into());
-            }
-            if locked {
-                files.insert(format!("{dir}-{variant}/uv.lock"), lock.clone().into());
-            }
-        }
-    }
-    // PDM takes the place of PyPI with a source named `pypi`, from the
-    // project or its `pdm.toml`; `pdm.lock` records no index.
-    let pdm_lock = "[metadata]\nlock_version = \"4.6.0\"\n[[package]]\nname = \"acme-a\"\nversion = \"1.0.0\"\n";
-    for (dir, pyproject, pdm_toml) in [
-        (
-            "pdm-replaced",
-            project(
-                "[[tool.pdm.source]]\nname = \"pypi\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-        (
-            "pdm-config",
-            project(""),
-            Some("[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"),
-        ),
-        (
-            "pdm-added",
-            project(
-                "[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-        // A stored source named `pypi` is the default index, merged into
-        // one, not searched beside it.
-        (
-            "pdm-stored-pypi",
-            project(""),
-            Some("[pypi.pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"),
-        ),
-        (
-            "pdm-stored-pypi-default",
-            project(""),
-            Some(
-                "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n[pypi.pypi]\nverify_ssl = true\n",
-            ),
-        ),
-        ("pdm-plain", project(""), None),
-    ] {
-        files.insert(format!("{dir}/pyproject.toml"), pyproject.into());
-        files.insert(format!("{dir}/pdm.lock"), pdm_lock.into());
-        if let Some(text) = pdm_toml {
-            files.insert(format!("{dir}/pdm.toml"), text.into());
-        }
-    }
-    let extraction = python_scan(&files);
-    let registry = |file: &str| python_registry(&extraction, file, "acme-a");
-    for (dir, _, _) in &settings {
-        assert_eq!(
-            registry(&format!("{dir}-locked/pyproject.toml")).as_deref(),
-            Some(ACME),
-            "{dir}"
-        );
-        assert!(
-            ambiguous(registry(&format!("{dir}-open/pyproject.toml"))),
-            "{dir}: {:?}",
-            registry(&format!("{dir}-open/pyproject.toml"))
-        );
-    }
-    assert_eq!(
-        registry("pdm-replaced/pyproject.toml").as_deref(),
-        Some(ACME)
-    );
-    assert_eq!(registry("pdm-config/pyproject.toml").as_deref(), Some(ACME));
-    for dir in ["pdm-stored-pypi", "pdm-stored-pypi-default"] {
-        assert_eq!(
-            registry(&format!("{dir}/pyproject.toml")).as_deref(),
-            Some(ACME),
-            "{dir}"
-        );
-    }
-    assert!(ambiguous(registry("pdm-added/pyproject.toml")));
-    assert_eq!(registry("pdm-plain/pyproject.toml"), None);
-    // `pdm.lock` gives the version the project is at.
-    let resolved = extraction
-        .dependencies
-        .iter()
-        .find(|d| d.file == "pdm-plain/pyproject.toml")
-        .and_then(|d| d.resolved.clone());
-    assert_eq!(resolved.as_deref(), Some("1.0.0"));
-}
-
 #[test]
 fn python_index_files_are_read_and_secrets_never_recorded() {
     let mut config = config();
@@ -3657,15 +3431,7 @@ fn python_index_files_are_read_and_secrets_never_recorded() {
         paths: pats(&["services/**/pyproject.toml"]),
     }];
     let scanner = Scanner::new(&config).unwrap();
-    for path in [
-        "pyproject.toml",
-        "uv.toml",
-        "uv.lock",
-        "poetry.lock",
-        "pdm.toml",
-        "pixi.toml",
-        "hatch.toml",
-    ] {
+    for path in ["pyproject.toml", "uv.toml", "uv.lock", "poetry.lock"] {
         assert!(scanner.needs(path), "{path}");
     }
     let with_index = |url: &str| project(&format!("[tool.uv]\nindex-url = \"{url}\"\n"));

@@ -20,7 +20,7 @@ commit. If the tool fails, nothing is published.
 | `go.sum` | Go | `go get <module>@<target>`, then `go mod download` or `go mod tidy` |
 | `.terraform.lock.hcl` | Terraform | `terraform providers lock` |
 | `uv.lock` | uv | `uv lock --no-build --upgrade-package <package>`, or `<package>==<target>` for a [lockfile-only update](#in-range-updates) |
-| `poetry.lock`, `pdm.lock` | none | not regenerated; see [what is refused](#what-is-refused) |
+| `poetry.lock` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `pylock.toml` | uv | the `uv export` its header records, again with `--no-build`, after `uv.lock`; see [pylock.toml](#pylocktoml) |
 | `Pipfile.lock` | none | not regenerated; see [what is refused](#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | Helm | `helm dependency update`; see [Helm](#helm) |
@@ -725,10 +725,9 @@ with a stale lock.
   packages, but not those, and pipenv has no setting that stops it, so no
   `Pipfile.lock` is regenerated. An update to a project with a
   `Pipfile.lock` beside it holds as lockfile-pending.
-- **`poetry.lock` and `pdm.lock`.** Poetry and PDM build a package whose
-  metadata is not static to read it, which runs its build backend, and
-  load plugins while they lock (PDM also runs the project's hook scripts).
-  Neither has a setting that stops every build, so neither lock is
+- **`poetry.lock`.** Poetry builds a package whose metadata is not static
+  to read it, which runs its build backend, and loads plugins while it
+  locks. It has no setting that stops every build, so `poetry.lock` is not
   regenerated. An update or lockfile maintenance that would move one is
   skipped with the reason, before any tool runs, even for a `uv.lock`
   beside it. uv locks without building, so a project that wants its Python
