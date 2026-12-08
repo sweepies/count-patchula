@@ -3216,7 +3216,7 @@ fn ambiguous(found: Option<String>) -> bool {
 /// Whether a lookup for this registry fails: ambiguous, or something the
 /// Count cannot read from rather than an index URL.
 fn fails(found: Option<String>) -> bool {
-    found.is_some_and(|r| !r.starts_with("https://") && !r.starts_with("repositories: "))
+    found.is_some_and(|r| !r.starts_with("https://"))
 }
 
 const ACME: &str = "https://pypi.acme.dev/simple";
@@ -4582,12 +4582,8 @@ fn registry_of(manager: Manager, files: &[(&str, &str)], file: &str, name: &str)
         .map(|r| r.recorded().to_owned())
 }
 
-/// The Count cannot read the build: a settings file nothing names that
-/// moves lookups, a file a configuration or POM names that it does not
-/// read, or one it cannot parse. Every lookup fails. The order of the
-/// repositories the build does name is in `tests/repositories.rs`.
 #[test]
-fn maven_lookups_fail_when_the_count_cannot_read_the_build() {
+fn maven_lookups_fail_when_any_build_file_names_another_repository() {
     let pom = |extra: &str| {
         format!(
             "<project><modelVersion>4.0.0</modelVersion>{extra}<dependencies><dependency><groupId>com.acme</groupId><artifactId>lib</artifactId><version>1.0.0</version></dependency></dependencies></project>"
@@ -4610,9 +4606,29 @@ fn maven_lookups_fail_when_the_count_cannot_read_the_build() {
         "<build><plugins><plugin><groupId>org.acme</groupId><artifactId>release</artifactId><version>1</version><configuration><repository>releases</repository></configuration></plugin></plugins></build>",
     );
     assert_eq!(lookup(&[("pom.xml", &configured)]), None);
+    let private = pom(
+        "<repositories><repository><id>acme</id><url>https://bot:s3cr3t@repo.acme.dev/maven</url></repository></repositories>", // betterleaks:allow
+    );
+    let profile = pom(
+        "<profiles><profile><id>ci</id><repositories><repository><id>acme</id><url>https://repo.acme.dev/maven</url></repository></repositories></profile></profiles>",
+    );
+    let property = pom(
+        "<repositories><repository><id>acme</id><url>${acme.url}</url></repository></repositories>",
+    );
     let modules = pom("<modules><module>alt/build-pom.xml</module></modules>");
+    let relative_parent = pom(
+        "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version><relativePath>base.pom</relativePath></parent>",
+    );
     let mirror = "<settings><mirrors><mirror><id>acme</id><mirrorOf>*</mirrorOf><url>https://repo.acme.dev/maven</url></mirror></mirrors></settings>";
     for files in [
+        vec![("pom.xml", private.as_str())],
+        vec![("pom.xml", profile.as_str())],
+        vec![("pom.xml", property.as_str())],
+        // Another module's repository counts too.
+        vec![
+            ("pom.xml", plain.as_str()),
+            ("tools/pom.xml", private.as_str()),
+        ],
         vec![
             ("pom.xml", plain.as_str()),
             ("ci/maven-settings.xml", mirror),
@@ -4621,11 +4637,19 @@ fn maven_lookups_fail_when_the_count_cannot_read_the_build() {
             ("pom.xml", plain.as_str()),
             (".mvn/maven.config", "-s ci/elsewhere.xml"),
         ],
-        vec![("pom.xml", plain.as_str()), ("lib/pom.xml", UNREAD)],
         vec![
             ("pom.xml", plain.as_str()),
-            (".mvn/maven.config", "-Bs ci/elsewhere.xml"),
+            ("lib/pom.xml", UNREAD),
         ],
+        vec![
+            ("pom.xml", relative_parent.as_str()),
+            ("base.pom", private.as_str()),
+        ],
+        vec![(
+            "pom.xml",
+            pom("<repositories><repository><id>x</id><url>https://repo.maven.apache.org<!-- -->.evil.example/</url></repository></repositories>").as_str(),
+        )],
+        vec![("pom.xml", plain.as_str()), (".mvn/maven.config", "-Bs ci/elsewhere.xml")],
         vec![(
             "pom.xml",
             pom("<subprojects><subproject>missing</subproject></subprojects>").as_str(),
@@ -4645,6 +4669,10 @@ fn maven_lookups_fail_when_the_count_cannot_read_the_build() {
                 "<settings><mirrors><mirror><name>a&nbsp;b</name><url>https://repo.acme.dev</url></mirror></mirrors></settings>",
             ),
         ],
+        vec![
+            ("pom.xml", modules.as_str()),
+            ("alt/build-pom.xml", private.as_str()),
+        ],
         vec![("pom.xml", modules.as_str())],
     ] {
         let found = lookup(&files);
@@ -4653,12 +4681,8 @@ fn maven_lookups_fail_when_the_count_cannot_read_the_build() {
     }
 }
 
-/// Build logic the Count cannot read, or that adds repositories where it
-/// does not follow, fails every lookup of the build; public repositories
-/// alone keep the public lookups. The order of the repositories the build
-/// does declare is in `tests/repositories.rs`.
 #[test]
-fn gradle_lookups_fail_when_build_logic_adds_repositories_the_count_does_not_follow() {
+fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
     let build = |extra: &str| {
         format!(
             "plugins {{ java }}\n// maven {{ url = uri(\"https://old.acme.dev\") }}\nrepositories {{\n    mavenCentral()\n    google()\n}}\n{extra}\ndependencies {{\n    implementation(\"org.apache.maven:maven-core:3.9.0\")\n}}\n"
@@ -4723,7 +4747,16 @@ fn gradle_lookups_fail_when_build_logic_adds_repositories_the_count_does_not_fol
         ),
     ];
     assert_eq!(lookup(&copy), None);
+    let private = build("repositories { maven { url = uri(\"https://repo.acme.dev/maven\") } }");
     for files in [
+        vec![("build.gradle.kts", private.as_str())],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "settings.gradle.kts",
+                "dependencyResolutionManagement {\n    repositories { maven(\"https://repo.acme.dev\") }\n}\n",
+            ),
+        ],
         vec![
             ("build.gradle.kts", plain.as_str()),
             (
@@ -4756,6 +4789,13 @@ fn gradle_lookups_fail_when_build_logic_adds_repositories_the_count_does_not_fol
         vec![
             ("build.gradle.kts", plain.as_str()),
             ("lib/build.gradle", UNREAD),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "src/adservice/build.gradle",
+                "repositories { maven { url 'https://repo.acme.dev' } }\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
@@ -5934,6 +5974,61 @@ fn mise_unlisted_backends_read_the_parsed_options() {
             ("http:e[bin=e]", true),
         ]
     );
+}
+
+/// A repository besides Maven Central, Google's and the Gradle Plugin
+/// Portal fails every lookup of the build however it is filtered — the
+/// Count does not weigh `content` or `exclusiveContent` — and a warning
+/// says once which file and address did it. Spring Boot's Shibboleth
+/// repository, `includeGroup`s and all, fails the same way.
+#[test]
+fn gradle_another_repository_fails_every_lookup_once_named() {
+    let build = r#"plugins { id 'java' }
+repositories {
+    mavenCentral()
+    maven {
+        url = "https://build.shibboleth.net/maven/releases/"
+        content {
+            includeGroup "org.opensaml"
+            includeGroup "net.shibboleth"
+        }
+    }
+}
+dependencies {
+    implementation "org.springframework:spring-core:6.1.0"
+    implementation "org.opensaml:opensaml-core:4.3.0"
+}
+"#;
+    let files = read_files([("build.gradle".into(), build.into())]);
+    let mut config = config();
+    config.managers = vec![Manager::Gradle];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    assert_eq!(extraction.warnings.len(), 1, "{:?}", extraction.warnings);
+    let warning = &extraction.warnings[0];
+    assert!(
+        warning.message.contains("build.gradle")
+            && warning.message.contains("build.shibboleth.net")
+            && warning.message.contains("this build's lookups fail"),
+        "{warning}"
+    );
+    for name in [
+        "org.springframework:spring-core",
+        "org.opensaml:opensaml-core",
+    ] {
+        let reason = extraction
+            .dependencies
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .registry
+            .as_ref()
+            .map(|r| r.recorded())
+            .unwrap_or("");
+        assert!(
+            reason.contains("build.gradle") && reason.contains("build.shibboleth.net"),
+            "{name}: {reason}"
+        );
+    }
 }
 
 /// When the include chain runs past the read rounds, the file it still

@@ -398,25 +398,15 @@ impl Client {
     /// https URL; crates a Cargo sparse index (`sparse+https://…/`); Composer
     /// a repository or a `composer: ` list of them; NuGet a v3 feed or a
     /// `merged: ` list of feeds; RubyGems a gem source; Terraform a registry
-    /// host (`patchula_config::takes_registry`); Maven the repositories a
-    /// build tries in order; and a mise tool the source its backend's package
-    /// manager installs from (`mise_followed`). An ambiguous or unusable
-    /// registry fails without a request.
+    /// host (`patchula_config::takes_registry`); and a mise tool the source
+    /// its backend's package manager installs from (`mise_followed`). An
+    /// ambiguous or unusable registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
-        let mut repositories = None;
         let mut followed = None;
         if let Some(registry) = registry {
             match registry {
-                Registry::Repositories { urls, .. } if source == Source::Maven => {
-                    repositories = Some(urls.as_slice());
-                }
-                Registry::Repositories { recorded, .. } => {
-                    return Err(Error::Registry(format!(
-                        "cannot look up {package} where the repository says it comes from: {recorded}"
-                    )));
-                }
                 Registry::Ambiguous { indexes, .. } => {
                     return Err(Error::Registry(format!(
                         "{package} could come from several registries ({}); commit a lockfile that records where it comes from",
@@ -488,7 +478,7 @@ impl Client {
             },
             Source::Helm => self.helm(package).await,
             Source::ForgeTags => self.forge_tags(package).await,
-            Source::Maven => self.maven(repositories, package).await,
+            Source::Maven => self.maven(package).await,
             Source::Nuget => match index {
                 Some(feeds) => self.nuget_feeds(feeds, package).await,
                 None => self.nuget(package).await,

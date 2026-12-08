@@ -19,8 +19,8 @@ pub use pkl_project::{
 };
 pub mod settings;
 pub use package::{
-    COMPOSER, GOOGLE_MAVEN, MAVEN_CENTRAL, MERGED, NOT_CANONICAL, PackageId, Registry,
-    composer_pattern, join_package, maven_default, split_package, takes_registry, wildcard,
+    COMPOSER, MERGED, NOT_CANONICAL, PackageId, Registry, composer_pattern, join_package,
+    split_package, takes_registry, wildcard,
 };
 mod validate;
 mod virtual_files;

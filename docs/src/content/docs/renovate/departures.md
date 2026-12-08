@@ -87,11 +87,11 @@ See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-depend
 - **The Count:** Reads Composer repositories, path and inline repositories itself, but not VCS or artifact repositories: a package Composer would look for in one fails its lookup, unless `composer.lock` records it from a Composer registry or an `only` or `exclude` filter keeps the repository away from it. See [package registries](/guide/sources/#package-registries)
 - **Why:** A VCS repository serves whatever package its `composer.json` names, so the Count cannot tell which packages it shadows without reading its Git history, which he does not do yet
 
-### The first Maven repository that lists an artifact answers {#maven-repositories}
+### One other Maven repository fails every lookup {#maven-repositories}
 
 - **Renovate:** Queries every repository a POM, `settings.xml` or Gradle script names and merges what they list
-- **The Count:** Tries the repositories in the order Maven or Gradle does and takes the versions of the first that lists the artifact; one that refuses the request fails the lookup instead of passing it on. Gradle build logic that adds repositories outside the settings, build scripts and the scripts they apply (convention plugins, `afterEvaluate`) fails every lookup of that build. See [package registries](/guide/sources/#package-registries)
-- **Why:** Merging lists, or passing over a repository that refused, can propose a public artifact that shadows a private one of the same coordinates; and the Count reads build logic without running it
+- **The Count:** Looks artifacts up on Maven Central, Google's Maven repository and the Gradle Plugin Portal only when no build file in the repository names another repository; with one anywhere, every lookup of that build system fails — a warning names the file and repository once per build. See [package registries](/guide/sources/#package-registries)
+- **Why:** Maven and Gradle take an artifact from the first repository that has it and record nothing about which, so merging lists can propose a public artifact that shadows a private one of the same coordinates
 
 ### Registry credentials are operator settings {#registry-credentials}
 

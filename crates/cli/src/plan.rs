@@ -174,8 +174,6 @@ pub fn plan(local: &Local, updates: &[&Update]) -> Result<Plan, String> {
     ))
     .map_err(|e| format!("{e}"))?;
     let files = view.files;
-    // Parent POMs are not fetched: only a Maven dependency's registry
-    // depends on them, and matching a declaration does not read it.
     let dependencies = scanner.extract(&files)?.dependencies;
     let mut skipped = Vec::new();
     let mut claimed = BTreeMap::<(&str, usize), &Update>::new();
