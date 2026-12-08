@@ -644,7 +644,7 @@ async fn a_failed_plan_keeps_the_saved_controls() {
         )
         .is_err()
     );
-    engine.save_catalog_controls(&[work], now()).await.unwrap();
+    engine.save_catalog_controls(&[work]).await.unwrap();
     let kept = engine
         .cache
         .state::<Controls>(&engine.credential_scope("demo/app"))

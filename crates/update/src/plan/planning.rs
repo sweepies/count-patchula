@@ -3539,3 +3539,149 @@ fn a_batch_drops_a_member_whose_root_target_left() {
         BTreeSet::from(["crates/c/Cargo.toml"])
     );
 }
+
+/// `plan_controls` gives each plan's branch, update key and changes exactly
+/// as `plan` builds them, and fails with the same error.
+fn assert_controls_match(
+    repository: &Repository,
+    config: &Config,
+    dependencies: &[Dependency],
+    snapshot: &Snapshot,
+) {
+    for allow_pending in [false, true] {
+        let plans = crate::plan(
+            repository,
+            config,
+            dependencies,
+            snapshot,
+            allow_pending,
+            None,
+            monday(),
+        );
+        let controls =
+            crate::plan_controls(repository, config, dependencies, snapshot, allow_pending);
+        match (plans, controls) {
+            (Ok(plans), Ok(controls)) => {
+                let expected: Vec<_> = plans
+                    .iter()
+                    .map(|plan| crate::PlanControl {
+                        branch: plan.action().branch.clone(),
+                        update_key: plan.update_key(),
+                        changes: plan.changes().to_vec(),
+                    })
+                    .collect();
+                assert_eq!(controls, expected);
+            }
+            (Err(plan), Err(controls)) => assert_eq!(controls.to_string(), plan.to_string()),
+            (plans, controls) => panic!("plan gave {plans:?}, plan_controls {controls:?}"),
+        }
+    }
+}
+
+/// Ungrouped, grouped, security, windowed, pinned, two-track, held and
+/// failing plans all give the same controls through either entry point.
+#[test]
+fn plan_controls_match_the_plans() {
+    let manifest = |name: &str, deps: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{deps}")
+    };
+    let files = BTreeMap::from([
+        (
+            "Cargo.toml".to_string(),
+            manifest(
+                "app",
+                "tokio = \"1.0\"\nserde = \"1.0\"\nclap = \"4.0\"\nanyhow = \"1.0\"\nregex = \"1.0\"\nlog = \"0.4\"\n",
+            ),
+        ),
+        (
+            "a/Cargo.toml".to_string(),
+            manifest("a", "tokio = \"1.0\"\n"),
+        ),
+    ]);
+    let config = config();
+    let dependencies = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies;
+    let policy = |prefix: &str, windows: serde_json::Value| {
+        serde_json::json!({"waitHours": 0, "windows": windows, "merge": true,
+            "labels": ["dependencies", prefix], "commitPrefix": prefix,
+            "releaseNotes": true, "bodyNotes": ["read me"]})
+    };
+    let update = |value: &str, kind: &str, group: Option<&str>, fixes: &[&str]| {
+        serde_json::json!({"newValue": value, "newVersion": value.trim_start_matches('='),
+            "newDigest": null, "updateType": kind, "group": group, "fixes": fixes,
+            "policy": policy("chore(deps):", serde_json::json!([]))})
+    };
+    let dep = |name: &str, current: &str, updates: Vec<serde_json::Value>| {
+        serde_json::json!({
+            "manager": "cargo", "name": name, "package": name,
+            "current": {"value": current, "version": null, "digest": null},
+            "updates": updates,
+            "metadata": {"source": "crates", "kinds": ["production"], "locations": [],
+                "advisories": [{"id": "GHSA-test", "url": "https://example.com/GHSA-test"}]}
+        })
+    };
+    let mut windowed = update("=2.0.0", "major", None, &[]);
+    windowed["policy"] = policy(
+        "feat(deps):",
+        serde_json::json!([{"cron": ["0 0 1 1 *"], "zone": "UTC"}]),
+    );
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::json!([
+        {"path": "Cargo.toml", "dependencies": [
+            dep("tokio", "1.0", vec![update("=1.40.0", "minor", None, &[])]),
+            dep("serde", "1.0", vec![update("=1.0.200", "minor", Some("rust"), &[])]),
+            dep("clap", "4.0", vec![update("=4.5.0", "minor", Some("rust"), &[])]),
+            dep("anyhow", "1.0", vec![update("=1.0.90", "patch", None, &[]), windowed]),
+            dep("regex", "1.0", vec![update("=1.0.0", "pin", None, &[])]),
+            // The declaration already allows the target: the plan is held.
+            dep("log", "0.4", vec![update("0.4", "minor", None, &[])]),
+        ]},
+        {"path": "a/Cargo.toml", "dependencies": [
+            dep("tokio", "1.0", vec![update("=1.40.0", "minor", None, &["GHSA-test"])]),
+        ]},
+    ]))
+    .unwrap();
+    let snapshot = snapshot(&files);
+    let plans = crate::plan(
+        &repository,
+        &config,
+        &dependencies,
+        &snapshot,
+        false,
+        None,
+        monday(),
+    )
+    .unwrap();
+    assert!(plans.len() >= 5, "{plans:#?}");
+    assert!(plans.iter().any(|plan| plan.is_grouped()));
+    assert!(plans.iter().any(|plan| plan.action().reason.is_some()));
+    assert_controls_match(&repository, &config, &dependencies, &snapshot);
+
+    // A rule that cannot be evaluated holds the Cargo jobs.
+    assert_controls_match(
+        &repository,
+        &broken_current_rule(),
+        &dependencies,
+        &snapshot,
+    );
+
+    // A manifest whose mode the bot does not write is held.
+    let mut linked = snapshot.clone();
+    linked.files.get_mut("Cargo.toml").unwrap().mode = "120000".into();
+    assert_controls_match(&repository, &config, &dependencies, &linked);
+
+    // A manifest whose text was not kept fails both.
+    let mut unread = snapshot.clone();
+    unread.files.remove("a/Cargo.toml");
+    assert!(crate::plan_controls(&repository, &config, &dependencies, &unread, false).is_err());
+    assert_controls_match(&repository, &config, &dependencies, &unread);
+
+    // A report without its extraction commit fails both.
+    let mut uncommitted = repository.clone();
+    uncommitted.commit = None;
+    assert!(crate::plan_controls(&uncommitted, &config, &dependencies, &snapshot, false).is_err());
+    assert_controls_match(&uncommitted, &config, &dependencies, &snapshot);
+}

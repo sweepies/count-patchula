@@ -480,16 +480,7 @@ impl Plan {
         if self.is_maintenance() {
             return hash(format!("maintenance:{}", self.input_fingerprint).as_bytes());
         }
-        let targets: BTreeSet<_> = self
-            .changes
-            .iter()
-            .map(|c| (&c.source, &c.package, &c.value, &c.version, &c.digest))
-            .collect();
-        hash(
-            serde_json::to_string(&(&self.action.branch, targets))
-                .expect("serializable targets")
-                .as_bytes(),
-        )
+        update_key(&self.action.branch, &self.changes)
     }
     /// A rerun writes the plan again.
     pub(crate) fn request_retry(&mut self) {
@@ -839,6 +830,93 @@ pub fn plan(
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<Plan>, PlanError> {
+    each_branch(
+        repo,
+        config,
+        dependencies,
+        snapshot,
+        allow_pending,
+        |evaluator, identity, branch, items| {
+            let mut plan = build(
+                repo,
+                config,
+                evaluator,
+                snapshot,
+                allow_pending,
+                since,
+                now,
+                identity,
+                branch,
+                items,
+                Kind::Update,
+            )?;
+            if let Some(group) = group_of(identity) {
+                plan.members = Some(group_members(evaluator, dependencies, &group));
+            }
+            Ok(plan)
+        },
+    )
+}
+
+/// What the dashboard controls keep of a plan [`plan`] builds: its branch,
+/// update key and changes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PlanControl {
+    pub branch: String,
+    pub update_key: String,
+    pub changes: Vec<Change>,
+}
+
+/// The branch, update key and changes of each plan [`plan`] builds from the
+/// same inputs, failing exactly when it fails, without editing a file,
+/// building a lockfile job or hashing a fingerprint.
+pub fn plan_controls(
+    repo: &Repository,
+    config: &Config,
+    dependencies: &[Dependency],
+    snapshot: &Snapshot,
+    allow_pending: bool,
+) -> Result<Vec<PlanControl>, PlanError> {
+    each_branch(
+        repo,
+        config,
+        dependencies,
+        snapshot,
+        allow_pending,
+        |_, _, branch, items| {
+            // The only failures `build` returns rather than holding.
+            for item in items {
+                manifest(item, items, snapshot)?;
+            }
+            base_commit(repo)?;
+            let changes = changes(config, items, &Kind::Update);
+            Ok(PlanControl {
+                update_key: update_key(&branch, &changes),
+                branch,
+                changes,
+            })
+        },
+    )
+}
+
+/// Groups the reported updates into branches and names them, then calls
+/// `branch` with each one's evaluator, identity, branch name and items in
+/// branch order, stopping at the first failure. [`plan`] and
+/// [`plan_controls`] both go through it, so the controls always name the
+/// branches the plans do.
+fn each_branch<'a, T>(
+    repo: &'a Repository,
+    config: &Config,
+    dependencies: &'a [Dependency],
+    snapshot: &Snapshot,
+    allow_pending: bool,
+    mut branch: impl FnMut(
+        &patchula_lookup::Evaluator,
+        &str,
+        String,
+        &[Item<'a>],
+    ) -> Result<T, PlanError>,
+) -> Result<Vec<T>, PlanError> {
     let evaluator = evaluator(config, snapshot, dependencies)?;
     let mut package_names = PackageNames::new();
     for dep in dependencies {
@@ -929,36 +1007,20 @@ pub fn plan(
         *counts.entry(label.clone()).or_default() += 1;
     }
     let mut names = BTreeSet::new();
-    let mut plans = Vec::new();
+    let mut out = Vec::new();
     for (identity, mut label, items) in named {
         if counts[&label] > 1 {
             label = format!("{label}-{}", collision_suffix(&identity));
         }
-        let branch = branch_name(&config.prs.branch, &label)?;
+        let name = branch_name(&config.prs.branch, &label)?;
         // Only a hash collision, or a suffixed label equal to another
         // branch's own label, is left to refuse.
-        if !names.insert(branch.clone()) {
+        if !names.insert(name.clone()) {
             return Err(PlanError::BranchCollision);
         }
-        let mut plan = build(
-            repo,
-            config,
-            &evaluator,
-            snapshot,
-            allow_pending,
-            since,
-            now,
-            &identity,
-            branch,
-            &items,
-            Kind::Update,
-        )?;
-        if let Some(group) = group_of(&identity) {
-            plan.members = Some(group_members(&evaluator, dependencies, &group));
-        }
-        plans.push(plan);
+        out.push(branch(&evaluator, &identity, name, &items)?);
     }
-    Ok(plans)
+    Ok(out)
 }
 
 /// The group a plan identity names, when it is a group's.
@@ -1148,12 +1210,8 @@ fn build(
                 .or(update.new_digest.as_deref())
                 .unwrap_or(value)
         ));
-        // A lockfile-only package changes through its lockfile tool alone.
-        if no_manifest_edit(dep, update) || rides {
+        let Some(blob) = manifest(item, items, snapshot)? else {
             continue;
-        }
-        let Some(blob) = snapshot.files.get(&dep.file) else {
-            return Err(PlanError::MissingExtractedFile(dep.file.clone()));
         };
         if !matches!(blob.mode.as_str(), "100644" | "100755") {
             keep(
@@ -1179,46 +1237,7 @@ fn build(
         );
     }
     let prefix = prefixes.first().unwrap_or(&config.defaults.commit_prefix);
-    let changes: BTreeSet<Change> = items
-        .iter()
-        .map(|item| {
-            let u = item.update;
-            let p = u.policy.as_ref();
-            Change {
-                current_version: item.current_version.map(str::to_owned),
-                source: item.dep.source,
-                package: item.dep.package.clone(),
-                registry: item.dep.registry.clone(),
-                file: item.dep.file.clone(),
-                current: with_digest(&item.dep.current, item.dep.digest.as_deref()),
-                value: u.new_value.clone(),
-                version: u.new_version.clone(),
-                digest: u.new_digest.clone(),
-                kind: u.update_type,
-                // The batch is merged by a person unless explicitly
-                // configured otherwise.
-                merge: if matches!(kind, Kind::Batch(_)) {
-                    config.prs.batch_merge
-                } else {
-                    p.map_or(config.defaults.merge, |p| p.merge)
-                },
-                labels: p.map_or_else(|| config.defaults.labels.clone(), |p| p.labels.clone()),
-                release_notes: p.map_or(config.defaults.release_notes, |p| p.release_notes),
-                body_notes: p.map_or_else(
-                    || config.defaults.body_notes.clone(),
-                    |p| p.body_notes.clone(),
-                ),
-                advisories: item
-                    .advisories
-                    .iter()
-                    .filter(|a| u.fixes.contains(&a.id))
-                    .cloned()
-                    .collect(),
-                image: u.image.clone(),
-                via: item.via.to_vec(),
-            }
-        })
-        .collect();
+    let changes = changes(config, items, &kind);
     let mut message = match &kind {
         Kind::Batch(_) => format!(
             "{} batch of {} update{}",
@@ -1296,10 +1315,7 @@ fn build(
     let action = BranchAction {
         repository: repo.repository.clone(),
         branch,
-        base_commit: repo
-            .commit
-            .clone()
-            .ok_or(PlanError::MissingExtractionCommit)?,
+        base_commit: base_commit(repo)?.to_owned(),
         status: if hold.is_some() {
             BranchStatus::Skipped
         } else {
@@ -1327,12 +1343,98 @@ fn build(
         contents,
         identity: hash(identity.as_bytes()),
         fingerprint: fingerprint.clone(),
-        changes: changes.into_iter().collect(),
+        changes,
         stage,
         input_fingerprint: fingerprint,
         hold,
         ..Plan::new(action)
     })
+}
+
+/// The manifest `item` edits; `None` when its lockfile tool alone moves it
+/// or it rides its root entry's edit among `items`.
+fn manifest<'s>(
+    item: &Item<'_>,
+    items: &[Item<'_>],
+    snapshot: &'s Snapshot,
+) -> Result<Option<&'s contract::BaseFile>, PlanError> {
+    let dep = item.dep;
+    // A lockfile-only package changes through its lockfile tool alone.
+    if no_manifest_edit(dep, item.update) || rides_its_root(dep, items.iter().map(|i| i.dep)) {
+        return Ok(None);
+    }
+    snapshot
+        .files
+        .get(&dep.file)
+        .map(Some)
+        .ok_or_else(|| PlanError::MissingExtractedFile(dep.file.clone()))
+}
+
+/// The commit the repository was extracted at, which every branch is based on.
+fn base_commit(repo: &Repository) -> Result<&str, PlanError> {
+    repo.commit
+        .as_deref()
+        .ok_or(PlanError::MissingExtractionCommit)
+}
+
+/// A branch's changes, one per item, sorted. `kind` fixes their merge: a
+/// batch's is `prs.batchMerge`.
+fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
+    items
+        .iter()
+        .map(|item| {
+            let u = item.update;
+            let p = u.policy.as_ref();
+            Change {
+                current_version: item.current_version.map(str::to_owned),
+                source: item.dep.source,
+                package: item.dep.package.clone(),
+                registry: item.dep.registry.clone(),
+                file: item.dep.file.clone(),
+                current: with_digest(&item.dep.current, item.dep.digest.as_deref()),
+                value: u.new_value.clone(),
+                version: u.new_version.clone(),
+                digest: u.new_digest.clone(),
+                kind: u.update_type,
+                // The batch is merged by a person unless explicitly
+                // configured otherwise.
+                merge: if matches!(kind, Kind::Batch(_)) {
+                    config.prs.batch_merge
+                } else {
+                    p.map_or(config.defaults.merge, |p| p.merge)
+                },
+                labels: p.map_or_else(|| config.defaults.labels.clone(), |p| p.labels.clone()),
+                release_notes: p.map_or(config.defaults.release_notes, |p| p.release_notes),
+                body_notes: p.map_or_else(
+                    || config.defaults.body_notes.clone(),
+                    |p| p.body_notes.clone(),
+                ),
+                advisories: item
+                    .advisories
+                    .iter()
+                    .filter(|a| u.fixes.contains(&a.id))
+                    .cloned()
+                    .collect(),
+                image: u.image.clone(),
+                via: item.via.to_vec(),
+            }
+        })
+        .collect::<BTreeSet<Change>>()
+        .into_iter()
+        .collect()
+}
+
+/// The update key of a branch moving `changes`: see [`Plan::update_key`].
+fn update_key(branch: &str, changes: &[Change]) -> String {
+    let targets: BTreeSet<_> = changes
+        .iter()
+        .map(|c| (&c.source, &c.package, &c.value, &c.version, &c.digest))
+        .collect();
+    hash(
+        serde_json::to_string(&(branch, targets))
+            .expect("serializable targets")
+            .as_bytes(),
+    )
 }
 
 /// What a branch written with its lockfile pending is, as its report

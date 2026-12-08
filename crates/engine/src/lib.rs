@@ -604,13 +604,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 77;
+    const VERSION: u32 = 78;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 80;
+    const VERSION: u32 = 81;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -619,14 +619,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 80;
+    const VERSION: u32 = 81;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 77;
+    const VERSION: u32 = 78;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -1255,7 +1255,6 @@ impl Engine {
             );
             tail
         };
-        let lookups = tail.lookups;
         let work = tail.work;
         let after_g = self.github.stats().await;
         let after_h = self.http.stats();
@@ -1272,9 +1271,9 @@ impl Engine {
                     - before_h.not_modified,
                 cache_hits: after_h.cache_hits - before_h.cache_hits + after_g.not_modified
                     - before_g.not_modified
-                    + lookups.evidence.values().filter(|e| e.reused).count() as u64,
+                    + tail.reused,
                 extraction_hits: self.extraction_hits.load(Ordering::Relaxed) - before_hits,
-                lookups: lookups.catalogs.len() as u64,
+                lookups: tail.catalogs,
                 phase_micros: BTreeMap::from([
                     ("discovery".into(), discovery_time),
                     ("extraction".into(), extraction_time),
