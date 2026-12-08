@@ -221,7 +221,7 @@ pub(crate) fn repository_file(path: &str) -> bool {
 
 /// `named`, relative to the folder of `from`, as a repository path; none
 /// when it leaves the repository.
-pub(crate) fn relative(from: &str, named: &str) -> Option<String> {
+fn relative(from: &str, named: &str) -> Option<String> {
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
     for part in named.split(['/', '\\']) {
@@ -238,8 +238,8 @@ pub(crate) fn relative(from: &str, named: &str) -> Option<String> {
 
 /// The paths a module or parent named `named` from `from` can be: the file
 /// itself, and `pom.xml` in it when it is a folder.
-pub(crate) fn pom_at(from: &str, named: &str) -> Vec<String> {
-    let Some(path) = relative(from, named) else {
+fn pom_at(from: &str, named: &str) -> Vec<String> {
+    let Some(path) = relative(from, named.trim()) else {
         return Vec::new();
     };
     if path.to_ascii_lowercase().ends_with(".xml") {
@@ -251,7 +251,7 @@ pub(crate) fn pom_at(from: &str, named: &str) -> Vec<String> {
 
 /// An element's whole text, however comments split it; none when it holds
 /// elements.
-pub(crate) fn whole_text(node: roxmltree::Node<'_, '_>) -> Option<String> {
+fn whole_text(node: roxmltree::Node<'_, '_>) -> Option<String> {
     let mut out = String::new();
     for child in node.children() {
         if child.is_element() {
@@ -264,29 +264,8 @@ pub(crate) fn whole_text(node: roxmltree::Node<'_, '_>) -> Option<String> {
     Some(out.trim().to_owned())
 }
 
-/// `.mvn/maven.config`'s arguments as Maven 3.9 reads them: each line one
-/// argument, exactly as written, without empty lines and `#` comments. An
-/// option and its value on one line, as `-s settings.xml`, is one argument,
-/// whose value starts with the space.
-pub(crate) fn config_args(text: &str) -> Vec<&str> {
-    text.split(['\n', '\r'])
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect()
-}
-
-/// Whether Maven 3.9 rejects a `.mvn/maven.config` argument as an option
-/// it does not recognize: a long option whose name runs on past a space, as
-/// `--settings settings.xml` on one line.
-pub(crate) fn rejected(arg: &str) -> bool {
-    arg.strip_prefix("--").is_some_and(|long| {
-        long.split('=')
-            .next()
-            .is_some_and(|name| name.contains(char::is_whitespace))
-    })
-}
-
 /// Short `.mvn/maven.config` options that take no value, which commons-cli
-/// lets run together, as in `-Bssettings.xml`.
+/// lets run together, as in `-Bs settings.xml`.
 const FLAGS: &str = "BXeqoUNCcVvh";
 
 /// An option's value written in the same word, after an optional `=`.
@@ -297,7 +276,7 @@ fn value(tail: &str) -> Option<&str> {
 
 /// What one `.mvn/maven.config` option names: a settings file, a global
 /// settings file or a POM, with its value when written in the same word.
-pub(crate) fn file_option(word: &str) -> Option<(&'static str, Option<&str>)> {
+fn file_option(word: &str) -> Option<(&'static str, Option<&str>)> {
     if let Some(long) = word.strip_prefix("--") {
         let (name, value) = match long.split_once('=') {
             Some((name, value)) => (name, Some(value)),
@@ -336,14 +315,14 @@ pub(crate) fn file_option(word: &str) -> Option<(&'static str, Option<&str>)> {
 pub(crate) fn referenced(files: &Files) -> Vec<(String, Vec<String>, bool)> {
     let mut out = Vec::new();
     // An unread file names nothing more to read; the lookups it shapes fail
-    // through `maven_repositories::lookups`.
+    // through `private_repositories`.
     for (path, text) in files
         .iter()
         .filter_map(|(path, text)| Some((path, text.read().ok()?)))
     {
         if path == ".mvn/maven.config" || path.ends_with("/.mvn/maven.config") {
             let base = path.strip_suffix(".mvn/maven.config").unwrap_or("");
-            let mut words = config_args(text).into_iter();
+            let mut words = text.split_whitespace();
             while let Some(word) = words.next() {
                 let Some((option, value)) = file_option(word) else {
                     continue;
@@ -387,6 +366,98 @@ pub(crate) fn referenced(files: &Files) -> Vec<(String, Vec<String>, bool)> {
     out
 }
 
+/// Why a repository's Maven lookups cannot be taken to be Maven Central's:
+/// a repository or mirror besides Central and Google's in any POM (named
+/// `pom.xml` or named by another), in any profile, or in a settings file in
+/// the repository; settings or a POM `.mvn/maven.config` or a module names
+/// that the Count does not read; or a file it cannot read. Maven tries
+/// repositories in order and no file records which one served an artifact,
+/// so any other repository anywhere makes every lookup fail.
+pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repositories> {
+    use crate::origins::Named;
+    let mut out = crate::origins::Repositories::default();
+    let referenced = referenced(files);
+    for (from, targets, required) in &referenced {
+        if *required && !targets.iter().any(|target| files.contains_key(target)) {
+            out.close(format!(
+                "a file {from} names, which the Count does not read"
+            ));
+            return Some(out);
+        }
+    }
+    let poms: BTreeSet<&str> = referenced
+        .iter()
+        .flat_map(|(_, targets, _)| targets)
+        .map(String::as_str)
+        .filter(|target| files.contains_key(*target))
+        .collect();
+    for (path, text) in files
+        .iter()
+        .filter(|(path, _)| repository_file(path) || poms.contains(path.as_str()))
+    {
+        let text = match text.read() {
+            Ok(text) => text,
+            Err(unread) => {
+                out.close(unread.reason(path));
+                return Some(out);
+            }
+        };
+        if path.ends_with("maven.config") {
+            continue;
+        }
+        let Ok(document) = roxmltree::Document::parse(text) else {
+            // Another tool's file that only ends in `settings.xml`; one that
+            // looks like Maven's but does not parse here is not read.
+            if settings_file(path) && !poms.contains(path.as_str()) && !text.contains("<settings") {
+                continue;
+            }
+            out.close(Unread::Failed.reason(path));
+            return Some(out);
+        };
+        let root = document.root_element().tag_name().name();
+        if settings_file(path) && !poms.contains(path.as_str()) && root != "settings" {
+            continue;
+        }
+        for node in document.descendants().filter(|n| n.is_element()) {
+            let name = node.tag_name().name();
+            // A repository where Maven reads one, not a plugin's setting of
+            // the same name.
+            let list = node.parent_element().map(|p| p.tag_name().name());
+            if !matches!(
+                (name, list),
+                ("repository", Some("repositories"))
+                    | ("pluginRepository", Some("pluginRepositories"))
+                    | ("mirror", Some("mirrors"))
+            ) {
+                continue;
+            }
+            // Where the project deploys to is not where it resolves from.
+            if node
+                .ancestors()
+                .any(|a| a.tag_name().name() == "distributionManagement")
+            {
+                continue;
+            }
+            let url = node
+                .children()
+                .find(|c| c.tag_name().name() == "url")
+                .and_then(whole_text);
+            let public = url.as_ref().is_some_and(|url| {
+                Named::parse(url, &crate::gradle::MAVEN_PUBLIC) == Named::Public
+            });
+            if !public {
+                let reason = match url.as_deref().map(crate::redacted) {
+                    Some(url) => format!("a {name} in {path} at {url}"),
+                    None => format!("a {name} in {path}"),
+                };
+                out.close(reason);
+                return Some(out);
+            }
+        }
+    }
+    out.any().then_some(out)
+}
+
 pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
 
 pub(crate) struct Descriptor;
@@ -409,14 +480,12 @@ impl crate::Ecosystem for Descriptor {
         &self,
         _scanner: &'a Scanner,
         files: &'a Files,
-        shared: &'a Shared<'a>,
+        _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         Ok(Prepared::per_file(extract).with_finish(move |out| {
-            let (repositories, decider) = crate::maven_repositories::lookups(files, shared.parents);
-            repositories.apply(Manager::Maven, out, |dep| match &decider {
-                Some(decider) => decider.decide(dep),
-                None => Ok(None),
-            });
+            if let Some(repositories) = private_repositories(files) {
+                repositories.apply(Manager::Maven, out);
+            }
             Ok(())
         }))
     }

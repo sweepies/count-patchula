@@ -6,9 +6,7 @@ dependencies across 25 managers.
 
 - `mise run test` extracts the whole corpus offline and compares it with
   `tests/corpus-extraction.tsv`. A change to extraction shows up as a diff
-  in that file. Regenerate it with `mise run corpus:snapshot`. The parent
-  POMs its Maven builds fetch from Maven Central are in
-  `tests/corpus-parents`, unmodified copies of what Central serves.
+  in that file. Regenerate it with `mise run corpus:snapshot`.
 - On pull requests, CI also looks up every dependency against the live
   registries and plans every branch without writing (`mise run corpus:report`,
   which wraps `mise run corpus:check`, `patchula run --dry-run --dir .` in

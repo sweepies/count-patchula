@@ -489,23 +489,7 @@ fn corpus_proposals_match_their_snapshot() {
             files.insert(path, text.into());
         }
     }
-    // The parent POMs the corpus's Maven builds name from Maven Central, as
-    // Central serves them, stand in for the fetch the engine makes.
-    let parents = root.join("../corpus-parents");
-    let mut fetched = patchula_manager::RemotePoms::new();
-    loop {
-        let needs = scanner.maven_parents(&files, &fetched);
-        if needs.is_empty() {
-            break;
-        }
-        for need in needs {
-            let path = parents.join(format!("{}-{}.pom", need.artifact, need.version));
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|_| panic!("{} is missing", path.display()));
-            fetched.insert(need, patchula_manager::Fetched::Pom(text));
-        }
-    }
-    let extraction = scanner.extract_with(&files, &fetched).unwrap();
+    let extraction = scanner.extract(&files).unwrap();
     let now = chrono::DateTime::parse_from_rfc3339(NOW)
         .unwrap()
         .with_timezone(&chrono::Utc);

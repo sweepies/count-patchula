@@ -13,10 +13,7 @@
 //! Count reproduces (Composer's repository order, NuGet's merged sources, a
 //! plain Gemfile's sources), the declarations record that choice: a list of
 //! registries the lookup reads as the tool does (`patchula_config::COMPOSER`,
-//! `patchula_config::MERGED`); Maven and Gradle try the repositories a build
-//! declares in the order it declares them, which `maven_repositories` and
-//! `gradle_repositories` reproduce, and the lookup takes the first that has
-//! the artifact (`Tried`). Elsewhere the tool's lockfile says.
+//! `patchula_config::MERGED`). Elsewhere the tool's lockfile says.
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -258,90 +255,15 @@ pub(crate) fn skipped(manager: Manager, dropped: Vec<Dependency>, reason: &str) 
         .collect()
 }
 
-/// One repository a Maven or Gradle build tries for an artifact, in the
-/// build's order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Tried {
-    /// An https URL the lookup requests.
-    Url(String),
-    /// One the lookup cannot request, kept as written without secrets: a
-    /// variable the Count cannot resolve, plain http, a local folder, an
-    /// Ivy layout. A lookup that reaches it fails.
-    Unusable(String),
-}
-
-impl Tried {
-    /// The repository at `url`, as a build names it.
-    pub(crate) fn of(url: &str) -> Self {
-        match crate::registry_url(url) {
-            Some(url) => Self::Url(url),
-            None => Self::Unusable(crate::redacted(url.trim())),
-        }
-    }
-    fn recorded(&self) -> &str {
-        match self {
-            Self::Url(url) | Self::Unusable(url) => url,
-        }
-    }
-}
-
-/// The registry a Maven lookup of `package` records when the build tries
-/// `tried` for it, in order: none when that is the repository the lookup
-/// tries by default anyway (`patchula_config::maven_default`); the ordered
-/// list otherwise, public repositories or not, since a list that differs
-/// from the default answers differently. No repository at all fails the
-/// lookup.
-pub(crate) fn tried_registry(tried: &[Tried], package: &str) -> Result<Option<Registry>, String> {
-    let shown = patchula_config::split_package(package).map_or(package, |(_, name)| name);
-    if tried.is_empty() {
-        return Err(format!("no repository the build declares serves {shown}"));
-    }
-    if let [Tried::Url(only)] = tried
-        && canonical(only) == canonical(patchula_config::maven_default(package))
-    {
-        return Ok(None);
-    }
-    let urls: Vec<String> = tried.iter().map(|t| t.recorded().to_owned()).collect();
-    Ok(Some(Registry::repositories(&urls)))
-}
-
-/// A Maven repository URL with another name for the same public
-/// repository replaced by the one lookups use by default.
-fn canonical(url: &str) -> &str {
-    match url.trim_end_matches('/') {
-        "https://repo1.maven.org/maven2" => patchula_config::MAVEN_CENTRAL,
-        "https://maven.google.com" => patchula_config::GOOGLE_MAVEN,
-        url => url,
-    }
-}
-
-/// One registry for an artifact several projects or modules resolve: the
-/// same from each, or a failure saying they differ.
-pub(crate) fn agreed(
-    answers: impl IntoIterator<Item = Result<Option<Registry>, String>>,
-    differ: impl FnOnce() -> String,
-) -> Result<Option<Registry>, String> {
-    let mut agreed: Option<Result<Option<Registry>, String>> = None;
-    for answer in answers {
-        let answer = answer?;
-        match &agreed {
-            None => agreed = Some(Ok(answer)),
-            Some(Ok(seen)) if *seen == answer => {}
-            Some(_) => return Err(differ()),
-        }
-    }
-    agreed.unwrap_or_else(|| Err(differ()))
-}
-
 /// What a build's own repository declarations mean for its Maven lookups:
-/// once-per-build warnings, why every lookup fails when the Count cannot
-/// read the build, and otherwise the repositories each artifact's lookup
-/// tries.
+/// once-per-build warnings, and why every lookup fails when a repository's
+/// reach is unbounded or the Count cannot read the build.
 #[derive(Debug, Default)]
 pub(crate) struct Repositories {
-    /// Once-per-build warnings.
+    /// Once-per-build warnings naming each repository that is not public.
     pub warnings: Vec<String>,
-    /// Why every lookup fails, when the Count cannot read the build.
+    /// Why every lookup fails, when a repository's reach is unbounded or
+    /// the Count cannot read the build.
     pub closed: Option<String>,
 }
 
@@ -353,16 +275,13 @@ impl Repositories {
             .push(format!("{reason}; this build's lookups fail"));
         self.closed.get_or_insert(reason);
     }
-    /// Record these repository warnings on `out`, then give each of
-    /// `manager`'s Maven dependencies the registry `decide` finds for it,
-    /// or mark it unusable with the reason it gives — every one of them,
-    /// when the build's repositories are closed.
-    pub(crate) fn apply(
-        &self,
-        manager: Manager,
-        out: &mut crate::Extraction,
-        decide: impl Fn(&Dependency) -> Result<Option<Registry>, String>,
-    ) {
+    /// Whether anything makes a lookup fail.
+    pub(crate) fn any(&self) -> bool {
+        self.closed.is_some()
+    }
+    /// Record these repository warnings on `out` and mark `manager`'s Maven
+    /// dependencies unusable when the build's repositories are closed.
+    pub(crate) fn apply(&self, manager: Manager, out: &mut crate::Extraction) {
         out.warnings.extend(self.warnings.iter().map(|message| {
             crate::Warning::new(
                 crate::Scope::Source {
@@ -371,19 +290,15 @@ impl Repositories {
                 message.clone(),
             )
         }));
+        let Some(reason) = &self.closed else {
+            return;
+        };
         for dep in out
             .dependencies
             .iter_mut()
             .filter(|dep| dep.manager == manager && dep.source == Source::Maven)
         {
-            let decided = match &self.closed {
-                Some(reason) => Err(reason.clone()),
-                None => decide(dep),
-            };
-            dep.registry = match decided {
-                Ok(registry) => registry,
-                Err(reason) => Named::Unusable(reason).registry(),
-            };
+            dep.registry = Named::Unusable(reason.clone()).registry();
         }
     }
 }

@@ -34,7 +34,7 @@ nuget-flat	6	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,cra
 nuget-registration	6	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	98aed73e5135cdc3685ba87529a4ec8c408e41516c4b7b5a4468ea74a00b3a7f
 nuget-registration-page	6	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	98aed73e5135cdc3685ba87529a4ec8c408e41516c4b7b5a4468ea74a00b3a7f
 nuget-service-index	2	crates/datasource/src/nuget.rs,crates/http/src/derive.rs	serde,serde_json	f14fa59f35c05d973dea256dc6dcf64ebace821c4e6d7ef24f1d472538896ffe
-maven-metadata	6	crates/datasource/src/maven.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	261da913c4e333175359662e76560d49d62b9e9cb53ff14d81a943a59a25d9c9
+maven-metadata	7	crates/datasource/src/maven.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	629083440a73b6bdb3f20178bc5220ac2330675427ace4c8d57c58c4038eda13
 packagist-p2	6	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	d0898777774280a1141a195031198ed0a2598af719df8103003294ebd7a9921c
 composer-root	2	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	d0898777774280a1141a195031198ed0a2598af719df8103003294ebd7a9921c
 composer-include	2	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	d0898777774280a1141a195031198ed0a2598af719df8103003294ebd7a9921c
