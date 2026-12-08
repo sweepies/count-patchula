@@ -14,7 +14,7 @@ fn states() -> std::collections::BTreeMap<&'static str, u32> {
         (FileExtraction::NAMESPACE, FileExtraction::VERSION),
         (EvaluatedConfig::NAMESPACE, EvaluatedConfig::VERSION),
         (catalogs::Saved::NAMESPACE, catalogs::Saved::VERSION),
-        (catalogs::Controls::NAMESPACE, catalogs::Controls::VERSION),
+        (controls::Controls::NAMESPACE, controls::Controls::VERSION),
     ]
     .into_iter()
     .collect()
