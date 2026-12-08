@@ -220,3 +220,42 @@ fn workflows_run_no_multi_line_shell() {
         }
     }
 }
+
+/// Every image the bot's bodies embed from the repository's `assets/`
+/// exists there, so a rename or a removal cannot leave PRs and dashboards
+/// showing a broken image once a release tags the tree.
+#[test]
+fn embedded_assets_exist() {
+    let root = repo_root();
+    let sources = std::fs::read_dir(root.join("crates"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("src"))
+        .filter(|src| src.is_dir());
+    let mut seen = 0;
+    for file in sources
+        .flat_map(|src| files_under(&src, &[]))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+    {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            for (at, _) in line.match_indices("/assets/") {
+                let asset: String = line[at + "/assets/".len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || "._-/".contains(*c))
+                    .collect();
+                // A prefix such as `"/v<version>/assets/"` names no file.
+                if asset.is_empty() || asset.ends_with('/') {
+                    continue;
+                }
+                seen += 1;
+                assert!(
+                    root.join("assets").join(&asset).is_file(),
+                    "{}:{}: assets/{asset} does not exist",
+                    relative(&file),
+                    index + 1
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no embedded asset found; the scan is broken");
+}

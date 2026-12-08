@@ -1,0 +1,34 @@
+#!/usr/bin/env nu
+#MISE description="Print the release-notes line for a cache schema change: whether a release adds cache migrations since the latest release before it, which an older release cannot read back; prints nothing when it adds none"
+#USAGE arg "<ref>" help="The release or prerelease tag, or the commit to release"
+#USAGE flag "--release" help="Put the line at the top of the GitHub release <ref>'s notes instead of printing it; needs GH_TOKEN"
+
+# An older release refuses a cache whose schema is newer than its own, so a
+# release that migrates the cache is one an operator cannot roll back from
+# without the cache.sqlite from before the upgrade.
+def main [
+  ref: string # the tag or commit
+  --release
+] {
+  let previous = ^git describe --tags --abbrev=0 --match "v*" --exclude "*-*" $"($ref)^" | complete
+  if $previous.exit_code != 0 {
+    return
+  }
+  let before = schema ($previous.stdout | str trim)
+  let after = schema $ref
+  if $after <= $before {
+    return
+  }
+  let note = $"**Cache schema ($before) → ($after).** This release migrates the server's cache, and an older release refuses a cache at schema ($after): rolling back past it needs the `cache.sqlite` from before the upgrade, or an empty cache."
+  if $release {
+    let body = ^gh release view $ref --json body --jq .body
+    $"($note)\n\n($body)" | ^gh release edit $ref --notes-file -
+  } else {
+    print $note
+  }
+}
+
+# The cache schema at `ref`: the number of its migrations.
+def schema [ref: string]: nothing -> int {
+  ^git ls-tree --name-only $"($ref):crates/cache/src/migrations" | lines | where $it ends-with ".sql" | length
+}

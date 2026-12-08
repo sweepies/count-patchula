@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-#MISE description="Smoke-test the server image image:build loaded: user, annotations, tools, a first start that installs mise, the server and its volume, and lockfile tools from mise"
+#MISE description="Smoke-test the server image image:build loaded: user, annotations, tools, a first start that installs mise, the server and its volume as Docker and Kubernetes run it, an upgrade from the latest release, and lockfile tools from mise"
 #USAGE flag "--arch <arch>" default="amd64" help="Which patchula:smoke-<arch> image to run; arm64 runs under QEMU, so it only gets the quick checks" {
 #USAGE   choices "amd64" "arm64"
 #USAGE }
@@ -43,6 +43,7 @@ def main [--arch: string = "amd64"] {
   let work = mktemp -d -t patchula-smoke.XXXXXX
   let name = $"patchula-smoke-(random chars -l 6 | str lowercase)"
   let volume = $"($name)-data"
+  let upgrade = $"($name)-upgrade"
   let out = try {
     ^openssl genrsa -out $"($work)/app.pem" 2048
     ^openssl req -x509 -newkey rsa:2048 -nodes -keyout $"($work)/ca.key" -out $"($work)/ca.pem" -days 1 -subj "/CN=patchula-smoke-ca" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
@@ -54,16 +55,38 @@ def main [--arch: string = "amd64"] {
     ^chmod -R a+rX $work
     let credentials = [--env PATCHULA_APP_ID=12345 --env $"PATCHULA_APP_PRIVATE_KEY=(open --raw $'($work)/app.pem')" --env $"PATCHULA_WEBHOOK_SECRET=(random chars -l 32)"]
 
+    # The server runs in two shapes. Docker's: a named volume, which starts
+    # as the image's /var/lib/patchula, owned by 10001. Kubernetes': a
+    # read-only root, no capabilities, a /tmp emptyDir that fsGroup leaves
+    # root-owned, group 10001 and 2777 without the sticky bit, and a volume
+    # the pod's user owns that fsGroup left group-writable.
+    let kubernetes = [--read-only --cap-drop ALL --security-opt no-new-privileges --user "10001:10001" --tmpfs "/tmp:rw,mode=2777,uid=0,gid=10001"]
+    mkdir $"($work)/owned"
+    ^sudo chown 10001:10001 $"($work)/owned"
+    ^sudo chmod 2777 $"($work)/owned"
+    # The release this image replaces fills a volume first, and this image
+    # then starts on it, as an upgrade does.
+    let previous = "ghcr.io/sweepies/count-patchula:latest"
+    ^docker pull --quiet $previous
+    let shapes = [
+      [shape image data args];
+      [docker $image $volume []]
+      [kubernetes $image $"($work)/owned" $kubernetes]
+      ["previous release" $previous $upgrade []]
+    ]
+
     # The first start, against the real GitHub: the server installs mise into
     # the new volume with packslip, then stops, because GitHub does not know
     # the throwaway App. A token keeps packslip within GitHub's API limits on
-    # a shared runner.
+    # a shared runner. The shapes start at once, so the downloads overlap.
     let started = date now
-    let first = ^docker run --rm --env GITHUB_TOKEN --volume $"($volume):/var/lib/patchula" ...$credentials $image | complete
-    let installed = $first.stderr | lines | where $it =~ "lockfile tools run with this mise"
-    if ($installed | is-empty) { print ($first.stderr | lines | last 10 | str join "\n") }
-    check $"first start installs mise with packslip in (since $started)" ($first.exit_code != 0 and ($installed | length) == 1)
-    let mise = $installed | first | from json | get fields.mise
+    let firsts = $shapes | par-each --keep-order {|shape|
+      $shape | insert first (first-start $shape.image $shape.data ...$shape.args ...$credentials)
+    }
+    for shape in $firsts {
+      readied $shape.first $"($shape.shape): the first start installs mise with packslip in (since $started)"
+    }
+    let mise = $firsts | first | get first.mise
     let mise_version = ^docker run --rm --volume $"($volume):/var/lib/patchula" --entrypoint $mise $image --version | complete
     check $"($mise) runs \(($mise_version.stdout | str trim)\)" ($mise_version.exit_code == 0)
 
@@ -72,18 +95,26 @@ def main [--arch: string = "amd64"] {
     # serves one answer for api.github.com under a CA only this container
     # trusts.
     job spawn { cd $"($work)/www"; try { ^sudo openssl s_server -accept 443 -cert ../github.pem -key ../github.key -WWW -quiet } }
-    let started = date now
-    ^docker run --detach --name $name --add-host api.github.com:host-gateway --publish 127.0.0.1:18080:8080 --volume $"($volume):/var/lib/patchula" --volume $"($work)/ca.pem:/etc/smoke-ca.pem:ro" --env SSL_CERT_FILE=/etc/smoke-ca.pem ...$credentials $image
-    mut status = 0
-    for _ in 1..60 {
-      $status = ^curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/healthz | complete | get stdout | into int
-      if $status == 200 { break }
-      sleep 1sec
+    let github = [--add-host api.github.com:host-gateway --volume $"($work)/ca.pem:/etc/smoke-ca.pem:ro" --env SSL_CERT_FILE=/etc/smoke-ca.pem]
+    for shape in ($shapes | where image == $image) {
+      serve $name $image $shape.data [...$shape.args ...$github ...$credentials] $shape.shape
+      check $"($shape.shape): cache.sqlite in the volume" ((^docker exec $name test -f /var/lib/patchula/cache.sqlite | complete).exit_code == 0)
+      if $shape.shape == docker {
+        check "the documented health check command" ((^docker exec $name curl --fail --silent --show-error --output /dev/null http://127.0.0.1:8080/healthz | complete).exit_code == 0)
+      }
+      ^docker rm --force $name
     }
-    check $"/healthz answers 200 after (since $started)" ($status == 200)
-    check "the second start reuses the volume's mise" ((^docker logs $name | complete | get stderr | lines | where $it =~ "lockfile tools run with this mise" | length) == 1)
-    check "cache.sqlite in the volume" ((^docker exec $name test -f /var/lib/patchula/cache.sqlite | complete).exit_code == 0)
-    check "the documented health check command" ((^docker exec $name curl --fail --silent --show-error --output /dev/null http://127.0.0.1:8080/healthz | complete).exit_code == 0)
+
+    # The previous release serves from its volume, creating and migrating
+    # its cache. This image then starts on the same volume against the real
+    # GitHub, installing its own mise if the previous release's is not it,
+    # and serves: it migrates the cache further and finds its mise.
+    serve $name $previous $upgrade [...$github ...$credentials] "previous release"
+    ^docker rm --force $name
+    let started = date now
+    readied (first-start $image $upgrade ...$credentials) $"upgraded: the first start installs or reuses mise in (since $started)"
+    serve $name $image $upgrade [...$github ...$credentials] "upgraded"
+    ^docker rm --force $name
 
     # Tools go into the server's volume as user 10001, as the runner installs them.
     let started = date now
@@ -96,7 +127,41 @@ def main [--arch: string = "amd64"] {
   if $out != "passed" { print (^docker logs $name | complete | get stderr | lines | last 20 | str join "\n") }
   try { ^docker rm --force $name }
   try { ^sudo pkill -f "s_server -accept 443" }
-  try { ^docker volume rm $volume }
-  rm --recursive --force $work
+  try { ^docker volume rm $volume $upgrade }
+  try { ^sudo rm --recursive --force $work }
   if $out != "passed" { error make --unspanned {msg: $out} }
+}
+
+# Start `image` on `data` against the real GitHub, which does not know the
+# throwaway App, so the server stops after it readies its lockfile tools:
+# {mise, log}, where mise is the mise it readied, or null, and log is the
+# end of its log.
+def first-start [image: string, data: string, ...args: string] {
+  let run = ^docker run --rm --env GITHUB_TOKEN --volume $"($data):/var/lib/patchula" ...$args $image | complete
+  let installed = $run.stderr | lines | where $it =~ "lockfile tools run with this mise"
+  let mise = if $run.exit_code != 0 and ($installed | length) == 1 {
+    $installed | first | from json | get fields.mise
+  }
+  {mise: $mise, log: ($run.stderr | lines | last 10 | str join "\n")}
+}
+
+# Check that a first start readied its mise, showing its log when not.
+def readied [first: record, name: string] {
+  if $first.mise == null { print $first.log }
+  check $name ($first.mise != null)
+}
+
+# Run `image` on `data` as the container `name`, and check that /healthz
+# answers 200 within a minute and that it started with the volume's mise.
+def serve [name: string, image: string, data: string, args: list<string>, shape: string] {
+  let started = date now
+  ^docker run --detach --name $name --publish 127.0.0.1:18080:8080 --volume $"($data):/var/lib/patchula" ...$args $image
+  mut status = 0
+  for _ in 1..60 {
+    $status = ^curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/healthz | complete | get stdout | into int
+    if $status == 200 { break }
+    sleep 1sec
+  }
+  check $"($shape): /healthz answers 200 after (since $started)" ($status == 200)
+  check $"($shape): the server starts with the volume's mise" ((^docker logs $name | complete | get stderr | lines | where $it =~ "lockfile tools run with this mise" | length) == 1)
 }

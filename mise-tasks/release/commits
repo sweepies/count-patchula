@@ -14,5 +14,7 @@ def main [
   let range = if $since == null { $tag } else { $"($since)..($tag)" }
   let commits = ^git log --first-parent --format="%h%x09%s" $range | lines | parse "{sha}\t{subject}"
   let heading = if $since == null { "Commits:" } else { $"Commits since ($since):" }
-  [$heading ""] ++ ($commits | each {|c| $"- ($c.subject) \(($c.sha)\)" }) | str join "\n" | save --force $file
+  let schema = ^mise run --quiet release:schema-note $tag | str trim
+  let note = if ($schema | is-empty) { [] } else { [$schema ""] }
+  [...$note $heading ""] ++ ($commits | each {|c| $"- ($c.subject) \(($c.sha)\)" }) | str join "\n" | save --force $file
 }
