@@ -121,16 +121,21 @@ is relocked from that source by handing it to mise the way mise reads it:
   Lockfile maintenance leaves the tool as it is locked rather than bump it
   from crates.io.
 
-Safe mode sends no netrc login with mise's own requests for a project's
-tool. mise reads a pipx tool's dependency graph from its Python index at any
+Safe mode sends no netrc login with mise's own requests for a project's tool.
+mise reads a pipx tool's dependency graph from its Python index at any
 version, so a tool that follows an index the operator has a login for is not
 relocked: its update, and its lockfile maintenance, fail before mise starts,
 naming the host. A go tool that follows a proxy the operator has a login for
 is relocked only at a plain exact version (`1.2.3`, with no `v` or suffix),
 which mise locks without listing versions; its `GOPROXY` list then ends at
 that proxy, so a missing login fails rather than reach another proxy or
-`direct`. Any other update of it, and its maintenance, fail the same way. An npm registry keeps its
-login, which mise's embedded aube reads from the user `.npmrc`. Tools of one
+`direct`. Any other update of it, and its maintenance, fail the same way. The
+operator has a login for a source when any [registry
+entry](/guide/sources/#private-registries) covers it or a path below it: a
+token or a user and password, whatever its prefix, and even one whose secret
+could not be read. An npm registry keeps its login, which mise's embedded aube
+reads from the user `.npmrc`, when the entry that covers it is given to tools;
+any other entry for it fails the update before mise starts. Tools of one
 backend that one run would send to two sources, such as a followed pipx tool
 beside one from PyPI, fail the update.
 

@@ -3632,8 +3632,8 @@ fn mise_tool_job(package: &str, registry: &str) -> Job {
 }
 
 /// An update of followed pypi, go and cargo tools, each declared as `new`
-/// declares it, with the operator's basic credentials for the hosts of
-/// `logins`. With `graph`, the pipx tool's committed entry records a
+/// declares it, with the operator's credentials for the prefixes of
+/// `logins`, a token where one is written `bearer <prefix>`. With `graph`, the pipx tool's committed entry records a
 /// dependency graph. Returns the plan and what each `mise lock` saw.
 async fn followed_update(new: &str, graph: bool, logins: &[&str]) -> (Plan, Vec<SourceRun>) {
     let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
@@ -3678,7 +3678,20 @@ async fn followed_update(new: &str, graph: bool, logins: &[&str]) -> (Plan, Vec<
         .for_tools()
     };
     let temp = tempfile::tempdir().unwrap();
-    let logins: Vec<patchula_http::Credential> = logins.iter().map(|host| basic(host)).collect();
+    // A login written `bearer <prefix>` is a token, any other a user and
+    // password.
+    let logins: Vec<patchula_http::Credential> = logins
+        .iter()
+        .map(|login| match login.strip_prefix("bearer ") {
+            Some(prefix) => patchula_http::Credential::new(
+                prefix,
+                patchula_http::Auth::Bearer { token: "tk".into() },
+            )
+            .unwrap()
+            .for_tools(),
+            None => basic(login),
+        })
+        .collect();
     let runner = test_runner(temp.path(), executor.clone()).with_registries(&logins);
     let mut snapshot = snapshot(&files);
     let config = config();
@@ -3748,6 +3761,25 @@ async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
         "{env:?}"
     );
     assert!(netrc.is_none());
+    // A token, or an entry below the proxy, ends the list there too.
+    for login in [
+        "bearer https://proxy.acme.test",
+        "https://proxy.acme.test/example.com",
+    ] {
+        let (p, runs) = followed_update(
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            &[login],
+        )
+        .await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Planned,
+            "{login}: {:?}",
+            p.action()
+        );
+        assert_eq!(runs[0].0["GOPROXY"], "https://proxy.acme.test", "{login}");
+    }
     // A proxy with no login keeps the list as followed.
     let (_, runs) = followed_update(
         "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
@@ -3785,6 +3817,22 @@ async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
             "https://proxy.acme.test",
             "proxy.acme.test",
         ),
+        // Any entry that covers the source, or lies below it, is a login:
+        // a token, or a prefix with a path.
+        (exact, false, "bearer https://py.acme.test", "py.acme.test"),
+        (exact, false, "https://py.acme.test/simple", "py.acme.test"),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "bearer https://proxy.acme.test",
+            "proxy.acme.test",
+        ),
+        (
+            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
+            false,
+            "https://proxy.acme.test/example.com/acme",
+            "proxy.acme.test",
+        ),
     ] {
         let (p, runs) = followed_update(new, graph, &[login]).await;
         assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
@@ -3796,6 +3844,65 @@ async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
             p.action()
         );
         assert!(runs.is_empty(), "{runs:?}");
+    }
+}
+
+/// A followed npm registry gets its login in the npm user configuration,
+/// from the entry that covers it when the operator gives it to tools. An
+/// entry the run cannot hand aube, here one not given to tools, leaves the
+/// registry asked without a login, so the update fails before mise starts.
+#[tokio::test]
+async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
+    for tools in [true, false] {
+        let old = "[tools]\n\"npm:@acme/cli\" = '22.0.0'\n";
+        let lock = "lockfile_version = 1\n\n[[tools.\"npm:@acme/cli\"]]\nversion = \"22.0.0\"\nbackend = \"npm:@acme/cli\"\nspecifiers = [\"22.0.0\"]\n";
+        let files = BTreeMap::from([
+            ("mise.toml".to_string(), old.to_string()),
+            ("mise.lock".to_string(), lock.to_string()),
+        ]);
+        let executor = Arc::new(MiseFixture {
+            git: fixture(files.clone(), false, false),
+            fault: "",
+            calls: Mutex::new(Vec::new()),
+            tomls: Mutex::new(Vec::new()),
+        });
+        let entry = patchula_http::Credential::new(
+            "https://npm.acme.test",
+            patchula_http::Auth::Bearer { token: "tk".into() },
+        )
+        .unwrap();
+        let entry = if tools { entry.for_tools() } else { entry };
+        let temp = tempfile::tempdir().unwrap();
+        let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
+        let mut snapshot = snapshot(&files);
+        let config = config();
+        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+            .unwrap()
+            .unwrap();
+        p = Draft::from(p)
+            .update()
+            .lock_jobs(vec![mise_tool_job(
+                "npm:@acme/cli",
+                "https://npm.acme.test/",
+            )])
+            .edit(
+                "mise.toml",
+                old.replace("22.0.0", "24.0.0"),
+                FileAction {
+                    path: "mise.toml".into(),
+                    blob_sha: blob_sha(old),
+                    diff: String::new(),
+                },
+            )
+            .build();
+        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+        let refused = p
+            .action()
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("the operator's login for npm.acme.test"));
+        assert_eq!(refused, !tools, "{tools}: {:?}", p.action());
+        assert_eq!(executor.calls.lock().unwrap().is_empty(), !tools);
     }
 }
 

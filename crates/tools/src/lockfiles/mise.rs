@@ -1144,7 +1144,7 @@ impl Runner {
             entries.extend(used);
         }
         let (variables, _) = followed_sources(selected, manifest, sources)?;
-        let login = |proxy: &str| !self.netrc_for(&[proxy.to_owned()]).0.is_empty();
+        let login = |proxy: &str| self.has_login(proxy);
         env.extend(variables.into_iter().map(|(key, value)| {
             let value = if key == "GOPROXY" {
                 ending_at_login(&value, login)
@@ -1156,13 +1156,37 @@ impl Runner {
         Ok((env, credentials::Held::of(entries), written))
     }
 
+    /// Whether the source at `url` needs the operator's login: an operator
+    /// entry covers it, or one lies below it, whatever the entry's
+    /// authentication, prefix or whether its secret could be read. A URL
+    /// the Count cannot read counts as one.
+    fn has_login(&self, url: &str) -> bool {
+        let Ok(source) = reqwest::Url::parse(url) else {
+            return true;
+        };
+        patchula_http::entry_for(&self.entries, url).is_some()
+            || self.entries.iter().any(|entry| {
+                reqwest::Url::parse(entry.prefix()).is_ok_and(|prefix| {
+                    let base = source.path().trim_end_matches('/');
+                    prefix.scheme() == source.scheme()
+                        && prefix.host_str() == source.host_str()
+                        && prefix.port_or_known_default() == source.port_or_known_default()
+                        && prefix
+                            .path()
+                            .strip_prefix(base)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            })
+    }
+
     /// Fails a run that would need the operator's login for a followed
     /// Python index or Go proxy. `mise lock` runs in safe mode, which sends
     /// mise's own requests for a tool the project declares without a netrc
     /// login: it reads a pipx tool's files there for its dependency graph at
     /// any version, and lists a go tool's versions there for anything but an
     /// exact version (`exact`) or a bump. An npm registry keeps its login,
-    /// which aube reads from the npm user configuration.
+    /// which aube reads from the npm user configuration, when the run can
+    /// write it there.
     fn refuse_logged_in_sources(
         &self,
         selected: &BTreeSet<String>,
@@ -1187,10 +1211,29 @@ impl Runner {
             }
         };
         for key in selected {
-            let Some(url) = urls(key)
-                .into_iter()
-                .find(|url| !self.netrc_for(std::slice::from_ref(url)).0.is_empty())
-            else {
+            // A followed npm registry gets the login of the entry that covers
+            // it in the npm user configuration, when that entry is one the
+            // operator gives tools and writes as a token or user and
+            // password; any other would leave aube to ask without one.
+            if let Some((_, registry)) = sources.npm.get(key)
+                && self.has_login(registry)
+            {
+                let covering = patchula_http::entry_for(&self.entries, registry);
+                let written = patchula_http::entry_for(&self.registries, registry);
+                let usable = matches!((covering, written), (Some(covering), Some(written))
+                    if covering.scope() == written.scope() && written.auth.sends());
+                if !usable {
+                    let host = reqwest::Url::parse(registry)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_else(|| registry.clone());
+                    let name = manifest.get(key).map_or(key.as_str(), String::as_str);
+                    return Err(format!(
+                        "mise.lock is not regenerated: the operator's login for {host}, the private registry {name} follows, is not one mise lock can hand aube"
+                    ));
+                }
+            }
+            let Some(url) = urls(key).into_iter().find(|url| self.has_login(url)) else {
                 continue;
             };
             let host = reqwest::Url::parse(&url)
