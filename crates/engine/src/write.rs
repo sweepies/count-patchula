@@ -556,7 +556,9 @@ impl Write<'_> {
                         entry.registry.as_deref(),
                     )
                 }) {
-                    evaluated.insert(entry.key.clone(), entry.evaluated.clone());
+                    if let Some(hash) = entry.evaluated.hash() {
+                        evaluated.insert(entry.key.clone(), hash);
+                    }
                 }
             }
         }
@@ -609,7 +611,7 @@ impl Write<'_> {
                 continue;
             }
             let content = patchula_manager::hash_json(fresh).ok();
-            if content.as_deref() != evaluated.get(key).map(|hash| &**hash) {
+            if content.as_deref() != evaluated.get(key).copied() {
                 changed.insert(key.clone());
             }
         }
@@ -1037,8 +1039,30 @@ struct Reused {
     package: String,
     registry: Option<String>,
     key: super::LookupKey,
-    /// The content hash of the catalog the run evaluated.
-    evaluated: std::sync::Arc<str>,
+    /// The catalog the run evaluated.
+    evaluated: std::sync::Arc<Evaluated>,
+}
+
+/// A catalog the lookup served from a stored view, hashed only when a write
+/// carries one of its versions: most runs write none, so hashing every
+/// reused catalog up front was wasted work on a warm lookup.
+pub(super) struct Evaluated {
+    catalog: std::sync::Arc<patchula_datasource::Catalog>,
+    hash: std::sync::OnceLock<Option<String>>,
+}
+impl Evaluated {
+    pub(super) fn new(catalog: std::sync::Arc<patchula_datasource::Catalog>) -> Self {
+        Self {
+            catalog,
+            hash: std::sync::OnceLock::new(),
+        }
+    }
+    /// The catalog's content hash, computed on the first ask.
+    fn hash(&self) -> Option<&str> {
+        self.hash
+            .get_or_init(|| patchula_manager::hash_json(&*self.catalog).ok())
+            .as_deref()
+    }
 }
 
 /// The catalogs, as [`crate::inputs::catalog_key`]s, a pre-write re-read

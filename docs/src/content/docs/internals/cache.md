@@ -197,9 +197,10 @@ pick orders by. The [watch and input rows](#watch-and-input-rows) have their
 own tables and indexes (migration 020). A state row is one value, keyed by a
 namespace and a canonical-JSON scope. The value is JSON; a type that sets
 `COMPRESSED` (catalog views, which for an image with hundreds of thousands of
-tags run to tens of megabytes) keeps it zstd-compressed, serialized through
-the encoder and parsed through the decoder, so no run holds the whole JSON
-document in memory. A `State` implementation names its
+tags run to tens of megabytes) keeps it zstd-compressed. A write serializes
+through the encoder, so it never holds the whole JSON document; a read
+decompresses the row whole and parses the slice, which is much faster
+than parsing through the streaming decoder. A `State` implementation names its
 `NAMESPACE` and `VERSION`, forming `name@v{VERSION}` (with a dependency
 fingerprint for a code-versioned state, below), and declares the `Scope` struct
 whose named fields say what the entry is about.
@@ -219,8 +220,7 @@ replaces the row, so a repository's rows stay one per state however many
 commits it is scanned at. The commit a read asks for still comes from a head
 read under the run's own credential, as it did when the commit was part of
 the scope. `files` and `extract`, which can hold megabytes, are kept
-zstd-compressed (`COMPRESSED`), serialized through the encoder and parsed
-through the decoder.
+zstd-compressed (`COMPRESSED`).
 
 A value derived from an immutable input by this build's code — an evaluated
 config, an extraction, a parsed changelog, a `not-ours` verdict — sets

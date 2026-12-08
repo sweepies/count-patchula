@@ -135,9 +135,10 @@ published, yanked, deprecated or removed. Before a PR is opened or
 updated, the write reads live the catalog of every version a planned
 write carries (a proposal, or a batch target) where the lookup served that
 catalog from a stored view, and compares it with the catalog the run
-evaluated, by the same content hash a watch row keeps. The run keeps that
-hash per reused catalog, so the write never compares against a view the
-poller replaced meanwhile.
+evaluated, by the same content hash a watch row keeps. The run keeps each
+reused catalog it evaluated and hashes it only when a write carries one of
+its versions, so the write never compares against a view the poller
+replaced meanwhile, and a run that writes nothing hashes nothing.
 
 When any of them differs, the run settles and writes nothing derived from
 the stale catalog: the repository's write stops there and it ends

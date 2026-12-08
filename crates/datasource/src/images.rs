@@ -102,10 +102,19 @@ pub enum ImageSbom {
     Gone,
 }
 
-/// The stored form of an SBOM blob: what the Count reads, never the files.
+/// The stored form of an SBOM blob: the blob's digest, and what the Count
+/// reads from its SPDX 2.x document. A blob is immutable by its digest, so
+/// one that holds no such document is stored without one and never fetched
+/// again to learn the same.
+#[derive(Serialize, Deserialize)]
+struct StoredSbom {
+    sha256: String,
+    compact: Option<Compact>,
+}
+
+/// An SBOM document's compact form: what the Count reads, never the files.
 #[derive(Serialize, Deserialize)]
 struct Compact {
-    sha256: String,
     subjects: Vec<String>,
     generator: String,
     packages: usize,
@@ -181,7 +190,7 @@ fn compact_platform(
     .map_err(|_| Document)
 }
 pub(crate) const IMAGE_PLATFORM: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("image-platform", 10, compact_platform);
+    patchula_http::Derived::new("image-platform", 11, compact_platform);
 
 fn platform_name(os: &str, architecture: &str, variant: Option<&str>) -> String {
     match variant {
@@ -257,7 +266,7 @@ struct SbomDocument {
     #[serde(rename = "predicateType")]
     predicate_type: Option<String>,
     /// An in-toto statement's SPDX document.
-    predicate: Option<Spdx>,
+    predicate: Option<Predicate>,
     // A bare SPDX document's own fields, spelled out rather than flattened:
     // `flatten` would buffer every other field, packages included.
     #[serde(rename = "spdxVersion")]
@@ -268,6 +277,36 @@ struct SbomDocument {
     relationships: Vec<Relationship>,
     #[serde(default)]
     packages: Vec<SpdxPackage>,
+}
+/// An in-toto predicate: the SPDX document itself, or that document
+/// serialized into a JSON string, as cosign's attestations (distroless's
+/// among them) write it.
+struct Predicate(Spdx);
+impl<'de> Deserialize<'de> for Predicate {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Predicate;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an SPDX document, or one serialized as a string")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Predicate, A::Error> {
+                Spdx::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Predicate)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                text: &str,
+            ) -> std::result::Result<Predicate, E> {
+                serde_json::from_str(text).map(Predicate).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visit)
+    }
 }
 #[derive(Deserialize)]
 struct DsseEnvelope {
@@ -321,25 +360,41 @@ struct ExternalRef {
 }
 
 /// Read an SPDX 2.x document from a Sigstore bundle, a DSSE envelope, an
-/// in-toto statement, or on its own.
+/// in-toto statement, or on its own. Any other blob is stored without a
+/// compact form; only a body that fails to arrive is an error.
 fn compact_sbom(
     body: &mut dyn std::io::Read,
 ) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
     use patchula_http::CacheError::Document;
-    // The stored SBOM names its document's digest: the bytes are hashed as
-    // they stream to the parser, never read whole.
+    // The stored form names the blob's digest: the bytes are hashed as they
+    // stream to the parser, never read whole.
     let mut read = HashRead::new(body);
-    let mut document: SbomDocument =
-        patchula_http::conditional::json_document(&mut read).map_err(|_| Document)?;
-    let sha256 = read.digest();
+    let document = match patchula_http::conditional::json_document::<SbomDocument>(&mut read) {
+        Ok(document) => Some(document),
+        Err(error) if error.is_io() => return Err(Document),
+        Err(_) => {
+            // The parser stopped early; the digest still covers the whole blob.
+            std::io::copy(&mut read, &mut std::io::sink()).map_err(|_| Document)?;
+            None
+        }
+    };
+    let stored = StoredSbom {
+        sha256: read.digest(),
+        compact: document.and_then(compact),
+    };
+    serde_json::to_vec(&stored).map_err(|_| Document)
+}
+
+/// The compact form of a parsed document, when it holds an SPDX 2.x one.
+fn compact(mut document: SbomDocument) -> Option<Compact> {
     if let Some(payload) = document
         .dsse_envelope
         .as_ref()
         .and_then(|envelope| envelope.payload.as_deref())
         .or(document.payload.as_deref())
     {
-        let decoded = STANDARD.decode(payload).map_err(|_| Document)?;
-        document = serde_json::from_slice(&decoded).map_err(|_| Document)?;
+        let decoded = STANDARD.decode(payload).ok()?;
+        document = serde_json::from_slice(&decoded).ok()?;
     }
     let subjects = document
         .subject
@@ -347,13 +402,13 @@ fn compact_sbom(
         .filter_map(|s| s.digest.sha256)
         .collect();
     let spdx = match document.predicate {
-        Some(predicate) => {
+        Some(Predicate(predicate)) => {
             if !document
                 .predicate_type
                 .as_deref()
                 .is_some_and(is_spdx_predicate)
             {
-                return Err(Document);
+                return None;
             }
             predicate
         }
@@ -369,7 +424,7 @@ fn compact_sbom(
         .as_deref()
         .is_some_and(|v| v.starts_with("SPDX-2."))
     {
-        return Err(Document);
+        return None;
     }
     let generator = spdx
         .creation
@@ -386,7 +441,6 @@ fn compact_sbom(
         .filter_map(|r| r.element.as_deref())
         .collect();
     let mut compact = Compact {
-        sha256,
         subjects,
         sources_known: !derived.is_empty() || generator.contains("docker-scout"),
         generator,
@@ -456,10 +510,10 @@ fn compact_sbom(
             compact.sources.insert(source);
         }
     }
-    serde_json::to_vec(&compact).map_err(|_| Document)
+    Some(compact)
 }
 pub(crate) const SBOM_OS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("sbom-os", 10, compact_sbom);
+    patchula_http::Derived::new("sbom-os", 11, compact_sbom);
 
 /// OSV's ecosystem name for an OS release, when OSV covers it.
 fn ecosystem(kind: &str, namespace: &str, distro: Option<&(String, String)>) -> Option<String> {
@@ -893,7 +947,7 @@ impl Client {
 
     async fn sbom_blob(&self, host: &str, path: &str, layer: &Value) -> Result<Option<Compact>> {
         let digest = layer["digest"].as_str().ok_or(Error::Invalid)?;
-        let response = match self
+        let response = self
             .content(
                 host,
                 path,
@@ -903,17 +957,12 @@ impl Client {
                     derived: SBOM_OS,
                 },
             )
-            .await
-        {
-            Ok(response) => response,
-            Err(Error::Http(patchula_http::CacheError::Document)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let compact: Compact = serde_json::from_slice(&response.body)?;
-        if !format!("sha256:{}", compact.sha256).eq_ignore_ascii_case(digest) {
+            .await?;
+        let stored: StoredSbom = serde_json::from_slice(&response.body)?;
+        if !format!("sha256:{}", stored.sha256).eq_ignore_ascii_case(digest) {
             return Err(Error::Invalid);
         }
-        Ok(Some(compact))
+        Ok(stored.compact)
     }
 }
 
@@ -947,9 +996,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn parse(document: Value) -> Compact {
-        let bytes = compact_sbom(&mut &serde_json::to_vec(&document).unwrap()[..]).unwrap();
+    fn stored(body: &[u8]) -> StoredSbom {
+        let bytes = compact_sbom(&mut &body[..]).unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+    fn parse(document: Value) -> Compact {
+        stored(&serde_json::to_vec(&document).unwrap())
+            .compact
+            .unwrap_or_else(|| panic!("not read as an SBOM: {document}"))
+    }
+    fn other(body: &[u8]) -> bool {
+        use sha2::Digest;
+        let digest: String = sha2::Sha256::digest(body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let stored = stored(body);
+        stored.compact.is_none() && stored.sha256 == digest
     }
     fn package(purl: &str) -> Value {
         json!({"name": "x", "externalRefs": [{"referenceType": "purl", "referenceLocator": purl}]})
@@ -1050,12 +1113,54 @@ mod tests {
     #[test]
     fn other_predicates_are_not_sboms() {
         let provenance = json!({"predicateType": "https://slsa.dev/provenance/v1", "subject": [], "predicate": {}});
-        assert!(compact_sbom(&mut &serde_json::to_vec(&provenance).unwrap()[..]).is_err());
+        assert!(other(&serde_json::to_vec(&provenance).unwrap()));
         let message_signature = json!({
             "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
             "messageSignature": {"messageDigest": {"algorithm": "SHA2_256", "digest": "AA=="}, "signature": "AA=="}
         });
-        assert!(compact_sbom(&mut &serde_json::to_vec(&message_signature).unwrap()[..]).is_err());
+        assert!(other(&serde_json::to_vec(&message_signature).unwrap()));
+    }
+
+    /// A blob that is not JSON at all, or stops partway, is stored as not an
+    /// SBOM under the digest of every byte, not just those parsed.
+    #[test]
+    fn an_unparseable_blob_is_stored_under_its_whole_digest() {
+        assert!(other(
+            b"not json at all, and more bytes after the parser stops"
+        ));
+        assert!(other(br#"{"spdxVersion": "SPDX-2.3", "packages": ["#));
+        assert!(other(
+            br#"{"predicateType": "https://spdx.dev/Document", "predicate": "{oops"}"#
+        ));
+    }
+
+    /// Cosign's attestations (distroless's among them) carry the SPDX
+    /// document serialized into the predicate as a string.
+    #[test]
+    fn a_predicate_serialized_as_a_string_is_read() {
+        let predicate = json!({
+            "spdxVersion": "SPDX-2.3",
+            "creationInfo": {"creators": ["Tool: syft-v1.0.0"]},
+            "packages": [package("pkg:deb/debian/libssl3@3.0.17-1?distro=debian-12&upstream=openssl")]
+        });
+        let statement = json!({
+            "_type": "https://in-toto.io/Statement/v0.1",
+            "predicateType": SPDX,
+            "subject": [{"name": "x", "digest": {"sha256": "ab"}}],
+            "predicate": predicate.to_string()
+        });
+        let payload = STANDARD.encode(serde_json::to_vec(&statement).unwrap());
+        let compact = parse(
+            json!({"payloadType": "application/vnd.in-toto+json", "payload": payload, "signatures": []}),
+        );
+        assert_eq!(compact.subjects, vec!["ab".to_string()]);
+        assert_eq!(compact.packages, 1);
+        assert_eq!(compact.distro, Some(("debian".into(), "12".into())));
+        assert!(
+            compact
+                .sources
+                .contains(&("openssl".into(), "3.0.17-1".into()))
+        );
     }
 
     #[test]

@@ -195,11 +195,9 @@ fn decode_state<T: State>(bytes: &[u8]) -> Result<T> {
     if !T::COMPRESSED {
         return Ok(serde_json::from_slice(bytes)?);
     }
-    let decoder = zstd::stream::Decoder::new(bytes)?;
-    Ok(serde_json::from_reader(std::io::BufReader::with_capacity(
-        1 << 16,
-        decoder,
-    ))?)
+    // Parsing a decompressed slice is much faster than parsing through the
+    // streaming decoder, whose reader serde_json pulls a byte at a time.
+    Ok(serde_json::from_slice(&zstd::decode_all(bytes)?)?)
 }
 
 /// A value the Count keeps between runs, under its own namespace.
@@ -218,10 +216,12 @@ pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// bump of one misses it with no version bump. Entries survive
     /// releases whose derivation code and dependencies did not change.
     const CODE_VERSIONED: bool = false;
-    /// Whether the value is kept zstd-compressed, serialized through the
-    /// encoder and read back through the decoder, so neither side ever holds
-    /// the whole JSON document: for values that can be large, such as the
-    /// catalog view of an image with hundreds of thousands of tags.
+    /// Whether the value is kept zstd-compressed: serialized through the
+    /// encoder, so a write never holds the whole JSON document, and
+    /// decompressed whole on read, where parsing a slice is much faster
+    /// than parsing through the decoder. For values that can be
+    /// large, such as the catalog view of an image with hundreds of
+    /// thousands of tags.
     const COMPRESSED: bool = false;
     /// What one entry is about: a small serializable struct with named fields.
     type Scope: serde::Serialize;

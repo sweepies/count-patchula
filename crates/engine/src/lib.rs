@@ -214,10 +214,10 @@ struct Work {
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
     /// The catalog keys the lookup served from a stored view rather than
-    /// reading them this run, each with the content hash of the catalog it
-    /// evaluated; the write reads the catalog of every version it writes
-    /// from one of them again first.
-    reused: BTreeMap<LookupKey, Arc<str>>,
+    /// reading them this run, each with the catalog it evaluated; the write
+    /// reads the catalog of every version it writes from one of them again
+    /// first, and only then hashes the evaluated one.
+    reused: BTreeMap<LookupKey, Arc<write::Evaluated>>,
     /// The catalogs, as [`inputs::catalog_key`]s, an earlier run's pre-write
     /// re-read found changed: the lookup reads them live, and a complete
     /// run forgets them.
@@ -360,8 +360,9 @@ struct Needs {
 /// report assembly.
 #[derive(Default)]
 struct Lookups {
-    /// The batch's catalogs, keyed by versions-host flag and package.
-    catalogs: Catalogs,
+    /// The batch's catalogs, keyed by versions-host flag and package; a
+    /// write keeps the reused ones it may hash.
+    catalogs: lookup::SharedCatalogs,
     /// When each catalog was fetched, and whether it was reused.
     evidence: catalogs::Evidence,
     credentialed: BTreeSet<LookupKey>,
@@ -604,13 +605,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 78;
+    const VERSION: u32 = 79;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 81;
+    const VERSION: u32 = 82;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -619,14 +620,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 81;
+    const VERSION: u32 = 82;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 78;
+    const VERSION: u32 = 79;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -1347,7 +1348,9 @@ impl Engine {
             .remove(sha)
             .ok_or_else(|| Error::Invalid("blob missing from the batch".into()))
     }
-    async fn scan(&self, repo: &str, override_config: Option<&Config>) -> Result<Work> {
+    /// A scan's own head check: the default branch head `scan_at` extracts
+    /// at, for a run that read no inventory first.
+    async fn scan_head(&self, repo: &str) -> Result<ScanHead> {
         let hint_scope = self.credential_scope(repo);
         let hint = self
             .cache
@@ -1404,17 +1407,12 @@ impl Engine {
                 .set_state(&hint_scope, &BranchHint(branch.clone()))
                 .await?;
         }
-        self.scan_at(
-            repo,
-            override_config,
-            ScanHead {
-                branch,
-                commit,
-                tree: tree_sha,
-                private,
-            },
-        )
-        .await
+        Ok(ScanHead {
+            branch,
+            commit,
+            tree: tree_sha,
+            private,
+        })
     }
     /// The scan of `repo` at a head already read: a server run's comes
     /// from its inventory, so the scan sends no head request of its own.
