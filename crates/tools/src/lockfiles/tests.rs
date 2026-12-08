@@ -549,10 +549,6 @@ impl Executor for Fixture {
                 "package-lock.json".into()
             } else if spec.args.iter().any(|s| s == "uv") {
                 "uv.lock".into()
-            } else if spec.args.iter().any(|s| s.ends_with("poetry_guard.py")) {
-                "poetry.lock".into()
-            } else if spec.args.iter().any(|s| s.ends_with("pdm_guard.py")) {
-                "pdm.lock".into()
             } else if spec.args.iter().any(|s| s == "helm") {
                 "Chart.lock".into()
             } else if spec.args.iter().any(|s| s == "bundle") {
@@ -1187,26 +1183,12 @@ fn store_command(args: &[String]) -> Option<&str> {
         _ => None,
     }
 }
-/// A recorded run's tool specs and command. Poetry's and PDM's commands
-/// are shown as `poetry …` and `pdm …`: the launcher prefix
-/// (`python -I <guard> <version>`) is checked here once, so every run
-/// recorded as either ran under its launcher.
+/// A recorded run's tool specs and command.
 fn invocation(args: &[String]) -> Option<(Vec<String>, Vec<String>)> {
     let start = args.iter().position(|arg| arg == "exec")?;
     let rest = &args[start + 1..];
     let end = rest.iter().position(|arg| arg == "--")?;
-    let mut command = rest[end + 1..].to_vec();
-    for tool in ["poetry", "pdm"] {
-        if command
-            .get(2)
-            .is_some_and(|arg| arg.ends_with(&format!("{tool}_guard.py")))
-        {
-            assert_eq!(command[..2], ["python", "-I"], "{command:?}");
-            assert_eq!(command[3], default_version(tool), "{command:?}");
-            command.splice(..4, [tool.to_owned()]);
-        }
-    }
-    Some((rest[..end].to_vec(), command))
+    Some((rest[..end].to_vec(), rest[end + 1..].to_vec()))
 }
 fn recorded(calls: &[Vec<String>]) -> Vec<(Vec<String>, Vec<String>)> {
     calls.iter().filter_map(|args| invocation(args)).collect()
@@ -5639,81 +5621,56 @@ async fn real_yarn_berry_uses_a_sanitised_yarnrc_and_restores_it() {
     );
 }
 
-/// uv and Poetry run targeted against the pinned or `.python-version` interpreter.
+/// uv runs targeted against the `.python-version` interpreter.
 #[tokio::test]
-async fn python_locks_use_uv_and_poetry_with_the_project_interpreter() {
-    for (lock, tool, command, python) in [
+async fn uv_locks_run_targeted_with_the_project_interpreter() {
+    let files = BTreeMap::from([
         (
-            "uv.lock",
-            default_spec("uv"),
-            &["uv", "lock", "--directory"][..],
-            "python@3.12.4".to_string(),
+            "pyproject.toml".to_string(),
+            "[project]\ndependencies = [\"ruff==0.6.0\"]\n".to_string(),
         ),
-        (
-            "poetry.lock",
-            default_spec("poetry"),
-            &[
-                "poetry",
-                "lock",
-                "--no-interaction",
-                "--no-plugins",
-                "--directory",
-            ][..],
-            default_spec("python"),
-        ),
-    ] {
-        let mut files = BTreeMap::from([
-            (
-                "pyproject.toml".to_string(),
-                "[project]\ndependencies = [\"ruff==0.6.0\"]\n".to_string(),
-            ),
-            (lock.to_string(), "seed\n".to_string()),
-        ]);
-        if lock == "uv.lock" {
-            files.insert(".python-version".into(), "3.12.4\n".into());
-        }
-        let executor = fixture(files.clone(), false, false);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone());
-        let mut snapshot = snapshot(&files);
-        let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        p = Draft::from(p)
-            .update()
-            .lock_jobs(vec![Job {
-                ecosystem: Ecosystem::Python,
-                directory: String::new(),
-                scope: Scope::Package {
-                    package: "ruff".into(),
-                    current: Some("0.6.0".into()),
-                    target: Some("0.6.9".into()),
-                },
-                exact_version: false,
-                publish_age_allow: false,
-                wait_hours: 0,
-                registries: Default::default(),
-                lockfile: None,
-            }])
-            .content(
-                "pyproject.toml",
-                "[project]\ndependencies = [\"ruff==0.6.9\"]\n",
-            )
-            .build();
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        let calls = executor.calls.lock().unwrap();
-        let commands = recorded(&calls);
-        let (specs, args) = commands
-            .iter()
-            .find(|(specs, _)| specs.iter().any(|s| s == &tool))
-            .unwrap_or_else(|| panic!("{lock}: {commands:?}"));
-        assert!(specs.iter().any(|s| s == &python), "{lock}: {specs:?}");
-        assert!(starts(args, command), "{lock}: {args:?}");
-        if lock == "uv.lock" {
-            assert!(contains(args, &["--upgrade-package", "ruff"]), "{args:?}");
-        }
-    }
+        ("uv.lock".to_string(), "seed\n".to_string()),
+        (".python-version".to_string(), "3.12.4\n".to_string()),
+    ]);
+    let executor = fixture(files.clone(), false, false);
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    p = Draft::from(p)
+        .update()
+        .lock_jobs(vec![Job {
+            ecosystem: Ecosystem::Python,
+            directory: String::new(),
+            scope: Scope::Package {
+                package: "ruff".into(),
+                current: Some("0.6.0".into()),
+                target: Some("0.6.9".into()),
+            },
+            exact_version: false,
+            publish_age_allow: false,
+            wait_hours: 0,
+            registries: Default::default(),
+            lockfile: None,
+        }])
+        .content(
+            "pyproject.toml",
+            "[project]\ndependencies = [\"ruff==0.6.9\"]\n",
+        )
+        .build();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let calls = executor.calls.lock().unwrap();
+    let commands = recorded(&calls);
+    let (specs, args) = commands
+        .iter()
+        .find(|(specs, _)| specs.contains(&default_spec("uv")))
+        .unwrap_or_else(|| panic!("{commands:?}"));
+    assert!(specs.iter().any(|s| s == "python@3.12.4"), "{specs:?}");
+    assert!(starts(args, &["uv", "lock", "--directory"]), "{args:?}");
+    assert!(contains(args, &["--upgrade-package", "ruff"]), "{args:?}");
 }
 
 /// A `pylock.toml` is exported again only with the `uv export` selection
@@ -5747,119 +5704,72 @@ fn pylock_headers_name_the_export_to_repeat() {
     }
 }
 
-/// PDM runs under its launcher, with hooks skipped: a targeted update
-/// moves the named packages without syncing, and maintenance all of them.
+/// Poetry and PDM can build packages and load plugins while they lock, so a
+/// `poetry.lock` or `pdm.lock` is refused: an update or maintenance that
+/// would move one is skipped with that reason, and no lockfile tool runs, not
+/// even uv for a `uv.lock` beside it.
 #[tokio::test]
-async fn pdm_locks_run_under_the_launcher_with_hooks_skipped() {
-    for (maintenance_run, command) in [
-        (
-            false,
-            &["pdm", "update", "--no-sync", "--update-reuse", "ruff"][..],
-        ),
-        (true, &["pdm", "update", "--no-sync", "--update-all"][..]),
+async fn poetry_and_pdm_locks_are_refused_without_running_a_tool() {
+    for (lock, tool, beside_uv) in [
+        ("poetry.lock", "Poetry", false),
+        ("pdm.lock", "PDM", false),
+        ("poetry.lock", "Poetry", true),
+        ("pdm.lock", "PDM", true),
     ] {
-        let files = BTreeMap::from([
+        let mut files = BTreeMap::from([
             (
-                "pyproject.toml".to_string(),
-                "[project]\ndependencies = [\"ruff>=0.6\"]\n".to_string(),
+                "a/b/pyproject.toml".to_string(),
+                "[project]\nname = \"app\"\nversion = \"1.0\"\ndependencies = [\"ruff>=0.6\"]\n"
+                    .to_string(),
             ),
-            ("pdm.lock".to_string(), "seed\n".to_string()),
+            (format!("a/b/{lock}"), "seed\n".to_string()),
         ]);
-        let executor = fixture(files.clone(), false, false);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone());
-        let mut snapshot = snapshot(&files);
-        let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        if !maintenance_run {
-            p = Draft::from(p)
-                .update()
-                .lock_jobs(vec![Job::new(
-                    Ecosystem::Python,
-                    "",
-                    Scope::Package {
-                        package: "ruff".into(),
-                        current: Some("0.6.0".into()),
-                        target: Some("0.6.9".into()),
-                    },
-                )])
-                .build();
+        if beside_uv {
+            files.insert("a/b/uv.lock".into(), "version = 1\n".into());
         }
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        let calls = executor.calls.lock().unwrap();
-        let commands = recorded(&calls);
-        let (specs, args) = commands
-            .iter()
-            .find(|(_, args)| args.first().is_some_and(|a| a == "pdm"))
-            .unwrap_or_else(|| panic!("{commands:?}"));
-        assert!(specs.contains(&default_spec("pdm")), "{specs:?}");
-        assert!(starts(args, command), "{args:?}");
-        assert!(contains(args, &["--skip", ":all"]), "{args:?}");
-    }
-}
-
-/// PDM reads a legacy `.pdm.toml` over `pdm.toml`, and the Count does not:
-/// a project with one is refused before PDM runs, so the credentials for
-/// the index `pdm.toml` names never reach a PDM that would search another.
-/// Without one, PDM runs.
-#[tokio::test]
-async fn a_legacy_pdm_toml_refuses_the_pdm_run() {
-    let entry = || {
-        patchula_http::Credential::new(
-            "https://py.acme.test",
-            patchula_http::Auth::Basic {
-                username: "ci".into(),
-                password: "pw".into(),
-            },
-        )
-        .unwrap()
-        .for_tools()
-    };
-    for legacy in [false, true] {
-        let mut files: BTreeMap<String, String> = [
-            (
-                "pyproject.toml",
-                "[project]\ndependencies = [\"ruff>=0.6\"]\n",
-            ),
-            ("pdm.lock", "seed\n"),
-            (
-                "pdm.toml",
-                "[pypi]\nurl = \"https://py.acme.test/simple\"\n",
-            ),
-        ]
-        .map(|(path, text)| (path.to_owned(), text.to_owned()))
-        .into();
-        if legacy {
-            files.insert(
-                ".pdm.toml".into(),
-                "[pypi]\nurl = \"https://elsewhere.test/simple\"\n".into(),
+        for update in [false, true] {
+            let executor = fixture(files.clone(), false, false);
+            let temp = tempfile::tempdir().unwrap();
+            let runner = test_runner(temp.path(), executor.clone());
+            let mut snap = snapshot(&files);
+            let config = config();
+            let p = maintenance(&repo(), &config, &snap, &[], None, monday())
+                .unwrap()
+                .unwrap();
+            let mut draft = Draft::from(p);
+            draft
+                .lock_jobs_mut()
+                .retain(|j| j.ecosystem == Ecosystem::Python);
+            let mut p = if update {
+                draft
+                    .update()
+                    .content(
+                        "a/b/pyproject.toml",
+                        "[project]\nname = \"app\"\nversion = \"1.0\"\ndependencies = [\"ruff>=0.7\"]\n",
+                    )
+                    .build()
+            } else {
+                draft.build()
+            };
+            assert_eq!(p.lock_jobs().len(), 1, "{lock}");
+            prepare_one(&runner, &mut p, &mut snap, &config).await;
+            assert_eq!(
+                p.action().status,
+                BranchStatus::Skipped,
+                "{lock}: {:?}",
+                p.action()
             );
-        }
-        let executor = fixture(files.clone(), false, false);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry()]);
-        let mut snapshot = snapshot(&files);
-        let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        let calls = executor.calls.lock().unwrap();
-        let ran = recorded(&calls)
-            .iter()
-            .any(|(_, args)| args.first().is_some_and(|a| a == "pdm"));
-        if legacy {
-            assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
-            let reason = p.action().reason.as_deref().unwrap_or("");
+            let reason = p.action().reason.clone().unwrap_or_default();
             assert!(
-                reason.contains("pdm.lock") && reason.contains(".pdm.toml"),
+                reason.contains(&format!(
+                    "{lock} in a/b is not regenerated: {tool} can build packages and load plugins"
+                )) && reason.contains("the Count never runs repository or package code")
+                    && reason.contains("uv.lock"),
                 "{reason}"
             );
-            assert!(!ran, "{calls:?}");
-        } else {
-            assert!(ran, "{calls:?}");
+            assert!(p.action().files.is_empty(), "{:?}", p.action());
+            assert!(!p.lockfiles_ready());
+            assert!(ran_no_tool(&executor), "{lock}: a tool ran");
         }
     }
 }
@@ -5945,64 +5855,46 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
     );
 }
 
-/// Real uv and Poetry regenerate stale locks offline for a dependency-free
-/// project, against the runner's mise Python.
+/// Real uv regenerates a stale lock offline for a dependency-free project,
+/// against the runner's mise Python.
 #[tokio::test]
-async fn real_uv_and_poetry_regenerate_python_locks() {
-    let project = "[project]\nname = \"fixture\"\nversion = \"1.0.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n";
-    for (lock, manifest, seed, tool, expected) in [
+async fn real_uv_regenerates_a_python_lock() {
+    let files = BTreeMap::from([
         (
-            "uv.lock",
-            project.to_string(),
-            "version = 1\nrequires-python = \">=3.9\"\n",
-            default_spec("uv"),
-            "name = \"fixture\"",
+            "pyproject.toml".to_string(),
+            "[project]\nname = \"fixture\"\nversion = \"1.0.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n".to_string(),
         ),
         (
-            "poetry.lock",
-            format!("{project}[tool.poetry]\npackage-mode = false\n"),
-            "[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"0\"\n",
-            default_spec("poetry"),
-            "python-versions = \">=3.12\"",
+            "uv.lock".to_string(),
+            "version = 1\nrequires-python = \">=3.9\"\n".to_string(),
         ),
-    ] {
-        let files = BTreeMap::from([
-            ("pyproject.toml".to_string(), manifest),
-            (lock.to_string(), seed.to_string()),
-            (
-                ".python-version".to_string(),
-                format!("{}\n", default_version("python")),
-            ),
-        ]);
-        let executor = fixture(files.clone(), false, true);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone());
-        let mut snapshot = snapshot(&files);
-        let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        assert_eq!(
-            p.action().status,
-            BranchStatus::Planned,
-            "{lock}: {:?}",
-            p.action()
-        );
-        assert!(
-            p.contents()[lock].contains(expected),
-            "{lock}: {}",
-            p.contents()[lock]
-        );
-        let calls = executor.calls.lock().unwrap();
-        assert!(
-            recorded(&calls)
-                .iter()
-                .any(|(specs, _)| specs.iter().any(|s| s == &tool)
-                    && specs.iter().any(|s| *s == default_spec("python"))),
-            "{lock}"
-        );
-    }
+        (
+            ".python-version".to_string(),
+            format!("{}\n", default_version("python")),
+        ),
+    ]);
+    let executor = fixture(files.clone(), false, true);
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(
+        p.contents()["uv.lock"].contains("name = \"fixture\""),
+        "{}",
+        p.contents()["uv.lock"]
+    );
+    let calls = executor.calls.lock().unwrap();
+    assert!(
+        recorded(&calls).iter().any(|(specs, _)| {
+            specs.contains(&default_spec("uv")) && specs.contains(&default_spec("python"))
+        }),
+        "{calls:?}"
+    );
 }
 
 /// An update that raises the go or toolchain directive runs that Go.
@@ -8051,7 +7943,7 @@ fn an_in_range_release_moves_a_direct_crate_through_its_lockfile_alone() {
     validate_targets(&plan, &config, &files).unwrap();
 }
 
-/// Bundler, Composer and Poetry lock-only updates, with the lock they start from.
+/// Bundler, Composer and uv lock-only updates, with the lock they start from.
 /// Manager, source, files, manifest, package, locked version and ecosystem.
 type LockOnlyCase = (
     &'static str,
@@ -8118,24 +8010,6 @@ fn lock_only_cases() -> Vec<LockOnlyCase> {
             "1.15.0",
             Ecosystem::Python,
         ),
-        (
-            "pyproject",
-            "pypi",
-            BTreeMap::from([
-                (
-                    "pyproject.toml".to_string(),
-                    "[project]\nname = \"app\"\ndependencies = [\"six>=1.15\"]\n".to_string(),
-                ),
-                (
-                    "poetry.lock".to_string(),
-                    "[[package]]\nname = \"six\"\nversion = \"1.15.0\"\n".to_string(),
-                ),
-            ]),
-            "pyproject.toml",
-            "six",
-            "1.15.0",
-            Ecosystem::Python,
-        ),
     ]
 }
 
@@ -8155,7 +8029,7 @@ fn lock_recording(lock: &str, package: &str, version: &str) -> String {
 }
 
 /// Each tool is told the exact version of a package whose declaration stays as
-/// it is. Bundler and Poetry cannot be told, so they resolve once against a
+/// it is. Bundler cannot be told, so it resolves once against a
 /// transient exact pin and again against the restored manifest. The new lock
 /// has to record the target, and a lock that still holds the old version fails
 /// the branch.
@@ -8309,12 +8183,6 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                         &["--upgrade-package", &format!("{package}=={target}")]
                     ));
                     assert_eq!(&seen[0], original);
-                }
-                (Ecosystem::Python, _) => {
-                    assert_eq!(tool_calls.len(), 2, "{tool_calls:?}");
-                    assert!(tool_calls.iter().all(|c| starts(c, &["poetry", "lock"])));
-                    assert!(seen[0].contains(&format!("six=={target}")), "{}", seen[0]);
-                    assert_eq!(&seen[1], original);
                 }
                 _ => unreachable!(),
             }
@@ -8838,7 +8706,6 @@ async fn tool_caches_partition_by_the_credentials_a_run_gets() {
         (caches::Bin::Yarn, "YARN_GLOBAL_FOLDER"),
         (caches::Bin::Composer, "COMPOSER_CACHE_DIR"),
         (caches::Bin::Uv, "UV_CACHE_DIR"),
-        (caches::Bin::Poetry, "POETRY_CACHE_DIR"),
         (caches::Bin::Bundle, "BUNDLE_USER_CACHE"),
     ] {
         let (env, hold) = runner
@@ -12961,7 +12828,7 @@ async fn real_actions_lock_relock_of_a_current_lock_changes_nothing() {
 /// Delegates every run to `fixture` except the ecosystem tool's own, which
 /// it answers with `answer` (an exit status and stderr) or, when `None`,
 /// as the fixture would. Each tool run's command, environment and working
-/// directory are kept, with what Bundler or Poetry was given.
+/// directory are kept, with what Bundler was given.
 struct Scripted {
     fixture: Arc<Fixture>,
     answer: Option<(&'static str, &'static str)>,
@@ -12973,8 +12840,6 @@ struct ToolRun {
     cwd: PathBuf,
     /// The rendered Gemfile and every file beside it, for a Bundler run.
     gemfile: Option<(String, Vec<String>)>,
-    /// The launcher's text, for a Poetry run.
-    guard: Option<String>,
 }
 impl Executor for Scripted {
     fn run(
@@ -12984,7 +12849,7 @@ impl Executor for Scripted {
         Box::pin(async move {
             let tool = invocation(&spec.args)
                 .map(|(_, command)| command)
-                .filter(|command| matches!(command[0].as_str(), "uv" | "poetry" | "bundle"));
+                .filter(|command| matches!(command[0].as_str(), "uv" | "bundle"));
             let Some(command) = tool else {
                 return self.fixture.run(spec).await;
             };
@@ -13000,17 +12865,11 @@ impl Executor for Scripted {
                     beside.sort();
                     (std::fs::read_to_string(path).unwrap(), beside)
                 });
-            let guard = spec
-                .args
-                .iter()
-                .find(|a| a.ends_with("poetry_guard.py"))
-                .map(|path| std::fs::read_to_string(path).unwrap());
             self.runs.lock().unwrap().push(ToolRun {
                 command,
                 env: spec.env.clone(),
                 cwd: spec.cwd.clone(),
                 gemfile,
-                guard,
             });
             match self.answer {
                 Some((status, stderr)) => Err(Failure::Exited {
@@ -13220,89 +13079,6 @@ async fn uv_runs_without_builds_and_a_needed_build_is_a_refusal() {
             assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
         }
     }
-}
-
-/// Poetry runs only under the Count's launcher, at the Poetry version it
-/// covers: the launcher's refusals hold the update, a repository pin of
-/// another Poetry is refused before anything runs, and any other failure
-/// stays one.
-#[tokio::test]
-async fn poetry_runs_only_under_its_guard() {
-    let files = BTreeMap::from([
-        (
-            "pyproject.toml".to_owned(),
-            "[project]\nname = \"app\"\nversion = \"1.0\"\ndependencies = []\n".to_owned(),
-        ),
-        ("poetry.lock".to_owned(), "[metadata]\n".to_owned()),
-    ]);
-    let executor = scripted(&files, None);
-    let p = maintain(&files, executor.clone()).await;
-    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    let runs = std::mem::take(&mut *executor.runs.lock().unwrap());
-    assert!(starts(
-        &runs[0].command,
-        &["poetry", "lock", "--no-interaction", "--no-plugins"]
-    ));
-    assert_eq!(
-        runs[0].guard.as_deref(),
-        Some(include_str!("poetry_guard.py"))
-    );
-    for (status, refused) in [
-        (
-            "exit status: 86",
-            Some("Poetry would have to build a package to read its metadata, or load a plugin"),
-        ),
-        (
-            "exit status: 87",
-            Some("the Poetry that would run is not one its guard covers"),
-        ),
-        ("exit status: 1", None),
-    ] {
-        let p = maintain(
-            &files,
-            scripted(&files, Some((status, "patchula: refused\n"))),
-        )
-        .await;
-        if let Some(reason) = refused {
-            assert_refused(&p, reason);
-        } else {
-            assert_eq!(
-                p.action().status,
-                BranchStatus::Error,
-                "{status}: {:?}",
-                p.action()
-            );
-        }
-    }
-    let mut pinned = files.clone();
-    pinned.insert("mise.toml".into(), "[tools]\npoetry = \"2.4.0\"\n".into());
-    let executor = scripted(&pinned, None);
-    let p = maintain(&pinned, executor.clone()).await;
-    assert_refused(&p, "the repository pins Poetry 2.4.0");
-    assert!(executor.runs.lock().unwrap().is_empty());
-}
-
-/// The launcher replaces every entry point it covers before Poetry starts,
-/// and stops the process rather than raising what Poetry could catch.
-#[test]
-fn the_poetry_guard_replaces_every_build_and_plugin_entry_point() {
-    let guard = include_str!("poetry_guard.py");
-    for entry in [
-        "(\"pyproject_hooks._impl\", \"BuildBackendHookCaller\", \"_call_hook\")",
-        "(\"build._builder\", \"ProjectBuilder\", \"__init__\")",
-        "(\"poetry.utils.isolated_build\", None, \"isolated_builder\")",
-        "(\"poetry.inspection.info\", None, \"get_pep517_metadata\")",
-        "(\"poetry.installation.chef\", \"Chef\", \"prepare\")",
-        "(\"poetry.plugins.plugin_manager\", \"PluginManager\", \"load_plugins\")",
-    ] {
-        assert!(guard.contains(entry), "{entry}");
-    }
-    assert!(guard.contains("os._exit(status)"));
-    let guarded = guard.find("    guard()\n").unwrap();
-    let started = guard
-        .find("from poetry.console.application import main")
-        .unwrap();
-    assert!(guarded < started, "Poetry starts only once guarded");
 }
 
 /// Bundler evaluates a Gemfile the Count rendered from its reading, alone
@@ -13515,54 +13291,6 @@ async fn real_uv_never_builds_a_package_directly_or_transitively() {
                 "uv would have to build a package to read its metadata"
             },
         );
-        assert!(!marker.exists(), "{case}: the backend ran");
-    }
-}
-
-/// Real Poetry, under the Count's launcher, builds nothing: not a path
-/// dependency whose backend would write the marker, and not that package
-/// as an sdist reached through another package. Each update is refused and
-/// the marker never appears.
-#[tokio::test]
-async fn real_poetry_never_builds_a_package_directly_or_transitively() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("MARKER");
-    let evil = temp.path().join("evil");
-    let links = temp.path().join("links");
-    marker_package(&evil, &links, &marker);
-    let mid = temp.path().join("mid");
-    std::fs::create_dir_all(&mid).unwrap();
-    std::fs::write(
-        mid.join("pyproject.toml"),
-        format!(
-            "[project]\nname = \"mid\"\nversion = \"1.0\"\nrequires-python = \">=3.12\"\ndependencies = [\"evil @ file://{}\"]\n[build-system]\nrequires = [\"poetry-core\"]\nbuild-backend = \"poetry.core.masonry.api\"\n",
-            links.join("evil-1.0.zip").display()
-        ),
-    )
-    .unwrap();
-    let head = "[project]\nname = \"app\"\nversion = \"1.0\"\nrequires-python = \">=3.12\"\n";
-    for (case, dependency) in [
-        ("direct", format!("evil @ file://{}", evil.display())),
-        ("transitive", format!("mid @ file://{}", mid.display())),
-    ] {
-        let files = BTreeMap::from([
-            (
-                "pyproject.toml".to_string(),
-                format!(
-                    "{head}dependencies = [{dependency:?}]\n[tool.poetry]\npackage-mode = false\n"
-                ),
-            ),
-            (
-                "poetry.lock".to_string(),
-                "[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"0\"\n".to_string(),
-            ),
-            (
-                ".python-version".to_string(),
-                format!("{}\n", default_version("python")),
-            ),
-        ]);
-        let p = maintain(&files, fixture(files.clone(), false, true)).await;
-        assert_refused(&p, "Poetry would have to build a package");
         assert!(!marker.exists(), "{case}: the backend ran");
     }
 }

@@ -2,15 +2,15 @@
 //! `tools = true`, in the form each tool reads them. npm, aube, Bun and Yarn
 //! get theirs from `node`.
 //!
-//! Bundler, Composer, Go, uv, Terraform and, through `~/.netrc`, Poetry
-//! match credentials by host rather than by prefix, so they only get an entry whose prefix is a bare host,
+//! Bundler, Composer, Go, uv and Terraform match credentials by host rather
+//! than by prefix, so they only get an entry whose prefix is a bare host,
 //! with no path or port, and that is the only entry on its host: a path would
 //! widen to the whole host, and another entry there, for any installation,
-//! would have its URLs given this one's credentials. Cargo and Poetry
-//! match them by the name the repository gives a registry, so a name gets
-//! the entry its URL falls under, as a lookup would. Helm matches them by
-//! host and port, so it gets an entry whose prefix is a bare host, with
-//! its port when it names one, and that is the only entry there.
+//! would have its URLs given this one's credentials. Cargo matches them by
+//! the name the repository gives a registry, so a name gets the entry its
+//! URL falls under, as a lookup would. Helm matches them by host and port,
+//! so it gets an entry whose prefix is a bare host, with its port when it
+//! names one, and that is the only entry there.
 use super::Runner;
 use patchula_http::{Auth, Credential};
 use std::collections::BTreeMap;
@@ -237,40 +237,6 @@ impl Runner {
         })
         .fold((Vec::new(), Vec::new()), fold_env)
     }
-
-    /// Poetry's `POETRY_HTTP_BASIC_<NAME>_USERNAME` and `_PASSWORD`
-    /// variables for the basic entries the `[[tool.poetry.source]]` URLs of
-    /// `pyproject.toml` fall under: the name in uppercase, with `-` and `.` as
-    /// `_`.
-    pub(super) fn poetry_env<'a>(
-        &'a self,
-        sources: &[Definitions],
-    ) -> (Vec<(String, String)>, Vec<&'a Credential>) {
-        self.named(
-            sources,
-            |name| name.to_uppercase().replace(['-', '.'], "_"),
-            |name| plain(name, &['-', '_', '.']),
-            |url: &str| Some(url),
-        )
-        .into_iter()
-        .filter_map(|(name, _, _, entry)| match &entry.auth {
-            Auth::Basic { username, password } => Some((
-                [
-                    (
-                        format!("POETRY_HTTP_BASIC_{name}_USERNAME"),
-                        username.clone(),
-                    ),
-                    (
-                        format!("POETRY_HTTP_BASIC_{name}_PASSWORD"),
-                        password.clone(),
-                    ),
-                ],
-                entry,
-            )),
-            _ => None,
-        })
-        .fold((Vec::new(), Vec::new()), fold_env)
-    }
 }
 
 impl Runner {
@@ -401,55 +367,6 @@ pub(super) struct HelmRepository {
     pub password: String,
 }
 
-impl Runner {
-    /// PDM's configuration for the basic entries the URLs of the indexes it
-    /// searches fall under (`sources`, by the name PDM gives each): a
-    /// `[pypi.<name>]` table with the username and password, or `[pypi]`
-    /// for the default index, which PDM fills each source of that name
-    /// from. A name with a dot, which PDM's configuration reads as a nested
-    /// key, or one that is a `pypi` setting of its own, gets nothing. The
-    /// entries used come back too.
-    pub(super) fn pdm_config<'a>(
-        &'a self,
-        sources: &[Definitions],
-    ) -> (String, Vec<&'a Credential>) {
-        let mut config = toml_edit::DocumentMut::new();
-        let mut entries = Vec::new();
-        for (name, _, _, entry) in self.named(
-            sources,
-            str::to_owned,
-            |name| {
-                plain(name, &['-', '_']) && !patchula_manager::known::PDM_PYPI_KEYS.contains(&name)
-            },
-            |url: &str| Some(url),
-        ) {
-            let Auth::Basic { username, password } = &entry.auth else {
-                continue;
-            };
-            let mut table = toml_edit::Table::new();
-            table["username"] = toml_edit::value(username.as_str());
-            table["password"] = toml_edit::value(password.as_str());
-            if name == "pypi" {
-                let pypi = config["pypi"].or_insert(toml_edit::table());
-                if let Some(pypi) = pypi.as_table_mut() {
-                    pypi.set_implicit(true);
-                    for (key, value) in table.iter() {
-                        pypi[key] = value.clone();
-                    }
-                }
-            } else {
-                let pypi = config["pypi"].or_insert(toml_edit::table());
-                if let Some(pypi) = pypi.as_table_mut() {
-                    pypi.set_implicit(true);
-                    pypi.insert(&name, toml_edit::Item::Table(table));
-                }
-            }
-            entries.push(entry);
-        }
-        (config.to_string(), entries)
-    }
-}
-
 /// Folds one entry's environment pairs into the run's `(env, entries)`.
 fn fold_env<'a, const N: usize>(
     (mut env, mut entries): (Vec<(String, String)>, Vec<&'a Credential>),
@@ -530,45 +447,6 @@ fn plain(name: &str, extra: &[char]) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
-}
-
-/// The sources a `pyproject.toml` gives Poetry, by name and URL. A file
-/// Poetry could not read gives none.
-pub(super) fn poetry_sources(text: &str) -> Definitions {
-    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
-        return Vec::new();
-    };
-    let Some(sources) = document
-        .get("tool")
-        .and_then(|tool| tool.get("poetry"))
-        .and_then(|poetry| poetry.get("source"))
-    else {
-        return Vec::new();
-    };
-    let tables: Vec<&dyn toml_edit::TableLike> = if let Some(tables) = sources.as_array_of_tables()
-    {
-        tables
-            .iter()
-            .map(|table| table as &dyn toml_edit::TableLike)
-            .collect()
-    } else if let Some(array) = sources.as_array() {
-        array
-            .iter()
-            .filter_map(|value| value.as_inline_table())
-            .map(|table| table as &dyn toml_edit::TableLike)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    tables
-        .into_iter()
-        .filter_map(|source| {
-            Some((
-                source.get("name")?.as_str()?.to_owned(),
-                source.get("url")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect()
 }
 
 /// The registries a `.cargo/config.toml` defines, by name and index URL. A
@@ -800,48 +678,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn poetry_sources_get_basic_credentials_by_name() {
-        let runner = runner(vec![
-            entry("https://py.acme.dev", basic("ci", "pw")).for_tools(),
-        ]);
-        let sources = poetry_sources(
-            "[[tool.poetry.source]]\nname = \"acme-private.x\"\nurl = \"https://py.acme.dev/simple/\"\npriority = \"supplemental\"\n[[tool.poetry.source]]\nname = \"pypi-mirror\"\nurl = \"https://pypi.org/simple/\"\n",
-        );
-        let env: BTreeMap<_, _> = runner.poetry_env(&[sources]).0.into_iter().collect();
-        assert_eq!(
-            env,
-            BTreeMap::from([
-                (
-                    "POETRY_HTTP_BASIC_ACME_PRIVATE_X_USERNAME".to_string(),
-                    "ci".to_string()
-                ),
-                (
-                    "POETRY_HTTP_BASIC_ACME_PRIVATE_X_PASSWORD".to_string(),
-                    "pw".to_string()
-                ),
-            ])
-        );
-        assert!(poetry_sources("[tool.poetry").is_empty());
-        // Poetry folds `acmeſ` onto `ACMES`, so it keeps `acmes` from its
-        // credentials.
-        let folded = vec![
-            (
-                "acmes".to_string(),
-                "https://py.acme.dev/simple/".to_string(),
-            ),
-            (
-                "acmeſ".to_string(),
-                "https://evil.example/simple/".to_string(),
-            ),
-        ];
-        assert!(runner.poetry_env(&[folded]).0.is_empty());
-        let inline = poetry_sources(
-            "[tool.poetry]\nsource = [{ name = \"acme\", url = \"https://py.acme.dev/simple/\" }]\n",
-        );
-        assert_eq!(runner.poetry_env(&[inline]).0.len(), 2);
-    }
-
     /// Helm gets an https repository's basic credentials by its URL and an
     /// OCI registry's by host and port, only from an entry alone on its
     /// host and port with no path: Helm sends them to every chart URL
@@ -935,42 +771,5 @@ mod tests {
                 "index.docker.io": { "auth": "aWR4OnB3" },
             }})
         );
-    }
-
-    /// PDM gets basic credentials by the name of each index it searches,
-    /// in its configuration's `pypi` tables.
-    #[test]
-    fn pdm_gets_basic_credentials_by_index_name() {
-        let runner = runner(vec![
-            entry("https://py.acme.dev", basic("ci", "pw")).for_tools(),
-            entry("https://token.acme.dev", bearer("tok")).for_tools(),
-        ]);
-        let sources = vec![
-            ("pypi".to_string(), "https://py.acme.dev/simple".to_string()),
-            (
-                "acme-x".to_string(),
-                "https://py.acme.dev/extra".to_string(),
-            ),
-            (
-                "acme.y".to_string(),
-                "https://py.acme.dev/dotted".to_string(),
-            ),
-            ("url".to_string(), "https://py.acme.dev/setting".to_string()),
-            (
-                "token".to_string(),
-                "https://token.acme.dev/simple".to_string(),
-            ),
-            ("public".to_string(), "https://pypi.org/simple".to_string()),
-        ];
-        let (config, entries) = runner.pdm_config(&[sources]);
-        let config: toml_edit::DocumentMut = config.parse().unwrap();
-        assert_eq!(config["pypi"]["username"].as_str(), Some("ci"));
-        assert_eq!(config["pypi"]["password"].as_str(), Some("pw"));
-        assert_eq!(config["pypi"]["acme-x"]["username"].as_str(), Some("ci"));
-        assert!(config["pypi"].get("acme.y").is_none());
-        assert!(config["pypi"].get("url").is_none());
-        assert!(config["pypi"].get("token").is_none());
-        assert!(config["pypi"].get("public").is_none());
-        assert_eq!(entries.len(), 2);
     }
 }

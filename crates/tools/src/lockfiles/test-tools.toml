@@ -12,8 +12,6 @@ tools = [
   "yarn",
   "python",
   "uv",
-  "poetry",
-  "pdm",
   "ruby",
   "apm",
   "helm",

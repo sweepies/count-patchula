@@ -378,9 +378,6 @@ struct PoetrySource {
     indexed: Option<bool>,
 }
 
-/// The keys of a Poetry source, for the test against Poetry's schema.
-pub const POETRY_SOURCE_KEYS: &[&str] = &["name", "url", "priority", "links", "indexed"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum PoetryPriority {
@@ -435,28 +432,6 @@ struct PoetrySpec {
     url: Option<Value>,
 }
 
-/// The keys of a Poetry dependency table, for the test against its schema.
-pub const POETRY_DEPENDENCY_KEYS: &[&str] = &[
-    "source",
-    "version",
-    "python",
-    "platform",
-    "markers",
-    "optional",
-    "extras",
-    "allow-prereleases",
-    "allows-prereleases",
-    "develop",
-    "git",
-    "branch",
-    "rev",
-    "tag",
-    "subdirectory",
-    "path",
-    "file",
-    "url",
-];
-
 /// PDM's table. `source` and `resolution` can name an index; every other
 /// key PDM 2.29.8 reads (`build`, `workspace`, `dev-dependencies`,
 /// `distribution`, `package-type`, `package-dir`, `lock`, `scripts`,
@@ -494,21 +469,6 @@ struct PdmSource {
     #[serde(default)]
     exclude_packages: Vec<String>,
 }
-
-/// The keys of a PDM source, for the test against PDM's own.
-pub const PDM_SOURCE_KEYS: &[&str] = &[
-    "name",
-    "url",
-    "username",
-    "password",
-    "verify_ssl",
-    "type",
-    "ca_certs",
-    "client_cert",
-    "client_key",
-    "include_packages",
-    "exclude_packages",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -555,20 +515,6 @@ struct PdmPypi {
     sources: BTreeMap<String, Strict<PdmStored>>,
 }
 
-/// The `pypi.*` settings PDM's configuration accepts, for the test against
-/// PDM's own list.
-pub const PDM_PYPI_KEYS: &[&str] = &[
-    "url",
-    "verify_ssl",
-    "username",
-    "password",
-    "ca_certs",
-    "client_cert",
-    "client_key",
-    "json_api",
-    "ignore_stored_index",
-];
-
 /// A source PDM's configuration stores by name: a PDM source without its
 /// name.
 #[derive(Debug, Clone, Deserialize)]
@@ -595,11 +541,11 @@ struct PdmStored {
 
 /// PDM's legacy project configuration, which it still reads over
 /// `pdm.toml`; the Count does not, so a project that has one holds.
-pub const PDM_LEGACY_CONFIG: &str = ".pdm.toml";
+pub(crate) const PDM_LEGACY_CONFIG: &str = ".pdm.toml";
 
 /// One index PDM searches for a project, by the name PDM gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PdmIndex {
+pub(crate) struct PdmIndex {
     pub name: String,
     pub url: String,
     /// A `find_links` source: a page of links, not an index.
@@ -614,7 +560,7 @@ pub struct PdmIndex {
 /// default index (`pypi.url`, PyPI unless set) first, which a source named
 /// `pypi`, declared or stored, takes the place of (filled in from it where
 /// it sets no URL). `None` when either file is not one PDM reads.
-pub fn pdm_indexes(pyproject: &str, pdm_toml: Option<&str>) -> Option<Vec<PdmIndex>> {
+pub(crate) fn pdm_indexes(pyproject: &str, pdm_toml: Option<&str>) -> Option<Vec<PdmIndex>> {
     let tools = toml_edit::de::from_str::<Value>(pyproject)
         .ok()
         .and_then(|value| serde_json::from_value::<PyprojectFile>(value).ok())?

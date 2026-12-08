@@ -98,8 +98,7 @@ still gets 1.40.0:
 |---|---|
 | `Cargo.lock` | `cargo update -p tokio@1.39.0 --precise 1.40.0` |
 | `uv.lock` | `uv lock --upgrade-package tokio==1.40.0` |
-| `poetry.lock` | Poetry cannot be told a version, so the constraint is pinned for one `poetry lock` and restored for a second |
-| `Gemfile.lock` | Bundler cannot be told a version either, so the requirement is pinned for one `bundle lock --update` and restored for a second `bundle lock` |
+| `Gemfile.lock` | Bundler cannot be told a version, so the requirement is pinned for one `bundle lock --update` and restored for a second `bundle lock` |
 | `composer.lock` | `composer update <package> --with <package>:1.40.0` |
 
 The PR, branch and commit read like any other update (`update tokio to 1.40.0`),

@@ -1741,18 +1741,12 @@ mod tests {
 }
 
 /// The keys the Count's Python readers know, for the tests that check them
-/// against the real uv and Poetry.
+/// against the real uv.
 pub mod known {
     pub use crate::pypi::settings::{
-        PDM_PYPI_KEYS, PDM_SOURCE_KEYS, PIXI_OPTIONS_KEYS, POETRY_DEPENDENCY_KEYS,
-        POETRY_SOURCE_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
+        PIXI_OPTIONS_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
     };
 }
-
-/// The indexes PDM searches for a project, as the Python readers decide
-/// them, for the PDM run's credentials, and the legacy configuration that
-/// holds the run.
-pub use crate::pypi::settings::{PDM_LEGACY_CONFIG, PdmIndex, pdm_indexes};
 
 /// Bundler's settings for a project.
 pub(crate) fn bundle_config(path: &str) -> bool {

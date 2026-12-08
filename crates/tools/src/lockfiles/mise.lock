@@ -552,11 +552,6 @@ url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
 checksum = "sha256:3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"
 url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
 
-[[tools.pdm]]
-version = "2.29.8"
-backend = "pypi:pdm"
-specifiers = ["2.29.8"]
-
 [[tools.pkl]]
 version = "0.33.1"
 backend = "aqua:apple/pkl"
@@ -615,11 +610,6 @@ checksum = "sha256:b1da686befc4ce4d92fe81bd2892e7457a505328313380010c4791c7f68d7
 checksum_source = "mise-versions"
 url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-windows-amd64.exe"
 url_api = "https://api.github.com/repos/apple/pkl/releases/assets/764390372"
-
-[[tools.poetry]]
-version = "2.5.2"
-backend = "pypi:poetry"
-specifiers = ["2.5.2"]
 
 [[tools.python]]
 version = "3.15.2"

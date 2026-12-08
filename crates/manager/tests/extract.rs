@@ -5819,7 +5819,7 @@ fn the_counts_lockfile_tool_defaults_are_looked_up() {
         ("tasks.toml", &tasks),
         ("crates/tools/src/lockfiles/defaults.toml", &defaults),
     ]);
-    for name in ["yarn", "poetry"] {
+    for name in ["yarn", "uv"] {
         let (_, _, _, registry) = found
             .iter()
             .find(|(f, n, ..)| f == "crates/tools/src/lockfiles/defaults.toml" && n == name)

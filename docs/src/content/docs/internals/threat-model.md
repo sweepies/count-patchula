@@ -145,29 +145,15 @@ On top of that, each tool keeps the rule like this:
   when any `pyproject.toml` of the workspace (the project's own, and every
   one below a uv workspace root above it) declares `dynamic` metadata, or a
   workspace `members` or `exclude` glob leaves the workspace root.
-- **Poetry**: Poetry builds packages to read metadata that is not static,
-  and no setting stops it while locking. It runs only under a Count-owned
-  launcher (`python -I poetry_guard.py`) that replaces every build entry
-  point (the PEP 517 hook call, pypa/build's builder, Poetry's isolated
-  builder and metadata build, the installer's Chef) and plugin loading with
-  an immediate exit, and that refuses to start when the installed Poetry is
-  not the version the Count asked for or an entry point it replaces is
-  missing. The Count runs it only on Poetry 2.5.2, the default its canary
-  test covers; a repository that pins another Poetry is refused, and so is
-  a lock the launcher stopped.
-- **PDM**: PDM builds a package to read metadata that is not static (a
+- **Poetry and PDM**: `poetry.lock` and `pdm.lock` are not regenerated at
+  all. Both tools build a package to read metadata that is not static (a
   dependency with only a source distribution, a path, URL or VCS dependency
-  with dynamic metadata), runs `pre_lock` and `post_lock` scripts, and loads
-  plugins, and no setting stops the builds while locking. It runs only under
-  a Count-owned launcher (`python -I pdm_guard.py`) that replaces every
-  build entry point (the PEP 517 hook call, PDM's isolated build
-  environment, a candidate's metadata build and its build) and script
-  runner with an immediate exit, makes plugin loading do nothing, and
-  refuses to start when the installed PDM is not the version the Count
-  asked for or an entry point it replaces is missing. Hooks are skipped
-  with `--skip :all` besides. The Count runs it only on PDM 2.29.8, the
-  default its canary test covers; a repository that pins another PDM is
-  refused, and so is a lock the launcher stopped.
+  with dynamic metadata) and load plugins while they lock, and PDM also
+  runs `pre_lock` and `post_lock` scripts. Neither has a setting that stops
+  every build, so every update or lockfile maintenance either lock would
+  follow is refused before any tool runs, even uv for a `uv.lock` beside
+  it. uv locks without building, so a project that wants its Python lock
+  kept current can move to `uv.lock`.
 - **`pylock.toml`**: regenerated only when uv wrote it, by repeating the
   `uv export` its header records with `--no-build` and only options that
   choose what the export includes, so it runs under uv's guards above. One
