@@ -281,7 +281,11 @@ packslip source: `packslip:owner/repo`, `packslip:github.com/owner/repo`, a
 tool inside a monorepo (`packslip:github.com/owner/repo/tools/name`) and a
 tool on a publisher's domain. An existing `mise.lock` is regenerated with the
 update. mise runs in a [sandbox](/guide/sources/#mise-lookups), with the
-Count's own pinned mise and none of your configuration.
+Count's own pinned mise and none of your configuration. A package tool that
+your mise configuration's `[env]` or `[settings]` sends to another registry,
+index or proxy fails its lookup rather than being looked up on the public
+registry, and the configuration's other tools update as usual (see [package
+backends](/guide/sources/#package-backends-and-the-projects-settings)).
 
 A tool's options, in its table (`rust = { version = "1.100.0", profile =
 "minimal" }`) or in brackets on its name

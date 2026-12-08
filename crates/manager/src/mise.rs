@@ -6,8 +6,6 @@ use std::{
 };
 use toml_edit::{Document, Value};
 
-mod follow;
-
 /// A backend that lists versions only with one of `keys` among the tool's
 /// options, so a lookup without any of them would always come back empty.
 struct Unlisted {
@@ -856,8 +854,7 @@ impl Env {
 /// a tool: the embedded aube and `aube_cli` install into the tool's own
 /// folder as their project, Bun runs there, and npm and pnpm install
 /// globally, which skips project settings. Choosing one moves no tool by
-/// itself; what moves npm tools is `[env]`, for the installers that see it
-/// (`npm_env`).
+/// itself; what moves npm tools is `[env]`, for the installers that see it.
 const NPM_CLIENTS: [&str; 6] = ["auto", "npm", "pnpm", "aube", "aube_cli", "bun"];
 
 /// The project files a backend's registry settings live in.
@@ -1389,156 +1386,24 @@ const ENV: &str = "env";
 /// pnpm, Bun, aube's own binary), which gets every variable.
 const NPM_ENV: &str = "env:npm";
 
-/// Marks a configuration whose `[env]` names an npm registry in a form the
-/// Count follows (`registry_key`), for the same installers.
+/// Marks a configuration whose `[env]` names an npm registry in npm's
+/// spelling (`npm_registry_key`), which npm, pnpm 10, Bun and aube read, the
+/// embedded aube included.
 const NPM_REGISTRY: &str = "env:npm-registry";
 
-/// An `[env]` key that names an npm registry in a spelling the Count follows.
-#[derive(Clone, PartialEq, Eq)]
-struct RegistryKey {
-    /// pnpm 11's spelling, `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry`
-    /// exactly, rather than npm's.
-    pnpm: bool,
-    /// The scope it is the registry of, lowercased; `None` for every package.
-    scope: Option<String>,
-}
-
-/// The registry an `[env]` key sets, in a spelling some installer reads:
-/// npm's, `NPM_CONFIG_` or `npm_config_` exactly, then `registry` in any
-/// case or `@scope:registry`; or pnpm 11's, which has no scoped form. npm
-/// and aube lowercase the scope; one with `_`, which npm reads as `-`, is no
-/// registry key here. Neither is any other spelling (aube reads only npm's
-/// two prefixes): it moves npm tools as any other source variable does.
-fn registry_key(key: &str) -> Option<RegistryKey> {
-    if matches!(key, "PNPM_CONFIG_REGISTRY" | "pnpm_config_registry") {
-        return Some(RegistryKey {
-            pnpm: true,
-            scope: None,
-        });
-    }
-    let rest = key
-        .strip_prefix("NPM_CONFIG_")
-        .or_else(|| key.strip_prefix("npm_config_"))?;
-    if rest.eq_ignore_ascii_case("registry") {
-        return Some(RegistryKey {
-            pnpm: false,
-            scope: None,
-        });
-    }
-    let (scope, tail) = rest.rsplit_once(':')?;
-    let scope = scope.strip_prefix('@')?.to_ascii_lowercase();
-    (tail.eq_ignore_ascii_case("registry")
-        && !scope.is_empty()
-        && scope
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.~".contains(&b)))
-    .then(|| RegistryKey {
-        pnpm: false,
-        scope: Some(format!("@{scope}")),
-    })
-}
-
-/// How an npm installer mise may run reads registry keys from the
-/// environment, checked against each installer with `config get`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Dialect {
-    /// npm, aube (embedded or its own binary) and pnpm 10 and older: npm's
-    /// spelling, scoped keys included.
-    Npm,
-    /// Bun: npm's spelling for every package. How it reads a scoped key
-    /// from the environment the Count does not know.
-    Bun,
-    /// pnpm 11 and later: only its own unscoped spelling, no npm one.
-    Pnpm,
-}
-
-impl Dialect {
-    fn reads(self, key: &RegistryKey) -> bool {
-        match self {
-            Dialect::Npm | Dialect::Bun => !key.pnpm,
-            Dialect::Pnpm => key.pnpm,
-        }
-    }
-}
-
-/// The dialects the pnpm mise runs may speak: the majors the governing
-/// configurations and `.tool-versions` files pin pnpm to, `latest` being
-/// pnpm 11 or later. A pin the Count cannot read, a `.tool-versions` it
-/// could not read, or no pin at all (pnpm from elsewhere) may be either.
-fn pnpm_dialects(
-    related: &[(&str, &Document<&str>)],
-    tool_versions: &[Option<&str>],
-) -> BTreeSet<Dialect> {
-    let is_pnpm = |name: &str| {
-        let tool = patchula_mise::split(name).0;
-        let tool = tool.rsplit_once(':').map_or(tool, |(_, rest)| rest);
-        tool.rsplit_once('/').map_or(tool, |(_, rest)| rest) == "pnpm"
-    };
-    // Every pnpm version pinned where mise may run, `None` where the Count
-    // cannot read one.
-    let mut versions: Vec<Option<&str>> = Vec::new();
-    for (_, doc) in related {
-        let Some(tools) = doc.get("tools").and_then(|tools| tools.as_table_like()) else {
-            continue;
-        };
-        for (_, item) in tools.iter().filter(|(name, _)| is_pnpm(name)) {
-            match item {
-                toml_edit::Item::Value(Value::Array(values)) => {
-                    versions.extend(values.iter().map(|v| {
-                        v.as_str().or_else(|| {
-                            v.as_inline_table()
-                                .and_then(|t| t.get("version"))
-                                .and_then(|v| v.as_str())
-                        })
-                    }));
-                }
-                item => versions.push(item.as_str().or_else(|| {
-                    item.as_table_like()
-                        .and_then(|t| t.get("version"))
-                        .and_then(|v| v.as_str())
-                })),
-            }
-        }
-    }
-    for text in tool_versions {
-        let Some(text) = text else {
-            versions.push(None);
-            continue;
-        };
-        for line in text.lines() {
-            let mut words = line.split('#').next().unwrap_or("").split_whitespace();
-            if words.next().is_some_and(is_pnpm) {
-                let before = versions.len();
-                versions.extend(words.map(Some));
-                if versions.len() == before {
-                    versions.push(None);
-                }
-            }
-        }
-    }
-    let major = |version: &str| -> Option<u64> {
-        let version = version.strip_prefix("prefix:").unwrap_or(version);
-        if version == "latest" {
-            return Some(u64::MAX);
-        }
-        let digits = version.split(['.', '-']).next().filter(|d| !d.is_empty())?;
-        digits.parse().ok()
-    };
-    let mut out = BTreeSet::new();
-    for version in &versions {
-        match version.and_then(major) {
-            Some(major) if major <= 10 => out.insert(Dialect::Npm),
-            Some(_) => out.insert(Dialect::Pnpm),
-            None => {
-                out.extend([Dialect::Npm, Dialect::Pnpm]);
-                true
-            }
-        };
-    }
-    if out.is_empty() {
-        out.extend([Dialect::Npm, Dialect::Pnpm]);
-    }
-    out
+/// Whether an `[env]` key names an npm registry in npm's spelling:
+/// `NPM_CONFIG_` or `npm_config_` exactly, then `registry` in any case or
+/// `@scope:registry`. aube reads only these two prefixes; the other
+/// spellings (`PNPM_CONFIG_REGISTRY`, Bun's and Yarn's) reach only the
+/// installers that run as their own process, which `NPM_SOURCES` covers.
+fn npm_registry_key(key: &str) -> bool {
+    key.strip_prefix("NPM_CONFIG_")
+        .or_else(|| key.strip_prefix("npm_config_"))
+        .is_some_and(|rest| {
+            rest.rsplit(':')
+                .next()
+                .is_some_and(|tail| tail.eq_ignore_ascii_case("registry"))
+        })
 }
 
 /// pip, uv and pipx: their index settings and config files, and the homes
@@ -1559,8 +1424,7 @@ const CARGO_SOURCES: &[&str] = &["CARGO_*", "HOME", "USERPROFILE"];
 /// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.0
 /// lists a gem tool from its `source` option, else from the first of `gem
 /// sources`, and installs it with `gem install`, never Bundler, so
-/// `BUNDLE_*` moves nothing. RubyGems has no variable that names a source:
-/// there is nothing in `[env]` to follow.
+/// `BUNDLE_*` moves nothing.
 const GEM_SOURCES: &[&str] = &["GEM_*", "GEMRC", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
 /// NuGet and the .NET CLI: their feeds and config locations.
 const DOTNET_SOURCES: &[&str] = &["NUGET_*", "DOTNET_*", "HOME", "USERPROFILE", "APPDATA"];
@@ -1577,8 +1441,7 @@ const SPM_SOURCES: &[&str] = &["GIT_*", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"
 /// user `.npmrc` is read from. The check is about where a tool comes from:
 /// a variable that runs code in the project's own install (`LD_PRELOAD`,
 /// `NODE_OPTIONS`) changes nothing the Count looks up, and the project
-/// controls its own installs anyway. The registry keys `registry_key`
-/// reads are followed instead (`npm_env`).
+/// controls its own installs anyway.
 const NPM_SOURCES: &[&str] = &[
     "NPM_CONFIG_*",
     "PNPM_CONFIG_*",
@@ -1596,10 +1459,10 @@ const NPM_SOURCES: &[&str] = &[
 /// aube, which runs inside mise: mise's default (`auto`) and `aube` both use
 /// it. It reads `[env]` only where mise has exported it (`mise exec`, tasks,
 /// an activated shell), never in a plain `mise install`, so only the registry
-/// keys it reads there are followed (`npm_env`) and no other variable fails
-/// its tools. Another `npm.package_manager` picks an installer that runs as
-/// its own process and always sees `[env]`; `npm.shell_out` and any other npm
-/// setting already count as moving npm tools.
+/// keys it reads there (`npm_registry_key`) fail its tools. Another
+/// `npm.package_manager` picks an installer that runs as its own process and
+/// always sees `[env]`; `npm.shell_out` and any other npm setting already
+/// count as moving npm tools.
 fn embedded_aube(related: &[Option<&Document<&str>>]) -> bool {
     related.iter().all(|doc| {
         (*doc)
@@ -1640,22 +1503,10 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
             if loads || key.starts_with("MISE_") {
                 out.insert("*".to_owned());
             } else {
-                // A registry key npm tools follow rather than fail for.
-                let registry = registry_key(name).is_some();
-                // A source key pip, uv, Cargo or Go tools follow, or one mise
-                // overrides for them.
-                let followed = follow::followed_key(name);
-                out.extend(env_readers(&key).filter_map(|reader| {
-                    if registry && reader == NPM_ENV {
-                        return Some(NPM_REGISTRY.to_owned());
-                    }
-                    match followed {
-                        Some((backends, mark)) if backends.contains(&reader.as_str()) => {
-                            mark.map(str::to_owned)
-                        }
-                        _ => Some(reader),
-                    }
-                }));
+                out.extend(env_readers(&key));
+                if npm_registry_key(name) {
+                    out.insert(NPM_REGISTRY.to_owned());
+                }
             }
         }
     }
@@ -1681,16 +1532,7 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
                                     .is_some_and(|client| NPM_CLIENTS.contains(&client))
                         })
                     });
-            // A backend table that sets only sources the Count follows.
-            let followed = follow::followed_settings(key).filter(|(keys, _)| {
-                settings
-                    .get(key)
-                    .and_then(|v| v.as_table_like())
-                    .is_some_and(|table| table.iter().all(|(name, _)| keys.contains(&name)))
-            });
             if PLAIN_SETTINGS.contains(&key) || npm_client {
-            } else if let Some((_, mark)) = followed {
-                out.insert(mark.to_owned());
             } else if backend.is_some() || CORE_TOOLS.contains(&key) {
                 if let Some(backend) = backend {
                     out.extend(backend.names.iter().map(|name| (*name).to_owned()));
@@ -1826,27 +1668,7 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
             || (!embedded
                 && redirected.contains(NPM_ENV)
                 && kinds.iter().any(|kind| kind == "npm"))
-            // A registry is followed only for a registry package mise
-            // installs with npm first (`npm_env`); one where npm is a
-            // fallback, or a git or tarball spec, still fails.
-            || (!embedded
-                && redirected.contains(NPM_REGISTRY)
-                && kinds.iter().any(|kind| kind == "npm")
-                && patchula_mise::npm_package(&dep.package).is_none())
-            // A source pip, uv, Cargo or Go reads is followed only for the
-            // registry package mise installs with that backend first
-            // (`follow::source`); it moves any other tool of the backend.
-            || [
-                (follow::FOLLOW_PYPI, &["pypi", "pipx"][..]),
-                (follow::FOLLOW_CARGO, &["cargo"][..]),
-                (follow::FOLLOW_GO, &["go"][..]),
-            ]
-            .iter()
-            .any(|(mark, backends)| {
-                redirected.contains(*mark)
-                    && kinds.iter().any(|kind| backends.contains(&kind.as_str()))
-                    && !follow::reads(mark, patchula_mise::followed(&dep.package))
-            })
+            || (redirected.contains(NPM_REGISTRY) && kinds.iter().any(|kind| kind == "npm"))
         {
             return Some(format!(
                 "settings in {config} may move where mise installs it from"
@@ -1889,163 +1711,6 @@ fn governs(dirs: &[&str], config: &str) -> bool {
     let folder = config_root(config).unwrap_or_default();
     dirs.iter()
         .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
-}
-
-/// The npm registry the project's `[env]` sends the npm tool `dep` to: a
-/// plain `https` URL in a registry key (`registry_key`) that an installer
-/// mise may run it with reads (`Dialect`), the package's scope before the
-/// default. Every installer may see `[env]`: npm, pnpm, Bun and aube's own
-/// binary run as their own process, and the embedded aube reads what mise
-/// exports into `mise exec`, tasks and an activated shell. The installers
-/// and the configurations that govern the tool must agree wherever mise
-/// runs: an installer that reads no registry where the tool's own folder
-/// sees none makes the public registry a candidate too, and more than one
-/// candidate fails the lookup. So do a template, a value that is not a
-/// plain string, a URL with a `$` variable or anything else `Named::parse`
-/// cannot request, and a scoped registry under Bun, whose reading of scoped
-/// registries from the environment the Count does not know. `None` when no
-/// key an installer reads reaches the tool.
-fn npm_env(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option<origins::Named> {
-    use origins::Named;
-    let package = patchula_mise::npm_package(&dep.package)?;
-    let scope = package
-        .split_once('/')
-        .map(|(scope, _)| scope)
-        .filter(|scope| scope.starts_with('@'));
-    let dirs = tool_dirs(dep);
-    let above = |config: &str| {
-        let folder = config_root(config).unwrap_or_default();
-        dirs.iter().any(|dir| dir.starts_with(folder))
-    };
-    let related: Vec<(&str, &Document<&str>)> = configs
-        .iter()
-        .filter(|config| governs(&dirs, config))
-        .filter_map(|config| Some((*config, around.config(config)?)))
-        .collect();
-    // How the installers mise may run the tool with, wherever it runs, read
-    // the environment.
-    // `.tool-versions` beside the tool's folders, above them or below, which
-    // mise reads where it runs as it reads a configuration there.
-    let tool_versions: Vec<Option<&str>> = around
-        .files
-        .iter()
-        .filter(|(path, _)| leaf(path) == ".tool-versions")
-        .filter(|(path, _)| {
-            // The folder with its `/`, as `config_root` gives a
-            // configuration's, so `app/` never matches `app2/`.
-            let folder = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-            dirs.iter()
-                .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
-        })
-        .map(|(_, text)| text.read().ok())
-        .collect();
-    let pnpm = pnpm_dialects(&related, &tool_versions);
-    let mut dialects: BTreeSet<Dialect> = BTreeSet::new();
-    let mut chosen_above = false;
-    for (config, doc) in &related {
-        let Some(choice) = doc
-            .get("settings")
-            .and_then(|settings| settings.get("npm"))
-            .and_then(|npm| npm.get("package_manager"))
-        else {
-            continue;
-        };
-        chosen_above |= above(config);
-        match choice.as_str() {
-            Some("pnpm") => dialects.extend(pnpm.iter().copied()),
-            Some("bun") => {
-                dialects.insert(Dialect::Bun);
-            }
-            _ => {
-                dialects.insert(Dialect::Npm);
-            }
-        }
-    }
-    // Where nothing above the tool picks one: mise's default, the embedded
-    // aube.
-    if !chosen_above {
-        dialects.insert(Dialect::Npm);
-    }
-    let mut candidates: Vec<Named> = Vec::new();
-    let add = |candidates: &mut Vec<Named>, named: Named| {
-        if !candidates.contains(&named) {
-            candidates.push(named);
-        }
-    };
-    let mut named_by: Vec<&str> = Vec::new();
-    for dialect in dialects {
-        let mut set_above = false;
-        let mut scoped_used = false;
-        for (config, doc) in &related {
-            let Some(env) = doc.get("env").and_then(|env| env.as_table_like()) else {
-                continue;
-            };
-            // This configuration's registry for the package: its scope's,
-            // else the default, each read from every spelling it sets.
-            let (mut scoped, mut default) = (Vec::new(), Vec::new());
-            for (key, item) in env.iter() {
-                let Some(found) = registry_key(key).filter(|found| dialect.reads(found)) else {
-                    continue;
-                };
-                let value = match item.as_str() {
-                    Some(value) if value.contains("{{") => Named::Unusable(format!(
-                        "{key} in {config}, a template the Count does not render"
-                    )),
-                    Some(value) => match Named::parse(value, &crate::npm::NPM) {
-                        Named::Unusable(value) => Named::Unusable(format!(
-                            "{key} in {config} names {value}, where the Count cannot look a tool up"
-                        )),
-                        named => named,
-                    },
-                    None => {
-                        Named::Unusable(format!("{key} in {config}, which is not a plain string"))
-                    }
-                };
-                match found.scope {
-                    None => add(&mut default, value),
-                    Some(found) if Some(found.as_str()) == scope => add(&mut scoped, value),
-                    Some(_) => {}
-                }
-            }
-            let values = if scoped.is_empty() {
-                default
-            } else {
-                scoped_used = true;
-                scoped
-            };
-            if values.is_empty() {
-                continue;
-            }
-            set_above |= above(config);
-            if !named_by.contains(config) {
-                named_by.push(config);
-            }
-            for value in values {
-                add(&mut candidates, value);
-            }
-        }
-        if scoped_used && dialect == Dialect::Bun {
-            return Some(Named::Unusable(format!(
-                "a scoped npm registry in {}, which the Count does not know whether Bun reads from the environment",
-                named_by.join(", ")
-            )));
-        }
-        // Where this installer's reading names no registry the tool's own
-        // folder sees, it comes from the public one.
-        if !set_above {
-            add(&mut candidates, Named::Public);
-        }
-    }
-    if named_by.is_empty() {
-        return None;
-    }
-    match candidates.len() {
-        1 => candidates.pop(),
-        _ => Some(Named::Unusable(format!(
-            "[env] in {} names different npm registries for it, or none, depending on where mise runs and which installer it runs",
-            named_by.join(", ")
-        ))),
-    }
 }
 
 /// Whether `config`'s `[tools]` gives `tool` (its name without options)
@@ -2192,14 +1857,9 @@ impl crate::Ecosystem for Descriptor {
                     .filter(|d| d.manager == Manager::Mise && d.source == Source::Mise)
                 {
                     // A redirect fails the lookup over whatever the entry
-                    // said; a followed registry never replaces a failure
-                    // the entry already records.
+                    // said.
                     if let Some(reason) = redirected(dep, &configs, &around) {
                         dep.registry = origins::Named::Unusable(reason).registry();
-                    } else if dep.registry.is_none() {
-                        dep.registry = npm_env(dep, &configs, &around)
-                            .or_else(|| follow::source(dep, &configs, &around))
-                            .and_then(|n| n.registry());
                     }
                 }
                 Ok(())

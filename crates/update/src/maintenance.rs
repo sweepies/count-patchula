@@ -27,20 +27,16 @@ pub fn maintenance(
     if jobs.is_empty() {
         return Ok(None);
     }
-    // `mise lock` relocks every tool, so each mise job names the sources the
-    // project's `[env]` and `[settings]` send its tools to, as an update's
-    // job does.
+    // `mise lock` relocks every tool, so each mise job names the tools whose
+    // lookups failed closed, as an update's job does, for the run to leave
+    // them as locked.
     for job in &mut jobs {
         if job.ecosystem == Ecosystem::Mise {
-            job.registries = dependencies
+            job.redirected = dependencies
                 .iter()
+                .filter(|dep| dep.registry.is_some())
                 .filter(|dep| patchula_lockfiles::mise_lock(dep) == Some(job.mise_lock()))
-                .filter_map(|dep| {
-                    Some((
-                        dep.name.clone(),
-                        dep.registry.as_ref()?.recorded().to_owned(),
-                    ))
-                })
+                .map(|dep| dep.name.clone())
                 .collect();
         }
     }

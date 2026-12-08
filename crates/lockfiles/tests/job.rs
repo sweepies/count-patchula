@@ -52,28 +52,26 @@ fn a_mise_tool_is_locked_by_a_mise_lock_at_its_config_root() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         })
     );
 }
 
-/// `mise lock` runs without the `[env]` that sends a tool to another
-/// registry, so the job names that registry for the run to resolve it from.
+/// A mise tool whose lookup failed closed may install from a source the
+/// project's configuration sets, which `mise lock` runs without: the job
+/// names it, so the run refuses to resolve it elsewhere.
 #[test]
-fn a_mise_tool_from_another_registry_is_locked_from_it() {
+fn a_redirected_mise_tool_is_named_on_its_job() {
     let dep = Dependency {
-        registry: Some("https://npm.acme.dev".into()),
+        registry: Some("[settings in tools/mise.toml may move where mise installs it from]".into()),
         ..dependency(Manager::Mise, "tools/mise.toml")
     };
     assert_eq!(job(&dep, &update(), &paths(&[])).unwrap(), None);
     let job = job(&dep, &update(), &paths(&["tools/mise.lock"]))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        job.registries,
-        [(dep.name.clone(), "https://npm.acme.dev".to_owned())].into()
-    );
+    assert_eq!(job.redirected, [dep.name.clone()].into());
 }
 
 #[test]
@@ -340,7 +338,7 @@ fn a_flake_input_is_moved_by_name() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         })
     );

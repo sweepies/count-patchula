@@ -5156,8 +5156,8 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
         assert_eq!(lookup(&[("app/mise.toml", tools)], name), None, "{name}");
     }
     // mise's npm installers never read a project `.npmrc`; a registry
-    // variable in `[env]` is followed, even by mise's embedded aube, which
-    // reads it wherever mise exports `[env]`.
+    // variable in `[env]` fails npm tools, even under mise's embedded aube,
+    // which reads it wherever mise exports `[env]`.
     let env = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
     let npmrc = [
         ("app/mise.toml", tools),
@@ -5165,13 +5165,13 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     ];
     for name in ["npm:@acme/cli", "aws-cdk"] {
         assert_eq!(lookup(&npmrc, name), None, "{name}");
-        assert_eq!(
-            lookup(&[("app/mise.toml", env.as_str())], name).as_deref(),
-            Some("https://npm.acme.dev"),
+        assert!(
+            fails(lookup(&[("app/mise.toml", env.as_str())], name)),
             "{name}"
         );
     }
     assert_eq!(lookup(&npmrc, "node"), None);
+    assert_eq!(lookup(&[("app/mise.toml", env.as_str())], "node"), None);
     // Cargo installs see `[env]`, but only Cargo's own variables move them.
     assert_eq!(
         lookup(&[("app/mise.toml", env.as_str())], "cargo:ripgrep"),
@@ -5493,9 +5493,9 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
         assert!(fails(lookup(&text, name)), "{name}");
     }
-    // The go command's other variables move go tools, prefix and all; its
-    // module proxies are followed.
+    // The go command's variables move go tools, prefix and all.
     for variable in [
+        "GOPROXY = \"https://goproxy.acme.dev\"",
         "GOFLAGS = \"-mod=mod\"",
         "GOENV = \"{{config_root}}/go.env\"",
     ] {
@@ -5854,575 +5854,86 @@ fn npm_settings_files_do_not_move_mise_npm_tools() {
     }
 }
 
-/// An npm tool is looked up in the registry a key in `[env]` names, in the
-/// spelling the installer mise runs reads: npm's plain `npm_config_registry`
-/// or scoped `npm_config_@scope:registry` for npm, aube (embedded, which
-/// reads what mise exports, or its binary), Bun and pnpm 10, and only
-/// `pnpm_config_registry` for pnpm 11 and later. Anything the Count cannot
-/// reproduce fails, and so do configurations or installers that disagree on
-/// the registry wherever mise runs.
+/// A registry, index or proxy that the project's mise `[env]` or
+/// `[settings]` sets fails the lookup of every tool whose installer reads
+/// it, rather than looking the tool up on the public registry, where the
+/// same name may be someone else's package. The other tools in the same
+/// configuration are still looked up.
 #[test]
-fn mise_npm_tools_follow_the_registry_their_installer_reads_from_env() {
-    const ACME: &str = "https://npm.acme.dev";
-    // pnpm 10 reads npm's spelling; later majors are tested below.
-    let tools = "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\nmarkdownlint-cli2 = \"0.1.0\"\nbiome = \"1.0.0\"\npnpm = \"10.34.9\"\n";
-    let config = |client: &str, env: &str| {
-        format!("{tools}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"{client}\"\n")
+fn mise_tools_fail_where_env_or_settings_redirect_their_registry() {
+    let tools = "[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\nmarkdownlint-cli2 = \"0.1.0\"\n\"pipx:acme-cli\" = \"1.0.0\"\nansible = \"10.0.0\"\n\"cargo:ripgrep\" = \"14.0.0\"\n\"go:acme.dev/tool\" = \"1.0.0\"\n";
+    const NPM: &[&str] = &["npm:@acme/cli", "npm:prettier", "markdownlint-cli2"];
+    const PYPI: &[&str] = &["pipx:acme-cli", "ansible"];
+    const CARGO: &[&str] = &["cargo:ripgrep"];
+    const GO: &[&str] = &["go:acme.dev/tool"];
+    let all: Vec<&str> = ["node", "jq"]
+        .into_iter()
+        .chain(NPM.iter().chain(PYPI).chain(CARGO).chain(GO).copied())
+        .collect();
+    let lookup = |text: &str, name: &str| {
+        registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
     };
-    let lookup =
-        |files: &[(&str, &str)], name: &str| registry_of(Manager::Mise, files, "mise.toml", name);
-    let one = |text: &str, name: &str| lookup(&[("mise.toml", text)], name);
-    // A plain registry moves every npm tool, a short name included, for each
-    // installer that sees `[env]`, spelled either way npm and aube read.
-    for env in [
-        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev/\"",
-        "npm_config_registry = \"https://npm.acme.dev\"",
-        "NPM_CONFIG_registry = \"https://npm.acme.dev\"",
+    for (extra, moved) in [
+        // npm's spelling, which mise's embedded aube reads wherever mise
+        // exports `[env]`, scoped or not.
+        ("[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"", NPM),
+        (
+            "[env]\nnpm_config_registry = \"https://registry.npmjs.org/\"",
+            NPM,
+        ),
+        (
+            "[env]\n\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
+            NPM,
+        ),
+        (
+            "[env]\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n\n[settings]\nnpm.package_manager = \"pnpm\"",
+            NPM,
+        ),
+        (
+            "[env]\nUV_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[env]\nUV_EXTRA_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[env]\nPIP_EXTRA_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        ("[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"", CARGO),
+        (
+            "[env]\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+https://crates.acme.dev/\"",
+            CARGO,
+        ),
+        ("[settings]\ncargo.registry_name = \"acme\"", CARGO),
+        ("[env]\nGOPROXY = \"https://goproxy.acme.dev\"", GO),
+        ("[env]\nGOPRIVATE = \"acme.dev\"", GO),
     ] {
-        for client in ["npm", "pnpm", "bun", "aube_cli"] {
-            let text = config(client, env);
-            for name in ["npm:@acme/cli", "npm:prettier", "markdownlint-cli2"] {
-                assert_eq!(
-                    one(&text, name).as_deref(),
-                    Some(ACME),
-                    "{client} {env} {name}"
-                );
-            }
-            // npm is only biome's fallback: its lookup still fails.
-            assert!(fails(one(&text, "biome")), "{client} {env}");
-        }
-        // The embedded aube reads the registry where mise exports `[env]`;
-        // biome, whose npm backend is a fallback, is left alone.
-        let unset = format!("{tools}\n[env]\n{env}\n");
-        for text in [config("auto", env), config("aube", env), unset] {
-            for name in ["npm:@acme/cli", "npm:prettier"] {
-                assert_eq!(one(&text, name).as_deref(), Some(ACME), "{text} {name}");
-            }
-            assert_eq!(one(&text, "biome"), None, "{text}");
-        }
-    }
-    // pnpm 11 and later read only their own unscoped spelling, and no npm
-    // one; a pnpm the Count cannot date may read either, so the two must
-    // agree.
-    let pnpm = |pin: &str, env: &str| {
-        let pin = if pin.is_empty() {
-            String::new()
-        } else {
-            format!("pnpm = {pin}\n")
-        };
-        format!(
-            "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n{pin}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"pnpm\"\n"
-        )
-    };
-    for pin in [
-        "\"11.29.0\"",
-        "\"12\"",
-        "\"latest\"",
-        "{ version = \"prefix:11\" }",
-    ] {
-        for env in [
-            "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-            "pnpm_config_registry = \"https://npm.acme.dev\"",
-        ] {
+        let text = format!("{tools}\n{extra}\n");
+        for name in &all {
             assert_eq!(
-                one(&pnpm(pin, env), "npm:prettier").as_deref(),
-                Some(ACME),
-                "{pin} {env}"
+                fails(lookup(&text, name)),
+                moved.contains(name),
+                "{extra}: {name}"
             );
         }
-        for env in [
-            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
-        ] {
-            assert_eq!(one(&pnpm(pin, env), "npm:@acme/cli"), None, "{pin} {env}");
-        }
-        // A spelling pnpm does not read is still a source variable.
+        // The lookup fails with the reason, never a registry to read.
+        let reason = lookup(&text, moved[0]).unwrap();
         assert!(
-            fails(one(
-                &pnpm(pin, "PNPM_CONFIG_registry = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
+            reason.contains("settings in mise.toml may move where mise installs it from"),
+            "{extra}: {reason}"
         );
     }
-    // A `.tool-versions` pin counts as a configuration's does.
-    let unpinned = pnpm("", "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let files = [
-        ("mise.toml", unpinned.as_str()),
-        (".tool-versions", "pnpm 11.9.0\n"),
-    ];
-    assert_eq!(lookup(&files, "npm:prettier").as_deref(), Some(ACME));
-    let ten = pnpm("\"10\"", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let files = [
-        ("mise.toml", ten.as_str()),
-        ("app/.tool-versions", "pnpm 11.9.0\n"),
-    ];
-    assert!(fails(lookup(&files, "npm:prettier")));
-    // A sibling folder that shares the name's start is not the tool's.
-    let tools_in_app2 = |file: &str| {
-        registry_of(
-            Manager::Mise,
-            &[
-                ("app2/mise.toml", ten.as_str()),
-                ("app/.tool-versions", "pnpm 11.9.0\n"),
-            ],
-            file,
-            "npm:prettier",
-        )
-    };
-    assert_eq!(tools_in_app2("app2/mise.toml").as_deref(), Some(ACME));
-    for pin in ["", "\"ref:main\""] {
-        assert!(
-            fails(one(
-                &pnpm(pin, "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
-        );
-        assert!(
-            fails(one(
-                &pnpm(pin, "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
-        );
-        let both = "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"";
-        assert_eq!(
-            one(&pnpm(pin, both), "npm:prettier").as_deref(),
-            Some(ACME),
-            "{pin}"
-        );
-    }
-    // A scoped registry moves only its scope, and beats the default there.
-    let scoped = config(
-        "pnpm",
-        "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"\nNPM_CONFIG_REGISTRY = \"https://mirror.acme.dev\"",
-    );
-    assert_eq!(one(&scoped, "npm:@acme/cli").as_deref(), Some(ACME));
-    assert_eq!(
-        one(&scoped, "npm:prettier").as_deref(),
-        Some("https://mirror.acme.dev")
-    );
-    let only_scope = config(
-        "npm",
-        "\"NPM_CONFIG_@ACME:REGISTRY\" = \"https://npm.acme.dev\"",
-    );
-    assert_eq!(one(&only_scope, "npm:@acme/cli").as_deref(), Some(ACME));
-    assert_eq!(one(&only_scope, "npm:prettier"), None);
-    // The public registry named outright is the public registry.
-    let public = config(
-        "pnpm",
-        "NPM_CONFIG_REGISTRY = \"https://registry.npmjs.org/\"",
-    );
-    assert_eq!(one(&public, "npm:prettier"), None);
-    // What the Count cannot reproduce fails: a template, a value loaded from
-    // elsewhere or not a plain string, a URL with a variable or over plain
-    // http, a spelling only some installers read, a scope npm would rewrite,
-    // a home or config file pointing elsewhere, and a scoped registry under
-    // Bun.
-    for (client, env) in [
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"{{env.REGISTRY}}\""),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = \"https://{{vars.host}}/npm\"",
-        ),
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"https://${HOST}/npm\""),
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"http://npm.acme.dev\""),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = { value = \"https://npm.acme.dev\" }",
-        ),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nnpm_config_registry = \"https://other.acme.dev\"",
-        ),
-        ("pnpm", "Npm_Config_Registry = \"https://npm.acme.dev\""),
-        (
-            "pnpm",
-            "\"npm_config_@ac_me:registry\" = \"https://npm.acme.dev\"",
-        ),
-        ("pnpm", "HOME = \"{{config_root}}\""),
-        ("npm", "XDG_CONFIG_HOME = \"/opt/config\""),
-        ("npm", "USERPROFILE = \"/opt/home\""),
-        ("npm", "NPM_CONFIG_USERCONFIG = \"{{config_root}}/.npmrc\""),
-        ("npm", "NPM_CONFIG_GLOBALCONFIG = \"/opt/npmrc\""),
-        ("npm", "_.file = \".env\""),
-        ("npm", "_.source = \"env.sh\""),
-        (
-            "bun",
-            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
-        ),
-    ] {
-        assert!(
-            fails(one(&config(client, env), "npm:@acme/cli")),
-            "{client} {env}"
-        );
-    }
-    // Configurations that govern the tool must agree wherever mise runs.
-    let root = config("pnpm", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let same = [
-        ("mise.toml", root.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
-        ),
-    ];
-    assert_eq!(lookup(&same, "npm:@acme/cli").as_deref(), Some(ACME));
-    for below in [
-        // Run in `app`, mise installs it from another registry.
-        "[env]\nNPM_CONFIG_REGISTRY = \"https://other.acme.dev\"\n",
-        // Run in `app`, pnpm 11 reads no npm spelling.
-        "[tools]\npnpm = \"11\"\n",
-    ] {
-        let files = [("mise.toml", root.as_str()), ("app/mise.toml", below)];
-        assert!(fails(lookup(&files, "npm:@acme/cli")), "{below}");
-    }
-    // pnpm chosen only below the tool's folder: run at the root, the
-    // embedded aube reads the same registry.
-    let unset = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
-    let files = [
-        ("mise.toml", unset.as_str()),
-        (
-            "app/mise.toml",
-            "[settings]\nnpm.package_manager = \"pnpm\"\n",
-        ),
-    ];
-    assert_eq!(lookup(&files, "npm:@acme/cli").as_deref(), Some(ACME));
-    // A registry set only below the tool's folder, where pnpm runs anywhere.
-    let pnpm = format!("{tools}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
-    let files = [
-        ("mise.toml", pnpm.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&files, "npm:@acme/cli")));
-}
-
-/// A `pipx:` tool is looked up in the indexes uv or pip would install it
-/// from: `pypi.registry_url`'s simple index (which mise hands both as
-/// `UV_INDEX` / `PIP_INDEX_URL`, over `[env]`), then uv's extra indexes and
-/// default index, recorded with the uv strategy across them (pip's extra
-/// indexes take the best version, as `unsafe-best-match` does). What the
-/// Count cannot reproduce fails, each with its reason.
-#[test]
-fn mise_pypi_tools_follow_the_indexes_uv_and_pip_install_from() {
-    let tools = "[tools]\n\"pipx:acme-cli\" = \"1.0.0\"\nansible = \"10.0.0\"\n\"pipx:git+https://github.com/acme/cli.git\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    let pypi = "https://pypi.org/simple";
-    for (extra, expected) in [
-        // mise lists and installs from `pypi.registry_url`; uv falls back to
-        // PyPI after it.
-        (
-            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
-            "first-index: https://pypi.acme.dev/simple, https://pypi.org/simple".to_owned(),
-        ),
-        (
-            "[settings.pypi]\nregistry_url = \"https://pypi.acme.dev/api/{}/json\"",
-            "first-index: https://pypi.acme.dev/api//simple, https://pypi.org/simple".to_owned(),
-        ),
-        // pip alone reads mise's index and nothing else.
-        (
-            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"\npypi.uvx = false",
-            "https://pypi.acme.dev/simple".to_owned(),
-        ),
-        // uv's default index replaces PyPI after mise's index, either way it
-        // is spelled; extra indexes come before it.
-        (
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
-            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_INDEX_URL = \"acme=https://pypi.acme.dev/simple/\"",
-            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple https://b.acme.dev/simple\"",
-            format!(
-                "first-index: {pypi}, https://a.acme.dev/simple, https://b.acme.dev/simple, https://pypi.acme.dev/simple"
-            ),
-        ),
-        (
-            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-best-match\"",
-            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-first-match\"",
-            format!("unsafe-first-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-        // pip takes the best version across its indexes.
-        (
-            "[settings]\npypi.uvx = false\n\n[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_DEFAULT_INDEX = \"https://ignored.acme.dev/simple\"",
-            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-    ] {
-        for name in ["pipx:acme-cli", "ansible"] {
-            assert_eq!(
-                one(extra, name).as_deref(),
-                Some(expected.as_str()),
-                "{extra} {name}"
-            );
-        }
-        // Neither a Git source nor another backend's tool takes them.
-        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
-    }
-    // mise sets `UV_INDEX` and `PIP_INDEX_URL` itself, so they move no
-    // tool, not even one from a Git source.
-    for extra in [
-        "[env]\nUV_INDEX = \"https://pypi.acme.dev/simple\"",
-        "[env]\nPIP_INDEX_URL = \"https://pypi.acme.dev/simple\"",
-    ] {
-        for name in ["pipx:acme-cli", "pipx:git+https://github.com/acme/cli.git"] {
-            assert_eq!(one(extra, name), None, "{extra} {name}");
-        }
-    }
-    // PyPI named outright is PyPI; a source setting still fails a tool from
-    // a Git source, which the Count does not follow.
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
-        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
-    ] {
-        assert!(
-            fails(one(extra, "pipx:git+https://github.com/acme/cli.git")),
-            "{extra}"
-        );
-    }
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
-        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
-    ] {
-        assert_eq!(one(extra, "pipx:acme-cli"), None, "{extra}");
-    }
-    // What the Count cannot reproduce fails.
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"{{env.INDEX}}\"",
-        "[env]\nUV_DEFAULT_INDEX = \"https://$HOST/simple\"",
-        "[env]\nUV_DEFAULT_INDEX = \"https://user:pw@pypi.acme.dev/simple\"",
-        "[env]\nUV_DEFAULT_INDEX = \"http://pypi.acme.dev/simple\"",
-        "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple ./wheels\"",
-        "[env]\nUV_INDEX_STRATEGY = \"newest\"",
-        "[env]\nUV_DEFAULT_INDEX = { value = \"https://pypi.acme.dev/simple\" }",
-        "[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"",
-        "[env]\nUV_FIND_LINKS = \"https://a.acme.dev/wheels\"",
-        "[env]\nUV_CONFIG_FILE = \"{{config_root}}/uv.toml\"",
-        "[env]\nHOME = \"/opt/home\"",
-        "[env]\n_.file = \".env\"",
-        "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/\"",
-        "[settings]\npypi.registry_url = \"{{vars.index}}\"",
-        "[settings]\npypi.uvx = \"no\"",
-        "[settings]\npypi.keyring_provider = \"subprocess\"",
-        "[settings]\npipx.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
-    ] {
-        assert!(fails(one(extra, "pipx:acme-cli")), "{extra}");
-    }
-    assert!(
-        one("[settings]\npypi.uvx = \"no\"", "pipx:acme-cli")
-            .is_some_and(|reason| reason.contains("pypi.uvx")),
-    );
-    // The tool's own index options are not combined with the project's.
-    let optioned = registry_of(
-        Manager::Mise,
-        &[(
-            "mise.toml",
-            "[tools]\n\"pipx:acme-cli\" = { version = \"1.0.0\", registry_url = \"https://pypi.acme.dev/simple/{}/\" }\n\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
-        )],
-        "mise.toml",
-        "pipx:acme-cli",
-    );
-    assert!(fails(optioned));
-    // Configurations that disagree on the index depending on where mise
-    // runs fail; a deeper folder's value wins where both apply.
-    let root = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n");
-    let lookup = |files: &[(&str, &str)], file: &str| {
-        registry_of(Manager::Mise, files, file, "pipx:acme-cli")
-    };
-    let below = [
-        ("mise.toml", root.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&below, "mise.toml")));
-    let app = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n");
-    let deeper = [
-        ("mise.toml", root.as_str()),
-        ("app/mise.toml", app.as_str()),
-    ];
-    assert_eq!(
-        lookup(&deeper, "app/mise.toml").as_deref(),
-        Some("first-index: https://pypi.org/simple, https://other.acme.dev/simple")
-    );
-    let unset_here = [
-        ("mise.toml", tools),
-        (
-            "app/mise.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&unset_here, "mise.toml")));
-    let same_folder = [
-        ("mise.toml", root.as_str()),
-        (
-            "mise.local.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&same_folder, "mise.toml")));
-}
-
-/// A cargo tool is looked up in the registry `cargo install` takes it from:
-/// `cargo.registry_name`, else `CARGO_REGISTRY_DEFAULT`, with its sparse
-/// index from `CARGO_REGISTRIES_<NAME>_INDEX`. A registry whose index only
-/// a configuration outside the repository defines, a Git index, and source
-/// replacement fail.
-#[test]
-fn mise_cargo_tools_follow_the_registry_cargo_installs_from() {
-    let tools = "[tools]\n\"cargo:ripgrep\" = \"14.0.0\"\ntokei = \"12.0.0\"\n\"cargo:https://github.com/acme/tool\" = \"HEAD\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    let index = "CARGO_REGISTRIES_ACME_MIRROR_INDEX = \"sparse+https://crates.acme.dev/index/\"";
-    for extra in [
-        format!("[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\n{index}"),
-        format!("[env]\nCARGO_REGISTRY_DEFAULT = \"acme-mirror\"\n{index}"),
-        // The setting wins over the default.
-        format!(
-            "[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\nCARGO_REGISTRY_DEFAULT = \"other\"\n{index}"
-        ),
-    ] {
-        for name in ["cargo:ripgrep", "tokei"] {
-            assert_eq!(
-                one(&extra, name).as_deref(),
-                Some("sparse+https://crates.acme.dev/index/"),
-                "{extra} {name}"
-            );
-        }
-        assert!(
-            fails(one(&extra, "cargo:https://github.com/acme/tool")),
-            "{extra}"
-        );
-    }
-    // crates.io named any way is crates.io; an index no registry chooses
-    // changes nothing.
-    for extra in [
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"crates-io\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"mirror\"\nCARGO_REGISTRIES_MIRROR_INDEX = \"sparse+https://index.crates.io/\"",
-        "[env]\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+https://crates.acme.dev/index/\"",
-    ] {
-        assert_eq!(one(extra, "cargo:ripgrep"), None, "{extra}");
-    }
-    for extra in [
-        // The index lives in a Cargo configuration the Count cannot see.
-        "[settings]\ncargo.registry_name = \"acme\"",
-        // A Git index, a template, plain http, a name Cargo does not take.
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"https://github.com/acme/index\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"{{env.INDEX}}\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+http://crates.acme.dev/\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme corp\"",
-        // Source replacement reaches only sources a Cargo configuration
-        // defines; homes move Cargo's configuration.
-        "[env]\nCARGO_SOURCE_CRATES_IO_REPLACE_WITH = \"acme\"",
-        "[env]\nCARGO_HOME = \"/opt/cargo\"",
-        "[env]\nHOME = \"/opt/home\"",
-        "[settings]\ncargo.binstall_only = true",
-    ] {
-        assert!(fails(one(extra, "cargo:ripgrep")), "{extra}");
-    }
-}
-
-/// A go tool is looked up through the module proxies `GOPROXY` lists. A
-/// module path `GOPRIVATE` or `GONOPROXY` matches, or a list that tries
-/// `direct` before any proxy, would come from version control, which the
-/// Count does not read, and fails.
-#[test]
-fn mise_go_tools_follow_the_module_proxies_go_reads() {
-    let tools = "[tools]\n\"go:github.com/acme/tool/cmd/tool\" = \"1.0.0\"\nginkgo = \"2.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n[env]\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    for (extra, expected) in [
-        (
-            "GOPROXY = \"https://goproxy.acme.dev/\"",
-            "https://goproxy.acme.dev",
-        ),
-        (
-            "GOPROXY = \"https://goproxy.acme.dev | https://proxy.golang.org,direct\"",
-            "https://goproxy.acme.dev|https://proxy.golang.org,direct",
-        ),
-        (
-            "GOPROXY = \"https://goproxy.acme.dev,off\"\nGOPRIVATE = \"gitlab.acme.dev\"",
-            "https://goproxy.acme.dev,off",
-        ),
-    ] {
-        for name in ["go:github.com/acme/tool/cmd/tool", "ginkgo"] {
-            assert_eq!(
-                one(extra, name).as_deref(),
-                Some(expected),
-                "{extra} {name}"
-            );
-        }
-        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
-    }
-    // Go's default list, and private patterns that match none of the
-    // tool's module paths, change nothing. Go keeps a pattern's spaces, and
-    // a GONOPROXY of spaces, which is not empty, replaces GOPRIVATE.
-    for extra in [
-        "GOPROXY = \"https://proxy.golang.org,direct\"",
-        "GOPROXY = \"\"",
-        "GOPRIVATE = \"gitlab.acme.dev,*.corp.dev\"",
-        "GONOPROXY = \"github.com/other\"",
-        "GOPRIVATE = \"gitlab.acme.dev, github.com/acme\"",
-        "GONOPROXY = \" \"\nGOPRIVATE = \"github.com/acme\"",
-    ] {
-        assert_eq!(
-            one(extra, "go:github.com/acme/tool/cmd/tool"),
-            None,
-            "{extra}"
-        );
-    }
-    for extra in [
-        "GOPRIVATE = \"github.com/acme\"",
-        "GOPRIVATE = \"github.com/acme/\"",
-        "GOPRIVATE = \"github.com/*\"",
-        "GONOPROXY = \"github.com/acme/tool\"\nGOPRIVATE = \"gitlab.acme.dev\"",
-        "GOPRIVATE = \"github.com/[a]cme\"",
-        "GOPROXY = \"direct,https://goproxy.acme.dev\"",
-        "GOPROXY = \"direct\"",
-        "GOPROXY = \" , direct|https://proxy.golang.org\"",
-        // Go errors on a list that is not empty but has no entries.
-        "GOPROXY = \" \"",
-        "GOPROXY = \" , \"",
-        "GOPROXY = \"file:///opt/goproxy\"",
-        "GOPROXY = \"http://goproxy.acme.dev\"",
-        "GOPROXY = \"https://user:pw@goproxy.acme.dev\"",
-        "GOPROXY = \"{{env.GOPROXY}}\"",
-        "GOENV = \"/opt/go/env\"",
-        "GOFLAGS = \"-insecure\"",
-    ] {
-        assert!(
-            fails(one(extra, "go:github.com/acme/tool/cmd/tool")),
-            "{extra}"
-        );
+    // pnpm's own spelling reaches only an installer that runs as its own
+    // process; mise's default, the embedded aube, reads npm's alone.
+    let embedded = format!("{tools}\n[env]\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
+    for name in NPM {
+        assert_eq!(lookup(&embedded, name), None, "{name}");
     }
 }
 

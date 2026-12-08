@@ -155,9 +155,11 @@ What happens to a listing:
 The sandbox lists versions without the project's configuration, but mise
 installs a tool with it. A tool whose backend installs from a package
 registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `go`, `dotnet`,
-explicitly or through mise's registry, as `aws-cdk` is `npm:aws-cdk`) is
-looked up where the project's configuration sends it, or fails its lookup
-where the Count cannot follow. Of the project's own files only NuGet feeds
+explicitly or through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails
+its lookup where the project's configuration may send it to another
+registry, index or proxy: the Count never looks it up on the public
+registry instead, where the same name may be someone else's package. Of
+the project's own files only NuGet feeds
 other than nuget.org's, in the tool's folder, above it or below it, move a
 tool. mise 2026.12.0 runs every other installer outside the project: npm
 tools install in the tool's own folder (its embedded aube, aube's binary,
@@ -179,9 +181,10 @@ version list python-build and ruby-build print; and `RUSTUP_*` and
 `CARGO_HOME` for core Rust. python-build's and ruby-build's other variables,
 such as their mirrors, change only where a compiled version's source
 archive downloads from, so they move nothing. `gem install` runs without
-Bundler, so `BUNDLE_*` moves nothing either. The package sources the Count
-follows (below) move the tool to that source; any other of these variables
-fails its lookup. A variable that only runs code in the project's own
+Bundler, so `BUNDLE_*` moves nothing either. Any of these variables fails
+the tool's lookup, a source it names included, such as `UV_INDEX_URL`,
+`PIP_EXTRA_INDEX_URL`, `CARGO_REGISTRY_DEFAULT`,
+`CARGO_REGISTRIES_<NAME>_INDEX` or `GOPROXY`. A variable that only runs code in the project's own
 install, such as `LD_PRELOAD`, changes nothing the Count looks up. Any
 variable fails a tool whose backend the Count does not know, including a
 vfox or asdf plugin a short name's registry entry lists first, since the
@@ -189,121 +192,29 @@ plugin's code can read anything. `core:` names, `nodejs` and `golang` count
 as the core tools they are. mise downloads every other tool itself, out of
 `[env]`'s reach.
 
-npm tools follow a registry that `[env]` names. npm, pnpm, Bun and
-`aube_cli` run as their own process and see every variable; mise's default,
-its embedded aube, reads `[env]` wherever mise exports it (`mise exec`,
-tasks, an activated shell), though a plain `mise install` leaves it out.
-The Count reads the registry key the way the installer mise runs reads it:
+npm, pnpm, Bun and `aube_cli` run as their own process and see every
+variable, so where `npm.package_manager` picks one of them, any variable
+that chooses where it fetches from fails npm tools: `NPM_CONFIG_*`,
+`PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, and the homes
+its user `.npmrc` is read from (`HOME`, `USERPROFILE`, `APPDATA`,
+`XDG_CONFIG_HOME`). mise's default, its embedded aube, reads `[env]`
+wherever mise exports it (`mise exec`, tasks, an activated shell), though a
+plain `mise install` leaves it out, and it reads a registry in npm's
+spelling: `NPM_CONFIG_REGISTRY` or `npm_config_registry` (the rest of the
+name in any case) and a scoped `"npm_config_@scope:registry"` fail npm
+tools whichever installer runs, a tool whose npm backend is only a fallback
+included. A variable that only runs code in the project's own install, such
+as `LD_PRELOAD` or `NODE_OPTIONS`, changes nothing the Count looks up, and
+choosing the installer moves nothing by itself.
 
-- npm, aube and pnpm 10 or older: `NPM_CONFIG_REGISTRY` or
-  `npm_config_registry` (the rest of the name in any case) for every
-  package, and `"npm_config_@scope:registry"` for a scope, which wins there.
-- Bun: the same keys for every package.
-- pnpm 11 and later: only `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry`,
-  for every package. They read no npm spelling and no scoped registry from
-  the environment.
-
-pnpm's version is the one the governing mise configurations pin pnpm to,
-`latest` counting as 11 or later. Without a pin the Count reads both
-spellings, and the lookup fails unless they name the same registry.
-
-The tool is then looked up in that registry, as an npm dependency from its
-own [package registry](#package-registries) is, and listed as mise lists an
-npm tool: without deprecated versions unless every version is. A short name
-counts when the first backend mise's registry lists for it is npm, as
-`aws-cdk` is `npm:aws-cdk`. A `mise.lock` beside it is regenerated from the
-same registry: `mise lock` runs on a copy of the project's mise files without
-their `[env]`, so the Count hands it the registry, and the operator's
-[credentials](#private-registries) for it, in a user configuration.
-
-The lookup fails instead when the Count cannot reproduce the registry: a
-value that is a template (`{{…}}`), not a plain string, a URL with a `$`
-variable, or anything but `https`; a mise configuration that loads
-variables from files; another spelling of the name, such as
-`Npm_Config_Registry` or `PNPM_CONFIG_registry`; a scope with `_`, which npm
-reads as `-`; a scoped registry under Bun; a registry for a tool whose npm
-backend is only a fallback; any other variable that chooses where an
-installer that runs as its own process fetches from (`NPM_CONFIG_*`,
-`PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, or the homes its
-user `.npmrc` is read from: `HOME`, `USERPROFILE`, `APPDATA`,
-`XDG_CONFIG_HOME`); and configurations or installers that disagree on the
-registry depending on where mise runs, such as a folder below the tool's
-that names another registry, sets none where the tool's own folder sees
-none, or pins a pnpm that reads another spelling. A variable that only runs
-code in the project's own install, such as `LD_PRELOAD` or `NODE_OPTIONS`,
-changes nothing the Count looks up, and choosing the installer moves
-nothing by itself.
-
-For pip, uv, Cargo and Go the Count follows the package source the same way:
-the tool is looked up there, by the Count rather than mise, as that
-ecosystem's packages are (see [package registries](#package-registries)),
-and listed as mise lists the backend's tools. A short name counts when the
-first backend mise's registry lists for it is the backend, as `ansible` is
-`pypi:ansible`. A Git source or URL takes no source, so any of these
-settings fails it.
-
-- **pypi and pipx tools.** mise lists a tool from `pypi.registry_url`
-  (PyPI by default) and hands that index's simple form to uv as
-  `UV_INDEX` and to pip as `PIP_INDEX_URL`, over whatever `[env]` sets, so
-  those two move nothing. uv, which mise runs when it is installed and
-  `pypi.uvx` is not `false`, asks that index first, then
-  `UV_EXTRA_INDEX_URL`'s, then the default index (`UV_DEFAULT_INDEX`, else
-  `UV_INDEX_URL`, else PyPI), and installs from the first that has the
-  package, or across them as `UV_INDEX_STRATEGY` says. With
-  `pypi.uvx = false` only pip runs, which takes the best version across
-  mise's index and `PIP_EXTRA_INDEX_URL`'s. The Count lists the versions
-  the installer takes from those indexes: with uv's default `first-index`,
-  those of the first index that has the tool; with `unsafe-first-match`,
-  `unsafe-best-match` or pip, every index's versions together. An index
-  lacks the tool when it answers as uv reads a missing package: 404, and
-  under `first-index` also 403 from `download.pytorch.org`, under the
-  unsafe strategies also 401, 403, 407 or 511 from any index; any other
-  failure fails the lookup. `mise ls-remote` and
-  `mise outdated` list from the first index alone, but `mise install` and
-  `mise lock` take a pinned version from wherever the installer finds it,
-  so the Count offers what they install. `PIP_EXTRA_INDEX_URL` fails a tool uv may
-  install, since which of the two runs depends on whether uv is installed;
-  so do `pipx.*` settings, any other `pypi.*` setting, and the tool's own
-  `registry_url`, `uvx` or index options beside the project's settings.
-  Versions every file of which is yanked are left out, as mise leaves them.
-- **cargo tools.** `cargo install` takes the crate from the registry
-  `cargo.registry_name` names (mise passes it as `--registry`), else
-  `CARGO_REGISTRY_DEFAULT`'s, else crates.io, and cargo-binstall reads the
-  same. The Count reads the registry's index from
-  `CARGO_REGISTRIES_<NAME>_INDEX` over Cargo's sparse protocol
-  (`sparse+https://…`). A registry whose index `[env]` does not set fails,
-  since Cargo then reads it from a configuration outside the repository; so
-  does a Git index, which the Count does not read, and `CARGO_SOURCE_*`,
-  which Cargo applies only to a source a configuration file defines. Yanked
-  versions are left out.
-- **go tools.** mise lists a go tool from the module proxies `GOPROXY`
-  names, trying each module path the package may be in, deepest first,
-  and the Count does the same: `,` moves on past a 404 or 410, `|` past
-  any failure, `direct` is skipped and `off` ends the list. Where no proxy
-  serves the tool and the list goes on to `direct`, mise would list it from
-  version control, which the Count does not read, so the lookup fails; so
-  does a list with `direct` before every proxy, from which go installs
-  through version control first, and a tool one of whose module paths
-  `GOPRIVATE` or `GONOPROXY` matches, which go fetches from version
-  control. Those patterns match as go matches them: comma-separated, each
-  without one trailing `/` but with any spaces, and a `GONOPROXY` that is
-  not empty replaces `GOPRIVATE`. A proxy that is a local
-  `file://` cache fails too. Versions are listed without their `v`, as mise
-  lists them, and dated through each version's `.info`.
-
-The Count reads these values from `[env]` and `[settings]` the way mise
-merges them where it runs, a deeper folder's configuration winning, and
-mise may install the tool from its own folder or from any folder below it
-whose configuration governs it. Every one of those places must come to the
-same source; configurations that disagree fail the lookup, and so do two
-configurations of one folder that set a value differently. A value that is
-a template (`{{…}}`), not a plain string, a URL with a `$` variable or
-credentials, or anything but `https` fails as for npm. A `mise.lock` beside
-a followed tool is regenerated from the same source, as for npm, but in
-mise's safe mode, which sends a Python index or Go proxy no login: where the
-operator has one for it, a pypi tool is not relocked and a go tool only at a
-plain exact version. See
-[lockfiles](/guide/lockfiles/) for what `mise lock` is handed.
+A backend's own `[settings]` table fails that backend's tools, such as
+`pypi.registry_url` for pypi and pipx tools, `cargo.registry_name` for cargo
+tools, or any npm setting but `package_manager` for npm tools; a core tool's
+table, such as `[settings.python]`, fails that tool, and `[settings.go]`
+both go tools and core Go. Lockfile maintenance leaves a tool that fails
+this way as it is locked: `mise lock` runs on a copy of the project's mise
+files without their `[env]` and settings, and would resolve it elsewhere
+(see [lockfiles](/guide/lockfiles/)).
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
@@ -330,10 +241,7 @@ one that [`files`](/guide/configuration/#choosing-files-and-managers) gives the 
 other name, which is not `.tool-versions` and which no configuration includes
 with `task_config.includes`. No `mise install` reads its tools with the
 project's configuration, so the settings and variables of the configurations
-around it and the project's registry files don't hold them back. The package
-registries and indexes the Count follows
-([above](#package-backends-and-the-projects-settings)) still apply to them as to
-any tool, so configurations that name different ones still fail the lookup. A
+around it and the project's registry files don't hold them back. A
 `.miserc.toml` that may govern its folder can rename the files mise reads as
 configuration, so there it answers to everything a configuration does. A file
 you load another way, through `MISE_DEFAULT_CONFIG_FILENAME` or

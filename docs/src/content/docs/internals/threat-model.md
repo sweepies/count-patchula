@@ -27,7 +27,10 @@ It may:
 - point the Count at any host, registry or package its configuration names.
   The Count follows repository-declared sources, such as a registry, a mise
   `api_url` or tool options. He never falls back to a public package of the
-  same name when the declared source fails (dependency confusion).
+  same name when the declared source fails (dependency confusion), nor when
+  it is one he does not read, such as the registry, index or proxy a mise
+  configuration's `[env]` or `[settings]` sends a tool to: that tool's lookup
+  fails, and `mise lock` never relocks it.
 - receive a credential whose reach is no wider than that repository's own,
   such as a token minted for that repository. Sending that credential to a
   host of its choosing gains the writer nothing.
@@ -117,11 +120,10 @@ On top of that, each tool keeps the rule like this:
   configuration above the copy (`MISE_CEILING_PATHS`), and its global and
   system configuration are empty files. The copy is the boundary. Safe mode
   (`MISE_SAFE=1`) is defence in depth on top of it, always: no run trusts the
-  copy. Safe mode sends a project's tool no netrc login, so an update that
-  needs the operator's login for a followed Python index or Go proxy fails
-  before mise starts, and a `GOPROXY` list ends at a proxy the operator has a
-  login for, so it never falls through to another source; an npm registry's
-  login reaches mise's embedded aube through the user `.npmrc`. Afterwards
+  copy. The copy holds no `[env]` and no settings, so mise resolves each tool
+  from the source its name picks, and gets no operator credentials; a tool
+  whose lookup failed because the project's configuration may move it is left
+  out of the run, and an update that would relock it fails. Afterwards
   every file the Count wrote must be unchanged, no symlink or file outside the
   updated tools' sidecars may appear (another lockfile mise wrote is
   discarded), and in the lockfile only the updated entries change, each
