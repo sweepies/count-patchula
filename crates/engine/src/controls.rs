@@ -1,7 +1,6 @@
 //! Saved dashboard control keys for manual retries, separate from `catalogs.rs`
 //! so bumps to `catalog-controls` do not invalidate cached catalogs.
 use super::*;
-use chrono::{DateTime, Utc};
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Controls {
@@ -10,7 +9,7 @@ pub(crate) struct Controls {
 }
 impl State for Controls {
     const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 95;
+    const VERSION: u32 = 96;
     // Code-versioned: the stored keys come from `identity` and `plan`
     // code, and a key written by older code that no longer matches its
     // dependency quietly un-retries a ticked box.
@@ -76,17 +75,12 @@ impl Engine {
             })
             .collect())
     }
-    pub(super) async fn save_catalog_controls(
-        &self,
-        work: &[Work],
-        now: DateTime<Utc>,
-    ) -> Result<()> {
+    pub(super) async fn save_catalog_controls(&self, work: &[Work]) -> Result<()> {
         for repo in work {
             let Some(config) = &repo.config else { continue };
             if repo.report.status != Status::Complete {
                 continue;
             }
-            let since = self.last_run(&repo.report.repository).await?;
             let dependencies: Vec<Dependency> = repo
                 .dependencies
                 .iter()
@@ -95,14 +89,12 @@ impl Engine {
             // A plan error keeps the plan-derived controls the last run saved:
             // an empty set would quietly un-retry every ticked box on the
             // next run. This run's held-back targets are saved either way.
-            let (mut controls, plans) = match patchula_update::plan(
+            let (mut controls, plans) = match patchula_update::plan_controls(
                 &repo.report,
                 config,
                 &dependencies,
                 &repo.snapshot,
                 false,
-                since,
-                now,
             ) {
                 Ok(plans) => (Controls::default(), plans),
                 Err(error) => {
@@ -118,7 +110,7 @@ impl Engine {
             };
             for plan in plans {
                 let dependencies: BTreeSet<_> = plan
-                    .changes()
+                    .changes
                     .iter()
                     .flat_map(|change| {
                         repo.dependencies
@@ -134,10 +126,8 @@ impl Engine {
                             .map(|dep| patchula_update::identity::extracted_key(dep))
                     })
                     .collect();
-                controls
-                    .branches
-                    .insert(plan.action().branch.clone(), dependencies.clone());
-                controls.targets.insert(plan.update_key(), dependencies);
+                controls.branches.insert(plan.branch, dependencies.clone());
+                controls.targets.insert(plan.update_key, dependencies);
             }
             for file in &repo.report.package_files {
                 for dep in &file.dependencies {

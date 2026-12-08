@@ -97,10 +97,13 @@ pub(super) struct Wanted {
     pub(super) images: BTreeSet<DigestKey>,
 }
 
-/// What the post-scan stages produced: the finished work, the lookups they
-/// made and each stage's microseconds.
+/// What the post-scan stages produced: the finished work, the counts the
+/// run's stats read from its lookups and each stage's microseconds.
 pub(super) struct LookupTail {
-    pub lookups: Lookups,
+    /// How many catalogs the run looked up.
+    pub catalogs: u64,
+    /// How many of them came from a stored view.
+    pub reused: u64,
     pub work: Vec<Work>,
     pub lookup: u64,
     pub digest: u64,
@@ -643,7 +646,12 @@ impl Engine {
         let started = Instant::now();
         let _phase = PhaseTrace::new("policy.report");
         self.assemble_reports(&mut work, &lookups, sent, now).await;
-        self.save_catalog_controls(&work, now).await?;
+        let catalogs = lookups.catalogs.len() as u64;
+        let reused = lookups.evidence.values().filter(|e| e.reused).count() as u64;
+        // Nothing after the reports reads a catalog: free them before the
+        // controls plan.
+        drop(lookups);
+        self.save_catalog_controls(&work).await?;
         let policy = proposal_cpu_time + micros(started);
         // The sweep replays this stage against its stored answer: hash each
         // row now, before the write path adds its tooling and warnings.
@@ -651,7 +659,8 @@ impl Engine {
             work.lookup_hash = crate::sweep::hash(&work.report)?;
         }
         Ok(LookupTail {
-            lookups,
+            catalogs,
+            reused,
             work,
             lookup,
             digest,
