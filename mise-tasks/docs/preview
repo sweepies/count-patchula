@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="Upload the built documentation site as a Cloudflare preview version under an alias made from a branch name, and print its URL; needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID"
-#MISE tools={node="26.14.0", aube="2.11.2"}
+#MISE tools={node="26.14.0", aube="2.11.3"}
 #USAGE flag "--branch <name>" required=#true help="Branch the preview is for, such as $GITHUB_REF_NAME"
 #USAGE flag "--summary <file>" help="Markdown file to append the preview link to, such as $GITHUB_STEP_SUMMARY"
 
