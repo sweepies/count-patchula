@@ -67,7 +67,7 @@ pub(super) fn extract(
                     image,
                     location.clone(),
                     Syntax::Yaml,
-                    None,
+                    DigestField::Reference,
                 ) {
                     Some(dep) => out.push(dep),
                     None => skipped.push(skip("not an image reference".into())),

@@ -62,8 +62,6 @@ pub(super) struct Scan<'a, 'b> {
     /// Anchored scalars whose aliases cannot share one update, by start,
     /// with the reason.
     conflicts: BTreeMap<usize, &'static str>,
-    /// The charts in the repository a Helm values file may sit beside.
-    charts: Option<&'a chart_values::Charts<'a>>,
 }
 /// Why an anchored version that aliases use for different packages is not
 /// updated.
@@ -71,19 +69,9 @@ const SHARED: &str = "the value is shared through a YAML anchor whose aliases us
 /// Why an anchored tag that images with digests of their own share is not
 /// updated: moving it would leave every digest but one behind.
 const SHARED_DIGEST: &str = "the tag is shared through a YAML anchor by images whose digests are kept apart, so moving it would leave a digest behind that no longer matches it; give each image its own tag";
-/// Where the Helm values an image map sits in come from.
-#[derive(Clone, Copy)]
-enum Values<'p> {
-    /// Not Helm values: a Kubernetes manifest.
-    None,
-    /// A values file, whose root is at this pointer; the chart beside it,
-    /// if any, reads them.
-    File(&'p str),
-    /// A `HelmRelease`'s inline values, for a chart outside the repository.
-    Release,
-}
-/// Why a `HelmRelease`'s image gains no digest field.
-const RELEASE_CHART: &str = "the chart this HelmRelease's values go to is not in the repository, so nothing shows it reads a digest field beside the tag; put a `digest` key in the values where the chart reads one";
+/// Why a Helm values image is not updated when its tag holds a digest and
+/// so does a `digest` key beside it.
+const TWO_DIGESTS: &str = "the image has a digest after its tag and another in the `digest` key beside it, so it is unclear which one the chart reads; keep one of them";
 impl Scan<'_, '_> {
     /// The span of the scalar at `pointer`, at its anchor when an alias
     /// reaches it. The file's locations are parsed the first time any
@@ -114,46 +102,28 @@ impl Scan<'_, '_> {
             self.out.push(dep);
             return;
         };
-        let kept = &mut self.out[index];
-        // The digest field each use keeps, and whether the Count may write
-        // to it: an image that is never pinned leaves its field alone.
-        let digest_pointer = |dep: &Dependency| match &dep.form {
-            EditForm::Image {
-                digest_pointer,
-                digest_field,
-                ..
-            } => (
-                digest_pointer.clone(),
-                !matches!(digest_field, DigestField::Unread(_)),
-            ),
-            _ => (None, false),
+        let kept = &self.out[index];
+        // Where each use keeps its digest: one written apart from the tag
+        // would move for one use and stay behind for the other.
+        let field = |dep: &Dependency| match &dep.form {
+            EditForm::Image { digest, .. } => Some(digest.clone()),
+            _ => None,
         };
-        let ((kept_pointer, kept_written), (pointer, written)) =
-            (digest_pointer(kept), digest_pointer(&dep));
         if (kept.source, &kept.package, &kept.current) != (dep.source, &dep.package, &dep.current) {
             self.conflicts.insert(start, SHARED);
-        } else if kept.digest != dep.digest
-            || (kept_pointer != pointer && (kept_written || written))
-        {
+        } else if kept.digest != dep.digest || field(kept) != field(&dep) {
             // Moving the tag would move one digest and leave the other.
             self.conflicts.entry(start).or_insert(SHARED_DIGEST);
-        } else if let (
-            EditForm::Image { digest_field, .. },
-            EditForm::Image {
-                digest_field: unread @ DigestField::Unread(_),
-                ..
-            },
-        ) = (&mut kept.form, dep.form)
-        {
-            // A digest field the tool reads through one alias but not
-            // through another is not added: it would serve every use.
-            if !matches!(digest_field, DigestField::Unread(_)) {
-                *digest_field = unread;
-            }
         }
     }
-    /// The dependencies found, and the anchored scalars left alone because
-    /// their aliases name different packages.
+    /// The start of the scalar at `pointer` when a dependency was recorded
+    /// there.
+    fn seen_at(&self, pointer: &str) -> Option<usize> {
+        let start = self.location(pointer).ok()?.start;
+        self.seen.contains_key(&start).then_some(start)
+    }
+    /// The dependencies found, and the scalars left alone with the reason,
+    /// such as an anchor whose aliases name different packages.
     fn finish(mut self) -> (Vec<Dependency>, Vec<Skipped>) {
         let mut skipped = Vec::new();
         let (path, text, manager) = (self.path, self.text, self.manager);
@@ -183,38 +153,35 @@ impl Scan<'_, '_> {
         }
         Ok(value.as_str().map(str::to_owned))
     }
-    /// `digest` is the pointer of the sibling field holding the image digest
-    /// when the located value is the tag alone, and whether that field may
-    /// be added when it is missing.
-    fn image(
-        &mut self,
-        image: &str,
-        pointer: &str,
-        digest: Option<(String, DigestField)>,
-    ) -> Result<(), String> {
+    /// The image `image` at `pointer`, whose digest is written as `digest`
+    /// says.
+    fn image(&mut self, image: &str, pointer: &str, digest: DigestField) -> Result<(), String> {
         if image.contains(['$', '{']) {
             return Ok(());
         }
         let location = self.location(pointer)?;
-        let (digest_pointer, field) = match digest {
-            Some((pointer, field)) => (Some(self.resolved(&pointer)?), field),
-            None => (None, DigestField::Existing),
-        };
-        if let Some(mut dep) = images::dependency(
+        let digest = self.resolve_field(digest)?;
+        if let Some(dep) = images::dependency(
             self.manager,
             self.path,
             self.text,
             image,
             location,
             Syntax::Yaml,
-            digest_pointer,
+            digest,
         ) {
-            if let EditForm::Image { digest_field, .. } = &mut dep.form {
-                *digest_field = field;
-            }
             self.push(dep);
         }
         Ok(())
+    }
+    /// `field` with its sibling field's pointer at the place it is written,
+    /// through any alias.
+    fn resolve_field(&self, field: DigestField) -> Result<DigestField, String> {
+        Ok(match field {
+            DigestField::Existing(pointer) => DigestField::Existing(self.resolved(&pointer)?),
+            DigestField::Insert(pointer) => DigestField::Insert(self.resolved(&pointer)?),
+            field => field,
+        })
     }
     fn chart(
         &mut self,
@@ -252,15 +219,11 @@ impl Scan<'_, '_> {
         let form = match form {
             EditForm::Image {
                 syntax,
-                digest_pointer,
-                digest_field,
+                digest,
                 comment,
             } => EditForm::Image {
                 syntax,
-                digest_pointer: digest_pointer
-                    .map(|pointer| self.resolved(&pointer))
-                    .transpose()?,
-                digest_field,
+                digest: self.resolve_field(digest)?,
                 comment,
             },
             form => form,
@@ -285,34 +248,13 @@ impl Scan<'_, '_> {
         });
         Ok(())
     }
-    /// Whether a Helm values image map's missing `digest` field, at
-    /// `pointer`, is added: only when the chart beside the values file is
-    /// in the repository and reads it.
-    fn digest_field(&self, values: Values<'_>, pointer: &str) -> DigestField {
-        let reads = match values {
-            Values::None => Err("these are no Helm values".to_owned()),
-            Values::Release => Err(RELEASE_CHART.to_owned()),
-            Values::File(root) => match self.charts {
-                Some(charts) => charts.reads(
-                    self.path,
-                    pointer
-                        .strip_prefix(root)
-                        .filter(|rest| rest.starts_with('/'))
-                        .unwrap_or(pointer),
-                ),
-                None => Err("no chart beside these values was read".to_owned()),
-            },
-        };
-        match reads {
-            Ok(()) => DigestField::Insert,
-            Err(reason) => DigestField::Unread(reason),
-        }
-    }
-    fn images(&mut self, value: &Value, pointer: &str, values: Values<'_>) -> Result<(), String> {
+    /// The images under `value` at `pointer`: `image` strings, and, in Helm
+    /// values (`values`), `repository`/`tag` maps.
+    fn images(&mut self, value: &Value, pointer: &str, values: bool) -> Result<(), String> {
         match value {
             Value::Mapping(map) => {
                 let tag_pointer = format!("{pointer}/tag");
-                let repo = get(value, "repository").filter(|_| !matches!(values, Values::None));
+                let repo = get(value, "repository").filter(|_| values);
                 let tag = match value.get("tag").filter(|_| repo.is_some()) {
                     Some(tag) => self.version(tag, &tag_pointer)?,
                     None => None,
@@ -321,19 +263,27 @@ impl Scan<'_, '_> {
                     let repo = get(value, "registry")
                         .filter(|r| !r.is_empty())
                         .map_or(repo.clone(), |r| format!("{r}/{repo}"));
-                    let image = format!(
-                        "{repo}:{tag}{}",
-                        get(value, "digest")
-                            .filter(|d| !d.is_empty())
-                            .map_or(String::new(), |d| format!("@{d}"))
-                    );
-                    let digest_pointer = format!("{pointer}/digest");
-                    let field = if value.get("digest").is_some() {
-                        DigestField::Existing
+                    let digest = get(value, "digest").filter(|d| !d.is_empty());
+                    if tag.contains('@') && digest.is_some() {
+                        // Two digests: the image is skipped with the reason.
+                        self.image(&format!("{repo}:{tag}"), &tag_pointer, DigestField::Tag)?;
+                        if let Some(start) = self.seen_at(&tag_pointer) {
+                            self.conflicts.insert(start, TWO_DIGESTS);
+                        }
+                    } else if value.get("digest").is_some() && !tag.contains('@') {
+                        // A digest key the map has is filled or replaced,
+                        // empty or not.
+                        let image = format!(
+                            "{repo}:{tag}{}",
+                            digest.map_or(String::new(), |d| format!("@{d}"))
+                        );
+                        let field = DigestField::Existing(format!("{pointer}/digest"));
+                        self.image(&image, &tag_pointer, field)?;
                     } else {
-                        self.digest_field(values, &digest_pointer)
-                    };
-                    self.image(&image, &tag_pointer, Some((digest_pointer, field)))?;
+                        // Without one, the digest goes after the tag, where
+                        // a pinned tag already holds it.
+                        self.image(&format!("{repo}:{tag}"), &tag_pointer, DigestField::Tag)?;
+                    }
                 }
                 for (key, v) in map {
                     let Some(key) = key.as_str() else {
@@ -343,7 +293,7 @@ impl Scan<'_, '_> {
                     if key == "image"
                         && let Some(image) = v.as_str()
                     {
-                        self.image(image, &p, None)?;
+                        self.image(image, &p, DigestField::Reference)?;
                     } else {
                         self.images(v, &p, values)?;
                     }
@@ -366,7 +316,6 @@ pub(super) fn extract(
     documents: &[Value],
     repos: &BTreeMap<(String, String), (String, bool)>,
     regenerated: bool,
-    charts: Option<&chart_values::Charts<'_>>,
 ) -> Result<(Vec<Dependency>, Vec<Skipped>), String> {
     let mut scan = Scan {
         path,
@@ -375,7 +324,6 @@ pub(super) fn extract(
         out: Vec::new(),
         seen: BTreeMap::new(),
         conflicts: BTreeMap::new(),
-        charts,
     };
     let bundle = flux_bundle::generated(text);
     if manager == Manager::Flux
@@ -416,7 +364,7 @@ pub(super) fn extract(
                                     "{pointer}/services/{}/image",
                                     name.as_str().unwrap_or("?")
                                 ),
-                                None,
+                                DigestField::Reference,
                             )?;
                         }
                     }
@@ -435,16 +383,16 @@ pub(super) fn extract(
                     )
                 {
                     if let Some(spec) = doc.get("spec") {
-                        scan.images(spec, &format!("{pointer}/spec"), Values::None)?;
+                        scan.images(spec, &format!("{pointer}/spec"), false)?;
                     }
                     if let Some(items) = doc.get("items") {
-                        scan.images(items, &format!("{pointer}/items"), Values::None)?;
+                        scan.images(items, &format!("{pointer}/items"), false)?;
                     }
                 }
             }
             Manager::HelmValues => {
                 if kind.is_empty() && doc.get("services").is_none() && doc.get("jobs").is_none() {
-                    scan.images(doc, &pointer, Values::File(&pointer))?;
+                    scan.images(doc, &pointer, true)?;
                 }
                 // Environment-backed controller images are concrete config
                 // values, even though they are not pod container nodes.
@@ -456,7 +404,11 @@ pub(super) fn extract(
                             && key.ends_with("_IMAGE")
                             && image.contains([':', '@'])
                         {
-                            scan.image(image, &format!("{pointer}/data/{key}"), None)?;
+                            scan.image(
+                                image,
+                                &format!("{pointer}/data/{key}"),
+                                DigestField::Reference,
+                            )?;
                         }
                     }
                 }
@@ -477,20 +429,22 @@ pub(super) fn extract(
                             );
                             // `digest` is kustomize's own field, which it
                             // always reads.
+                            let digest = format!("{pointer}/images/{i}/digest");
                             scan.image(
                                 &full,
                                 &tag_pointer,
-                                Some((
-                                    format!("{pointer}/images/{i}/digest"),
-                                    if image.get("digest").is_some() {
-                                        DigestField::Existing
-                                    } else {
-                                        DigestField::Insert
-                                    },
-                                )),
+                                if image.get("digest").is_some() {
+                                    DigestField::Existing(digest)
+                                } else {
+                                    DigestField::Insert(digest)
+                                },
                             )?;
                         } else if let Some(image) = image.as_str() {
-                            scan.image(image, &format!("{pointer}/images/{i}"), None)?;
+                            scan.image(
+                                image,
+                                &format!("{pointer}/images/{i}"),
+                                DigestField::Reference,
+                            )?;
                         }
                     }
                 }
@@ -532,13 +486,13 @@ pub(super) fn extract(
                         let name = get(&doc["metadata"], "name").unwrap_or_else(|| url.clone());
                         let digest = get(reference, "digest").filter(|d| !d.is_empty());
                         let form = if is_tag || digest.is_some() {
+                            let field = format!("{pointer}/spec/ref/digest");
                             EditForm::Image {
                                 syntax: Syntax::Yaml,
-                                digest_pointer: Some(format!("{pointer}/spec/ref/digest")),
-                                digest_field: if is_tag {
-                                    DigestField::Insert
+                                digest: if is_tag {
+                                    DigestField::Insert(field)
                                 } else {
-                                    DigestField::Existing
+                                    DigestField::Existing(field)
                                 },
                                 comment: false,
                             }
@@ -594,7 +548,7 @@ pub(super) fn extract(
                 if kind == "HelmRelease"
                     && let Some(values) = doc.get("spec").and_then(|v| v.get("values"))
                 {
-                    scan.images(values, &format!("{pointer}/spec/values"), Values::Release)?;
+                    scan.images(values, &format!("{pointer}/spec/values"), true)?;
                 }
             }
             _ => {}
@@ -785,25 +739,23 @@ impl crate::Ecosystem for Descriptor {
                 leaf,
                 "kustomization.yaml" | "kustomization.yml" | "Kustomization"
             ),
-            Manager::HelmValues => chart_values::values_file(leaf),
+            Manager::HelmValues => {
+                (leaf.starts_with("values")
+                    || leaf.ends_with("values.yaml")
+                    || leaf.ends_with("values.yml"))
+                    && (leaf.ends_with(".yaml") || leaf.ends_with(".yml"))
+            }
             _ => false,
         }
-    }
-    fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
-        // The chart beside a values file says which fields it reads.
-        (self.manager == Manager::HelmValues)
-            .then(|| chart_values::wanted(files))
-            .flatten()
     }
     fn prepare<'a>(
         &self,
         scanner: &'a Scanner,
-        files: &'a Files,
+        _files: &'a Files,
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         let yaml = shared.yaml.as_ref().expect("YAML documents prepared");
         let manager = self.manager;
-        let charts = (manager == Manager::HelmValues).then(|| chart_values::Charts::new(files));
         Ok(Prepared {
             also: None,
             extract: Some(Box::new(move |path, text, out| {
@@ -811,19 +763,12 @@ impl crate::Ecosystem for Descriptor {
                     return Ok(());
                 };
                 let regenerated = scanner.selected(Manager::Flux, path);
-                let result = extract(
-                    manager,
-                    path,
-                    text,
-                    documents,
-                    &yaml.repos,
-                    regenerated,
-                    charts.as_ref(),
-                )
-                .map(|(dependencies, skipped)| {
-                    out.skipped.extend(skipped);
-                    dependencies
-                });
+                let result = extract(manager, path, text, documents, &yaml.repos, regenerated).map(
+                    |(dependencies, skipped)| {
+                        out.skipped.extend(skipped);
+                        dependencies
+                    },
+                );
                 // A file the family takes nothing from is never located. One
                 // it takes from, or fails on, must locate, or the whole file
                 // is skipped for every manager of the family, warned once.

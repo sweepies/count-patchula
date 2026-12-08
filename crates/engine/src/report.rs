@@ -134,17 +134,6 @@ impl Engine {
             && dep.needs.image
             && !dep.needs.ignored
         {
-            // Its updates move the tag alone; the pin its policy asks for
-            // is reported as not applied, without holding anything back.
-            if let Some(reason) = eval.unpinnable(&dep.dependency) {
-                report.skipped.push(patchula_report::Skipped {
-                    manager: dep.manager,
-                    path: dep.file.clone(),
-                    line: Some(dep.location.line),
-                    value: format!("{}:{} digest pin", dep.name, dep.current),
-                    reason: reason.into(),
-                });
-            }
             for proposal in &mut proposals {
                 if eval.needs_digest(&dep.dependency, proposal)
                     && let Some(tag) = &proposal.new_version

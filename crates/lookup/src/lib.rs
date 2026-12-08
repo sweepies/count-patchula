@@ -431,27 +431,15 @@ impl Evaluator {
         });
         Ok(effective)
     }
-    /// Whether a dependency gets no new pin: a step-level action whose
-    /// workflow is one `actions.lock` lists, so the owner's plain `gh
-    /// actions-lock` would unpin what the Count pinned (the lock does not
-    /// cover `jobs.<id>.uses`, so reusable workflows keep pinning), or an
-    /// image whose form has no digest field its tool reads. An existing
-    /// pin still moves with its update.
+    /// Whether a step-level action gets no new SHA pin: its workflow is
+    /// one `actions.lock` lists, so the owner's plain `gh actions-lock`
+    /// would unpin what the Count pinned. An existing pin still moves
+    /// with its update, and the lock does not cover `jobs.<id>.uses`,
+    /// so reusable workflows keep pinning.
     fn pin_suppressed(&self, dep: &Dependency) -> bool {
         dep.digest.is_none()
-            && (dep.kind == DependencyKind::Action && self.locked_workflows.contains(&dep.file)
-                || dep.form.unpinnable().is_some())
-    }
-    /// Why `dep` is not pinned to the digest its policy asks for: its form
-    /// has no digest field the tool reading it would read.
-    pub fn unpinnable<'d>(&self, dep: &'d Dependency) -> Option<&'d str> {
-        let reason = dep.form.unpinnable()?;
-        (dep.digest.is_none()
-            && !self.ignored(dep)
-            && self
-                .effective(dep, Update::Pin)
-                .is_ok_and(|effective| effective.policy.active && effective.digest))
-        .then_some(reason)
+            && dep.kind == DependencyKind::Action
+            && self.locked_workflows.contains(&dep.file)
     }
     /// Whether a proposal for `dep` needs the target's digest: when digests
     /// are on for it, or always for a checksum the declaration pins.
@@ -2301,33 +2289,5 @@ mod tests {
             error.contains("v4.2.1") && error.contains("2024.06.01"),
             "{error}"
         );
-    }
-
-    /// An image whose form has no digest field its tool reads is never
-    /// pinned, and says why while its policy asks for a pin.
-    #[test]
-    fn an_image_with_no_digest_field_it_reads_is_not_pinned() {
-        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
-        let dep = patchula_manager::Dependency {
-            form: patchula_manager::EditForm::Image {
-                syntax: patchula_manager::Syntax::Yaml,
-                digest_pointer: Some("/0/image/digest".into()),
-                digest_field: patchula_manager::DigestField::Unread("no chart".into()),
-                comment: false,
-            },
-            ..patchula_manager::testing::dependency(
-                Manager::HelmValues,
-                DependencyKind::ContainerImage,
-                Source::Docker,
-            )
-        };
-        assert!(!eval.digest_policy_applies(&dep));
-        assert_eq!(eval.unpinnable(&dep), Some("no chart"));
-        let off = Evaluator::new(
-            &config("rules { new Rule { apply { digest = false } } }"),
-            Context::default(),
-        )
-        .unwrap();
-        assert_eq!(off.unpinnable(&dep), None);
     }
 }

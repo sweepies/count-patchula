@@ -26,7 +26,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
                 &image.value,
                 Location::new(text, start, end, "/image".into()),
                 Syntax::InnerToken,
-                None,
+                DigestField::Reference,
             )
         {
             out.push(dep);

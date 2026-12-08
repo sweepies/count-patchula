@@ -21,7 +21,6 @@ pub use mise::{
     tools_file as mise_tools_file,
 };
 mod cargo;
-mod chart_values;
 mod composer;
 mod credentials;
 pub use cargo::crates_io;
@@ -214,14 +213,12 @@ impl From<Location> for patchula_report::Location {
 pub enum EditForm {
     /// A scalar in `syntax`.
     Scalar(Syntax),
-    /// A container image or OCI reference. `digest_pointer` is the pointer of
-    /// the sibling field holding the digest when the tag is edited on its own;
-    /// `digest_field` says whether that field may be added when absent;
-    /// `comment` keeps a trailing ` #` comment inside the located range.
+    /// A container image or OCI reference. `digest` says where its digest
+    /// is written; `comment` keeps a trailing ` #` comment inside the
+    /// located range.
     Image {
         syntax: Syntax,
-        digest_pointer: Option<String>,
-        digest_field: DigestField,
+        digest: DigestField,
         comment: bool,
     },
     /// A value inside a generated file, spelled in `syntax`: it moves only
@@ -235,30 +232,23 @@ pub enum EditForm {
     /// that entry does; the location is the reference itself.
     Inherited { file: String, pointer: String },
 }
-/// Whether an image's separate digest field may be added beside its tag.
+/// Where an image's digest is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DigestField {
-    /// Only a field already there is filled or replaced.
-    Existing,
-    /// The field is added beside the tag when absent: the tool reading the
-    /// tag reads it there.
-    Insert,
-    /// The field is absent, and nothing shows the tool reading the tag would
-    /// read one, for this reason: the image is never pinned to a digest.
-    Unread(String),
+    /// After the tag in the located value, which holds the whole
+    /// reference: `nginx:1.27.0@sha256:…`.
+    Reference,
+    /// After the tag in the located value, which holds the tag alone:
+    /// `1.27.0@sha256:…`.
+    Tag,
+    /// In the sibling field of the tag at this pointer, filled or replaced
+    /// only when it is there.
+    Existing(String),
+    /// In the sibling field of the tag at this pointer, added beside the
+    /// tag when absent: the tool reading the tag reads it there.
+    Insert(String),
 }
 impl EditForm {
-    /// Why the dependency cannot be pinned to a digest: its form has no
-    /// field to hold one that the tool reads.
-    pub fn unpinnable(&self) -> Option<&str> {
-        match self {
-            Self::Image {
-                digest_field: DigestField::Unread(reason),
-                ..
-            } => Some(reason),
-            _ => None,
-        }
-    }
     /// The syntax the located value is spelled in; `None` for an
     /// inherited reference, which locates no value.
     pub fn syntax(&self) -> Option<Syntax> {
