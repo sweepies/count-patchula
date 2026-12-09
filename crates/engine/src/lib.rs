@@ -540,12 +540,6 @@ struct LookupHintScope {
     schema_hash: String,
     credential_scope: String,
 }
-/// The scope of a repository's one row of a repository-derived state.
-fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
-    patchula_cache::RepositoryScope {
-        repository: repository.into(),
-    }
-}
 impl State for LastRun {
     const NAMESPACE: &'static str = "last-run";
     const VERSION: u32 = 1;

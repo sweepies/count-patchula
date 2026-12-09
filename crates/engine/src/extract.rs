@@ -57,6 +57,12 @@ pub(super) struct EvaluatedConfig {
 pub(super) fn schema_hash() -> String {
     patchula_manager::hash(patchula_config::SCHEMA.as_bytes())
 }
+/// The scope of a repository's one row of a repository-derived state.
+fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
+    patchula_cache::RepositoryScope {
+        repository: repository.into(),
+    }
+}
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
     const VERSION: u32 = 86;
