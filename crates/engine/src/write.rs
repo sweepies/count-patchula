@@ -365,7 +365,7 @@ impl Write<'_> {
         let notes = lifecycle.as_ref().map(|state| {
             let ranges = state.note_ranges(&plans);
             let sources = note_sources.clone();
-            tokio::spawn(async move { sources.prepare_release_notes(&ranges).await })
+            tokio::spawn(async move { sources.prefetch_release_notes(&ranges).await })
         });
         if inventory.is_some() {
             // The rebuilds with a real wait say so on their PRs first. A run

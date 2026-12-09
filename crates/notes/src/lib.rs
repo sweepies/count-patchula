@@ -106,7 +106,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 28;
+    const VERSION: u32 = 29;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
@@ -434,16 +434,27 @@ impl Client {
         repo: &str,
         directory: Option<&str>,
     ) -> Result<changelog::Tree> {
-        // Small directory listings avoid a multi-megabyte recursive source tree.
-        let mut root = self.notes_directory(repo, "").await?;
-        if let Some(directory) = directory {
-            match self.notes_directory(repo, directory).await {
-                Ok(package) => {
-                    root.truncated |= package.truncated;
-                    root.tree.extend(package.tree);
-                }
-                Err(_) => root.truncated = true,
+        use futures_util::future::join_all;
+        // Small directory listings avoid a multi-megabyte recursive source
+        // tree. Each level's listings are read together.
+        let (root, package) = match directory {
+            Some(directory) => {
+                let (root, package) = tokio::join!(
+                    self.notes_directory(repo, ""),
+                    self.notes_directory(repo, directory)
+                );
+                (root, Some(package))
             }
+            None => (self.notes_directory(repo, "").await, None),
+        };
+        let mut root = root?;
+        match package {
+            Some(Ok(package)) => {
+                root.truncated |= package.truncated;
+                root.tree.extend(package.tree);
+            }
+            Some(Err(_)) => root.truncated = true,
+            None => {}
         }
         let directories: Vec<_> = root
             .tree
@@ -472,27 +483,44 @@ impl Client {
             .map(|file| file.path.clone())
             .collect();
         // One more level handles doc/changelogs and Node's major files.
-        for directory in directories {
-            match self.notes_directory(repo, &directory).await {
+        let changelogs = |file: &changelog::File| {
+            matches!(file.kind.as_str(), "dir" | "tree")
+                && file
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("changelogs"))
+        };
+        let listed = join_all(
+            directories
+                .iter()
+                .map(|directory| self.notes_directory(repo, directory)),
+        )
+        .await;
+        let nested: Vec<_> = listed
+            .iter()
+            .flatten()
+            .flat_map(|tree| tree.tree.iter().filter(|file| changelogs(file)))
+            .map(|file| self.notes_directory(repo, &file.path))
+            .collect();
+        // One answer per nested directory, in the order the files below
+        // meet them.
+        let mut nested = join_all(nested).await.into_iter();
+        for tree in listed {
+            match tree {
                 Ok(tree) => {
                     root.truncated |= tree.truncated;
                     for file in tree.tree {
-                        if matches!(file.kind.as_str(), "dir" | "tree")
-                            && file
-                                .path
-                                .rsplit('/')
-                                .next()
-                                .is_some_and(|name| name.eq_ignore_ascii_case("changelogs"))
-                        {
-                            match self.notes_directory(repo, &file.path).await {
-                                Ok(nested) => {
-                                    root.truncated |= nested.truncated;
-                                    root.tree.extend(nested.tree);
-                                }
-                                Err(_) => root.truncated = true,
-                            }
-                        } else {
+                        if !changelogs(&file) {
                             root.tree.push(file);
+                            continue;
+                        }
+                        match nested.next().expect("a read for every nested directory") {
+                            Ok(nested) => {
+                                root.truncated |= nested.truncated;
+                                root.tree.extend(nested.tree);
+                            }
+                            Err(_) => root.truncated = true,
                         }
                     }
                 }
@@ -563,6 +591,31 @@ impl Client {
             })
             .await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+    /// Fill the caches every body's release notes read, beside the writes
+    /// instead of behind them: the batched release bodies
+    /// ([`prepare_release_notes`](Self::prepare_release_notes)), then each
+    /// range's notes, which reads the changelog directories and blobs a
+    /// range falls back to. The notes rendered later read the same answers
+    /// from memory.
+    pub async fn prefetch_release_notes(&self, ranges: &[(PackageId, String, String)]) {
+        use futures_util::{FutureExt, StreamExt, stream};
+        self.prepare_release_notes(ranges).await;
+        // Built before the stream is awaited, which keeps a spawned
+        // caller's future Send.
+        let reads: Vec<_> = ranges
+            .iter()
+            .map(|(id, current, target)| {
+                async move {
+                    let _ = self.release_notes(id, current, target).await;
+                }
+                .boxed()
+            })
+            .collect();
+        stream::iter(reads)
+            .buffer_unordered(self.sources.github.concurrency())
+            .collect::<Vec<_>>()
+            .await;
     }
     pub async fn release_notes(
         &self,
@@ -728,11 +781,23 @@ impl Client {
             if files.iter().any(local) {
                 files.retain(local);
             }
-            for file in files {
-                let Ok(sections) = self
-                    .blob_sections(repo, &file.path, &file.sha, changelog::PARSED_CHANGELOG)
+            // The blobs are read together and merged in file order.
+            let read: Vec<_> = {
+                use futures_util::{FutureExt, StreamExt, stream};
+                let reads: Vec<_> = files
+                    .iter()
+                    .map(|file| {
+                        self.blob_sections(repo, &file.path, &file.sha, changelog::PARSED_CHANGELOG)
+                            .boxed()
+                    })
+                    .collect();
+                stream::iter(reads)
+                    .buffered(self.sources.github.concurrency())
+                    .collect()
                     .await
-                else {
+            };
+            for (file, sections) in files.into_iter().zip(read) {
+                let Ok(sections) = sections else {
                     notes.incomplete = true;
                     continue;
                 };

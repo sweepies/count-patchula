@@ -7,6 +7,7 @@ use crate::pr::body::{
 };
 use crate::pr::view;
 use chrono::{DateTime, Duration, Utc};
+use futures_util::FutureExt;
 use futures_util::stream::{self, StreamExt};
 use patchula_config::{Config, PackageId};
 use patchula_github::{Client, model};
@@ -606,6 +607,19 @@ async fn close_obsolete(
         .await?;
     Ok(())
 }
+/// What publishing one plan's PR came to: the body's settlement, when a
+/// fresh body was drafted, and the PR written or the error.
+struct Publication {
+    unsettled: Option<bool>,
+    result: Result<Published, Error>,
+}
+/// A PR one plan's publication left: its action, the PR as written, and
+/// whether its body no longer shows a rebasing banner.
+struct Published {
+    action: PullRequestAction,
+    pr: Tracked,
+    unbannered: bool,
+}
 pub struct Lifecycle {
     repo: String,
     actor: String,
@@ -626,8 +640,6 @@ pub struct Lifecycle {
     /// an unreadable PR is simply never the one acted on.
     complete: bool,
     pub actions: Vec<PullRequestAction>,
-    /// What each release-notes fetch this run made came back with.
-    notes: BTreeMap<(PackageId, String, String), crate::pr::body::Fetched>,
     /// Branches whose body this run holds a retryable fetch failure: no
     /// write receipt may settle them, so the next run renders them again.
     unsettled: BTreeSet<String>,
@@ -821,7 +833,6 @@ impl Lifecycle {
             suppressors: BTreeMap::new(),
             complete,
             actions: Vec::new(),
-            notes: BTreeMap::new(),
             unsettled: BTreeSet::new(),
             recheck,
             merge_settings: None,
@@ -1080,24 +1091,65 @@ impl Lifecycle {
                 .iter()
                 .filter(|p| p.restored_pr().is_none() && published(p.action().status)),
         );
-        sources.prepare_release_notes(&ranges).await;
-        for plan in plans {
+        // The notes every body reads, read together first; what the run's
+        // earlier prefetch already read comes from memory.
+        sources.prefetch_release_notes(&ranges).await;
+        // Each plan's PR is its own: its fresh read, head retries and body
+        // overlap the others', while the client's write governor still
+        // paces the mutations. The outcomes fold back in plan order.
+        // The futures are built before the stream is awaited, which keeps
+        // a spawned caller's future Send.
+        let this = &*self;
+        let publications: Vec<_> = plans
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.restored_pr().is_none() && published(p.action().status))
+            .map(|(at, plan)| {
+                async move { (at, this.publish_one(client, sources, plan).await) }.boxed()
+            })
+            .collect();
+        let mut outcomes: BTreeMap<usize, Publication> = stream::iter(publications)
+            .buffer_unordered(client.concurrency())
+            .collect()
+            .await;
+        for (at, plan) in plans.iter().enumerate() {
             if let Some(pr) = plan.restored_pr() {
                 self.actions
                     .push(unchanged(&self.repo, &plan.action().branch, &pr.pr));
                 continue;
             }
-            if !published(plan.action().status) {
+            let Some(outcome) = outcomes.remove(&at) else {
                 continue;
+            };
+            match outcome.unsettled {
+                Some(true) => {
+                    self.unsettled.insert(plan.action().branch.clone());
+                }
+                Some(false) => {
+                    self.unsettled.remove(&plan.action().branch);
+                }
+                None => {}
             }
-            if let Err(error) = self.publish_one(client, sources, plan).await {
-                self.actions.push(action(
+            match outcome.result {
+                Ok(published) => {
+                    self.actions.push(published.action);
+                    if published.unbannered {
+                        self.bannered.remove(&published.pr.pr.number);
+                    }
+                    let number = published.pr.pr.number;
+                    if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
+                        *old = published.pr;
+                    } else {
+                        self.prs.push(published.pr);
+                    }
+                }
+                Err(error) => self.actions.push(action(
                     &self.repo,
                     &plan.action().branch,
                     None,
                     failure_status(&error),
                     Some(error.to_string()),
-                ));
+                )),
             }
         }
     }
@@ -1319,12 +1371,14 @@ impl Lifecycle {
         }
         first.map_or(Ok(()), Err)
     }
+    /// Publish `plan`'s PR, reading the lifecycle only: what changed comes
+    /// back for [`Self::publish_with_sources`] to fold in.
     async fn publish_one(
-        &mut self,
+        &self,
         client: &Client,
         sources: &patchula_notes::Client,
         plan: &Plan,
-    ) -> Result<(), Error> {
+    ) -> Publication {
         if self.bodies().reserved(plan) > BODY_LIMIT {
             // Name what fills the fixed part of the body: the permits, the
             // batch's items, or the markers of a large group.
@@ -1335,12 +1389,27 @@ impl Lifecycle {
             } else {
                 "the PR body's markers exceed its budget; split this update group"
             };
-            return Err(Error::Refused(why.into()));
+            return Publication {
+                unsettled: None,
+                result: Err(Error::Refused(why.into())),
+            };
         }
-        let existing = self.open_pr(plan).cloned();
-        let text = self
-            .render(sources, plan, existing.as_ref().map(|t| &t.pr))
-            .await;
+        let existing = self.open_pr(plan);
+        let (text, unsettled) = self.render(sources, plan, existing.map(|t| &t.pr)).await;
+        Publication {
+            unsettled,
+            result: self.write_pr(client, plan, existing, text).await,
+        }
+    }
+    /// Create or update `plan`'s PR with body `text`, then its labels and
+    /// auto-merge.
+    async fn write_pr(
+        &self,
+        client: &Client,
+        plan: &Plan,
+        existing: Option<&Tracked>,
+        text: String,
+    ) -> Result<Published, Error> {
         let title = title(plan);
         let path = format!("repos/{}/pulls", self.repo);
         let (mut pr, status) = if let Some(pr) = existing {
@@ -1364,17 +1433,17 @@ impl Lifecycle {
                     ));
                 }
                 if fresh.state != "open" {
-                    self.actions.push(action(
-                        &self.repo,
-                        &plan.action().branch,
-                        Some(&fresh),
-                        PullRequestStatus::Skipped,
-                        Some("closed-by-owner: PR closed during this run; left closed".into()),
-                    ));
-                    if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
-                        *old = Tracked::from(fresh);
-                    }
-                    return Ok(());
+                    return Ok(Published {
+                        action: action(
+                            &self.repo,
+                            &plan.action().branch,
+                            Some(&fresh),
+                            PullRequestStatus::Skipped,
+                            Some("closed-by-owner: PR closed during this run; left closed".into()),
+                        ),
+                        pr: Tracked::from(fresh),
+                        unbannered: false,
+                    });
                 }
                 if fresh.head.sha == plan.action().commit.as_deref().unwrap_or("") {
                     break fresh;
@@ -1477,23 +1546,19 @@ impl Lifecycle {
         } else if merge && pr.pr.auto_merge.is_some() {
             pr.set_merge_note(Some(MergeNote::Native));
         }
-        self.actions.push(action(
+        let action = action(
             &self.repo,
             &plan.action().branch,
             Some(&pr.pr),
             status,
             None,
-        ));
+        );
         pr.mark_open();
-        if !banner::shown(body(&pr.pr)) {
-            self.bannered.remove(&number);
-        }
-        if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
-            *old = pr;
-        } else {
-            self.prs.push(pr);
-        }
-        Ok(())
+        Ok(Published {
+            action,
+            unbannered: !banner::shown(body(&pr.pr)),
+            pr,
+        })
     }
 
     /// The open PR on `plan`'s branch in this repository, if any.
@@ -1504,9 +1569,7 @@ impl Lifecycle {
                 && same_repo(&p.pr, &self.repo)
         })
     }
-    /// The fields body writing reads, as one value. `render` spells the
-    /// literal out instead of calling this: a `&self` borrow would cover
-    /// `self.notes`, which the fetch loop writes between pushes.
+    /// The fields body writing reads, as one value.
     fn bodies(&self) -> Bodies<'_> {
         Bodies {
             recheck: self.recheck,
@@ -1516,31 +1579,30 @@ impl Lifecycle {
         }
     }
     /// The body a plan's PR carries: the one it has, when nothing it
-    /// records changed, or a fresh draft the run's fetches fill.
+    /// records changed, or a fresh draft the run's fetches fill. With it,
+    /// whether a fetch for a fresh draft failed in a way a later run may
+    /// not repeat; `None` for a reused body.
     async fn render(
-        &mut self,
+        &self,
         sources: &patchula_notes::Client,
         plan: &Plan,
         existing: Option<&model::PullRequest>,
-    ) -> String {
-        let bodies = Bodies {
-            recheck: self.recheck,
-            server: self.server.as_deref(),
-            branch_permits: &self.branch_permits,
-            maintenance_group: &self.maintenance_group,
-        };
+    ) -> (String, Option<bool>) {
+        let bodies = self.bodies();
         let (_, marker) = bodies.intent(plan);
         if let Some(pr) = existing.filter(|_| bodies.reusable(plan, existing, &marker)) {
             // Rebases, label reconciliation and receipt repair do not change
             // body inputs. Reuse their notes without metadata or network reads,
             // less any banner, which only the rebuild in progress needed.
-            return banner::without_banner(body(pr)).into_owned();
+            return (banner::without_banner(body(pr)).into_owned(), None);
         }
         let mut draft = bodies.draft(plan);
+        // The draft asks for each key once; the notes client keeps every
+        // read the fetches share, across plans too.
         while let Some(key) = draft.next() {
-            if !self.notes.contains_key(&key) {
+            let note = {
                 use crate::pr::body::Fetched;
-                let note = match sources.release_notes(&key.0, &key.1, &key.2).await {
+                match sources.release_notes(&key.0, &key.1, &key.2).await {
                     Ok(note) => Fetched::Read(note),
                     Err(error) if !lasting(&error, &key.0) => {
                         tracing::warn!(
@@ -1570,17 +1632,12 @@ impl Lifecycle {
                         );
                         Fetched::Lasting(source)
                     }
-                };
-                self.notes.insert(key.clone(), note);
-            }
-            draft.push(&self.notes[&key]);
+                }
+            };
+            draft.push(&note);
         }
-        if draft.unsettled() {
-            self.unsettled.insert(plan.action().branch.clone());
-        } else {
-            self.unsettled.remove(&plan.action().branch);
-        }
-        draft.finish()
+        let unsettled = draft.unsettled();
+        (draft.finish(), Some(unsettled))
     }
     /// Whether `plan`'s body holds a fetch failure a later run may not
     /// repeat, so no receipt may settle it.

@@ -2,7 +2,7 @@ use crate::error::PlanError;
 use futures_util::StreamExt;
 use patchula_config::{Config, PackageId, Registry, split_package};
 use patchula_lockfiles as contract;
-use patchula_manager::{Dependency, Edit, EditForm, Edits, hash};
+use patchula_manager::{Dependency, Edit, EditForm, Edits, hash, hash_json};
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository, Update};
 use patchula_words::{Source, Update as UpdateKind};
 use serde::{Deserialize, Serialize};
@@ -128,21 +128,20 @@ enum FingerprintStage<'a> {
 /// The plan fingerprint: the exact bytes the commit's `Patchula-Plan`
 /// trailer and the write receipts hash.
 fn fingerprint(stage: FingerprintStage<'_>) -> String {
-    let json = match stage {
+    match stage {
         FingerprintStage::Built {
             contents,
             message,
             lockfile_pending,
             lock_jobs,
-        } => serde_json::to_string(&(contents, message, lockfile_pending, lock_jobs)),
+        } => hash_json(&(contents, message, lockfile_pending, lock_jobs)),
         FingerprintStage::Generated {
             contents,
             deleted,
             message,
-        } => serde_json::to_string(&(contents, deleted, message)),
+        } => hash_json(&(contents, deleted, message)),
     }
-    .expect("serializable plan");
-    hash(json.as_bytes())
+    .expect("serializable plan")
 }
 
 /// Where a plan is in the lockfile lifecycle. The data each stage owns
@@ -615,7 +614,9 @@ impl Plan {
         };
         self.lock_warnings.extend(generated.warnings);
         self.moved_refs = generated.moved;
-        let mut contents = self.contents.clone();
+        // The generated files replace the planned ones: take the plan's
+        // contents rather than copying every manifest and lockfile.
+        let mut contents = std::mem::take(&mut self.contents);
         let mut deleted = BTreeSet::new();
         let mut files = Vec::new();
         for (path, file) in generated.files {
@@ -904,6 +905,30 @@ pub fn plan_controls(
     )
 }
 
+/// The fields [`Declaration::equivalent`] compares, as a key.
+///
+/// [`Declaration::equivalent`]: patchula_manager::Declaration::equivalent
+type Equivalence<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+fn equivalence<'a>(declared: &patchula_manager::Declaration<'a>) -> Equivalence<'a> {
+    (
+        declared.file,
+        declared.manager.as_str(),
+        declared.name,
+        declared.package,
+        declared.current,
+        declared.digest,
+        declared.registry,
+    )
+}
+
 /// Groups the reported updates into branches and names them, then calls
 /// `branch` with each one's evaluator, identity, branch name and items in
 /// branch order, stopping at the first failure. [`plan`] and
@@ -935,17 +960,33 @@ fn each_branch<'a, T>(
             ));
     }
     let inheritors = inheritors(dependencies);
+    // The extracted dependencies by the fields `Declaration::equivalent`
+    // compares, in extraction order, so each reported dependency finds its
+    // own without a scan of every extracted one.
+    let mut declared_deps = std::collections::HashMap::<_, Vec<&Dependency>>::new();
+    for dep in dependencies {
+        // An inherited reference plans nothing of its own: it rides its
+        // root entry's update, whatever lookup proposed for it.
+        if !matches!(dep.form, EditForm::Inherited { .. }) {
+            declared_deps
+                .entry(equivalence(&dep.declaration()))
+                .or_default()
+                .push(dep);
+        }
+    }
     let mut groups = BTreeMap::<String, (String, Vec<Item<'_>>)>::new();
     for file in &repo.package_files {
         for reported in &file.dependencies {
             let declared = crate::identity::declaration(&file.path, reported);
+            let equivalent = declared_deps
+                .get(&equivalence(&declared))
+                .map_or(&[][..], Vec::as_slice);
             for update in &reported.updates {
-                // An inherited reference plans nothing of its own: it rides
-                // its root entry's update, whatever lookup proposed for it.
-                for dep in dependencies.iter().filter(|d| {
-                    declared.equivalent(&d.declaration())
-                        && !matches!(d.form, EditForm::Inherited { .. })
-                }) {
+                for dep in equivalent
+                    .iter()
+                    .copied()
+                    .filter(|d| declared.equivalent(&d.declaration()))
+                {
                     // One best proposal per occurrence and track avoids overlapping edits.
                     let track = |u: &Update| match u.update_type {
                         UpdateKind::Pin => "pin",

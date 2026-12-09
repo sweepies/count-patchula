@@ -9,8 +9,8 @@ use patchula_github::{
 };
 use patchula_report::BranchStatus;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 
 #[allow(dead_code)]
 mod ref_update {
@@ -103,14 +103,93 @@ fn edits(plan: &Plan, modes: &BTreeMap<String, String>) -> BTreeMap<String, Opti
         .collect()
 }
 
-/// A tree's leaf entries — directory OIDs change with their children, so
-/// only files and submodules are compared.
-fn leaves(entries: &[TreeEntry]) -> BTreeMap<String, Value> {
-    entries
-        .iter()
-        .filter(|e| e.kind != "tree")
-        .map(|e| (e.path.clone(), json!([e.sha, e.mode, e.kind])))
-        .collect()
+/// One path of the base tree: the object it names, its mode and its type.
+struct BaseEntry {
+    sha: String,
+    mode: String,
+    kind: String,
+}
+
+/// A leaf as the comparisons read it: its object, mode and type.
+type LeafRef<'a> = (&'a str, &'a str, &'a str);
+
+/// The base commit's tree by path, built once per repository write and
+/// shared by every branch's checks, so a mode lookup or a tree comparison
+/// never copies or scans the whole tree. Only leaves — files and
+/// submodules — are compared: directory OIDs change with their children.
+struct BaseTree {
+    entries: HashMap<String, BaseEntry>,
+    /// How many of `entries` are leaves.
+    leaves: usize,
+}
+impl BaseTree {
+    fn new(entries: Vec<TreeEntry>) -> Self {
+        let leaves = entries.iter().filter(|e| e.kind != "tree").count();
+        let entries = entries
+            .into_iter()
+            .map(|e| {
+                let entry = BaseEntry {
+                    sha: e.sha,
+                    mode: e.mode,
+                    kind: e.kind,
+                };
+                (e.path, entry)
+            })
+            .collect();
+        Self { entries, leaves }
+    }
+    /// The base tree's leaf at `path`.
+    fn leaf(&self, path: &str) -> Option<LeafRef<'_>> {
+        self.entries
+            .get(path)
+            .filter(|e| e.kind != "tree")
+            .map(|e| (e.sha.as_str(), e.mode.as_str(), e.kind.as_str()))
+    }
+    /// The leaf at `path` of the base tree with `changes` applied.
+    fn applied<'a>(
+        &'a self,
+        changes: &'a BTreeMap<String, Option<Leaf>>,
+        path: &str,
+    ) -> Option<LeafRef<'a>> {
+        match changes.get(path) {
+            Some(Some(leaf)) => Some((leaf.sha.as_str(), leaf.mode.as_str(), "blob")),
+            Some(None) => None,
+            None => self.leaf(path),
+        }
+    }
+    /// Whether the base tree with `a` applied has the same leaves as with
+    /// `b` applied: only the paths either changes can differ.
+    fn same_applied(
+        &self,
+        a: &BTreeMap<String, Option<Leaf>>,
+        b: &BTreeMap<String, Option<Leaf>>,
+    ) -> bool {
+        a.keys()
+            .chain(b.keys())
+            .all(|path| self.applied(a, path) == self.applied(b, path))
+    }
+    /// Whether `tree`'s leaves are exactly the base tree's with `changes`
+    /// applied: every leaf of `tree` is one of them, and there are as many.
+    /// A Git tree names each path once.
+    fn matches(&self, tree: &[TreeEntry], changes: &BTreeMap<String, Option<Leaf>>) -> bool {
+        let mut count = 0;
+        for entry in tree.iter().filter(|e| e.kind != "tree") {
+            count += 1;
+            let leaf = (entry.sha.as_str(), entry.mode.as_str(), entry.kind.as_str());
+            if self.applied(changes, &entry.path) != Some(leaf) {
+                return false;
+            }
+        }
+        let mut expected = self.leaves;
+        for (path, leaf) in changes {
+            match (self.leaf(path).is_some(), leaf.is_some()) {
+                (true, false) => expected -= 1,
+                (false, true) => expected += 1,
+                _ => {}
+            }
+        }
+        count == expected
+    }
 }
 
 /// What an existing branch holds against the plan, decided either from a
@@ -134,7 +213,7 @@ enum Existing {
 fn decide_receipted(
     plan: &Plan,
     proof: &Proof,
-    entries: &[TreeEntry],
+    base: &BaseTree,
     modes: &BTreeMap<String, String>,
     rebase: Rebase,
 ) -> Option<Existing> {
@@ -164,23 +243,9 @@ fn decide_receipted(
         if !tip.whole {
             return None;
         }
-        let apply = |changes: &BTreeMap<String, Option<Leaf>>| {
-            let mut tree = leaves(entries);
-            for (path, leaf) in changes {
-                match leaf {
-                    Some(leaf) => {
-                        tree.insert(path.clone(), json!([leaf.sha, leaf.mode, "blob"]));
-                    }
-                    None => {
-                        tree.remove(path);
-                    }
-                }
-            }
-            tree
-        };
         let green_matches = plan.batch_items().is_none()
             || trailers::batch_green(message) == crate::batch::is_green(plan);
-        green_matches && apply(&tip.leaves) == apply(&planned)
+        green_matches && base.same_applied(&tip.leaves, &planned)
     };
     Some(if unchanged {
         Existing::Unchanged {
@@ -216,7 +281,7 @@ struct Base {
     commit: String,
     node_id: String,
     tree_sha: String,
-    entries: Vec<TreeEntry>,
+    tree: BaseTree,
     default_branch: String,
     /// The run's one viewer login, read with the inventory.
     actor: String,
@@ -254,14 +319,14 @@ async fn prepare(
         .get_immutable::<GitCommit>(&format!("repos/{repo}/git/commits/{base_commit}"))
         .await?;
     let tree_sha = base.tree.sha;
-    let entries = client.tree(repo, &tree_sha).await?;
+    let tree = BaseTree::new(client.tree(repo, &tree_sha).await?);
     Ok(Base {
         default_branch: default_branch.into(),
         repository: repo.into(),
         commit: base_commit.into(),
         node_id: metadata.node_id,
         tree_sha,
-        entries,
+        tree,
         actor: actor.into(),
     })
 }
@@ -504,11 +569,10 @@ async fn apply_inner(
         ));
     }
     let tree_sha = &base.tree_sha;
-    let entries = &base.entries;
     // Each written file's mode, read from where its precondition is checked.
     let mut modes = BTreeMap::new();
     for file in &plan.action().files {
-        let entry = entries.iter().find(|e| e.path == file.path);
+        let entry = base.tree.entries.get(&file.path);
         if file.blob_sha.is_empty() {
             if entry.is_some() {
                 return Err(Error::Refused(
@@ -533,7 +597,7 @@ async fn apply_inner(
         // An extracted file is checked against the blob extraction read,
         // by its text too where the snapshot keeps it; a file only a
         // lockfile run changed was read by that run from the base commit,
-        // whose tree `entries` is.
+        // whose tree `base.tree` is.
         if let Some(blob) = snapshot.files.get(&file.path)
             && (blob.sha != file.blob_sha
                 || blob_sha(&blob.content) != blob.sha
@@ -549,7 +613,7 @@ async fn apply_inner(
         modes.insert(file.path.clone(), entry.mode.clone());
     }
     let receipted = proof.and_then(|proof| {
-        decide_receipted(plan, proof, entries, &modes, rebase).map(|existing| (proof, existing))
+        decide_receipted(plan, proof, &base.tree, &modes, rebase).map(|existing| (proof, existing))
     });
     let (old, existing) = match receipted {
         Some((proof, existing)) => {
@@ -701,29 +765,27 @@ async fn inspect(
     {
         let existing_tree = existing_tip.tree.sha;
         let existing_entries = &client.tree(repo, &existing_tree).await?;
-        let contents_match = plan.contents().iter().all(|(p, c)| {
-            if plan.deleted().contains(p) {
-                return !existing_entries.iter().any(|e| e.path == *p);
-            }
-            existing_entries.iter().any(|e| {
-                e.path == *p && e.sha == blob_sha(c) && e.mode == modes[p] && e.kind == "blob"
-            })
-        });
-        // On the same base, also reject leftover edits from an older plan.
-        let mut expected = leaves(&base.entries);
-        for (path, content) in plan.contents() {
-            if plan.deleted().contains(path) {
-                expected.remove(path);
-            } else {
-                expected.insert(
-                    path.clone(),
-                    json!([blob_sha(content), modes[path], "blob"]),
-                );
+        let planned = edits(plan, modes);
+        // The tip's entries at the plan's paths, in one pass over its tree.
+        let mut at_planned = HashMap::with_capacity(planned.len());
+        for entry in existing_entries {
+            if planned.contains_key(&entry.path) {
+                at_planned.entry(entry.path.as_str()).or_insert(entry);
             }
         }
+        let contents_match = planned.iter().all(|(path, leaf)| {
+            let entry = at_planned.get(path.as_str());
+            match leaf {
+                None => entry.is_none(),
+                Some(leaf) => entry
+                    .is_some_and(|e| e.sha == leaf.sha && e.mode == leaf.mode && e.kind == "blob"),
+            }
+        });
+        // On the same base, also reject leftover edits from an older plan.
         let green_matches = plan.batch_items().is_none()
             || trailers::batch_green(tip_message) == crate::batch::is_green(plan);
-        if contents_match && (moved_base || (green_matches && leaves(existing_entries) == expected))
+        if contents_match
+            && (moved_base || (green_matches && base.tree.matches(existing_entries, &planned)))
         {
             // The plan's paths hold its edits; on the same base nothing
             // else differs from the base.
@@ -731,7 +793,7 @@ async fn inspect(
                 commit: old.to_owned(),
                 tree: existing_tree,
                 tip: TipTree {
-                    leaves: edits(plan, modes),
+                    leaves: planned,
                     whole: !moved_base,
                 },
             }));
