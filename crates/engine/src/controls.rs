@@ -81,10 +81,10 @@ impl Engine {
             if repo.report.status != Status::Complete {
                 continue;
             }
-            let dependencies: Vec<Dependency> = repo
+            let dependencies: Vec<&Dependency> = repo
                 .dependencies
                 .iter()
-                .map(|dep| dep.dependency.clone())
+                .map(|dep| &dep.dependency)
                 .collect();
             // A plan error keeps the plan-derived controls the last run saved:
             // an empty set would quietly un-retry every ticked box on the

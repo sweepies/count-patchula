@@ -535,7 +535,7 @@ impl Engine {
             prefetch: self.prefetch(&discovery, &sent),
         };
         let tail = self
-            .lookup_tail(&discovery, scanned, now, &sent, false)
+            .lookup_tail(&discovery, scanned, now, &sent, false, false)
             .await?;
         for mut work in tail.work {
             let lookup_hash = hash(&mut work.report)?;
