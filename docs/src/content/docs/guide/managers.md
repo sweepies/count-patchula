@@ -591,7 +591,10 @@ stage aliases; `scratch` and references to earlier stages are skipped. Heredoc
 bodies are not instructions. As in BuildKit, a heredoc opens only at a whole
 unquoted word (`<<EOF`, `<<-EOF`, `<<"EOF"`), not at a here-string (`<<<word`)
 or inside quotes. Compose
-reads each service's `image`. Kubernetes reads workload images, Kustomize its
+reads each service's `image`, except a service with `build` (a context path
+or a build definition), which is skipped with the reason: Compose builds that
+image and tags it with the name, so the name is usually on no registry, as
+Renovate skips it too. Kubernetes reads workload images, Kustomize its
 `images` and `helmCharts` transforms, Flux its repositories and releases (including
 `OCIRepository` `spec.ref.digest`, updating an existing digest or adding one beside
 `spec.ref.tag` when `imageDigests` is enabled), and

@@ -311,6 +311,64 @@ fn yaml_managers_share_a_parse_and_leave_lockfiles_alone() {
     );
 }
 
+/// A Compose service with `build` tags its own build with `image`, so that
+/// name is skipped, whichever form `build` takes; a service without one, or
+/// with an empty one, is looked up.
+#[test]
+fn compose_services_that_build_their_image_are_skipped() {
+    let defaults = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        std::collections::BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"".into(),
+        )]),
+    )
+    .unwrap();
+    let scanner = Scanner::new(&defaults).unwrap();
+    let compose = "services:
+  app:
+    build: .
+    image: sail-8.5/app
+  proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    image: grafana-proxy:dev
+  inline:
+    build:
+      dockerfile_inline: FROM scratch
+    image: example/inline:1.0
+  empty:
+    build: \"\"
+    image: redis:7.4.0
+  db:
+    image: postgres:16.4
+";
+    let files = read_files([("compose.yml".into(), compose.into())]);
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["postgres", "redis"]);
+    let mut skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.manager, s.file.as_str(), s.line, s.value.as_str()))
+        .collect();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            (Manager::Compose, "compose.yml", Some(4), "sail-8.5/app"),
+            (Manager::Compose, "compose.yml", Some(9), "grafana-proxy:dev"),
+            (Manager::Compose, "compose.yml", Some(13), "example/inline:1.0"),
+        ]
+    );
+}
+
 #[test]
 fn unparseable_files_are_skipped_with_a_warning() {
     let defaults = patchula_config::load_files(
