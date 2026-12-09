@@ -602,7 +602,12 @@ dependency's `registry`:
   `.mvn/maven.config`; one in `distributionManagement` does not count. For
   Gradle, the Count reads every script, the sources in `buildSrc`,
   `build-logic`, `build-conventions` and `gradle/plugins`, and everything
-  the settings include and the scripts apply. `mavenCentral()`, `google()`,
+  the settings include and the scripts apply, leaving out test and resource
+  source sets (`src/test/`, `src/integration-test/`, `src/<set>/resources/`
+  and the like), which test
+  build logic rather than make it up. A repository word that is part of a
+  name, such as `org.apache.maven` in a `package` or `import` statement or
+  in a qualified type name, is not a call. `mavenCentral()`, `google()`,
   `gradlePluginPortal()` and `jcenter()` are fine, without a body, while
   `maven`, `ivy`, `flatDir`, `mavenLocal`, `exclusiveContent` or a
   custom `ArtifactRepository` outside a `publishing` block fails every

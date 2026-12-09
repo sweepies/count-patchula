@@ -4577,6 +4577,38 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         ),
     ];
     assert_eq!(lookup(&included), None);
+    // An included build's packages, imports and qualified names that hold
+    // a repository word are names, not calls, and its tests are not build
+    // logic.
+    let names = [
+        ("build.gradle.kts", plain.as_str()),
+        ("settings.gradle", "includeBuild 'api-checker'\n"),
+        (
+            "api-checker/build.gradle",
+            "plugins { id 'java' }\nrepositories { mavenCentral() }\n",
+        ),
+        (
+            "api-checker/src/main/java/org/apache/kafka/maven/CheckerMojo.java",
+            "package org.apache.kafka.maven;\n\nimport org.apache.maven.plugin.AbstractMojo;\nimport static org.apache.maven.plugins.annotations.LifecyclePhase.*;\n\nclass CheckerMojo extends AbstractMojo {\n    org.apache.maven.project.MavenProject project;\n    Object o = org.apache.ivy.Ivy.class;\n}\n",
+        ),
+        (
+            "api-checker/src/main/kotlin/Names.kt",
+            "package org.example.maven\nimport org.apache.maven.model.Model as M\nval x = 1\n",
+        ),
+        (
+            "api-checker/src/test/java/org/apache/kafka/maven/ParityTest.java",
+            "package org.apache.kafka.maven;\nclass ParityTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/java/org/apache/kafka/maven/ItTest.java",
+            "class ItTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/resources/sample/build.gradle",
+            "repositories { maven { url 'https://repo.acme.dev' } }\n",
+        ),
+    ];
+    assert_eq!(lookup(&names), None);
     // A plugin id in backticks, and a script applied by name, are read.
     let applied = [
         ("build.gradle.kts", plain.as_str()),
@@ -4693,6 +4725,43 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         vec![
             ("build.gradle.kts", plain.as_str()),
             ("gradle/composite.gradle", "includeBuild 'tools'\n"),
+        ],
+        // Calls after a `.`, and calls beside package and import statements,
+        // still count.
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "repositories.maven { url 'https://repo.acme.dev' }\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "project.repositories.flatDir dirs: 'lib'\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "repositories { flatDir dirs: 'lib' }\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "repositories { ivy { url 'https://ivy.acme.dev' } }\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle.kts",
+                "import org.gradle.api.Project\nrepositories { maven(\"https://repo.acme.dev\") }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("settings.gradle", "includeBuild 'logic'\n"),
+            (
+                "logic/src/main/java/org/acme/maven/Repos.java",
+                "package org.acme.maven; import org.gradle.api.Project;\nclass Repos { void f(Project p) { p.getRepositories().maven(r -> {}); } }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle.kts", "import(repositories.maven(\"https://repo.acme.dev\"))\n"),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),

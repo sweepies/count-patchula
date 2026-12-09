@@ -363,8 +363,15 @@ pub(crate) fn build_logic(path: &str) -> bool {
                 .any(|(at, _)| at == 0 || path.as_bytes()[at - 1] == b'/')
         })
     };
-    (leaf.ends_with(".gradle") || leaf.ends_with(".gradle.kts")) && !fixture(path)
-        || logic_source(path) && in_logic()
+    ((leaf.ends_with(".gradle") || leaf.ends_with(".gradle.kts")) || logic_source(path) && in_logic())
+        && !fixture(path)
+}
+
+/// Whether `path` is a source of build logic in an included build's folder:
+/// a source file outside its test and resource source sets, whose sources
+/// test the build logic rather than make it up.
+fn included_logic(path: &str) -> bool {
+    logic_source(path) && !fixture(path)
 }
 
 /// Whether `path` is in a source set's test or resource folder, where
@@ -378,11 +385,19 @@ fn fixture(path: &str) -> bool {
         let [src, set, next] = window else {
             return false;
         };
-        // A set named for tests: `test`, `testFixtures`, `functionalTest`;
-        // not `latest` or `contest`.
-        let tests = set.starts_with("test") || set.contains("Test");
-        *src == "src" && *set != "main" && (tests || *next == "resources")
+        *src == "src" && *set != "main" && (test_set(set) || *next == "resources")
     })
+}
+
+/// Whether a source set is named for tests: `test`, `testFixtures`,
+/// `functionalTest`, `integration-test`, `functional_tests`; not `latest`
+/// or `contest`.
+pub(crate) fn test_set(set: &str) -> bool {
+    set.starts_with("test")
+        || set.contains("Test")
+        || set
+            .split(['-', '_'])
+            .any(|word| matches!(word, "test" | "tests"))
 }
 
 /// The folder an `includeBuild` in the settings script at `settings` names,
@@ -986,6 +1001,54 @@ fn skip_ws(code: &str, mut i: usize) -> usize {
     i
 }
 
+/// Whether the word at `start` begins a statement: only spaces and tabs
+/// stand between it and the start of the file, a line or a `;`.
+fn statement_start(bytes: &[u8], start: usize) -> bool {
+    let before = bytes[..start]
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t' | b'\r'));
+    before.is_none_or(|at| matches!(bytes[at], b'\n' | b';'))
+}
+
+/// Where a `package` or `import` keyword ending at `end` stops, when the
+/// rest of its statement is only a qualified name, with `static`, `as` and
+/// an alias or a `*` (`import static a.b.C.*`, `import a.b.C as D`); none
+/// when anything else follows, such as a call `import(…)` in Kotlin, where
+/// `import` is a soft keyword.
+fn qualified_statement(bytes: &[u8], end: usize) -> Option<usize> {
+    if !bytes.get(end).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+        return None;
+    }
+    let stop = (end..bytes.len())
+        .find(|&j| matches!(bytes[j], b';' | b'\n'))
+        .unwrap_or(bytes.len());
+    let name = &bytes[end..stop];
+    (name.iter().any(u8::is_ascii_alphabetic)
+        && name.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'*' | b' ' | b'\t' | b'\r')
+        }))
+    .then_some(stop)
+}
+
+/// Whether the word from `start` to `end` is a segment of a qualified name
+/// rather than a call: a qualifier, followed by `.` (`org.apache.maven.X`),
+/// or the last segment after a `.` with nothing a call takes after it
+/// (`…kafka.maven;`). A call after a `.` with a block, arguments or a
+/// command argument (`repositories.maven { … }`,
+/// `repositories.flatDir dirs: …`) is not one.
+fn name_segment(code: &str, start: usize, end: usize) -> bool {
+    let bytes = code.as_bytes();
+    let next = skip_ws(code, end);
+    if bytes.get(next) == Some(&b'.') && bytes.get(next + 1) != Some(&b'.') {
+        return true;
+    }
+    let after_dot = bytes[..start]
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .is_some_and(|at| bytes[at] == b'.');
+    after_dot && bytes.get(next).is_none_or(|b| b";),]}>".contains(b))
+}
+
 /// The index just past the bracket at `open` (`{` or `(`); none when it
 /// never closes. Strings and comments are blanked in `code`, so plain
 /// counting finds the match.
@@ -1167,7 +1230,7 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
             let named: Vec<&str> = match reference {
                 Reference::Build(Some(folder)) => files
                     .keys()
-                    .filter(|p| p.starts_with(folder.as_str()) && logic_source(p))
+                    .filter(|p| p.starts_with(folder.as_str()) && included_logic(p))
                     .map(String::as_str)
                     .collect(),
                 Reference::Script(Some(script)) => files
@@ -1200,7 +1263,16 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
             }
             let end = (i..len).find(|&j| !word(bytes[j])).unwrap_or(len);
             let token = &code[i..end];
-            if REPOSITORY_CALLS.contains(&token) {
+            // `package` and `import` statements name packages and types,
+            // such as `org.apache.maven.plugin`, never a repository.
+            if matches!(token, "package" | "import")
+                && statement_start(bytes, i)
+                && let Some(stop) = qualified_statement(bytes, end)
+            {
+                i = stop;
+                continue;
+            }
+            if REPOSITORY_CALLS.contains(&token) && !name_segment(&code, i, end) {
                 out.close(repository_reason(&code, &strings, end, path));
             } else if PUBLIC_REPOS.contains(&token) {
                 // `mavenCentral { url = "…" }` configures a repository the
@@ -1248,7 +1320,7 @@ impl crate::Ecosystem for Descriptor {
     fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         let (included, applied) = wanted(files);
         Some(Box::new(move |path| {
-            logic_source(path)
+            included_logic(path)
                 && included
                     .iter()
                     .any(|folder| path.starts_with(folder.as_str()))
