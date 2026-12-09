@@ -2,7 +2,7 @@
 //! tree for README, dependencies, attestations or artifact metadata. The
 //! derived bodies are postcard: a fraction of the JSON's size, and read back
 //! without parsing text.
-use super::{Catalog, Version, sort};
+use super::{Catalog, Version};
 use patchula_http::{CacheError, Derived, conditional};
 use patchula_versioning::Ecosystem;
 use serde::Deserialize;
@@ -68,13 +68,14 @@ pub(super) fn npm(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> {
                 .dated(published.as_deref())
             })
             .collect(),
+        ..Default::default()
     };
     drop_superseded_prereleases(&mut catalog);
-    sort(&mut catalog.versions, Ecosystem::Npm);
+    catalog.sort(Ecosystem::Npm);
     encode(catalog)
 }
 /// The npm catalog's derived representation; tests read the cache key from it.
-pub const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 7, npm);
+pub const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 8, npm);
 
 /// Drops each npm prerelease that a stable release on its `major.minor`
 /// line has passed: one whose patch is above the prerelease's. Some packages
@@ -144,7 +145,7 @@ pub(super) fn crates(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError
     catalog.versions.reverse(); // Sparse index is append-only publication order.
     encode(catalog)
 }
-pub(crate) const CRATES_CATALOG: Derived<CacheError> = Derived::new("crates-catalog-v2", 7, crates);
+pub(crate) const CRATES_CATALOG: Derived<CacheError> = Derived::new("crates-catalog-v2", 8, crates);
 
 #[derive(Deserialize)]
 struct Pypi {
@@ -177,10 +178,10 @@ pub(super) fn pypi(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> 
         }
         catalog.versions.push(release);
     }
-    sort(&mut catalog.versions, Ecosystem::Pep440);
+    catalog.sort(Ecosystem::Pep440);
     encode(catalog)
 }
-pub(crate) const PYPI_CATALOG: Derived<CacheError> = Derived::new("pypi-catalog-v2", 7, pypi);
+pub(crate) const PYPI_CATALOG: Derived<CacheError> = Derived::new("pypi-catalog-v2", 8, pypi);
 
 #[cfg(test)]
 mod tests {

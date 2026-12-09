@@ -142,6 +142,7 @@ impl SparseRegistry {
                 })
                 .unwrap_or_default(),
             dist_tags: Default::default(),
+            ..Default::default()
         }
     }
     /// The `CARGO_HOME/config.toml` that points crates.io at this registry.

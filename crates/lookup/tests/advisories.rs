@@ -336,6 +336,7 @@ fn a_fix_skips_the_release_age_wait_and_group_but_other_releases_still_wait() {
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let none = Default::default();
     let plain = eval
@@ -397,6 +398,7 @@ fn the_lowest_release_fixing_the_most_is_proposed_past_permitted_filters() {
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let targets = |permitted: Option<&str>, lowest_fix: bool| {
         let mut config =
@@ -572,6 +574,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
             version("0.5.0", 500),  // past the cooldown, fixes nothing
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let none = Default::default();
     // Without the advisory the floor holds everything the rules would not.
@@ -620,6 +623,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
     let catalog = patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", 400)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let secure = eval
         .evaluate_with(&dep, &catalog, now, &none, Some((&q, &found)))
@@ -703,6 +707,7 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
             },
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let fix = transitive_fix(&eval, &dep, &q, &found, Some(&catalog(Some(100))), now).unwrap();
     assert_eq!(fix.new_version.as_deref(), Some("0.3.23"));
@@ -778,6 +783,7 @@ fn a_transitive_crates_catalog_only_dates_its_fix() {
             version("0.4.0", 500),
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // The catalog exists to date the advisory's fix; routine evaluation
     // never sees it, so there are no Patch, Minor or Major proposals and
@@ -828,6 +834,7 @@ fn a_transitive_fix_waits_out_security_applys_wait() {
     let catalog = |ago: i64| patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", ago)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // A fix inside `security.apply`'s wait is held, not proposed: Cargo
     // would only refuse it.
@@ -884,6 +891,7 @@ fn a_transitive_fix_inside_a_committed_cooldown_still_waits_for_security_apply()
     let catalog = |ago: i64| patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", ago)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // `security.apply`'s wait is longer than the committed cooldown: past
     // the cooldown but inside the wait, the fix is still held rather than

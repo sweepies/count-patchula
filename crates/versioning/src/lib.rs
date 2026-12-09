@@ -11,7 +11,7 @@ mod nuget;
 mod rubygems;
 pub use extended::docker_release;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ecosystem {
     Npm,
     Cargo,
@@ -82,13 +82,120 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Parsed once, reused while sorting/filtering a package's releases.
+/// Parsed once, reused while sorting/filtering a package's releases. The
+/// last field is the scheme's compare key, read from the text once, so
+/// ordering and matching never tokenise the version again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parsed(
     pub Version,
     pub Option<pep440_rs::Version>,
     pub Option<String>,
+    Keyed,
 );
+
+/// The compare key of a scheme whose order is not semver's or PEP 440's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Keyed {
+    None,
+    Maven(maven::Key),
+    Nuget(nuget::Key),
+    Rubygems(rubygems::Key),
+    Composer(composer::Key),
+}
+
+impl Parsed {
+    fn maven(&self) -> Option<&maven::Key> {
+        match &self.3 {
+            Keyed::Maven(key) => Some(key),
+            _ => None,
+        }
+    }
+    fn nuget(&self) -> Option<&nuget::Key> {
+        match &self.3 {
+            Keyed::Nuget(key) => Some(key),
+            _ => None,
+        }
+    }
+    fn rubygems(&self) -> Option<&rubygems::Key> {
+        match &self.3 {
+            Keyed::Rubygems(key) => Some(key),
+            _ => None,
+        }
+    }
+    fn composer(&self) -> Option<&composer::Key> {
+        match &self.3 {
+            Keyed::Composer(key) => Some(key),
+            _ => None,
+        }
+    }
+}
+
+/// A requirement read once, to ask about many versions: npm's range and
+/// Cargo's requirement are parsed when it is made; every other scheme reads
+/// its text per version, against the compare key the version carries.
+#[derive(Clone, Debug)]
+pub struct Requirement {
+    scheme: Ecosystem,
+    compiled: Compiled,
+}
+#[derive(Clone, Debug)]
+enum Compiled {
+    Npm(nodejs_semver::Range),
+    Cargo(VersionReq),
+    Text(String),
+}
+
+impl Requirement {
+    /// Whether `version` satisfies the requirement, as [`Ecosystem::matches`]
+    /// answers.
+    pub fn matches(&self, version: &Parsed) -> Result<bool> {
+        match &self.compiled {
+            Compiled::Npm(range) => Ok(range.satisfies(&npm_version(&version.0)?)),
+            Compiled::Cargo(requirement) => Ok(requirement.matches(&version.0)),
+            Compiled::Text(range) => self.scheme.matches(range, version),
+        }
+    }
+    /// Whether the release `candidate` (its source text, as the registry
+    /// published it) satisfies the requirement, as [`Ecosystem::satisfies`]
+    /// answers.
+    pub fn satisfies(&self, candidate: &str) -> Result<bool> {
+        if let Compiled::Npm(range) = &self.compiled {
+            return Ok(nodejs_semver::Version::parse(candidate).is_ok_and(|v| range.satisfies(&v)));
+        }
+        let Ok(version) = self.scheme.parse(candidate) else {
+            return Ok(false);
+        };
+        self.matches(&version)
+    }
+}
+
+fn npm_range(range: &str) -> Result<nodejs_semver::Range> {
+    nodejs_semver::Range::parse(range).map_err(|_| Error::Invalid(range.into()))
+}
+fn cargo_requirement(range: &str) -> Result<VersionReq> {
+    VersionReq::parse(range).map_err(|_| Error::Invalid(range.into()))
+}
+/// `version` as nodejs-semver reads its text. A plain release is built from
+/// its numbers; one with a prerelease or build metadata, or a number past
+/// what npm reads, goes through the text.
+fn npm_version(version: &Version) -> Result<nodejs_semver::Version> {
+    if version.pre.is_empty()
+        && version.build.is_empty()
+        && [version.major, version.minor, version.patch]
+            .iter()
+            .all(|n| *n <= nodejs_semver::MAX_SAFE_INTEGER)
+    {
+        return Ok(nodejs_semver::Version::new(
+            version.major,
+            version.minor,
+            version.patch,
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
+    let text = version.to_string();
+    nodejs_semver::Version::parse(&text).map_err(|_| Error::Invalid(text))
+}
 
 impl Ecosystem {
     pub fn parse(&self, value: &str) -> Result<Parsed> {
@@ -141,29 +248,18 @@ impl Ecosystem {
             value
         };
         Version::parse(value)
-            .map(|v| Parsed(v, None, None))
+            .map(|v| Parsed(v, None, None, Keyed::None))
             .map_err(|_| Error::Invalid(value.into()))
     }
     pub fn order(&self, left: &Parsed, right: &Parsed) -> Ordering {
-        if *self == Self::Maven
-            && let (Some(a), Some(b)) = (&left.2, &right.2)
-        {
-            return maven::order(a, b);
-        }
-        if *self == Self::Nuget
-            && let (Some(a), Some(b)) = (&left.2, &right.2)
-        {
-            return nuget::order(a, b);
-        }
-        if *self == Self::Rubygems
-            && let (Some(a), Some(b)) = (&left.2, &right.2)
-        {
-            return rubygems::order(a, b);
-        }
-        if *self == Self::Composer
-            && let (Some(a), Some(b)) = (&left.2, &right.2)
-        {
-            return composer::order(a, b);
+        match (self, &left.3, &right.3) {
+            (Self::Maven, Keyed::Maven(a), Keyed::Maven(b)) => return maven::order(a, b),
+            (Self::Nuget, Keyed::Nuget(a), Keyed::Nuget(b)) => return a.cmp(b),
+            (Self::Rubygems, Keyed::Rubygems(a), Keyed::Rubygems(b)) => {
+                return rubygems::order(a, b);
+            }
+            (Self::Composer, Keyed::Composer(a), Keyed::Composer(b)) => return a.cmp(b),
+            _ => {}
         }
         if let (Some(a), Some(b)) = (&left.1, &right.1) {
             // A Docker tag's release numbers come first, then its semver
@@ -176,16 +272,8 @@ impl Ecosystem {
     }
     pub fn matches(&self, range: &str, version: &Parsed) -> Result<bool> {
         match self {
-            Self::Npm => {
-                let range =
-                    nodejs_semver::Range::parse(range).map_err(|_| Error::Invalid(range.into()))?;
-                let version = nodejs_semver::Version::parse(version.0.to_string())
-                    .map_err(|_| Error::Invalid(version.0.to_string()))?;
-                Ok(range.satisfies(&version))
-            }
-            Self::Cargo => VersionReq::parse(range)
-                .map(|req| req.matches(&version.0))
-                .map_err(|_| Error::Invalid(range.into())),
+            Self::Npm => Ok(npm_range(range)?.satisfies(&npm_version(&version.0)?)),
+            Self::Cargo => Ok(cargo_requirement(range)?.matches(&version.0)),
             Self::Maven => maven::matches(range, version),
             Self::Nuget => nuget::matches(range, version),
             Self::Rubygems => rubygems::matches(range, version),
@@ -197,6 +285,21 @@ impl Ecosystem {
                 .parse(range)
                 .map(|v| self.order(&v, version) == Ordering::Equal),
         }
+    }
+    /// `range` read once, for [`Requirement::matches`] over many versions. A
+    /// requirement npm or Cargo cannot parse fails here, with the error
+    /// [`Ecosystem::matches`] gives; other schemes read the text per
+    /// version, so theirs fail there.
+    pub fn requirement(&self, range: &str) -> Result<Requirement> {
+        let compiled = match self {
+            Self::Npm => Compiled::Npm(npm_range(range)?),
+            Self::Cargo => Compiled::Cargo(cargo_requirement(range)?),
+            _ => Compiled::Text(range.to_owned()),
+        };
+        Ok(Requirement {
+            scheme: *self,
+            compiled,
+        })
     }
     pub fn classify(&self, current: &Parsed, target: &Parsed) -> Update {
         let (a, b) = (&current.0, &target.0);
@@ -422,7 +525,10 @@ impl Ecosystem {
         match self {
             // Keep the published variant: 33.x-android never becomes
             // 33.x-jre.
-            Self::Maven => maven::variant(candidate_text) == maven::variant(baseline_text),
+            Self::Maven => match (candidate.maven(), baseline.maven()) {
+                (Some(candidate), Some(baseline)) => candidate.variant == baseline.variant,
+                _ => maven::variant(candidate_text) == maven::variant(baseline_text),
+            },
             Self::Docker => {
                 // A floating 3.22 tag tracks the 3.22 line, not 3.22.0.
                 // Mixing precisions also turns date tags into bogus majors.
@@ -441,10 +547,11 @@ impl Ecosystem {
     pub fn satisfies(&self, requirement: &str, candidate: &str) -> Result<bool> {
         if *self == Self::Npm {
             let range = nodejs_semver::Range::parse(requirement).map_err(|_| Error::Semver)?;
-            let Ok(version) = nodejs_semver::Version::parse(candidate) else {
-                return Ok(false);
-            };
-            return Ok(range.satisfies(&version));
+            return Requirement {
+                scheme: *self,
+                compiled: Compiled::Npm(range),
+            }
+            .satisfies(candidate);
         }
         let Ok(version) = self.parse(candidate) else {
             return Ok(false);
@@ -821,5 +928,102 @@ mod tests {
             );
         }
         assert!(!Ecosystem::Cargo.satisfies("<1", "1.5.0").unwrap());
+    }
+
+    /// A requirement read once answers every version as its text does,
+    /// errors included.
+    #[test]
+    fn requirements_read_once_answer_as_their_text() {
+        let cases: &[(Ecosystem, &[&str], &[&str])] = &[
+            (
+                Ecosystem::Npm,
+                &["^1.2.3", "1.x || >=2.5.0", ">=1.0.0-rc.1 <2", "not a range"],
+                &[
+                    "1.2.3",
+                    "1.9.0",
+                    "2.6.0",
+                    "1.0.0-rc.2",
+                    "1.2.3+build.5",
+                    "9007199254740992.0.0",
+                ],
+            ),
+            (
+                Ecosystem::Cargo,
+                &["^1.2", ">=1.0, <2", "=1.2.3", "not a range"],
+                &["1.2.3", "1.9.0", "2.0.0", "1.3.0-rc.1"],
+            ),
+            (
+                Ecosystem::Maven,
+                &["[1.0,2.0)", "1.0", "(,1.0],[1.2,)", "[1.0"],
+                &["1.0", "1.0.0", "1.1", "1.5", "2.0", "1.0-rc1"],
+            ),
+            (
+                Ecosystem::Nuget,
+                &["[8.0,9.0)", "8.0.11", "(,8.0]"],
+                &["8.0.11", "8.0", "9.0.0", "9.0.0-rc.1"],
+            ),
+            (
+                Ecosystem::Rubygems,
+                &["~> 7.1", ">= 1.2, < 2", "!= 7.1.0", "bogus"],
+                &["7.1.0", "7.9.0", "8.0.0", "1.9", "1.0.0.rc1"],
+            ),
+            (
+                Ecosystem::Composer,
+                &["^1.2", "1.0 - 2.0", ">=1.0 <2.0", "~1.2.3", "1.2.*", "^x"],
+                &["1.9.0", "2.0.9", "2.1.0", "v1.2.4", "1.0.0-RC1"],
+            ),
+            (
+                Ecosystem::Pep440,
+                &[">=1.0,<2", "~=1.2", "==1.*"],
+                &["1.0", "1.2.5", "2.0rc1"],
+            ),
+            (Ecosystem::Go, &["v1.2.3"], &["v1.2.3", "v1.2.4"]),
+        ];
+        for (scheme, ranges, versions) in cases {
+            for range in *ranges {
+                let requirement = scheme.requirement(range);
+                for text in *versions {
+                    if let Ok(version) = scheme.parse(text) {
+                        let read = requirement
+                            .as_ref()
+                            .map_err(ToString::to_string)
+                            .and_then(|r| r.matches(&version).map_err(|e| e.to_string()));
+                        let direct = scheme.matches(range, &version).map_err(|e| e.to_string());
+                        assert_eq!(read, direct, "{scheme:?} {range} {text}");
+                    }
+                    if let Ok(requirement) = &requirement {
+                        assert_eq!(
+                            requirement.satisfies(text).ok(),
+                            scheme.satisfies(range, text).ok(),
+                            "{scheme:?} {range} {text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A version is handed to nodejs-semver as its text would read: a
+    /// plain release built from its numbers, anything else through the
+    /// text, which npm refuses past its largest safe integer.
+    #[test]
+    fn npm_versions_are_built_as_their_text_reads() {
+        for text in [
+            "1.2.3",
+            "0.0.0",
+            "1.2.3-rc.1",
+            "1.2.3+build.5",
+            "9007199254740991.0.0",
+            "9007199254740992.0.0",
+            "1.2.9007199254740992",
+            "1.0.0-alpha.9007199254740992",
+        ] {
+            let version = Version::parse(text).unwrap();
+            let built = npm_version(&version).ok().map(|v| v.to_string());
+            let read = nodejs_semver::Version::parse(version.to_string())
+                .ok()
+                .map(|v| v.to_string());
+            assert_eq!(built, read, "{text}");
+        }
     }
 }

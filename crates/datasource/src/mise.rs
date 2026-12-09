@@ -252,7 +252,7 @@ impl Client {
     }
     pub(super) async fn mise(&self, tool: &str) -> Result<Catalog> {
         let releases = self.mise_releases(tool, None).await?;
-        let mut versions: Vec<Version> = releases
+        let versions: Vec<Version> = releases
             .into_iter()
             .map(|release| {
                 Version {
@@ -264,7 +264,6 @@ impl Client {
                 .dated(release.created_at.as_deref())
             })
             .collect();
-        sort(&mut versions, Ecosystem::Loose);
         // A backend that installs from a Git ref, such as `cargo:` with a Git
         // URL, lists the one version `HEAD`: there is nothing to update to.
         // Any other listing is kept, even when its versions do not order.
@@ -287,9 +286,12 @@ impl Client {
         {
             dist_tags.insert("lts".into(), newest.1);
         }
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags,
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Loose);
+        Ok(catalog)
     }
 }

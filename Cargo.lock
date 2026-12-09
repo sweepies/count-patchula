@@ -2559,6 +2559,7 @@ dependencies = [
  "patchula-words",
  "pep440_rs",
  "semver",
+ "serde",
  "thiserror 2.0.21",
 ]
 

@@ -10,7 +10,7 @@ pub(super) fn parse(scheme: Ecosystem, value: &str) -> Result<Parsed> {
         if pep.is_pre() || pep.is_dev() {
             v.pre = semver::Prerelease::new("pre").expect("static prerelease");
         }
-        return Ok(Parsed(v, Some(pep), None));
+        return Ok(Parsed(v, Some(pep), None, Keyed::None));
     }
     let value = value.trim().trim_start_matches('v');
     if scheme == Ecosystem::Hashicorp {
@@ -37,7 +37,12 @@ pub(super) fn parse(scheme: Ecosystem, value: &str) -> Result<Parsed> {
     if let Some(prerelease) = prerelease {
         version.pre = prerelease;
     }
-    Ok(Parsed(version, Some(numeric), Some(variant.into())))
+    Ok(Parsed(
+        version,
+        Some(numeric),
+        Some(variant.into()),
+        Keyed::None,
+    ))
 }
 
 /// Prerelease labels a Docker tag can carry right after its number. `preview`

@@ -70,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 11, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 12, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -189,19 +189,20 @@ fn catalog(tags: Vec<String>) -> Catalog {
     Catalog {
         versions: tags.into_iter().map(Version::new).collect(),
         dist_tags: BTreeMap::new(),
+        ..Default::default()
     }
 }
 /// An OCI catalog is semver tags: the `_` a tag cannot write as `+` reads
 /// back as build metadata, and versions order as npm's do.
 fn oci_catalog(tags: Vec<String>) -> Catalog {
     let mut catalog = catalog(tags.into_iter().map(|tag| tag.replace('_', "+")).collect());
-    sort(&mut catalog.versions, Ecosystem::Npm);
+    catalog.sort(Ecosystem::Npm);
     catalog
 }
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 11);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 12);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -361,11 +362,11 @@ fn compact_tags<K: Keep>(
 /// Every tag of a `tags/list` page, for a lookup whose `extract` pattern
 /// may read any of them. Public: tests read the cache key from it.
 pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 11, compact_tags::<Every>);
+    patchula_http::Derived::new("oci-tags", 12, compact_tags::<Every>);
 /// The tags of a `tags/list` page some version scheme could read
 /// ([`versionlike`]), for every other lookup.
 pub(crate) const OCI_VERSION_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-version-tags", 3, compact_tags::<Versions>);
+    patchula_http::Derived::new("oci-version-tags", 4, compact_tags::<Versions>);
 
 /// What a walk of `tags/list` pages read.
 #[derive(Default)]
@@ -416,7 +417,7 @@ pub(crate) enum CursorShare {
 }
 impl State for Cursor {
     const NAMESPACE: &'static str = "ghcr-tag-cursor";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     // Code-versioned: the stored tags are the ones this build's
     // `versionlike` keeps.
     const CODE_VERSIONED: bool = true;
@@ -1204,7 +1205,7 @@ impl Client {
 
     pub(super) async fn docker(&self, package: &str) -> Result<Catalog> {
         let mut catalog = catalog(self.tags(package).await?);
-        sort(&mut catalog.versions, Ecosystem::Docker);
+        catalog.sort(Ecosystem::Docker);
         Ok(catalog)
     }
 

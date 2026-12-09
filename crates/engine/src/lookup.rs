@@ -673,11 +673,6 @@ impl Engine {
         drop(lookups);
         self.save_catalog_controls(&work).await?;
         let policy = proposal_cpu_time + micros(started);
-        // The sweep replays this stage against its stored answer: hash each
-        // row now, before the write path adds its tooling and warnings.
-        for work in &mut work {
-            work.lookup_hash = crate::sweep::hash(&work.report)?;
-        }
         Ok(LookupTail {
             catalogs,
             reused,

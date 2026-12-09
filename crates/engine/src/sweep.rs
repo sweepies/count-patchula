@@ -60,7 +60,7 @@ pub const QUIET_RUN: &str = <QuietRun as State>::NAMESPACE;
 /// [`hash`] of a report row, as the sweep compares it. Test builds only.
 #[cfg(feature = "testing")]
 pub fn report_hash(repo: &Repository) -> String {
-    hash(repo).expect("a report row serializes")
+    hash(&mut repo.clone()).expect("a report row serializes")
 }
 
 /// Why the quiet check ran a repository in full, or that it skipped it, at
@@ -224,18 +224,20 @@ enum Answer {
 
 /// The report row as the sweep compares it: a hash without the fields time
 /// alone fills — evaluation and fetch clocks — and the tooling the write
-/// path alone computes.
-pub(super) fn hash(repo: &Repository) -> Result<String> {
-    let mut row = repo.clone();
-    row.tooling.clear();
-    for dep in row
+/// path alone computes. Those fields are taken out of the row while it is
+/// serialised and put back after, so the row is never copied.
+pub(super) fn hash(repo: &mut Repository) -> Result<String> {
+    let tooling = std::mem::take(&mut repo.tooling);
+    let mut clocks = Vec::new();
+    let mut catalogs = Vec::new();
+    for dep in repo
         .package_files
         .iter_mut()
         .flat_map(|file| &mut file.dependencies)
     {
         for update in &mut dep.updates {
             if let Some(age) = &mut update.release_age {
-                age.evaluated_at.clear();
+                clocks.push(std::mem::take(&mut age.evaluated_at));
             }
         }
         if let Some(lookup) = dep
@@ -243,11 +245,33 @@ pub(super) fn hash(repo: &Repository) -> Result<String> {
             .as_mut()
             .and_then(|metadata| metadata.lookup.as_mut())
         {
-            lookup.evaluated_at.clear();
-            lookup.catalog = None;
+            clocks.push(std::mem::take(&mut lookup.evaluated_at));
+            catalogs.push(lookup.catalog.take());
         }
     }
-    Ok(patchula_manager::hash(&serde_json::to_vec(&row)?))
+    let row = serde_json::to_vec(&*repo);
+    repo.tooling = tooling;
+    let (mut clocks, mut catalogs) = (clocks.into_iter(), catalogs.into_iter());
+    for dep in repo
+        .package_files
+        .iter_mut()
+        .flat_map(|file| &mut file.dependencies)
+    {
+        for update in &mut dep.updates {
+            if let Some(age) = &mut update.release_age {
+                age.evaluated_at = clocks.next().expect("a clock taken from this update");
+            }
+        }
+        if let Some(lookup) = dep
+            .metadata
+            .as_mut()
+            .and_then(|metadata| metadata.lookup.as_mut())
+        {
+            lookup.evaluated_at = clocks.next().expect("a clock taken from this lookup");
+            lookup.catalog = catalogs.next().expect("a catalog taken from this lookup");
+        }
+    }
+    Ok(patchula_manager::hash(&row?))
 }
 
 /// The earliest instant time alone can change this repository's answer: a
@@ -513,10 +537,11 @@ impl Engine {
         let tail = self
             .lookup_tail(&discovery, scanned, now, &sent, false)
             .await?;
-        for work in tail.work {
+        for mut work in tail.work {
+            let lookup_hash = hash(&mut work.report)?;
             let name = &work.report.repository;
             if let Some((.., report_hash)) = candidates.iter().find(|(repo, ..)| repo == name)
-                && work.lookup_hash == *report_hash
+                && lookup_hash == *report_hash
             {
                 verdict(name, "quiet");
                 quiet.insert(name.clone());
@@ -544,7 +569,10 @@ impl Engine {
         let mut report = repo_report(repo, Status::Complete, None);
         report.default_branch = Some(branch.to_owned());
         report.commit = Some(commit.to_owned());
-        Ok(Some(Work::from_extraction(report, config, cached)))
+        let mut work = Work::from_extraction(report, config, cached);
+        // The check plans nothing: keep only the texts lookup itself reads.
+        work.snapshot.keep_read_texts(&[]);
+        Ok(Some(work))
     }
 
     /// The run's observation, keeping the passing checks the stored one

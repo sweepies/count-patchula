@@ -710,6 +710,7 @@ async fn a_rule_error_reuses_no_catalog_and_the_evaluation_reports_it() {
     let catalog = Catalog {
         versions: Vec::new(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let Err(error) = work
         .evaluator
@@ -1036,6 +1037,7 @@ async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
             ("latest".into(), "2.0.0".into()),
             ("next".into(), "3.0.0-rc.1".into()),
         ]),
+        ..Default::default()
     };
     let saved = |candidates: Candidates| Saved {
         fetched_at: -1_700_000_000_123,

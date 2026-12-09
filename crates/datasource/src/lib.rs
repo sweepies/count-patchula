@@ -8,7 +8,7 @@ pub use advisories::{
 mod candidates;
 pub use candidates::Candidates;
 mod catalog;
-pub use catalog::{Catalog, Published, Version};
+pub use catalog::{Catalog, Published, Sorted, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
 pub use compact::NPM_CATALOG;
@@ -606,10 +606,14 @@ impl Client {
             }
         })
         .await?;
-        Ok(Catalog {
+        // Dating keeps the order; sorting the sorted list again marks it.
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::from([("latest".into(), latest_version)]),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Go);
+        Ok(catalog)
     }
     async fn pypi(&self, package: &str) -> Result<Catalog> {
         let package = registries::normalize_python(package)?;
@@ -645,6 +649,7 @@ fn runners(package: &str) -> Result<Catalog> {
     Ok(Catalog {
         versions,
         dist_tags: BTreeMap::new(),
+        ..Default::default()
     })
 }
 /// The child manifest an image index offers for `os`/`architecture`/

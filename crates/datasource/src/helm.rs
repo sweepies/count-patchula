@@ -8,7 +8,7 @@
 //! UTF-8, NUL, too much nesting in a kept value — is a document error.
 //! The parser is told UTF-8, the encoding serde's parser forces, so
 //! UTF-16 and other encodings fail as undecodable bytes.
-use crate::{Ecosystem, HelmChart, Version, sort, upstream};
+use crate::{Ecosystem, HelmChart, Version, upstream};
 use libyaml_safer::{Encoding, EventData, Parser, ScalarStyle};
 use patchula_http::{CacheError, Derived};
 use std::{
@@ -1039,13 +1039,13 @@ fn helm_walk(body: &mut dyn Read) -> std::result::Result<Vec<u8>, CacheError> {
                 }
                 chart.catalog.versions.push(entry.version);
             }
-            sort(&mut chart.catalog.versions, Ecosystem::Npm);
+            chart.catalog.sort(Ecosystem::Npm);
             (name, chart)
         })
         .collect();
     index(charts)
 }
-pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 12, helm);
+pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 13, helm);
 
 /// Where each chart's document sits in an indexed body, as `[start, length]`
 /// past the table.
@@ -1144,7 +1144,7 @@ mod tests {
                         .dated(v.created.as_deref()),
                     );
                 }
-                sort(&mut chart.catalog.versions, Ecosystem::Npm);
+                chart.catalog.sort(Ecosystem::Npm);
                 (name, chart)
             })
             .collect();

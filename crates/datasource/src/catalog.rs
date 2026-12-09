@@ -13,6 +13,29 @@ use std::num::NonZeroI64;
 pub struct Catalog {
     pub versions: Vec<Version>,
     pub dist_tags: BTreeMap<String, String>,
+    /// The scheme [`Catalog::sort`] put `versions` in order under, which
+    /// nothing else can set.
+    #[serde(default)]
+    pub sorted: Sorted,
+}
+/// The scheme a catalog's versions are sorted newest first under, every
+/// version it reads ahead of the rest, as [`Catalog::sort`] leaves them.
+/// Only that sort sets it; a catalog built any other way is `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sorted(Option<Ecosystem>);
+impl Sorted {
+    pub fn scheme(self) -> Option<Ecosystem> {
+        self.0
+    }
+}
+impl Catalog {
+    /// Sort the versions newest first under `scheme`, as [`sort`] does, and
+    /// mark the catalog sorted under it. Versions already in that order keep
+    /// it.
+    pub fn sort(&mut self, scheme: Ecosystem) {
+        sort(&mut self.versions, scheme);
+        self.sorted = Sorted(Some(scheme));
+    }
 }
 /// When a release was published, to the nanosecond: eight bytes, with no
 /// date at all (`Option<Published>`) in the same eight, in place of an RFC
@@ -244,10 +267,24 @@ mod sort_tests {
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 _ => std::cmp::Ordering::Equal,
             });
+            let mut catalog = Catalog {
+                versions: versions.clone(),
+                ..Default::default()
+            };
             sort(&mut versions, scheme);
             let got: Vec<&str> = versions.iter().map(|v| &*v.version).collect();
             let want: Vec<&str> = expected.iter().map(|(_, t)| t.as_str()).collect();
             assert_eq!(got, want, "{scheme:?}");
+            // A catalog sorts the same way, and only its sort marks it.
+            assert_eq!(catalog.sorted.scheme(), None);
+            catalog.sort(scheme);
+            let got: Vec<&str> = catalog
+                .versions
+                .iter()
+                .map(|v| v.version.as_str())
+                .collect();
+            assert_eq!(got, want, "{scheme:?}");
+            assert_eq!(catalog.sorted.scheme(), Some(scheme));
         }
     }
 }

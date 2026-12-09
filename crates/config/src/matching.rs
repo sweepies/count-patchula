@@ -1,7 +1,7 @@
 //! Config patterns, filters and regexes, compiled as the config is read so
 //! nothing compiles them again and none can fail later.
 use globset::{GlobBuilder, GlobMatcher};
-use patchula_versioning::Ecosystem;
+use patchula_versioning::{Ecosystem, Requirement};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -172,9 +172,18 @@ pub struct Filter {
 #[derive(Clone, Debug)]
 enum FilterKind {
     Regex(Regex),
-    /// The range text, evaluated per dependency because its syntax belongs to
-    /// that dependency's ecosystem.
-    Semver(String),
+    Semver(Box<SemverFilter>),
+}
+/// The range text, evaluated per dependency because its syntax belongs to
+/// that dependency's ecosystem. npm and Cargo read it through a parser, so it
+/// is parsed for both as the config is read, a failure kept as the error a
+/// match against that ecosystem reports; the other ecosystems read the text
+/// per version.
+#[derive(Clone, Debug)]
+struct SemverFilter {
+    range: String,
+    npm: Result<Requirement, String>,
+    cargo: Result<Requirement, String>,
 }
 impl TryFrom<String> for Filter {
     type Error = String;
@@ -188,7 +197,12 @@ impl TryFrom<String> for Filter {
             if value.is_empty() {
                 return Err("semver: filter must not be empty".into());
             }
-            FilterKind::Semver(value.to_owned())
+            let compile = |scheme: Ecosystem| scheme.requirement(value).map_err(|e| e.to_string());
+            FilterKind::Semver(Box::new(SemverFilter {
+                range: value.to_owned(),
+                npm: compile(Ecosystem::Npm),
+                cargo: compile(Ecosystem::Cargo),
+            }))
         } else {
             return Err("expected regex:... or semver:... version filter".into());
         };
@@ -221,17 +235,30 @@ impl Filter {
     pub fn matches(&self, scheme: Ecosystem, text: &str) -> Result<bool, String> {
         let yes = match &self.kind {
             FilterKind::Regex(regex) => regex.is_match(text),
-            FilterKind::Semver(range) => {
+            FilterKind::Semver(semver) => {
+                let SemverFilter { range, npm, cargo } = semver.as_ref();
                 if !scheme.supports_ranges() {
                     return Err(format!(
                         "a semver: filter needs an ecosystem with range support; {scheme:?} compares exact versions only"
                     ));
                 }
-                match scheme.parse(text) {
-                    Ok(version) => scheme.matches(range, &version).map_err(|e| e.to_string())?,
+                let compiled = match scheme {
+                    Ecosystem::Npm => Some(npm.as_ref().map_err(Clone::clone)?),
+                    Ecosystem::Cargo => Some(cargo.as_ref().map_err(Clone::clone)?),
+                    _ => None,
+                };
+                match (scheme.parse(text), compiled) {
+                    (Ok(version), Some(requirement)) => {
+                        requirement.matches(&version).map_err(|e| e.to_string())?
+                    }
+                    (Ok(version), None) => {
+                        scheme.matches(range, &version).map_err(|e| e.to_string())?
+                    }
                     // A value that is not a version (a range, a tag) does not
-                    // match, but an invalid requirement is still an error.
-                    Err(_) => {
+                    // match, but an invalid requirement is still an error: a
+                    // compiled one has already parsed.
+                    (Err(_), Some(_)) => false,
+                    (Err(_), None) => {
                         scheme.check_range(range).map_err(|e| e.to_string())?;
                         false
                     }
@@ -254,7 +281,7 @@ impl Filter {
         }
         match &self.kind {
             FilterKind::Regex(regex) => !regex.is_match(&release()),
-            FilterKind::Semver(range) => names_prerelease(scheme, range),
+            FilterKind::Semver(semver) => names_prerelease(scheme, &semver.range),
         }
     }
 }

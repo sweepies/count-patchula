@@ -114,6 +114,7 @@ fn ladder(dep: &Dependency) -> Catalog {
                 unchecked: false,
             }],
             dist_tags: Default::default(),
+            ..Default::default()
         };
     }
     let text = dep.resolved.as_deref().unwrap_or(&dep.current);
@@ -237,6 +238,7 @@ fn ladder(dep: &Dependency) -> Catalog {
     let mut catalog = Catalog {
         versions,
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let newest = |major: u64| {
         rungs
