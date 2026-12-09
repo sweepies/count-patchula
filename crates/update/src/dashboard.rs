@@ -101,7 +101,7 @@ impl Controls {
             .iter()
             .any(|action| !previous.contains(action))
     }
-    pub fn apply(&mut self, plans: &mut [Plan], dependencies: &[patchula_manager::Dependency]) {
+    pub fn apply(&mut self, plans: &mut [Plan], dependencies: &[&patchula_manager::Dependency]) {
         for plan in plans {
             let key = plan.update_key();
             // The held targets this plan's changes move, one per

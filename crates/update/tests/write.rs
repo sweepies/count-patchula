@@ -132,7 +132,7 @@ fn make_plan(target: &str) -> (Plan, Snapshot) {
     let plan = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -561,7 +561,7 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     let mut next = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -846,7 +846,7 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     let first = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -864,7 +864,7 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     let second = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -911,7 +911,7 @@ fn unsupported_lockfile_plans_skip_and_opt_in_marks_manifest_only_updates() {
         let p = plan(
             &repo,
             &config,
-            &deps,
+            &deps.iter().collect::<Vec<_>>(),
             &snapshot,
             allow,
             None,
@@ -1004,7 +1004,7 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -1063,7 +1063,7 @@ fn pnpm_and_yarn_locks_are_supported_and_never_pending() {
             let p = plan(
                 &repo,
                 &config,
-                &deps,
+                &deps.iter().collect::<Vec<_>>(),
                 &snapshot,
                 allow,
                 None,
@@ -1108,7 +1108,7 @@ fn consolidates_minor_patch_digest_pins_and_keeps_only_latest_major() {
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -1233,7 +1233,7 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -1269,7 +1269,7 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -4214,7 +4214,7 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -4273,7 +4273,7 @@ async fn pin_title_respects_prefix_and_pin_rows_never_request_release_notes() {
     let mut plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -5035,7 +5035,7 @@ async fn merged_pr_branch_can_be_reused_for_the_next_update_on_its_major_line() 
     let mut plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -5069,7 +5069,7 @@ async fn titles_name_versions_and_branches_skip_registry_urls() {
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -5165,7 +5165,7 @@ fn reference_data_pins_get_their_own_branch() {
     let plans = plan(
         &repo,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -6699,7 +6699,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
     let plans = plan(
         &report,
         &config,
-        &deps,
+        &deps.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,

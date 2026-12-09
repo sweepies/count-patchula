@@ -588,9 +588,13 @@ impl Evaluator {
     /// strictest effective wait the rules give the repository's crates.io
     /// dependencies, over every update class. A rule error is the error,
     /// named for its dependency, never a wait of 0.
-    pub fn lockfile_wait_hours(&self, deps: &[Dependency]) -> Result<u32> {
+    pub fn lockfile_wait_hours(&self, deps: &[&Dependency]) -> Result<u32> {
         let mut strictest = 0;
-        for dep in deps.iter().filter(|dep| dep.source == Source::Crates) {
+        for dep in deps
+            .iter()
+            .copied()
+            .filter(|dep| dep.source == Source::Crates)
+        {
             for kind in Update::ALL.iter().copied() {
                 let effective = self
                     .effective(dep, kind)

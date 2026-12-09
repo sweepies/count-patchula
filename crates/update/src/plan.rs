@@ -825,7 +825,7 @@ struct Item<'a> {
 pub fn plan(
     repo: &Repository,
     config: &Config,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
@@ -834,7 +834,7 @@ pub fn plan(
     each_branch(
         repo,
         config,
-        &dependencies.iter().collect::<Vec<_>>(),
+        dependencies,
         snapshot,
         allow_pending,
         |evaluator, identity, branch, items| {
@@ -1082,7 +1082,7 @@ fn group_of(identity: &str) -> Option<String> {
 /// hid is not among them; `Everything` when a rule cannot be evaluated.
 fn group_members(
     evaluator: &patchula_lookup::Evaluator,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     group: &str,
 ) -> crate::Depends {
     let mut targets = BTreeSet::new();
@@ -1860,19 +1860,20 @@ fn line(dep: &Dependency, reported: &patchula_report::Dependency, update: &Updat
 pub fn batch_plan(
     repo: &Repository,
     config: &Config,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     snapshot: &Snapshot,
     items: Vec<crate::batch::Item>,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Plan>, PlanError> {
-    let evaluator = evaluator(config, snapshot, dependencies.iter().collect())?;
+    let evaluator = evaluator(config, snapshot, dependencies.to_vec())?;
     let targets: Vec<Change> = items.iter().flat_map(|i| i.targets.clone()).collect();
     let mut pending = Vec::new();
     for target in &targets {
-        let candidates: Vec<_> = dependencies
+        let candidates: Vec<&Dependency> = dependencies
             .iter()
+            .copied()
             .filter(|d| {
                 target.touches(
                     &d.file,
