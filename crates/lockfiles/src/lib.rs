@@ -40,6 +40,8 @@ pub enum Ecosystem {
 }
 
 pub use patchula_manager::roles::ACTIONS_LOCK;
+mod base;
+pub use base::BaseFile;
 
 /// What a lock job asks its ecosystem's tool to do.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1080,15 +1082,6 @@ pub struct GeneratedFile {
     pub base: Option<BaseFile>,
     /// The file after the run; `None` when the run deleted it.
     pub content: Option<String>,
-}
-
-/// A repository file as the base commit holds it. The text is shared with
-/// the extraction's copy of the same file rather than held twice.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BaseFile {
-    pub sha: String,
-    pub mode: String,
-    pub content: std::sync::Arc<str>,
 }
 
 /// Why lockfile generation failed: a tool's process failure kept structured
