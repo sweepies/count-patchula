@@ -76,14 +76,6 @@ pub(super) type Prefetch<'a> = std::pin::Pin<
     >,
 >;
 
-/// One scan's head read, counted toward the prefetch's start when it drops.
-struct HeadRead<'a>(&'a tokio::sync::Semaphore);
-impl Drop for HeadRead<'_> {
-    fn drop(&mut self) {
-        self.0.add_permits(1);
-    }
-}
-
 /// `work`'s output, with `prefetch` polled beside it so its requests keep
 /// moving; the prefetch is not waited for. `work` is the critical path, so
 /// it is polled first on every wakeup: its cache reads and governor waits
@@ -327,18 +319,19 @@ impl Engine {
     /// The hinted digest reads a scan overlaps: the refs the last runs
     /// recorded, the mutable tags they tracked, and the image tags they
     /// resolved, as ref and image digests. A quiet sweep's lookup prefetches
-    /// exactly these beside its stages. It starts once `after` resolves.
+    /// exactly these beside its stages. Its GitHub reads are speculative:
+    /// they leave GitHub request slots free, so a scan's head check starts
+    /// beside them instead of queueing behind them.
     pub(super) fn prefetch<'a>(
         &'a self,
         discovery: &'a Discovery,
         sent: &'a Mutex<BTreeSet<Sent>>,
-        after: impl std::future::Future<Output = ()> + Send + 'a,
     ) -> Prefetch<'a> {
         Box::pin(futures_util::future::maybe_done(Box::pin(async move {
-            after.await;
             let started = Instant::now();
             let _phase = PhaseTrace::new("lookup.prefetch");
-            let (digests, image_digests) = self.prefetch_digests(discovery, sent).await;
+            let (digests, image_digests) =
+                patchula_github::speculative(self.prefetch_digests(discovery, sent)).await;
             Prefetched {
                 digests,
                 image_digests,
@@ -398,35 +391,22 @@ impl Engine {
         let override_config = options.config.as_ref();
         let repos = &discovery.repos;
         let overrides = &discovery.overrides;
-        // The prefetch waits for the first scans' heads. Its reads would
-        // otherwise take every GitHub request slot while those scans read
-        // their branch hints, and every scan waits on its head check, which
-        // on a warm run is all it reads.
-        let heads = Arc::new(tokio::sync::Semaphore::new(0));
-        let first = u32::try_from(repos.len().min(self.concurrency)).unwrap_or(u32::MAX);
-        let gate = heads.clone();
-        let heads = &*heads;
         let scans = async {
             let started = Instant::now();
             let _phase = PhaseTrace::new("extraction");
             let local = options.local.as_deref();
             let work: Vec<_> = stream::iter(repos.iter().cloned())
                 .map(|repo| async move {
-                    // Counts the head read when it drops: after the head
-                    // check, or with a scan that ends before one.
-                    let head = HeadRead(heads);
                     let (scanned, early) = match local {
-                        Some(dir) => {
-                            drop(head);
-                            let scanned =
-                                self.scan_local(dir, &repo, override_config)
-                                    .await
-                                    .map(|work| Work {
-                                        local: true,
-                                        ..work
-                                    });
-                            (scanned, None)
-                        }
+                        Some(dir) => (
+                            self.scan_local(dir, &repo, override_config)
+                                .await
+                                .map(|work| Work {
+                                    local: true,
+                                    ..work
+                                }),
+                            None,
+                        ),
                         None => {
                             // A server run reads the inventory first and
                             // scans at the head it answered, so the scan
@@ -462,7 +442,6 @@ impl Engine {
                             };
                             match ahead {
                                 Some((inventory, prefix)) => {
-                                    drop(head);
                                     let scanned = match crate::ScanHead::of(&inventory) {
                                         Ok(head) => {
                                             patchula_http::site::scope(
@@ -475,15 +454,11 @@ impl Engine {
                                     };
                                     (scanned, Some((inventory, prefix)))
                                 }
-                                None => {
-                                    let scanned = patchula_http::site::scope("scan", async {
-                                        let read = self.scan_head(&repo).await;
-                                        drop(head);
-                                        self.scan_at(&repo, config, read?).await
-                                    })
-                                    .await;
-                                    (scanned, None)
-                                }
+                                None => (
+                                    patchula_http::site::scope("scan", self.scan(&repo, config))
+                                        .await,
+                                    None,
+                                ),
                             }
                         }
                     };
@@ -569,10 +544,7 @@ impl Engine {
         };
         // The prefetch is polled beside the scans but not waited for: what
         // the plan asks next (the OSV batch) needs only the extraction.
-        let mut prefetch = self.prefetch(discovery, sent, async move {
-            // The semaphore is never closed.
-            let _ = gate.acquire_many(first).await;
-        });
+        let mut prefetch = self.prefetch(discovery, sent);
         let (work, extraction) = beside(&mut prefetch, scans).await;
         Ok(Scanned {
             work: work?,

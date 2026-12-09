@@ -81,8 +81,36 @@ pub(super) struct ContentPermit<'a> {
     _guard: MutexGuard<'a, Content>,
 }
 
+/// A request's in-flight slot, with its speculative slot when it runs under
+/// [`speculative`]; both stay taken until the permit drops.
+pub(super) struct Permit<'a> {
+    _slot: SemaphorePermit<'a>,
+    _speculative: Option<SemaphorePermit<'a>>,
+}
+
+tokio::task_local! {
+    static SPECULATIVE: ();
+}
+
+/// Runs `work` as speculative reads, such as a prefetch of what the last run
+/// read: together its requests hold at most [`speculative_slots`] of a
+/// client's in-flight slots, so a request outside it never waits for every
+/// slot to free.
+pub async fn speculative<F: std::future::Future>(work: F) -> F::Output {
+    SPECULATIVE.scope((), work).await
+}
+
+/// The in-flight slots speculative requests may hold of `concurrency`: all
+/// but a quarter of them, keeping at least one free and one for themselves.
+fn speculative_slots(concurrency: usize) -> usize {
+    concurrency.saturating_sub((concurrency / 4).max(1)).max(1)
+}
+
 pub(super) struct Governor {
     semaphore: Semaphore,
+    /// Bounds the requests sent under [`speculative`]; each takes one of
+    /// these before its `semaphore` slot.
+    speculative: Semaphore,
     content: Mutex<Content>,
     state: Mutex<State>,
     max_wait: Duration,
@@ -101,6 +129,7 @@ impl Governor {
     pub fn new(concurrency: usize, max_wait: Duration, write_burst: usize) -> Self {
         Self {
             semaphore: Semaphore::new(concurrency),
+            speculative: Semaphore::new(speculative_slots(concurrency)),
             content: Mutex::new(Content::new(write_burst)),
             state: Mutex::new(State::default()),
             max_wait,
@@ -200,8 +229,17 @@ impl Governor {
         }
     }
 
-    pub async fn acquire(&self, resource: &str) -> Result<SemaphorePermit<'_>> {
+    pub async fn acquire(&self, resource: &str) -> Result<Permit<'_>> {
         let started = Instant::now();
+        let speculative = match SPECULATIVE.try_with(|()| ()) {
+            Ok(()) => Some(
+                self.speculative
+                    .acquire()
+                    .await
+                    .expect("the governor never closes its semaphore"),
+            ),
+            Err(_) => None,
+        };
         loop {
             let permit = self
                 .semaphore
@@ -242,7 +280,10 @@ impl Governor {
                 *available = available.saturating_sub(1);
             }
             self.add_wait(started);
-            return Ok(permit);
+            return Ok(Permit {
+                _slot: permit,
+                _speculative: speculative,
+            });
         }
     }
 
@@ -660,6 +701,35 @@ mod tests {
         let state = governor.state.lock().await;
         let reset = state.primary["core"].reset.unwrap();
         assert!(reset >= Instant::now() + Duration::from_secs(50));
+    }
+
+    /// Speculative requests never hold more than three quarters of the
+    /// slots: with more of them queued, a request outside them still starts
+    /// at once, and the next speculative one starts when one of theirs ends.
+    #[tokio::test]
+    async fn speculative_requests_leave_a_quarter_of_the_slots_free() {
+        use futures_util::FutureExt;
+        let governor = Governor::new(16, Duration::from_secs(3600), 12);
+        let mut held = speculative(async {
+            let mut held = Vec::new();
+            for _ in 0..12 {
+                held.push(governor.acquire("core").await.unwrap());
+            }
+            held
+        })
+        .await;
+        let mut queued = Box::pin(speculative(governor.acquire("core")));
+        assert!((&mut queued).now_or_never().is_none());
+        let others: Vec<_> = (0..4)
+            .map(|_| governor.acquire("core").now_or_never().unwrap().unwrap())
+            .collect();
+        assert!(governor.acquire("core").now_or_never().is_none());
+        drop(others);
+        held.pop();
+        assert!(queued.now_or_never().is_some());
+        assert_eq!(speculative_slots(4), 3);
+        assert_eq!(speculative_slots(2), 1);
+        assert_eq!(speculative_slots(1), 1);
     }
 
     /// The first `burst` writes of a run start at once; each write after

@@ -106,7 +106,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 28;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
