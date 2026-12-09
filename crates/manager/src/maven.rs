@@ -198,6 +198,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
             scheme: Scheme::Maven,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }

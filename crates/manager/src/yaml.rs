@@ -271,6 +271,7 @@ impl Scan<'_, '_> {
             scheme: Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
         Ok(())
@@ -375,6 +376,7 @@ pub(super) fn extract(
             scheme: Scheme::Loose,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }

@@ -29,6 +29,7 @@ fn manager_dep() -> ManagerDependency {
         scheme: Scheme::Semver,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: Some("https://npm.corp.example.com".into()),
         cooldown: None,
     }

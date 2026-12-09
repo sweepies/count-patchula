@@ -1289,10 +1289,21 @@ impl Engine {
                             && (dep.source == Source::GithubTags || dep.needs.forge)
                         {
                             // A forge resolves only tags, which its catalog
-                            // already carries; branch refs stay unpinned.
-                            let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
-                            if dep.needs.digest_policy {
-                                let key = (dep.package.clone(), reference.to_owned());
+                            // already carries; branch refs stay unpinned. A
+                            // pin evaluated against its catalog is checked
+                            // against the tag its commit was named by, or
+                            // not at all when evaluation named none and
+                            // warned why; the report reads the same key.
+                            let named = dep.digest.is_some() && matches!(catalog, Some(Ok(_)));
+                            evaluation.current_tag = if named {
+                                evaluation.current_tag.take()
+                            } else {
+                                Some(dep.resolved.as_deref().unwrap_or(&dep.current).to_owned())
+                            };
+                            if dep.needs.digest_policy
+                                && let Some(reference) = &evaluation.current_tag
+                            {
+                                let key = (dep.package.clone(), reference.clone());
                                 reads.ask(key.clone(), dep);
                                 flagged(&mut keys.digests, key, dep.needs.revalidate);
                             }

@@ -42,6 +42,7 @@ fn package(
         scheme: Scheme::Nuget,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }
 }
@@ -303,6 +304,7 @@ fn sdk(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
         scheme: Scheme::Loose,
         extract,
         included_by: None,
+        subpath: None,
         registry: None,
     }])
 }

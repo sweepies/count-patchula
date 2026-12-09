@@ -34,6 +34,7 @@ fn ruby(path: &str, text: &Lines<'_>, start: usize, version: &str, pointer: &str
         scheme: Scheme::Loose,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }
 }
@@ -160,6 +161,7 @@ pub(super) fn extract(
             scheme: Scheme::Rubygems,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }

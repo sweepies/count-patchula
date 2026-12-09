@@ -79,6 +79,10 @@ pub enum Error {
     PklDerived,
     #[error("invalid package identity or upstream payload")]
     Invalid,
+    /// A repository has no ref of this name: GitHub's commit endpoint
+    /// answers 422 for one, where the GraphQL lookup reads no object.
+    #[error("ref {0} not found")]
+    RefNotFound(String),
     #[error("{0}")]
     Registry(String),
     /// A registry's 401 named a token service the Count does not ask: not
@@ -114,9 +118,9 @@ impl Error {
             Error::Github(GithubError::RateLimit)
             | Error::Http(CacheError::Throttled(_))
             | Error::RateLimit(_) => LookupErrorKind::RateLimit,
-            Error::Mise(patchula_mise::Error::Empty(_)) | Error::NoReleases { .. } => {
-                LookupErrorKind::NotFound
-            }
+            Error::Mise(patchula_mise::Error::Empty(_))
+            | Error::NoReleases { .. }
+            | Error::RefNotFound(_) => LookupErrorKind::NotFound,
             Error::Http(
                 CacheError::Worker
                 | CacheError::Configuration

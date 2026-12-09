@@ -108,6 +108,7 @@ pub(super) fn extract(
         scheme: Scheme::Pep440,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }])
 }

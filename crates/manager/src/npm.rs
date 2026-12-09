@@ -119,6 +119,7 @@ pub(super) fn extract(
                     scheme: Scheme::Semver,
                     extract: None,
                     included_by: None,
+                    subpath: None,
                     registry: None,
                 });
             }
@@ -200,6 +201,7 @@ pub(super) fn extract(
             scheme: Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }
@@ -223,6 +225,7 @@ pub(super) fn extract(
             scheme: Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }
@@ -281,6 +284,7 @@ fn collect(
                 scheme: Scheme::Semver,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         } else if nested && let Some(object) = prop.value.as_object() {
@@ -724,6 +728,7 @@ pub(super) fn catalogs(
                 scheme: Scheme::Semver,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         }
@@ -762,6 +767,7 @@ pub(super) fn node_version(path: &str, text: &Lines<'_>, manager: Manager) -> Ve
         scheme: Scheme::Loose,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }]
 }

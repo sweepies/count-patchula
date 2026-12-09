@@ -253,6 +253,22 @@ See [tooling warnings](/guide/auto-merge/#tooling-warnings).
 
 See [actions.lock](/guide/managers/#github-actions).
 
+### Commit pins are named by their commit's tag {#action-pin-names}
+
+- **Renovate:** Takes a SHA pin's version comment as its current version, and moves the pin to the commit the comment's tag points at when the two differ
+- **The Count:** Names the pin by the tag its commit carries in the tag catalog, matching the comment with or without its `v`. When the commit carries another release than the comment names, the comment is stale: the pin is that release, with a warning, and the next update rewrites the comment. Only when no version tag points at the pin's commit does a differing comment tag move the pin to that tag
+- **Why:** The commit is what runs. Moving a pin back to an older comment's tag would downgrade what the workflow runs because a comment was not updated
+
+See [GitHub Actions](/guide/managers/#github-actions).
+
+### Monorepo action tags {#monorepo-action-tags}
+
+- **Renovate:** Looks up an action in a subdirectory (`owner/repo/actions/deploy`) among the repository's plain version tags. Tags prefixed with the action's name (`deploy/v1.3.1`) need a `versioning` regex rule per repository, as monorepos such as `grafana/shared-workflows` document
+- **The Count:** Follows the action's own prefixed tags when its pin's commit carries one, keeping updates within that prefix and the comment in the form it was written, `# v1.3.1` or `# deploy/v1.3.1`. Dependabot reads the prefix from the pinned commit's tag the same way
+- **Why:** Each action in such a repository is released on its own, and the repository's other tags are not its versions
+
+See [GitHub Actions](/guide/managers/#github-actions).
+
 ### Reference data merges itself {#reference-data}
 
 - **Renovate:** No built-in category; release age, schedules and automerge apply as configured

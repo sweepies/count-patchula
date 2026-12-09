@@ -1983,6 +1983,7 @@ fn mkdep(manager: Manager, file: &str, kind: patchula_words::DependencyKind) -> 
         scheme: patchula_words::Scheme::Semver,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }
 }

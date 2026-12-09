@@ -153,6 +153,7 @@ pub(super) fn extract(
                 scheme: Scheme::Composer,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         }

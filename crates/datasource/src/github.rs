@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 23, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 24, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 24;
+    const VERSION: u32 = 25;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -626,6 +626,8 @@ impl Client {
     }
     /// Resolve moving refs separately: tags may be retargeted without a new head
     /// and branches such as main are not version releases. Conditional every run.
+    /// A ref the repository does not have is [`Error::RefNotFound`], as the
+    /// GraphQL lookup in [`Self::fresh_tag_digests`] reports it.
     pub async fn digest(&self, package: &str, reference: &str) -> Result<String> {
         if reference.is_empty() || reference.contains(['?', '#']) {
             return Err(Error::Invalid);
@@ -639,7 +641,12 @@ impl Client {
             .map_err(|_| Error::Invalid)?
             .pop_if_empty()
             .push(reference);
-        let response = self.github.get(url.as_str()).await?;
+        let response = match self.github.get(url.as_str()).await {
+            Err(patchula_github::Error::Status(422)) => {
+                return Err(Error::RefNotFound(reference.to_owned()));
+            }
+            response => response?,
+        };
         let json: Value = serde_json::from_slice(&response.body)?;
         json["sha"]
             .as_str()
@@ -1052,6 +1059,62 @@ mod tests {
                 Some("a".repeat(40).as_str())
             );
         }
+    }
+
+    /// GitHub's commit endpoint answers 422 for a ref the repository does
+    /// not have. Read directly, or as the fallback of a GraphQL batch that
+    /// failed, that is a missing ref, as the batch reports one.
+    #[tokio::test]
+    async fn a_missing_ref_is_not_found_on_either_path() {
+        use patchula_http::{Exchange, Response, Transport};
+        struct Missing;
+        impl Transport for Missing {
+            fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+                Box::pin(async move {
+                    let (status, body) = match request.url().path() {
+                        "/repos/example/tool/commits/7.0.6" => (
+                            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                            json!({"message":"No commit found for SHA: 7.0.6"}),
+                        ),
+                        "/graphql" => (
+                            reqwest::StatusCode::OK,
+                            json!({"errors":[{"message":"unavailable"}]}),
+                        ),
+                        path => panic!("unexpected request {path}"),
+                    };
+                    Ok(Response {
+                        status,
+                        headers: Default::default(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
+                        stale: None,
+                    })
+                })
+            }
+        }
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let transport = Arc::new(Missing);
+        let github = patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            transport.clone(),
+        )
+        .unwrap();
+        let client = Client::new(
+            github,
+            crate::cached(cache.clone(), transport, 2).unwrap(),
+            cache,
+        );
+        let error = client.digest("example/tool", "7.0.6").await.unwrap_err();
+        assert_eq!(error.kind(), LookupErrorKind::NotFound, "{error}");
+        let key = ("example/tool".to_owned(), "7.0.6".to_owned());
+        let digests = client
+            .fresh_tag_digests(&BTreeSet::from([key.clone()]))
+            .await;
+        assert_eq!(
+            digests[&key].as_ref().unwrap_err().kind,
+            LookupErrorKind::NotFound
+        );
     }
 
     /// A cold release batch that fails as a whole asks each package on its

@@ -3,6 +3,7 @@
 mod advisories;
 pub use advisories::{advisory_query, affects, fixes, report_advisories};
 pub mod images;
+mod pins;
 mod repository;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use patchula_config::{Config, Filter, Policy};
@@ -38,6 +39,15 @@ pub struct Evaluation {
     /// without catalog evidence, when evaluation scanned every release and
     /// read every class's policy; `None` leaves the caller to ask.
     pub lookup_evidence: Option<patchula_report::LookupEvidence>,
+    /// For a commit pin with a version comment, the tag its commit was
+    /// named by in the catalog, as the catalog spells it: the engine checks
+    /// the pin against that tag's commit. `None` when evaluation named no
+    /// tag, and for a pin without a comment, which its tag names by
+    /// definition.
+    pub current_tag: Option<String>,
+    /// What evaluation found wrong without failing, such as a version
+    /// comment that names another release than its pin.
+    pub warnings: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NotProposed {
@@ -293,10 +303,14 @@ impl Evaluator {
         // A commit pin without a version comment is looked up to find the
         // tag at its commit.
         if dep.proposing().unversioned.looked_up {
-            return unnamed_pin(dep)
-                || Ecosystem::Loose
-                    .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-                    .is_ok();
+            let current = dep.resolved.as_deref().unwrap_or(&dep.current);
+            // A pin's comment may name a monorepo tag (`deploy/v1.2.3`),
+            // which its catalog confirms; a ref spelled so may be a branch.
+            let version = match current.rsplit_once('/') {
+                Some((_, version)) if dep.digest.is_some() => version,
+                _ => current,
+            };
+            return unnamed_pin(dep) || Ecosystem::Loose.parse(version).is_ok();
         }
         true
     }
@@ -773,18 +787,70 @@ impl Evaluator {
         if dep.kind == DependencyKind::Transitive {
             return Ok(Evaluation::default());
         }
-        // A commit pin without a version comment is evaluated as the tag
-        // its commit carries, as if its comment named that tag; the edit
-        // then writes the comment.
-        if unnamed_pin(dep) {
-            let tag = pinned_tag(dep, catalog)?;
-            let named = Dependency {
-                current: tag.clone(),
-                resolved: Some(tag),
-                ..dep.clone()
+        // A commit pin is evaluated as the tag its commit carries, within
+        // the tag family the pin's releases are tagged in (`pins::name`);
+        // the edit writes its version comment.
+        if proposing.pin.commit && dep.digest.is_some() {
+            return match pins::name(dep, catalog)? {
+                Some(named) => self.evaluate_named(dep, &named, catalog, now, overrides, fixes),
+                None => Ok(Evaluation {
+                    current_tag: dep.resolved.clone(),
+                    ..self.evaluate_catalog(dep, catalog, now, overrides, fixes)?
+                }),
             };
-            return self.evaluate_fixing(&named, catalog, now, overrides, fixes);
         }
+        self.evaluate_catalog(dep, catalog, now, overrides, fixes)
+    }
+    /// [`Self::evaluate_catalog`] of the commit pin `dep` as `named`, the
+    /// tag its commit carries: over that tag's family, with each proposal
+    /// naming its target tag as the catalog spells it and writing the
+    /// comment as the pin's own is spelled.
+    fn evaluate_named(
+        &self,
+        dep: &Dependency,
+        named: &pins::Named,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Evaluation> {
+        let target = Dependency {
+            current: named.tag.clone(),
+            resolved: Some(named.tag.clone()),
+            ..dep.clone()
+        };
+        let family = named.view.as_ref().unwrap_or(catalog);
+        let mut evaluation = self.evaluate_catalog(&target, family, now, overrides, fixes)?;
+        let prefix = &named.prefix;
+        for update in &mut evaluation.updates {
+            if let Some(version) = &mut update.new_version {
+                version.insert_str(0, prefix);
+            }
+            if let Some(value) = &mut update.new_value {
+                *value = named.written(dep.resolved.as_deref(), value);
+            }
+        }
+        if let Some(Some(current)) = &mut evaluation.resolved_current {
+            current.insert_str(0, prefix);
+        }
+        evaluation.current_tag = dep
+            .resolved
+            .as_ref()
+            .map(|_| format!("{prefix}{}", named.tag));
+        evaluation.warnings.extend(named.warning.clone());
+        Ok(evaluation)
+    }
+    /// [`Self::evaluate_fixing`] past the checks that apply to every
+    /// dependency, of `dep` as named.
+    fn evaluate_catalog(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Evaluation> {
+        let proposing = dep.proposing();
         let scheme = Ecosystem::of(dep.scheme, dep.source);
         let mut held_back = Vec::new();
         let mut not_proposed = Vec::new();
@@ -1444,6 +1510,7 @@ impl Evaluator {
             not_proposed,
             resolved_current: Some(resolved),
             lookup_evidence,
+            ..Default::default()
         })
     }
     /// Resolve an extracted version to its source identity without applying
@@ -2323,5 +2390,119 @@ mod tests {
             error.contains("v4.2.1") && error.contains("2024.06.01"),
             "{error}"
         );
+    }
+
+    /// A commit pin is named by the tag its commit carries, whatever the
+    /// comment's spelling: proposals name their target tag as the catalog
+    /// spells it, and write the comment as the pin's own is spelled. A
+    /// monorepo action follows its directory's own tags.
+    #[test]
+    fn a_commit_pin_is_named_by_the_tag_at_its_commit() {
+        let (pin, newer, other) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
+        let pinned = |comment: Option<&str>, subpath: Option<&str>| patchula_manager::Dependency {
+            form: patchula_manager::EditForm::Scalar(patchula_manager::Syntax::Yaml),
+            name: "acme/tool".into(),
+            package: "acme/tool".into(),
+            current: comment.unwrap_or(&pin).into(),
+            resolved: comment.map(Into::into),
+            digest: Some(pin.clone()),
+            subpath: subpath.map(Into::into),
+            ..patchula_manager::testing::dependency(
+                Manager::GithubActions,
+                DependencyKind::Action,
+                Source::GithubTags,
+            )
+        };
+        let tagged = |tags: &[(&str, &str)]| Catalog {
+            versions: tags
+                .iter()
+                .map(|(version, sha)| Version {
+                    digest: Some((*sha).into()),
+                    ..Version::new((*version).into())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let evaluate = |dep: &Dependency, catalog: &Catalog| {
+            eval.evaluate_at(dep, catalog, Utc::now()).unwrap()
+        };
+        let proposes = |evaluation: &Evaluation, version: &str, value: &str| {
+            evaluation.updates.iter().any(|u| {
+                u.new_version.as_deref() == Some(version) && u.new_value.as_deref() == Some(value)
+            })
+        };
+
+        // `# 7.0.6` on the commit of `v7.0.6`.
+        let releases = tagged(&[("v7.0.6", &pin), ("v7.0.7", &newer)]);
+        let named = evaluate(&pinned(Some("7.0.6"), None), &releases);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.6"));
+        assert!(proposes(&named, "v7.0.7", "7.0.7"), "{:?}", named.updates);
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+
+        // `# v2.40.0` on the commit an annotated `2.40.0` peels to.
+        let releases = tagged(&[("2.40.0", &pin), ("2.41.0", &newer)]);
+        let named = evaluate(&pinned(Some("v2.40.0"), None), &releases);
+        assert_eq!(named.current_tag.as_deref(), Some("2.40.0"));
+        assert!(proposes(&named, "2.41.0", "v2.41.0"), "{:?}", named.updates);
+
+        // A monorepo action follows its directory's tags, and only them.
+        let monorepo = tagged(&[
+            ("deploy/v1.3.1", &pin),
+            ("deploy/v1.3.2", &newer),
+            ("notify/v9.0.0", &newer),
+            ("v5.0.0", &other),
+        ]);
+        let short = evaluate(&pinned(Some("v1.3.1"), Some("actions/deploy")), &monorepo);
+        assert_eq!(short.current_tag.as_deref(), Some("deploy/v1.3.1"));
+        assert!(
+            proposes(&short, "deploy/v1.3.2", "v1.3.2"),
+            "{:?}",
+            short.updates
+        );
+        assert_eq!(short.updates.len(), 1, "{:?}", short.updates);
+        let full = evaluate(
+            &pinned(Some("deploy/v1.3.1"), Some("actions/deploy")),
+            &monorepo,
+        );
+        assert_eq!(full.current_tag.as_deref(), Some("deploy/v1.3.1"));
+        assert!(
+            proposes(&full, "deploy/v1.3.2", "deploy/v1.3.2"),
+            "{:?}",
+            full.updates
+        );
+        let unnamed = evaluate(&pinned(None, Some("actions/deploy")), &monorepo);
+        assert!(
+            proposes(&unnamed, "deploy/v1.3.2", "deploy/v1.3.2"),
+            "{:?}",
+            unnamed.updates
+        );
+
+        // A commit carrying another release than the comment names is that
+        // release, with a warning.
+        let stale = tagged(&[("v7.0.6", &other), ("v7.0.8", &pin), ("v7.0.9", &newer)]);
+        let named = evaluate(&pinned(Some("v7.0.6"), None), &stale);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.8"));
+        assert!(proposes(&named, "v7.0.9", "v7.0.9"), "{:?}", named.updates);
+        assert_eq!(named.warnings.len(), 1);
+
+        // A comment whose tag moved off the commit names that tag, which the
+        // digest check moves the pin to; so does a floating tag that moved
+        // on along its release line.
+        let moved = tagged(&[("v7.0.6", &other)]);
+        let named = evaluate(&pinned(Some("7.0.6"), None), &moved);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.6"));
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+        let floating = tagged(&[("v4", &newer), ("v4.2.0", &newer), ("v4.1.0", &pin)]);
+        let named = evaluate(&pinned(Some("v4"), None), &floating);
+        assert_eq!(named.current_tag.as_deref(), Some("v4"));
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+
+        // A comment naming no tag, on a commit no version tag points at, is
+        // an evaluation error, which the engine reports as a warning.
+        let Err(error) = eval.evaluate_at(&pinned(Some("v9.9.9"), None), &moved, Utc::now()) else {
+            panic!("a comment naming no tag must not evaluate");
+        };
+        assert!(error.contains("v9.9.9"), "{error}");
     }
 }

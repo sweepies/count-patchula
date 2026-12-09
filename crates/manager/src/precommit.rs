@@ -58,6 +58,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
             scheme: Scheme::Loose,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         });
     }

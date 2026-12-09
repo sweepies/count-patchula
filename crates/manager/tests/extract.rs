@@ -172,6 +172,59 @@ fn an_action_ref_keeps_its_own_at_sign() {
     );
 }
 
+/// An action in a subdirectory records its path, which names the monorepo
+/// tags its releases may carry; a reusable workflow's path is a file and
+/// names none. A pin's comment may write such a tag whole, and its edit
+/// keeps the prefix.
+#[test]
+fn a_subdirectory_action_records_its_path_and_a_full_tag_comment() {
+    let (sha, digest) = ("a".repeat(40), "c".repeat(40));
+    let text = format!(
+        "jobs:\n  a:\n    steps:\n      - uses: acme/shared/actions/deploy@{sha} # deploy/v0.3.1\n      - uses: acme/shared/actions/notify@{sha} # v1.3.1\n      - uses: acme/plain@{sha} # not/a tag\n      - uses: acme/shared/actions/lint@lint/v2.0.0\n  b:\n    uses: acme/shared/.github/workflows/build.yml@v1\n"
+    );
+    let files = read_files([(".github/workflows/test.yml".into(), text.clone())]);
+    let deps = Scanner::new(&config())
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies;
+    let at = |path: &str| {
+        deps.iter()
+            .find(|d| text[d.location.start..d.location.end].starts_with(path))
+            .unwrap()
+    };
+    let deploy = at("acme/shared/actions/deploy@");
+    assert_eq!(deploy.package, "acme/shared");
+    assert_eq!(deploy.subpath.as_deref(), Some("actions/deploy"));
+    assert_eq!(deploy.resolved.as_deref(), Some("deploy/v0.3.1"));
+    let notify = at("acme/shared/actions/notify@");
+    assert_eq!(notify.subpath.as_deref(), Some("actions/notify"));
+    assert_eq!(notify.resolved.as_deref(), Some("v1.3.1"));
+    let plain = at("acme/plain@");
+    assert!(plain.subpath.is_none());
+    assert!(plain.resolved.is_none(), "{plain:?}");
+    let workflow = deps
+        .iter()
+        .find(|d| d.kind == DependencyKind::ReusableWorkflow)
+        .unwrap();
+    assert!(workflow.subpath.is_none());
+    assert_eq!(
+        patchula_manager::action_replacement(deploy, &text, "deploy/v0.4.0", Some(&digest))
+            .unwrap(),
+        format!("acme/shared/actions/deploy@{digest} # deploy/v0.4.0")
+    );
+    assert_eq!(
+        patchula_manager::action_replacement(notify, &text, "v1.3.2", Some(&digest)).unwrap(),
+        format!("acme/shared/actions/notify@{digest} # v1.3.2")
+    );
+    // A ref spelled as a monorepo tag is pinned with it as the comment.
+    let lint = at("acme/shared/actions/lint@");
+    assert_eq!(
+        patchula_manager::action_replacement(lint, &text, &lint.current, Some(&digest)).unwrap(),
+        format!("acme/shared/actions/lint@{digest} # lint/v2.0.0")
+    );
+}
+
 #[test]
 fn hosted_runner_literals_preserve_families_and_skip_self_hosted_and_expressions() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-latest\n  b:\n    runs-on: [macos-15, windows-2025, ubuntu-24.04-arm]\n  c:\n    runs-on:\n      - macos-26-intel\n  d:\n    runs-on: [self-hosted, ubuntu-22.04]\n  e:\n    runs-on: ${{ matrix.os }}\n  f:\n    runs-on: custom-linux\n";
