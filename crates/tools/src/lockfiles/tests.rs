@@ -812,7 +812,7 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -4953,7 +4953,7 @@ fn a_bad_pin_holds_only_the_ecosystem_it_names() {
                     BaseFile {
                         sha: blob_sha(content),
                         mode: "100644".into(),
-                        content: (*content).to_owned(),
+                        content: (*content).to_owned().into(),
                     },
                 )
             })
@@ -4993,7 +4993,7 @@ fn the_actions_lock_tool_is_not_pinnable() {
         BaseFile {
             sha: blob_sha(&pin),
             mode: "100644".into(),
-            content: pin.clone(),
+            content: pin.clone().into(),
         },
     )]);
     assert!(
@@ -5719,7 +5719,7 @@ impl Transport for Checksums {
             Ok(patchula_http::Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers,
-                body,
+                body: body.into(),
                 stale: None,
             })
         })
@@ -8662,7 +8662,7 @@ fn a_run_is_public_only_when_every_file_it_reads_is() {
                     BaseFile {
                         sha: blob_sha(text),
                         mode: "100644".into(),
-                        content: text.clone(),
+                        content: text.clone().into(),
                     },
                 )
             })

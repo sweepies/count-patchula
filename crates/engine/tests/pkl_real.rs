@@ -44,7 +44,7 @@ impl Transport for Files {
                     reqwest::StatusCode::NOT_FOUND
                 },
                 headers: Default::default(),
-                body: body.unwrap_or_default(),
+                body: body.unwrap_or_default().into(),
                 stale: None,
             })
         })

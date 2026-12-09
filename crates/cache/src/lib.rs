@@ -146,13 +146,22 @@ impl HttpKey {
 
 /// Timestamps are UTC Unix seconds; expiry is a hint, validators remain useful
 /// after expiry. Evicted bodies are misses and never generate conditional GETs.
+/// The body is a shared buffer, so the response it was read into and the
+/// entry it is stored from hold one copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpEntry {
     pub status: u16,
+    pub body: bytes::Bytes,
+    pub meta: HttpMeta,
+}
+
+/// What a `304 Not Modified` refreshes: an entry's validators, replay
+/// headers and freshness, never its status or body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpMeta {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub headers: BTreeMap<String, String>,
-    pub body: Vec<u8>,
     pub fetched_at: i64,
     pub expires_at: Option<i64>,
     pub cache_control: Option<String>,
@@ -650,9 +659,8 @@ impl Cache {
         Ok(result)
     }
 
-    pub async fn http_put(&self, key: &HttpKey, entry: &HttpEntry) -> Result<()> {
+    pub async fn http_put(&self, key: &HttpKey, entry: HttpEntry) -> Result<()> {
         let key = key.encoded()?;
-        let entry = entry.clone();
         self.call(move |store| store.http_put(&key, &entry)).await
     }
 
@@ -674,19 +682,9 @@ impl Cache {
 
     /// A 304 changes metadata, never the compressed body. Avoid recompressing
     /// and rewriting large registry documents after conditional validation.
-    pub async fn http_refresh(&self, key: &HttpKey, entry: &HttpEntry) -> Result<()> {
+    pub async fn http_refresh(&self, key: &HttpKey, meta: HttpMeta) -> Result<()> {
         let key = key.encoded()?;
-        let entry = HttpEntry {
-            status: entry.status,
-            etag: entry.etag.clone(),
-            last_modified: entry.last_modified.clone(),
-            headers: entry.headers.clone(),
-            body: Vec::new(),
-            fetched_at: entry.fetched_at,
-            expires_at: entry.expires_at,
-            cache_control: entry.cache_control.clone(),
-        };
-        self.call(move |store| store.http_refresh(&key, &entry))
+        self.call(move |store| store.http_refresh(&key, &meta))
             .await
     }
 
@@ -1195,13 +1193,15 @@ mod tests {
         let cache = Cache::open(&path, Options::default()).await.unwrap();
         let entry = HttpEntry {
             status: 200,
-            etag: None,
-            last_modified: None,
-            headers: BTreeMap::new(),
-            body: b"body".to_vec(),
-            fetched_at: 0,
-            expires_at: None,
-            cache_control: None,
+            body: bytes::Bytes::from_static(b"body"),
+            meta: HttpMeta {
+                etag: None,
+                last_modified: None,
+                headers: BTreeMap::new(),
+                fetched_at: 0,
+                expires_at: None,
+                cache_control: None,
+            },
         };
         fn key(representation: Option<&str>, credential: Option<&str>) -> String {
             let mut key = HttpKey::new("GET", "https://example.org/a+b", BTreeMap::new()).unwrap();
@@ -1377,13 +1377,15 @@ mod tests {
     fn entry() -> HttpEntry {
         HttpEntry {
             status: 200,
-            etag: None,
-            last_modified: None,
-            headers: BTreeMap::new(),
-            body: b"body".to_vec(),
-            fetched_at: 0,
-            expires_at: None,
-            cache_control: None,
+            body: bytes::Bytes::from_static(b"body"),
+            meta: HttpMeta {
+                etag: None,
+                last_modified: None,
+                headers: BTreeMap::new(),
+                fetched_at: 0,
+                expires_at: None,
+                cache_control: None,
+            },
         }
     }
 
@@ -1411,18 +1413,18 @@ mod tests {
             .unwrap()
         };
         let mut second = entry();
-        second.body = b"second".to_vec();
+        second.body = bytes::Bytes::from_static(b"second");
         cache
             .http_put_many(&[(key("a"), entry()), (key("b"), second)])
             .await
             .unwrap();
         assert_eq!(
             cache.http_get(&key("a")).await.unwrap().unwrap().body,
-            b"body"
+            &b"body"[..]
         );
         assert_eq!(
             cache.http_get(&key("b")).await.unwrap().unwrap().body,
-            b"second"
+            &b"second"[..]
         );
         cache.http_put_many(&[]).await.unwrap();
     }

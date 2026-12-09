@@ -39,7 +39,9 @@ impl Transport for Replay {
                     ),
                 ]),
                 stale: None,
-                body: self.bodies[request.url().path().trim_start_matches('/')].clone(),
+                body: self.bodies[request.url().path().trim_start_matches('/')]
+                    .clone()
+                    .into(),
             })
         })
     }

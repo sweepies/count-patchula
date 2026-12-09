@@ -214,7 +214,7 @@ fn respond(status: u16, headers: &[(&str, String)], body: Vec<u8>) -> Response {
     Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
         headers: map,
-        body,
+        body: body.into(),
         stale: None,
     }
 }

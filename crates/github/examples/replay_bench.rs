@@ -39,15 +39,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cache
         .http_put(
             &key,
-            &HttpEntry {
+            HttpEntry {
                 status: 200,
-                etag: None,
-                last_modified: None,
-                headers: BTreeMap::new(),
-                body: body.clone(),
-                fetched_at: 0,
-                expires_at: None,
-                cache_control: None,
+                body: body.clone().into(),
+                meta: patchula_cache::HttpMeta {
+                    etag: None,
+                    last_modified: None,
+                    headers: BTreeMap::new(),
+                    fetched_at: 0,
+                    expires_at: None,
+                    cache_control: None,
+                },
             },
         )
         .await?;

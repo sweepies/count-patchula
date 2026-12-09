@@ -65,9 +65,9 @@ fn sandbox() -> Arc<Sandbox> {
             },
             headers: Default::default(),
             body: if found {
-                serde_json::to_vec(&body).unwrap()
+                serde_json::to_vec(&body).unwrap().into()
             } else {
-                Vec::new()
+                Default::default()
             },
             stale: None,
         }
@@ -149,7 +149,7 @@ async fn a_security_fix_is_proposed_when_only_security_apply_activates_it() {
     let ok = |body: serde_json::Value| Response {
         status: reqwest::StatusCode::OK,
         headers: Default::default(),
-        body: serde_json::to_vec(&body).unwrap(),
+        body: serde_json::to_vec(&body).unwrap().into(),
         stale: None,
     };
     hosts.script("registry.npmjs.org", move |request, _| {

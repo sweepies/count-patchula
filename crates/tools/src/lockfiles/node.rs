@@ -147,7 +147,11 @@ impl Runner {
                 Some("bunfig.toml") => bunfig(path, &blob.content)?,
                 _ => continue,
             };
-            settings.replace(&context.root.join(path), blob.content.clone(), &sanitized)?;
+            settings.replace(
+                &context.root.join(path),
+                blob.content.to_string(),
+                &sanitized,
+            )?;
         }
         let result = self.node_locks(context, jobs).await;
         settings.restore()?;
@@ -216,7 +220,7 @@ impl Runner {
                         context
                             .baseline
                             .get(&context::join(directory, leaf))
-                            .map(|blob| blob.content.as_str()),
+                            .map(|blob| blob.content.as_ref()),
                         &std::fs::read_to_string(cwd.join(leaf)).unwrap_or_default(),
                         &moves,
                     )?;
@@ -267,7 +271,7 @@ impl Runner {
             return false;
         }
         let manifest = context::join(context.directory, "package.json");
-        let before = context.baseline.get(&manifest).map(|b| b.content.as_str());
+        let before = context.baseline.get(&manifest).map(|b| b.content.as_ref());
         let after = std::fs::read_to_string(context.root.join(&manifest)).ok();
         let changed = match (before, after) {
             (Some(before), Some(after)) => dependencies(before) != dependencies(&after),

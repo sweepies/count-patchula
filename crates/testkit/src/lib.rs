@@ -225,7 +225,7 @@ fn respond(response: &RecordedResponse) -> Result<Response, Error> {
         status: StatusCode::from_u16(response.status)
             .map_err(|_| failure("invalid cassette status"))?,
         headers,
-        body: response.body.bytes(),
+        body: bytes::Bytes::from(response.body.bytes()),
         stale: None,
     })
 }

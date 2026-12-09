@@ -258,7 +258,7 @@ mod tests {
         Response {
             status: StatusCode::OK,
             headers,
-            body: Vec::new(),
+            body: Default::default(),
             stale: None,
         }
     }

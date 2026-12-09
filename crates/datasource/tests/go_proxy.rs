@@ -63,7 +63,7 @@ impl Transport for Proxy {
                 )]
                 .into_iter()
                 .collect(),
-                body: body.into_bytes(),
+                body: body.into_bytes().into(),
                 stale: None,
             })
         })

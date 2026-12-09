@@ -31,7 +31,7 @@ impl Transport for SecretResponse {
                     "authorization".parse().unwrap(),
                     "Bearer response-secret".parse().unwrap(),
                 )]),
-                body: b"ghp_responseSecret".to_vec(),
+                body: bytes::Bytes::from(b"ghp_responseSecret".to_vec()),
                 stale: None,
             })
         })

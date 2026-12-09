@@ -42,7 +42,7 @@ impl Transport for Registry {
                 ]
                 .into_iter()
                 .collect(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -192,7 +192,7 @@ impl Transport for Upstream {
                 )]
                 .into_iter()
                 .collect(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })

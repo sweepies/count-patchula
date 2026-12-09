@@ -537,7 +537,7 @@ mod tests {
                         patchula_lockfiles::BaseFile {
                             sha: String::new(),
                             mode: "100644".into(),
-                            content: c.to_string(),
+                            content: (*c).into(),
                         },
                     )
                 })

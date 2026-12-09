@@ -3,7 +3,8 @@ use crate::{
     Credential, RequestTrace, Response, Stale, Transport, conditional,
     credentials::{matching, mirrored},
 };
-use patchula_cache::{Cache, HttpEntry, HttpKey, representation};
+use bytes::Bytes;
+use patchula_cache::{Cache, HttpEntry, HttpKey, HttpMeta, representation};
 use reqwest::{
     Method, Request, StatusCode, Url,
     header::{self, HeaderValue},
@@ -712,7 +713,7 @@ impl Cached {
         };
         let mut response = conditional::response(entry).map_err(Error::from)?;
         response.stale = Some(Stale {
-            fetched_at: entry.fetched_at,
+            fetched_at: entry.meta.fetched_at,
         });
         self.inner.cache_hits.fetch_add(1, Ordering::Relaxed);
         Ok(Some(response))
@@ -791,7 +792,7 @@ impl Cached {
         };
         let now = conditional::unix_now();
         let no_cache = cached.as_ref().is_some_and(|entry| {
-            entry.cache_control.as_deref().is_some_and(|c| {
+            entry.meta.cache_control.as_deref().is_some_and(|c| {
                 c.split(',')
                     .any(|p| p.trim().eq_ignore_ascii_case("no-cache"))
             })
@@ -806,8 +807,8 @@ impl Cached {
                     .freshness_floor(&requested, entry, registry)
                     .filter(|floor| !floor.is_zero())
                     .map(|floor| floor.as_secs().min(i64::MAX as u64) as i64);
-                let local = floor.map(|floor| entry.fetched_at.saturating_add(floor));
-                entry.expires_at.into_iter().chain(local).max()
+                let local = floor.map(|floor| entry.meta.fetched_at.saturating_add(floor));
+                entry.meta.expires_at.into_iter().chain(local).max()
             })
             .map(|expiry| expiry.saturating_sub(now));
         trace.cache_policy(
@@ -974,7 +975,7 @@ impl Cached {
                     Response {
                         status,
                         headers,
-                        body: Vec::new(),
+                        body: Bytes::new(),
                         stale: None,
                     }
                 } else {
@@ -1111,17 +1112,20 @@ impl Cached {
                     .cache
                     .http_put(
                         &key,
-                        &HttpEntry {
+                        HttpEntry {
                             status: 404,
-                            etag: None,
-                            last_modified: None,
-                            headers: BTreeMap::new(),
-                            body: Vec::new(),
-                            fetched_at: now,
-                            expires_at: Some(
-                                now.saturating_add(window.as_secs().min(i64::MAX as u64) as i64),
-                            ),
-                            cache_control: None,
+                            body: Bytes::new(),
+                            meta: HttpMeta {
+                                etag: None,
+                                last_modified: None,
+                                headers: BTreeMap::new(),
+                                fetched_at: now,
+                                expires_at:
+                                    Some(now.saturating_add(
+                                        window.as_secs().min(i64::MAX as u64) as i64
+                                    )),
+                                cache_control: None,
+                            },
                         },
                     )
                     .await?;
@@ -1140,7 +1144,8 @@ impl Cached {
                 .map_err(|error| match error {
                     conditional::Error::Stream(transport) => Error::Transport(transport),
                     conditional::Error::Metadata | conditional::Error::Worker => Error::Worker,
-                })??;
+                })??
+                .into();
         }
         // Bytes addressed by their digest are the same for everyone, so a
         // registry's no-store or Vary cannot make them private. Those read with
@@ -1157,11 +1162,13 @@ impl Cached {
         if foreign || !(public_digest || conditional::storable(&response, authorization_in_key)) {
             self.inner.cache.http_remove(&key).await?;
         } else {
-            let entry = conditional::entry(&response, conditional::unix_now());
+            let now = conditional::unix_now();
             if not_modified {
-                self.inner.cache.http_refresh(&key, &entry).await?;
+                let meta = conditional::meta(&response, now);
+                self.inner.cache.http_refresh(&key, meta).await?;
             } else {
-                self.inner.cache.http_put(&key, &entry).await?;
+                let entry = conditional::entry(&response, now);
+                self.inner.cache.http_put(&key, entry).await?;
             }
         }
         Ok(response)
@@ -1213,7 +1220,7 @@ mod tests {
                         header::CACHE_CONTROL,
                         HeaderValue::from_static("max-age=3600"),
                     )]),
-                    body: Vec::new(),
+                    body: bytes::Bytes::new(),
                     stale: None,
                 })
             })
@@ -1229,7 +1236,7 @@ mod tests {
         client.get(url, "text/plain").await.unwrap();
         assert_eq!(transport.0.load(Ordering::Relaxed), 0);
         let response = client.revalidating().get(url, "text/plain").await.unwrap();
-        assert_eq!(response.body, b"catalog");
+        assert_eq!(response.body, &b"catalog"[..]);
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
         client.get(url, "text/plain").await.unwrap();
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
@@ -1256,15 +1263,17 @@ mod tests {
         cache
             .http_put(
                 &key(url),
-                &HttpEntry {
+                HttpEntry {
                     status: 200,
-                    body: b"catalog".to_vec(),
-                    headers: BTreeMap::new(),
-                    etag: etag.map(str::to_owned),
-                    last_modified: None,
-                    fetched_at: now - age,
-                    expires_at: Some(now - age + 60),
-                    cache_control: control.map(str::to_owned),
+                    body: bytes::Bytes::from_static(b"catalog"),
+                    meta: patchula_cache::HttpMeta {
+                        etag: etag.map(str::to_owned),
+                        last_modified: None,
+                        headers: BTreeMap::new(),
+                        fetched_at: now - age,
+                        expires_at: Some(now - age + 60),
+                        cache_control: control.map(str::to_owned),
+                    },
                 },
             )
             .await
@@ -1278,7 +1287,7 @@ mod tests {
                 Ok(Response {
                     status: StatusCode::OK,
                     headers: Default::default(),
-                    body: b"new".to_vec(),
+                    body: bytes::Bytes::from(b"new".to_vec()),
                     stale: None,
                 })
             })
@@ -1302,7 +1311,7 @@ mod tests {
                     headers: [(header::RETRY_AFTER, HeaderValue::from_static(retry_after))]
                         .into_iter()
                         .collect(),
-                    body: b"new".to_vec(),
+                    body: bytes::Bytes::from(b"new".to_vec()),
                     stale: None,
                 })
             })
@@ -1375,7 +1384,7 @@ mod tests {
                 Ok(Response {
                     status: StatusCode::OK,
                     headers: Default::default(),
-                    body: Vec::new(),
+                    body: bytes::Bytes::new(),
                     stale: None,
                 })
             })
@@ -1429,15 +1438,17 @@ mod tests {
         cache
             .http_put(
                 &key(BLOB),
-                &HttpEntry {
+                HttpEntry {
                     status: 404,
-                    body: Vec::new(),
-                    headers: BTreeMap::new(),
-                    etag: None,
-                    last_modified: None,
-                    fetched_at: now - 2 * 24 * 3600,
-                    expires_at: Some(now - 24 * 3600),
-                    cache_control: None,
+                    body: bytes::Bytes::new(),
+                    meta: patchula_cache::HttpMeta {
+                        etag: None,
+                        last_modified: None,
+                        headers: BTreeMap::new(),
+                        fetched_at: now - 2 * 24 * 3600,
+                        expires_at: Some(now - 24 * 3600),
+                        cache_control: None,
+                    },
                 },
             )
             .await
@@ -1445,7 +1456,7 @@ mod tests {
         let transport = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
         let client = Cached::with_options(cache, transport.clone(), Default::default()).unwrap();
         let response = client.registry_get(BLOB, "text/plain", None).await.unwrap();
-        assert_eq!(response.body, b"new");
+        assert_eq!(response.body, &b"new"[..]);
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
     }
     struct Scripted(
@@ -1481,7 +1492,7 @@ mod tests {
                     .iter()
                     .map(|(name, value)| (name.clone(), HeaderValue::from_static(value)))
                     .collect(),
-                body: body.to_vec(),
+                body: bytes::Bytes::from(body.to_vec()),
                 stale: None,
             };
         let entry = Credential::new(
@@ -1525,7 +1536,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             client.get(INDEX, "application/yaml").await.unwrap().body,
-            b"charts"
+            &b"charts"[..]
         );
         let scoped = || {
             HttpKey::new(
@@ -1546,7 +1557,7 @@ mod tests {
         // The fresh entry serves the same credentials without a request.
         assert_eq!(
             client.get(INDEX, "application/yaml").await.unwrap().body,
-            b"charts"
+            &b"charts"[..]
         );
         assert!(
             client
@@ -1584,7 +1595,7 @@ mod tests {
                     HeaderValue::from_static("max-age=600"),
                 )])
                 .collect(),
-            body: b"body".to_vec(),
+            body: bytes::Bytes::from(b"body".to_vec()),
             stale: None,
         };
         let entry = Credential::new(
@@ -1665,7 +1676,7 @@ mod tests {
         let reply = |status: u16| Response {
             status: StatusCode::from_u16(status).unwrap(),
             headers: header::HeaderMap::new(),
-            body: b"{}".to_vec(),
+            body: bytes::Bytes::from(b"{}".to_vec()),
             stale: None,
         };
         let entry = Credential::new(
@@ -1719,7 +1730,7 @@ mod tests {
                 .uncached(Method::GET, URL, "text/plain")
                 .await
                 .unwrap();
-            assert_eq!(response.body, b"new");
+            assert_eq!(response.body, &b"new"[..]);
         }
         assert_eq!(transport.0.load(Ordering::Relaxed), 2);
         assert!(cache.http_get(&key(URL)).await.unwrap().is_none());
@@ -1784,7 +1795,7 @@ mod tests {
         let reply = Response {
             status: StatusCode::OK,
             headers: header::HeaderMap::new(),
-            body: Vec::new(),
+            body: bytes::Bytes::new(),
             stale: None,
         };
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
@@ -1920,15 +1931,17 @@ mod tests {
                 cache
                     .http_put(
                         &key,
-                        &HttpEntry {
+                        HttpEntry {
                             status: 200,
-                            etag: None,
-                            last_modified: None,
-                            headers: BTreeMap::new(),
-                            body: b"stored".to_vec(),
-                            fetched_at: now,
-                            expires_at: Some(now + 3600),
-                            cache_control: None,
+                            body: bytes::Bytes::from_static(b"stored"),
+                            meta: patchula_cache::HttpMeta {
+                                etag: None,
+                                last_modified: None,
+                                headers: BTreeMap::new(),
+                                fetched_at: now,
+                                expires_at: Some(now + 3600),
+                                cache_control: None,
+                            },
                         },
                     )
                     .await
@@ -1947,7 +1960,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"stored",
+            &b"stored"[..],
             "a later build reads an unchanged version"
         );
         assert_eq!(transport.0.load(Ordering::Relaxed), 0);
@@ -1959,7 +1972,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"new"
+            &b"new"[..]
         );
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
         // The retired `name+build` scheme is never looked up again: with
@@ -1985,7 +1998,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"new"
+            &b"new"[..]
         );
         assert_eq!(transport.0.load(Ordering::Relaxed), 2);
     }
@@ -2002,7 +2015,7 @@ mod tests {
                 Ok(Response {
                     status,
                     headers: Default::default(),
-                    body: Vec::new(),
+                    body: bytes::Bytes::new(),
                     stale: None,
                 })
             })

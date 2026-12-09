@@ -2107,6 +2107,7 @@ dependencies = [
 name = "patchula-cache"
 version = "0.14.0"
 dependencies = [
+ "bytes",
  "postcard",
  "rusqlite",
  "serde",
@@ -2375,6 +2376,7 @@ name = "patchula-notes"
 version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "futures-util",
  "patchula-cache",
  "patchula-config",

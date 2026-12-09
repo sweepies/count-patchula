@@ -60,7 +60,7 @@ fn sandbox(files: BTreeMap<String, String>) -> Arc<Sandbox> {
         Response {
             status: reqwest::StatusCode::OK,
             headers: Default::default(),
-            body: serde_json::to_vec(&body).unwrap(),
+            body: serde_json::to_vec(&body).unwrap().into(),
             stale: None,
         }
     });

@@ -345,7 +345,7 @@ impl Runner {
         // checked, as the engine's are not.
         for (path, text) in baseline
             .iter()
-            .map(|(path, blob)| (path, blob.content.as_str()))
+            .map(|(path, blob)| (path, blob.content.as_ref()))
             .chain(
                 work.edits
                     .iter()
@@ -456,7 +456,7 @@ impl Runner {
         for path in all {
             let before = baseline.get(&path);
             let after = generated.get(&path);
-            if before.map(|b| &b.content) == after {
+            if before.map(|b| &*b.content) == after.map(String::as_str) {
                 continue;
             }
             // A Flux bundle job rewrites the one bundle it names.

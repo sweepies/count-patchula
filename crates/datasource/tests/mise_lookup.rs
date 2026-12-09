@@ -21,7 +21,7 @@ impl Transport for Npm {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::default(),
-                body: br#"{"repository":{"type":"git","url":"git+https://github.com/prettier/prettier.git"}}"#.to_vec(),
+                body: br#"{"repository":{"type":"git","url":"git+https://github.com/prettier/prettier.git"}}"#.to_vec().into(),
                 stale: None,
             })
         })

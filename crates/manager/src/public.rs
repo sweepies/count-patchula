@@ -403,28 +403,15 @@ fn location_ok(value: &str, public: &Public, local: bool) -> bool {
 }
 
 /// Whether `path` plus `key` is `table` or inside it.
-fn within(path: &[String], key: &str, table: &[&str]) -> bool {
+fn within(path: &[&str], key: &str, table: &[&str]) -> bool {
     table.len() <= path.len() + 1
         && table
             .iter()
-            .zip(path.iter().map(String::as_str).chain([key]))
+            .zip(path.iter().copied().chain([key]))
             .all(|(wanted, part)| *wanted == part)
 }
 
-/// `path` below `prefix`, or `None` when it is not under it.
-fn strip<'a>(path: &'a [String], prefix: &[&str]) -> Option<&'a [String]> {
-    (path.len() >= prefix.len()
-        && path[..prefix.len()]
-            .iter()
-            .zip(prefix)
-            .all(|(part, wanted)| part == wanted))
-    .then(|| &path[prefix.len()..])
-}
-
-fn no_rules(_: &[String], _: &str) -> Rule {
-    Rule::Walk
-}
-fn package_json_rule(path: &[String], key: &str) -> Rule {
+fn package_json_rule(path: &[&str], key: &str) -> Rule {
     if path.is_empty() && PACKAGE_JSON_INERT.contains(&key) {
         Rule::Inert
     } else {
@@ -433,7 +420,7 @@ fn package_json_rule(path: &[String], key: &str) -> Rule {
 }
 /// `composer.json`'s keys: inert metadata, and `repositories`, which
 /// `composer_repositories_public` rules on entry by entry.
-fn composer_rule(path: &[String], key: &str) -> Rule {
+fn composer_rule(path: &[&str], key: &str) -> Rule {
     if path.is_empty() && (COMPOSER_INERT.contains(&key) || key == "repositories") {
         Rule::Inert
     } else {
@@ -460,11 +447,11 @@ const TOOL_INERT: &[&[&str]] = &[
 /// pyproject.toml or uv.toml's root — or its `[pip]` table: index URLs
 /// must name PyPI itself, and `find-links` may also be a local
 /// directory.
-fn uv_keys(path: &[String], key: &str) -> Rule {
-    if matches!(path, [table] if table == "index") && key == "url" {
+fn uv_keys(path: &[&str], key: &str) -> Rule {
+    if matches!(path, ["index"]) && key == "url" {
         return Rule::Registry;
     }
-    if path.is_empty() || matches!(path, [table] if table == "pip") {
+    if path.is_empty() || matches!(path, ["pip"]) {
         return match key {
             "index-url" | "extra-index-url" => Rule::Registry,
             "find-links" => Rule::Location { local: true },
@@ -473,27 +460,27 @@ fn uv_keys(path: &[String], key: &str) -> Rule {
     }
     Rule::Walk
 }
-fn pyproject_rule(path: &[String], key: &str) -> Rule {
-    if matches!(path, [table] if table == "project") && PROJECT_INERT.contains(&key)
+fn pyproject_rule(path: &[&str], key: &str) -> Rule {
+    if matches!(path, ["project"]) && PROJECT_INERT.contains(&key)
         || TOOL_INERT.iter().any(|table| within(path, key, table))
     {
         return Rule::Inert;
     }
-    if let Some(below) = strip(path, &["tool", "uv"]) {
+    if let Some(below) = path.strip_prefix(&["tool", "uv"]) {
         return uv_keys(below, key);
     }
     // `[[tool.poetry.source]]` names a package index in `url`.
-    if key == "url" && matches!(path, [a, b, c] if a == "tool" && b == "poetry" && c == "source") {
+    if key == "url" && matches!(path, ["tool", "poetry", "source"]) {
         return Rule::Registry;
     }
     Rule::Walk
 }
-fn uv_rule(path: &[String], key: &str) -> Rule {
+fn uv_rule(path: &[&str], key: &str) -> Rule {
     uv_keys(path, key)
 }
 /// poetry.toml's `[repositories.<name>]` `url` names a package index.
-fn poetry_rule(path: &[String], key: &str) -> Rule {
-    if matches!(path, [a, _] if a == "repositories") && key == "url" {
+fn poetry_rule(path: &[&str], key: &str) -> Rule {
+    if matches!(path, ["repositories", _]) && key == "url" {
         return Rule::Registry;
     }
     Rule::Walk
@@ -501,10 +488,8 @@ fn poetry_rule(path: &[String], key: &str) -> Rule {
 /// `.yarnrc.yml`: `npmRegistryServer`, at the top level and under
 /// `npmScopes`, and the registries `npmRegistries` is keyed by name the
 /// npm registry or they name a private one.
-fn yarnrc_rule(path: &[String], key: &str) -> Rule {
-    if key == "npmRegistryServer"
-        && (path.is_empty() || matches!(path, [scopes, _] if scopes == "npmScopes"))
-    {
+fn yarnrc_rule(path: &[&str], key: &str) -> Rule {
+    if key == "npmRegistryServer" && (path.is_empty() || matches!(path, ["npmScopes", _])) {
         return Rule::Registry;
     }
     if path.is_empty() && key == "npmRegistries" {
@@ -515,10 +500,8 @@ fn yarnrc_rule(path: &[String], key: &str) -> Rule {
 /// `bunfig.toml`: `install.registry` and each `install.scopes` entry name
 /// the npm registry or they name a private one. A table form, which can
 /// carry credentials, is not public.
-fn bunfig_rule(path: &[String], key: &str) -> Rule {
-    if matches!(path, [install] if install == "install") && key == "registry"
-        || matches!(path, [install, scopes] if install == "install" && scopes == "scopes")
-    {
+fn bunfig_rule(path: &[&str], key: &str) -> Rule {
+    if matches!(path, ["install"]) && key == "registry" || matches!(path, ["install", "scopes"]) {
         return Rule::Registry;
     }
     Rule::Walk
@@ -526,13 +509,13 @@ fn bunfig_rule(path: &[String], key: &str) -> Rule {
 /// pnpm-workspace.yaml: `.npmrc` settings in YAML — `registry` and
 /// `@scope:registry` keys, and a `registries` map's values — name the
 /// npm registry or they name a private one.
-fn pnpm_rule(path: &[String], key: &str) -> Rule {
+fn pnpm_rule(path: &[&str], key: &str) -> Rule {
     if path.is_empty()
         && (key == "registry"
             || key
                 .strip_suffix(":registry")
                 .is_some_and(|scope| scope.starts_with('@') && scope.len() > 1))
-        || matches!(path, [table] if table == "registries")
+        || matches!(path, ["registries"])
     {
         return Rule::Registry;
     }
@@ -541,33 +524,36 @@ fn pnpm_rule(path: &[String], key: &str) -> Rule {
 /// Cargo.toml: `[registries.<name>]` `index`, `[source.<name>]`
 /// `registry` and a dependency's `registry-index` name the crates.io
 /// index or they name a private one.
-fn cargo_rule(path: &[String], key: &str) -> Rule {
-    if (matches!(path, [table] if table == "package")
-        || matches!(path, [parent, table] if parent == "workspace" && table == "package"))
-        && CARGO_PACKAGE_INERT.contains(&key)
+fn cargo_rule(path: &[&str], key: &str) -> Rule {
+    if matches!(path, ["package"] | ["workspace", "package"]) && CARGO_PACKAGE_INERT.contains(&key)
     {
         return Rule::Inert;
     }
     if key == "registry-index"
-        || (matches!(path, [a, _] if a == "registries") && key == "index")
-        || (matches!(path, [a, _] if a == "source") && key == "registry")
+        || (matches!(path, ["registries", _]) && key == "index")
+        || (matches!(path, ["source", _]) && key == "registry")
     {
         return Rule::Registry;
     }
     Rule::Walk
 }
 
+/// A key's [`Rule`] from the keys above it, outermost first.
+type KeyRule = fn(&[&str], &str) -> Rule;
+
 /// Tree adapter shared by the JSON, TOML and YAML public-only walkers so
-/// every format runs the same key/path [`Rule`] engine.
-trait Tree: Sized {
-    fn as_str(&self) -> Option<&str>;
-    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool>;
-    fn all_seq(&self, for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool>;
+/// every format runs the same key/path [`Rule`] engine. A node is a cheap
+/// handle into a document that outlives the walk, so the keys above a node
+/// are borrowed from it rather than copied.
+trait Tree<'a>: Copy {
+    fn as_str(self) -> Option<&'a str>;
+    fn all_entries(self, f: &mut dyn FnMut(Option<&'a str>, Self) -> bool) -> Option<bool>;
+    fn all_seq(self, for_strings: bool, f: &mut dyn FnMut(Self) -> bool) -> Option<bool>;
 }
 
 /// Whether `node` — the scalar or list a source key holds — passes `check`
 /// in every string it is.
-fn tree_strings<T: Tree>(node: &T, check: &dyn Fn(&str) -> bool) -> bool {
+fn tree_strings<'a, T: Tree<'a>>(node: T, check: &dyn Fn(&str) -> bool) -> bool {
     if let Some(s) = node.as_str() {
         return check(s);
     }
@@ -576,12 +562,13 @@ fn tree_strings<T: Tree>(node: &T, check: &dyn Fn(&str) -> bool) -> bool {
 }
 
 /// Every key and string in a parsed tree, recursively, with each key's
-/// [`Rule`] applied.
-fn tree_public<T: Tree>(root: &T, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
-    fn walk<T: Tree>(
-        node: &T,
-        path: &mut Vec<String>,
-        rule: &dyn Fn(&[String], &str) -> Rule,
+/// [`Rule`] applied. Without a `rule` every key is walked alike and no
+/// path is kept: the lockfiles, whose every string is checked the same way.
+fn tree_public<'a, T: Tree<'a>>(root: T, public: &Public, rule: Option<KeyRule>) -> bool {
+    fn walk<'a, T: Tree<'a>>(
+        node: T,
+        path: &mut Vec<&'a str>,
+        rule: Option<KeyRule>,
         public: &Public,
     ) -> bool {
         if let Some(ok) = node.all_entries(&mut |key, value| {
@@ -591,9 +578,12 @@ fn tree_public<T: Tree>(root: &T, public: &Public, rule: impl Fn(&[String], &str
             if !string_ok(key, public) {
                 return false;
             }
-            let nested = |path: &mut Vec<String>, value: &T| {
-                path.push(key.to_owned());
-                let ok = walk(value, path, rule, public);
+            let Some(rule) = rule else {
+                return walk(value, path, None, public);
+            };
+            let nested = |path: &mut Vec<&'a str>, value: T| {
+                path.push(key);
+                let ok = walk(value, path, Some(rule), public);
                 path.pop();
                 ok
             };
@@ -616,17 +606,17 @@ fn tree_public<T: Tree>(root: &T, public: &Public, rule: impl Fn(&[String], &str
         }
         node.as_str().is_none_or(|s| string_ok(s, public))
     }
-    walk(root, &mut Vec::new(), &rule, public)
+    walk(root, &mut Vec::new(), rule, public)
 }
 
-impl Tree for Value<'_> {
-    fn as_str(&self) -> Option<&str> {
+impl<'a> Tree<'a> for &'a Value<'_> {
+    fn as_str(self) -> Option<&'a str> {
         match self {
             Value::StringLit(lit) => Some(&lit.value),
             _ => None,
         }
     }
-    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
+    fn all_entries(self, f: &mut dyn FnMut(Option<&'a str>, Self) -> bool) -> Option<bool> {
         match self {
             Value::Object(object) => Some(
                 object
@@ -637,7 +627,7 @@ impl Tree for Value<'_> {
             _ => None,
         }
     }
-    fn all_seq(&self, _for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
+    fn all_seq(self, _for_strings: bool, f: &mut dyn FnMut(Self) -> bool) -> Option<bool> {
         match self {
             Value::Array(array) => Some(array.elements.iter().all(f)),
             _ => None,
@@ -645,62 +635,63 @@ impl Tree for Value<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum TomlNode<'a> {
     Item(&'a toml_edit::Item),
     Value(&'a toml_edit::Value),
     Table(&'a dyn toml_edit::TableLike),
 }
 
-impl Tree for TomlNode<'_> {
-    fn as_str(&self) -> Option<&str> {
-        match *self {
+impl<'a> Tree<'a> for TomlNode<'a> {
+    fn as_str(self) -> Option<&'a str> {
+        match self {
             Self::Item(toml_edit::Item::Value(v)) | Self::Value(v) => v.as_str(),
             _ => None,
         }
     }
-    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
-        let table: &dyn toml_edit::TableLike = match *self {
+    fn all_entries(self, f: &mut dyn FnMut(Option<&'a str>, Self) -> bool) -> Option<bool> {
+        let table: &'a dyn toml_edit::TableLike = match self {
             Self::Table(t) => t,
             Self::Item(toml_edit::Item::Table(t)) => t,
             Self::Item(toml_edit::Item::Value(toml_edit::Value::InlineTable(t)))
             | Self::Value(toml_edit::Value::InlineTable(t)) => t,
             _ => return None,
         };
-        Some(table.iter().all(|(k, v)| f(Some(k), &Self::Item(v))))
+        Some(table.iter().all(|(k, v)| f(Some(k), Self::Item(v))))
     }
-    fn all_seq(&self, for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
-        match *self {
+    fn all_seq(self, for_strings: bool, f: &mut dyn FnMut(Self) -> bool) -> Option<bool> {
+        match self {
             Self::Item(toml_edit::Item::Value(toml_edit::Value::Array(array)))
             | Self::Value(toml_edit::Value::Array(array)) => {
-                Some(array.iter().all(|v| f(&Self::Value(v))))
+                Some(array.iter().all(|v| f(Self::Value(v))))
             }
             Self::Item(toml_edit::Item::ArrayOfTables(tables)) if !for_strings => {
-                Some(tables.iter().all(|t| f(&Self::Table(t))))
+                Some(tables.iter().all(|t| f(Self::Table(t))))
             }
             _ => None,
         }
     }
 }
 
-impl Tree for serde_yaml_ng::Value {
-    fn as_str(&self) -> Option<&str> {
+impl<'a> Tree<'a> for &'a serde_yaml_ng::Value {
+    fn as_str(self) -> Option<&'a str> {
         match self {
-            Self::String(s) => Some(s),
-            Self::Tagged(tagged) => tagged.value.as_str(),
+            serde_yaml_ng::Value::String(s) => Some(s),
+            serde_yaml_ng::Value::Tagged(tagged) => tagged.value.as_str(),
             _ => None,
         }
     }
-    fn all_entries(&self, f: &mut dyn FnMut(Option<&str>, &Self) -> bool) -> Option<bool> {
+    fn all_entries(self, f: &mut dyn FnMut(Option<&'a str>, Self) -> bool) -> Option<bool> {
         match self {
-            Self::Mapping(map) => Some(map.iter().all(|(k, v)| f(k.as_str(), v))),
-            Self::Tagged(tagged) => tagged.value.all_entries(f),
+            serde_yaml_ng::Value::Mapping(map) => Some(map.iter().all(|(k, v)| f(k.as_str(), v))),
+            serde_yaml_ng::Value::Tagged(tagged) => tagged.value.all_entries(f),
             _ => None,
         }
     }
-    fn all_seq(&self, _for_strings: bool, f: &mut dyn FnMut(&Self) -> bool) -> Option<bool> {
+    fn all_seq(self, _for_strings: bool, f: &mut dyn FnMut(Self) -> bool) -> Option<bool> {
         match self {
-            Self::Sequence(items) => Some(items.iter().all(f)),
-            Self::Tagged(tagged) => tagged.value.all_seq(_for_strings, f),
+            serde_yaml_ng::Value::Sequence(items) => Some(items.iter().all(f)),
+            serde_yaml_ng::Value::Tagged(tagged) => tagged.value.all_seq(_for_strings, f),
             _ => None,
         }
     }
@@ -708,25 +699,20 @@ impl Tree for serde_yaml_ng::Value {
 
 /// Every key and string in a JSON (or JSONC, when `jsonc`) document,
 /// recursively, with each key's [`Rule`] applied.
-fn json_public(
-    text: &str,
-    jsonc: bool,
-    public: &Public,
-    rule: impl Fn(&[String], &str) -> Rule,
-) -> bool {
+fn json_public(text: &str, jsonc: bool, public: &Public, rule: Option<KeyRule>) -> bool {
     crate::npm::ast(text, jsonc).is_ok_and(|root| tree_public(&root, public, rule))
 }
 
 /// Every key and string in a TOML document, recursively, with each key's
 /// [`Rule`] applied.
-fn toml_public(text: &str, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
+fn toml_public(text: &str, public: &Public, rule: Option<KeyRule>) -> bool {
     text.parse::<toml_edit::DocumentMut>()
-        .is_ok_and(|document| tree_public(&TomlNode::Item(document.as_item()), public, rule))
+        .is_ok_and(|document| tree_public(TomlNode::Item(document.as_item()), public, rule))
 }
 
 /// Every key and string in a YAML document, recursively, with each key's
 /// [`Rule`] applied.
-fn yaml_public(text: &str, public: &Public, rule: impl Fn(&[String], &str) -> Rule) -> bool {
+fn yaml_public(text: &str, public: &Public, rule: Option<KeyRule>) -> bool {
     serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
         .is_ok_and(|root| tree_public(&root, public, rule))
 }
@@ -795,7 +781,12 @@ fn composer_json_public(text: &str) -> bool {
     };
     json.pointer("/extra/merge-plugin").is_none()
         && composer_repositories_public(text)
-        && json_public(text, false, &crate::composer::PACKAGIST, composer_rule)
+        && json_public(
+            text,
+            false,
+            &crate::composer::PACKAGIST,
+            Some(composer_rule),
+        )
 }
 
 /// A `composer.json`'s `repositories`: a `"packagist.org": false`-style
@@ -839,7 +830,7 @@ fn composer_repositories_public(text: &str) -> bool {
 /// name.
 fn composer_lock_public(text: &str) -> bool {
     crate::composer::lock_has_plugins(text) == Some(false)
-        && json_public(text, false, &crate::composer::PACKAGIST, no_rules)
+        && json_public(text, false, &crate::composer::PACKAGIST, None)
 }
 
 /// An MSBuild file: no property that moves restore sources, no element
@@ -928,20 +919,20 @@ fn npm_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
     // A name with no arm has no verdict, so the run it steers fails closed.
     let leaf = roles::leaf(path);
     let flag = match leaf {
-        "package.json" => json_public(text, false, &crate::npm::NPM, package_json_rule),
+        "package.json" => json_public(text, false, &crate::npm::NPM, Some(package_json_rule)),
         ".npmrc" => npmrc_public(text),
-        ".yarnrc.yml" => yaml_public(text, &crate::npm::NPM, yarnrc_rule),
+        ".yarnrc.yml" => yaml_public(text, &crate::npm::NPM, Some(yarnrc_rule)),
         // A file the registry reader rejects fails closed here too.
         "bunfig.toml" => {
             crate::bunfig::registries(text).is_ok()
-                && toml_public(text, &crate::npm::NPM, bunfig_rule)
+                && toml_public(text, &crate::npm::NPM, Some(bunfig_rule))
         }
-        "pnpm-workspace.yaml" => yaml_public(text, &crate::npm::NPM, pnpm_rule),
-        "pnpm-lock.yaml" | "aube-lock.yaml" => yaml_public(text, &crate::npm::NPM, no_rules),
+        "pnpm-workspace.yaml" => yaml_public(text, &crate::npm::NPM, Some(pnpm_rule)),
+        "pnpm-lock.yaml" | "aube-lock.yaml" => yaml_public(text, &crate::npm::NPM, None),
         "package-lock.json" | "npm-shrinkwrap.json" => {
-            json_public(text, false, &crate::npm::NPM, no_rules)
+            json_public(text, false, &crate::npm::NPM, None)
         }
-        "bun.lock" => json_public(text, true, &crate::npm::NPM, no_rules),
+        "bun.lock" => json_public(text, true, &crate::npm::NPM, None),
         "yarn.lock" => lines_public(text, &crate::npm::NPM),
         _ => return None,
     };
@@ -951,12 +942,10 @@ fn npm_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
 fn pypi_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
     let leaf = roles::leaf(path);
     let flag = match leaf {
-        "pyproject.toml" => toml_public(text, &crate::pypi::PYPI, pyproject_rule),
-        "uv.toml" => toml_public(text, &crate::pypi::PYPI, uv_rule),
-        "poetry.toml" => toml_public(text, &crate::pypi::PYPI, poetry_rule),
-        "uv.lock" | "poetry.lock" | "pylock.toml" => {
-            toml_public(text, &crate::pypi::PYPI, no_rules)
-        }
+        "pyproject.toml" => toml_public(text, &crate::pypi::PYPI, Some(pyproject_rule)),
+        "uv.toml" => toml_public(text, &crate::pypi::PYPI, Some(uv_rule)),
+        "poetry.toml" => toml_public(text, &crate::pypi::PYPI, Some(poetry_rule)),
+        "uv.lock" | "poetry.lock" | "pylock.toml" => toml_public(text, &crate::pypi::PYPI, None),
         _ => return None,
     };
     Some(flag)
@@ -986,9 +975,9 @@ fn composer_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
 
 fn cargo_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
     let flag = if roles::named(roles::manifest_names(Manager::Cargo), path) {
-        toml_public(text, &crate::cargo::CRATES, cargo_rule)
+        toml_public(text, &crate::cargo::CRATES, Some(cargo_rule))
     } else if roles::named(roles::lock_names(Manager::Cargo).supported, path) {
-        toml_public(text, &crate::cargo::CRATES, no_rules)
+        toml_public(text, &crate::cargo::CRATES, None)
     } else {
         return None;
     };
@@ -999,7 +988,7 @@ fn nuget_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
     if roles::named(roles::lock_names(Manager::Nuget).supported, path)
         || roles::named(roles::NUGET_JSON, path)
     {
-        return Some(json_public(text, false, &crate::nuget::NUGET_ORG, no_rules));
+        return Some(json_public(text, false, &crate::nuget::NUGET_ORG, None));
     }
     if crate::nuget::config_file(path) {
         return Some(nuget_config_public(text));

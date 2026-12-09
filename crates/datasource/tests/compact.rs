@@ -41,10 +41,11 @@ fn response(status: u16, etag: &str, control: &str, body: Value) -> Response {
             (reqwest::header::CACHE_CONTROL, control.parse().unwrap()),
         ]),
         body: if status == 304 {
-            Vec::new()
+            Default::default()
         } else {
             serde_json::to_vec(&body).unwrap()
-        },
+        }
+        .into(),
         stale: None,
     }
 }
@@ -134,8 +135,8 @@ async fn fresh_reopen_304_changed_200_and_invalid_200_preserve_catalog_semantics
             && !entry.body.windows(8).any(|w| w == b"modified"),
         "the catalog is postcard and stores no write-only fields"
     );
-    entry.expires_at = Some(0);
-    cache.http_put(&key, &entry).await.unwrap();
+    entry.meta.expires_at = Some(0);
+    cache.http_put(&key, entry).await.unwrap();
     let changed = client(cache.clone(), transport.clone())
         .lookup(&patchula_config::PackageId::public(Source::Npm, "fixture"))
         .await

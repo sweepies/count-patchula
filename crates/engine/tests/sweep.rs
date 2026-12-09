@@ -552,7 +552,7 @@ async fn a_same_named_dependency_from_another_source_does_not_classify_a_digest(
         fake.hosts.script(host, |_, _| patchula_http::Response {
             status: reqwest::StatusCode::NOT_FOUND,
             headers: Default::default(),
-            body: b"{}".to_vec(),
+            body: b"{}".to_vec().into(),
             stale: None,
         });
     }

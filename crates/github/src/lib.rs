@@ -552,7 +552,7 @@ impl Client {
         let body = if response.body.is_empty() {
             b"null".as_slice()
         } else {
-            response.body.as_slice()
+            &response.body[..]
         };
         decode(body, operation)
     }
@@ -641,26 +641,27 @@ impl Client {
             }
             if !not_modified && let Some(derived) = derived {
                 response.body = conditional::derive(
-                    conditional::Body::Buffered(std::mem::take(&mut response.body)),
+                    conditional::Body::Buffered(std::mem::take(&mut response.body).into()),
                     derived.derive,
                     &self.0.decoding,
                 )
                 .await
                 .map_err(|_| Error::Json)?
-                .map_err(|_| Error::Json)?;
+                .map_err(|_| Error::Json)?
+                .into();
             }
             if conditional::storable(&response, true) {
-                let entry = conditional::entry(&response, conditional::unix_now());
+                let now = conditional::unix_now();
                 if not_modified {
                     self.0
                         .cache
-                        .http_refresh(&key, &entry)
+                        .http_refresh(&key, conditional::meta(&response, now))
                         .await
                         .map_err(|_| Error::Cache)?;
                 } else {
                     self.0
                         .cache
-                        .http_put(&key, &entry)
+                        .http_put(&key, conditional::entry(&response, now))
                         .await
                         .map_err(|_| Error::Cache)?;
                 }
