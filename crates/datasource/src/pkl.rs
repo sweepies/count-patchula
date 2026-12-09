@@ -98,7 +98,7 @@ impl Client {
                 match self.pkl_metadata(package, &release.version).await {
                     Ok(metadata) if metadata.version.as_deref() == Some(&release.version) => {
                         Ok(Some(Version {
-                            digest: Some(metadata.checksum),
+                            digest: Some(metadata.checksum.into()),
                             ..release
                         }))
                     }

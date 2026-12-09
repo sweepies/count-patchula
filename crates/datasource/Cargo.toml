@@ -23,6 +23,7 @@ patchula-github = { path = "../github" }
 patchula-http = { path = "../http" }
 patchula-words = { path = "../words" }
 patchula-versioning = { path = "../versioning" }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.1"

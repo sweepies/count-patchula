@@ -155,7 +155,10 @@ async fn a_gem_source_is_read_through_its_compact_index() {
     assert_eq!(versions(&acme), ["1.0.0", "1.1.0"]);
     // The plain build's date, where the server records one.
     let dated = acme.versions.iter().find(|v| v.version == "1.1.0").unwrap();
-    assert_eq!(dated.published_at.as_deref(), Some("2026-03-01T00:00:00Z"));
+    assert_eq!(
+        dated.published_at,
+        patchula_datasource::Published::parse("2026-03-01T00:00:00Z")
+    );
     let other = client
         .lookup(&id(Source::Rubygems, "https://gems.other.dev", "acme-ui"))
         .await

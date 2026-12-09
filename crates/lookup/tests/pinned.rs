@@ -31,7 +31,7 @@ fn catalog(values: &[&str]) -> Catalog {
             .map(|v| Version {
                 version: (*v).into(),
                 published_at: None,
-                digest: Some("a".repeat(40)),
+                digest: Some("a".repeat(40).into()),
                 deprecated: false,
                 yanked: false,
                 prerelease: false,

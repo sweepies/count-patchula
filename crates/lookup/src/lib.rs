@@ -6,7 +6,7 @@ pub mod images;
 mod repository;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use patchula_config::{Config, Filter, Policy};
-use patchula_datasource::{Candidates, Catalog, Version};
+use patchula_datasource::{Candidates, Catalog, Published, Version};
 use patchula_manager::{Dependency, Range, ShortTags, Written};
 use patchula_report::{HeldBack, ReleaseAge, Update as Proposal, UpdatePolicy};
 use patchula_versioning::{Ecosystem, Parsed};
@@ -682,9 +682,9 @@ impl Evaluator {
         let wait = effective.policy.wait_hours;
         if wait > 0
             && let Some(version) = released
-            && let Some(published_at) = version.published_at.as_deref()
+            && let Some(published) = version.published_at
         {
-            let published = published(version, published_at)?;
+            let published = published.at();
             let until = eligible_at(published, wait);
             if until > now {
                 return Ok(Evaluation {
@@ -709,11 +709,8 @@ impl Evaluator {
         // the fix is marked only when the catalog dates its target inside
         // the repository's cooldown, like the direct-fix paths. A target
         // the catalog cannot date is denied like any other release.
-        update.cooldown = inside_cooldown(
-            dep,
-            released.and_then(|version| version.published_at.as_deref()),
-            now,
-        );
+        update.cooldown =
+            inside_cooldown(dep, released.and_then(|version| version.published_at), now);
         Ok(Evaluation {
             updates: vec![update],
             ..Default::default()
@@ -822,10 +819,10 @@ impl Evaluator {
                 unread.push((selected.into(), kind));
                 return Ok(false);
             }
-            let Some(published_at) = version.published_at.as_deref().filter(|_| wait > 0) else {
+            let Some(published) = version.published_at.filter(|_| wait > 0) else {
                 return Ok(true);
             };
-            let published = published(version, published_at)?;
+            let published = published.at();
             let until = eligible_at(published, wait);
             if until <= now {
                 return Ok(true);
@@ -858,7 +855,7 @@ impl Evaluator {
             let Some((version, digest)) = catalog
                 .versions
                 .first()
-                .and_then(|v| Some((v, v.digest.clone()?)))
+                .and_then(|v| Some((v, v.digest.as_deref()?.to_owned())))
                 .filter(|(_, digest)| {
                     effective.policy.active && dep.digest.as_deref() != Some(digest)
                 })
@@ -1269,7 +1266,7 @@ impl Evaluator {
                     (!lock_only).then_some(new_value),
                     Some(normalized),
                     if (effective.digest || proposing.pin.checksum) && proposing.pin.from_catalog {
-                        version.digest.clone()
+                        version.digest.as_deref().map(str::to_owned)
                     } else {
                         None
                     },
@@ -1281,7 +1278,7 @@ impl Evaluator {
                 // A fix inside the repository's cooldown was held by nothing;
                 // the report names the hold it bypassed so the lockfile run
                 // lets Cargo take it.
-                update.cooldown = inside_cooldown(dep, version.published_at.as_deref(), now);
+                update.cooldown = inside_cooldown(dep, version.published_at, now);
                 result.push(update);
                 break;
             }
@@ -1349,7 +1346,7 @@ impl Evaluator {
                     );
                     update.release_age = release_age(v, now);
                     update.fixes = fixes(&v.version);
-                    update.cooldown = inside_cooldown(dep, v.published_at.as_deref(), now);
+                    update.cooldown = inside_cooldown(dep, v.published_at, now);
                     result.push(update);
                 }
             }
@@ -1479,12 +1476,12 @@ impl Evaluator {
         if n >= 3 {
             return Ok(Some(current.into()));
         }
-        let digest = dep.digest.as_ref().or_else(|| {
+        let digest = dep.digest.as_deref().or_else(|| {
             catalog
                 .versions
                 .iter()
                 .find(|v| v.version == current)
-                .and_then(|v| v.digest.as_ref())
+                .and_then(|v| v.digest.as_deref())
         });
         Ok(catalog
             .versions
@@ -1492,7 +1489,7 @@ impl Evaluator {
             .filter(|v| {
                 numeric_fields(&v.version).is_some_and(|n| n == 3)
                     && numeric_prefix(current, &v.version)
-                    && digest.is_some_and(|d| v.digest.as_ref() == Some(d))
+                    && digest.is_some_and(|d| v.digest.as_deref() == Some(d))
             })
             .filter_map(|v| Some((Ecosystem::Loose.parse(&v.version).ok()?, &v.version)))
             .max_by(|(a, av), (b, bv)| Ecosystem::Loose.order(a, b).then_with(|| av.cmp(bv)))
@@ -1523,13 +1520,12 @@ fn floor_text(scheme: Ecosystem, declared: &str, current: &str) -> Option<(Strin
 /// anything else inside the cooldown is held back, not proposed.
 fn inside_cooldown(
     dep: &Dependency,
-    published_at: Option<&str>,
+    published_at: Option<Published>,
     now: DateTime<Utc>,
 ) -> Option<patchula_report::Cooldown> {
     let cooldown = dep.cooldown.as_ref()?;
-    let inside = published_at
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .is_some_and(|published| eligible_at(published.with_timezone(&Utc), cooldown.hours) > now);
+    let inside =
+        published_at.is_some_and(|published| eligible_at(published.at(), cooldown.hours) > now);
     inside.then(|| patchula_report::Cooldown {
         hours: cooldown.hours,
         file: cooldown.file.clone(),
@@ -1715,20 +1711,11 @@ fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> 
         _ => false,
     }
 }
-/// When `version` was published, from its `published_at` timestamp.
-fn published(version: &Version, published_at: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(published_at)
-        .map(|v| v.with_timezone(&Utc))
-        .map_err(|_| format!("{}: invalid release timestamp", version.version))
-}
 fn release_age(version: &Version, now: DateTime<Utc>) -> Option<ReleaseAge> {
-    version
-        .published_at
-        .as_ref()
-        .map(|published_at| ReleaseAge {
-            published_at: published_at.clone(),
-            evaluated_at: timestamp(now),
-        })
+    version.published_at.map(|published_at| ReleaseAge {
+        published_at: published_at.to_string(),
+        evaluated_at: timestamp(now),
+    })
 }
 
 // SemVer precedence deliberately ignores build metadata. Break equal-precedence

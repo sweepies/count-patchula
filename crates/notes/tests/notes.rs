@@ -1852,8 +1852,8 @@ async fn forge_tags_page_newest_first_until_a_short_page() {
     assert_eq!(gitlab.versions.len(), 101);
     assert_eq!(gitlab.versions[0].version, "v1.200.0");
     assert_eq!(
-        gitlab.versions[0].published_at.as_deref(),
-        Some("2026-01-01T00:00:00.000Z")
+        gitlab.versions[0].published_at,
+        patchula_datasource::Published::parse("2026-01-01T00:00:00.000Z")
     );
     assert_eq!(gitlab.versions[100].published_at, None);
     let gitea = client

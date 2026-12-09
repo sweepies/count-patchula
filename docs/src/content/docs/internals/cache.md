@@ -67,6 +67,12 @@ validators are never sent.
 Large registry bodies use a versioned local `representation` in the key. npm,
 Cargo sparse indexes, PyPI, GitHub REST release heads and Git trees store a
 derived document with only the fields the Count reads, never the raw response.
+The npm, Cargo and PyPI catalogs are postcard, read back as exactly one
+catalog. A release's date is kept as nanoseconds since the epoch rather
+than as text, and the npm catalog drops each prerelease that a stable,
+undeprecated release on its `major.minor` line has passed (a higher patch),
+unless a dist-tag names it: packages that publish a prerelease per commit
+list thousands of these, and lookup never proposes one.
 The mise-versions mirror's documents are stored as `mise-versions`, which
 lookups and release notes share, so each URL is cached once.
 A Helm repository's `index.yaml` is one request per repository but is stored
@@ -516,7 +522,12 @@ dependency on an older version than the view was read for reads the catalog
 again rather than find its candidates unchecked. The candidates also say
 whether the lookup lists names no versioning scheme reads, which only an
 `extract` pattern asks for: an image view read without them never serves a
-dependency with one. A
+dependency with one. For npm, PyPI, crates.io and Composer, whose versions
+name nothing but themselves, the catalog drops the releases below its
+candidates' floor before the view is stored, keeping the floor, anything
+that ties it and any dist-tag target; the run reads the same pruned catalog,
+so both hash the same content. Image and forge tags are kept whole, since a
+floating tag or a digest is matched against older ones. A
 dependency with a positive effective `waitHours`
 reuses a catalog younger than `clamp(waitHours - 1, 1, 24)` hours, 23 hours
 for the default 24-hour wait. Zero keeps the usual HTTP freshness. Dependencies

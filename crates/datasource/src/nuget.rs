@@ -29,7 +29,7 @@ fn listing(
     serde_json::to_vec(&index.versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_FLAT: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-flat", 6, listing);
+    patchula_http::Derived::new("nuget-flat", 7, listing);
 
 /// A registration leaf: one version's catalog entry. Only the fields the
 /// catalog keeps are read.
@@ -113,7 +113,7 @@ fn registration(
     serde_json::to_vec(&pages).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_REGISTRATION: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-registration", 6, registration);
+    patchula_http::Derived::new("nuget-registration", 7, registration);
 fn page(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
     #[derive(Deserialize)]
     struct Linked {
@@ -125,7 +125,7 @@ fn page(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_h
     serde_json::to_vec(&entries(page.items)).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_REGISTRATION_PAGE: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-registration-page", 6, page);
+    patchula_http::Derived::new("nuget-registration-page", 7, page);
 
 /// The resources of a feed's service index the Count reads: the flat
 /// container's base, and the registrations' base when the feed has one.
@@ -175,7 +175,7 @@ fn service_index(
     serde_json::to_vec(&resources).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_SERVICE_INDEX: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-service-index", 2, service_index);
+    patchula_http::Derived::new("nuget-service-index", 3, service_index);
 
 /// nuget.org's service index, which the public lookup does not read: its
 /// resources are known.
@@ -364,11 +364,11 @@ impl Client {
                 // trails the flat container) is unchecked, which policy holds.
                 match known.get(&identity(&version)) {
                     Some(entry) => Version {
-                        published_at: entry.published.clone(),
                         deprecated: entry.deprecated,
                         yanked: !entry.listed,
                         ..Version::new(version)
-                    },
+                    }
+                    .dated(entry.published.as_deref()),
                     None => Version::unchecked(version),
                 }
             })

@@ -124,10 +124,13 @@ impl SparseRegistry {
                         .iter()
                         .map(|release| patchula_datasource::Version {
                             version: release.vers.clone(),
-                            published_at: release.age.map(|age| {
-                                (now - chrono::Duration::from_std(age).unwrap())
-                                    .format("%Y-%m-%dT%H:%M:%SZ")
-                                    .to_string()
+                            // Whole seconds, as the registry dates them.
+                            published_at: release.age.and_then(|age| {
+                                patchula_datasource::Published::parse(
+                                    &(now - chrono::Duration::from_std(age).unwrap())
+                                        .format("%Y-%m-%dT%H:%M:%SZ")
+                                        .to_string(),
+                                )
                             }),
                             digest: None,
                             deprecated: false,

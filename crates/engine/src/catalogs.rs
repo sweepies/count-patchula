@@ -81,7 +81,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 98;
+    const VERSION: u32 = 99;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -315,7 +315,7 @@ impl Engine {
                 .map(|(key, _)| key.clone()),
         );
         let stored = self
-            .store_views(&fetched, sends, candidates, now, false)
+            .store_views(&mut fetched, sends, candidates, now, false)
             .await?;
         for key in &stored.read {
             aged.observed.insert(key.clone(), now.timestamp_millis());
@@ -378,17 +378,27 @@ impl Engine {
     /// lookup sent allows, described by `candidates`. `public_only` stores
     /// only public ones, for a reader that must never write a scoped view.
     /// Returns the keys read fresh, those stored and those stored public.
+    ///
+    /// Each catalog first drops the releases its candidates never read
+    /// ([`patchula_datasource::Candidates::prune`]), in place: the run reads
+    /// the catalog as a later run reads its view, so both hash the same
+    /// content.
     pub(super) async fn store_views(
         &self,
-        fetched: &Catalogs,
+        fetched: &mut Catalogs,
         mut sends: Sends,
         candidates: &CatalogCandidates,
         now: DateTime<Utc>,
         public_only: bool,
     ) -> Result<StoredViews> {
+        for (key, result) in fetched.iter_mut() {
+            if let (Ok(catalog), Some(candidates)) = (result, candidates.get(key)) {
+                candidates.prune(catalog);
+            }
+        }
         let mut stored = StoredViews::default();
         let mut views = Vec::new();
-        for (key, result) in fetched {
+        for (key, result) in &*fetched {
             if let Ok(catalog) = result {
                 // Quota fallbacks may expose an older registry snapshot. Never
                 // reset its age by promoting it into a newly fetched view.

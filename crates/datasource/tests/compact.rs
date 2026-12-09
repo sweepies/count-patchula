@@ -130,11 +130,9 @@ async fn fresh_reopen_304_changed_200_and_invalid_200_preserve_catalog_semantics
         "README and integrity must not survive compaction"
     );
     assert!(
-        serde_json::from_slice::<Value>(&entry.body)
-            .unwrap()
-            .get("modified")
-            .is_none(),
-        "the catalog stores no write-only fields"
+        serde_json::from_slice::<Value>(&entry.body).is_err()
+            && !entry.body.windows(8).any(|w| w == b"modified"),
+        "the catalog is postcard and stores no write-only fields"
     );
     entry.expires_at = Some(0);
     cache.http_put(&key, &entry).await.unwrap();
@@ -147,8 +145,8 @@ async fn fresh_reopen_304_changed_200_and_invalid_200_preserve_catalog_semantics
     assert!(!changed.versions[0].deprecated);
     assert_eq!(changed.dist_tags["latest"], "2.0.0");
     assert_eq!(
-        changed.versions[0].published_at.as_deref(),
-        Some("2026-10-14T00:00:00Z")
+        changed.versions[0].published_at,
+        patchula_datasource::Published::parse("2026-10-14T00:00:00Z")
     );
     assert!(
         client(cache.clone(), transport.clone())

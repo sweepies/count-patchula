@@ -91,13 +91,13 @@ impl Client {
                 .iter()
                 .map(|tag| {
                     let published_at = date(tag);
-                    Version {
-                        unchecked: published_at.is_none(),
-                        ..Version::from(Release {
-                            published_at,
-                            ..self::tag(tag)
-                        })
-                    }
+                    let undated = published_at.is_none();
+                    let mut version = Version::from(Release {
+                        published_at,
+                        ..self::tag(tag)
+                    });
+                    version.unchecked |= undated;
+                    version
                 })
                 .collect()
         } else {

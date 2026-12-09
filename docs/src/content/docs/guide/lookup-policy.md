@@ -30,6 +30,12 @@ only on purpose; one that just narrows or excludes versions does not:
 - A negated filter (`!regex:...`, `!semver:...`) only excludes and never
   asks.
 
+An npm prerelease that a stable release on its `major.minor` line has passed
+is never a candidate: from `2.1.0-rc.1`, once `2.1.3` is out, `2.1.2-pre.7`
+is not offered even while `2.1.3` waits out its release age. Prereleases of
+the line's newest patch or later, those on a line with no stable release,
+and those a dist-tag names stay candidates.
+
 The current version comes from the lockfile when there is one. An npm range on
 its own only tells the Count which class an update belongs to; he never
 pretends the range's floor is what you have installed.

@@ -771,6 +771,7 @@ header and keeps the answer; the POM is read the way the metadata is, through
 an operator [mirror](#private-registries) when one stands in. A date request
 that fails, a 429 the retries do not clear included, leaves its version
 unchecked, so a positive wait holds it until a later lookup reads the date.
+So does a date a registry gives that is not an RFC 3339 timestamp.
 GitHub tags are dated [as the release-age
 wait describes](/guide/lookup-policy/#the-release-age-wait). mise tools use the
 date mise lists, which is a backend's own release or publication date. GitLab

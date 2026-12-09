@@ -7,9 +7,11 @@
 //! whether it lists names no version scheme reads, such as the image tags
 //! `latest` or `commit-<sha>`: only an `extract` pattern can make a version
 //! of one, so every other lookup lets the source drop them.
+use crate::Catalog;
 use patchula_versioning::{Ecosystem, Parsed};
 use patchula_words::{Scheme, Source};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The versions a lookup describes. The default is every version, and
 /// every name no version scheme reads.
@@ -123,6 +125,37 @@ impl Candidates {
         widened.widen(other);
         widened == *self
     }
+    /// Drop from `catalog` the releases no lookup these candidates cover
+    /// reads: those older than the floor, for a registry whose versions
+    /// name nothing but themselves (npm, PyPI, crates.io, Composer). An
+    /// image's or a forge's tags are kept whole, since a floating tag or a
+    /// digest is matched against older ones. The floor and every release
+    /// that ties it stay, since policy reads the current release's own
+    /// flags, as do a release a dist-tag names and any name the scheme
+    /// cannot read. A lookup these candidates cover has a floor at or
+    /// above this one, so what is dropped is never read.
+    pub fn prune(&self, catalog: &mut Catalog) {
+        let Some(floor) = &self.floor else {
+            return;
+        };
+        if !matches!(
+            floor.source,
+            Source::Npm | Source::Pypi | Source::Crates | Source::Packagist
+        ) {
+            return;
+        }
+        let scheme = floor.ecosystem();
+        let Ok(after) = scheme.parse(&floor.after) else {
+            return;
+        };
+        let tagged: BTreeSet<&str> = catalog.dist_tags.values().map(String::as_str).collect();
+        catalog.versions.retain(|version| {
+            tagged.contains(version.version.as_str())
+                || scheme
+                    .parse(&version.version)
+                    .map_or(true, |parsed| scheme.order(&parsed, &after).is_ge())
+        });
+    }
 }
 
 /// A parsed floor: which version texts a lookup describes.
@@ -213,5 +246,86 @@ mod tests {
             Candidates::after(Scheme::Docker, Source::Docker, "latest", false),
             Candidates::versions()
         );
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use crate::Version;
+
+    fn catalog(versions: &[&str], tags: &[(&str, &str)]) -> Catalog {
+        Catalog {
+            versions: versions.iter().map(|v| Version::new((*v).into())).collect(),
+            dist_tags: tags
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        }
+    }
+    fn kept(catalog: &Catalog) -> Vec<&str> {
+        catalog
+            .versions
+            .iter()
+            .map(|v| v.version.as_str())
+            .collect()
+    }
+
+    /// A registry catalog loses only what sorts below the floor: the floor
+    /// itself, what ties it, newer prereleases, dist-tag targets and names
+    /// the scheme cannot read stay.
+    #[test]
+    fn pruning_drops_only_releases_below_the_floor() {
+        let mut npm = catalog(
+            &[
+                "2.0.0",
+                "1.3.0-rc.1",
+                "1.2.3",
+                "1.2.3+build",
+                "1.2.2",
+                "1.2.3-rc.1",
+                "0.9.0",
+                "garbage",
+            ],
+            &[("legacy", "0.9.0")],
+        );
+        Candidates::after(Scheme::Semver, Source::Npm, "1.2.3", false).prune(&mut npm);
+        assert_eq!(
+            kept(&npm),
+            [
+                "2.0.0",
+                "1.3.0-rc.1",
+                "1.2.3",
+                "1.2.3+build",
+                "0.9.0",
+                "garbage"
+            ]
+        );
+        let mut pypi = catalog(&["2.0", "1.0.post1", "1.0", "1.0rc1", "0.5"], &[]);
+        Candidates::after(Scheme::Pep440, Source::Pypi, "1.0", false).prune(&mut pypi);
+        assert_eq!(kept(&pypi), ["2.0", "1.0.post1", "1.0"]);
+        let mut composer = catalog(&["v2.0.0", "v1.5.0", "v1.4.0"], &[]);
+        Candidates::after(Scheme::Composer, Source::Packagist, "1.5.0", false).prune(&mut composer);
+        assert_eq!(kept(&composer), ["v2.0.0", "v1.5.0"]);
+        let mut crates = catalog(&["0.2.0", "0.1.1", "0.1.0"], &[]);
+        Candidates::after(Scheme::Semver, Source::Crates, "0.1.1", true).prune(&mut crates);
+        assert_eq!(kept(&crates), ["0.2.0", "0.1.1"]);
+    }
+
+    /// Every version, an image's tags and a forge's tags are kept whole.
+    #[test]
+    fn pruning_leaves_tags_and_unfloored_lookups_whole() {
+        let all = ["2.0.0", "1.0.0", "0.1.0"];
+        for candidates in [
+            Candidates::all(),
+            Candidates::versions(),
+            Candidates::after(Scheme::Docker, Source::Docker, "1.0.0", false),
+            Candidates::after(Scheme::Semver, Source::GithubTags, "1.0.0", false),
+            Candidates::after(Scheme::Go, Source::Go, "v1.0.0", false),
+        ] {
+            let mut tags = catalog(&all, &[]);
+            candidates.prune(&mut tags);
+            assert_eq!(kept(&tags), all, "{candidates:?}");
+        }
     }
 }

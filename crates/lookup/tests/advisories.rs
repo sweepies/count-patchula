@@ -321,13 +321,13 @@ fn a_fix_skips_the_release_age_wait_and_group_but_other_releases_still_wait() {
         &[],
     ))];
     let now = chrono::Utc::now();
-    let hour_ago = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let hour_ago = patchula_datasource::Published::from_datetime(now - chrono::Duration::hours(1));
     let catalog = patchula_datasource::Catalog {
         versions: ["4.17.11", "4.17.12", "5.0.0"]
             .iter()
             .map(|v| patchula_datasource::Version {
                 version: (*v).into(),
-                published_at: Some(hour_ago.clone()),
+                published_at: hour_ago,
                 digest: None,
                 deprecated: false,
                 yanked: false,
@@ -555,7 +555,9 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
@@ -679,7 +681,9 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
         versions: vec![
             patchula_datasource::Version {
                 version: "0.3.20".into(),
-                published_at: Some((now - chrono::Duration::hours(4000)).to_rfc3339()),
+                published_at: patchula_datasource::Published::from_datetime(
+                    now - chrono::Duration::hours(4000),
+                ),
                 digest: None,
                 deprecated: false,
                 yanked: false,
@@ -688,7 +692,9 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
             },
             patchula_datasource::Version {
                 version: "0.3.23".into(),
-                published_at: ago.map(|h| (now - chrono::Duration::hours(h)).to_rfc3339()),
+                published_at: ago.and_then(|h| {
+                    patchula_datasource::Published::from_datetime(now - chrono::Duration::hours(h))
+                }),
                 digest: None,
                 deprecated: false,
                 yanked: false,
@@ -756,7 +762,9 @@ fn a_transitive_crates_catalog_only_dates_its_fix() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
@@ -808,7 +816,9 @@ fn a_transitive_fix_waits_out_security_applys_wait() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
@@ -862,7 +872,9 @@ fn a_transitive_fix_inside_a_committed_cooldown_still_waits_for_security_apply()
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,

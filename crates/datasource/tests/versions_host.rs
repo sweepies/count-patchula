@@ -109,8 +109,8 @@ async fn public_release_and_tag_catalogs_are_conditional_and_keep_age_provenance
             .await
             .unwrap();
         assert_eq!(
-            catalog.versions[0].published_at.as_deref(),
-            Some("2026-01-01T00:00:00Z")
+            catalog.versions[0].published_at,
+            patchula_datasource::Published::parse("2026-01-01T00:00:00Z")
         );
         assert_eq!(
             catalog.versions[0].digest.as_deref(),
@@ -520,7 +520,7 @@ async fn a_tag_the_mirror_leaves_undated_is_dated_through_github() {
             .versions
             .iter()
             .find(|v| v.version == tag)
-            .and_then(|v| v.published_at.clone())
+            .and_then(|v| v.published_at.map(|at| at.to_string()))
     };
     assert_eq!(date("v2.1.0").as_deref(), Some("2026-03-01T00:00:00Z"));
     assert_eq!(date("v2.0.0").as_deref(), Some("2026-01-01T00:00:00Z"));
@@ -627,8 +627,8 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
         let catalog = result.unwrap();
         let at = |tag: &str| catalog.versions.iter().find(|v| v.version == tag).unwrap();
         assert_eq!(
-            at("v2.1.0").published_at.as_deref(),
-            Some("2026-02-01T00:00:00Z")
+            at("v2.1.0").published_at,
+            patchula_datasource::Published::parse("2026-02-01T00:00:00Z")
         );
         assert!(!at("v2.1.0").unchecked);
         for floating in ["v1", "v2"] {

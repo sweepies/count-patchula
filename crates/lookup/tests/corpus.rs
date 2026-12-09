@@ -106,8 +106,8 @@ fn ladder(dep: &Dependency) -> Catalog {
         return Catalog {
             versions: vec![Version {
                 version: dep.current.clone(),
-                published_at: Some(PUBLISHED.into()),
-                digest: Some(hash(format!("{}:next-revision", dep.package).as_bytes())),
+                published_at: patchula_datasource::Published::parse(PUBLISHED),
+                digest: Some(hash(format!("{}:next-revision", dep.package).as_bytes()).into()),
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
@@ -225,8 +225,8 @@ fn ladder(dep: &Dependency) -> Catalog {
             };
             versions.push(Version {
                 version,
-                published_at: Some(PUBLISHED.into()),
-                digest: Some(digest),
+                published_at: patchula_datasource::Published::parse(PUBLISHED),
+                digest: Some(digest.into()),
                 deprecated: false,
                 yanked: rung.yanked,
                 prerelease: false,
@@ -257,8 +257,8 @@ fn ladder(dep: &Dependency) -> Catalog {
         .versions
         .extend(hand_rungs(dep).iter().map(|version| Version {
             version: (*version).into(),
-            published_at: Some(PUBLISHED.into()),
-            digest: Some(hash(version.as_bytes())),
+            published_at: patchula_datasource::Published::parse(PUBLISHED),
+            digest: Some(hash(version.as_bytes()).into()),
             deprecated: false,
             yanked: false,
             prerelease: false,

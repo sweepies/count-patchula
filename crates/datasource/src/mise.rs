@@ -86,13 +86,6 @@ fn is_node(tool: &str) -> bool {
     matches!(patchula_mise::split(tool).0, "node" | "core:node")
 }
 
-fn date(raw: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
-        |_| raw.to_owned(),
-        |date| date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    )
-}
-
 impl Client {
     /// Where mise runs. Without it (an in-memory cache has no tool store) a
     /// mise tool cannot be looked up.
@@ -261,12 +254,14 @@ impl Client {
         let releases = self.mise_releases(tool, None).await?;
         let mut versions: Vec<Version> = releases
             .into_iter()
-            .map(|release| Version {
-                published_at: release.created_at.as_deref().map(date),
-                // A GitHub-backed tool's release flagged as a prerelease is
-                // one, even when its version looks stable.
-                prerelease: release.prerelease == Some(true),
-                ..Version::new(release.version)
+            .map(|release| {
+                Version {
+                    // A GitHub-backed tool's release flagged as a prerelease
+                    // is one, even when its version looks stable.
+                    prerelease: release.prerelease == Some(true),
+                    ..Version::new(release.version)
+                }
+                .dated(release.created_at.as_deref())
             })
             .collect();
         sort(&mut versions, Ecosystem::Loose);

@@ -2196,6 +2196,7 @@ dependencies = [
  "patchula-testkit",
  "patchula-versioning",
  "patchula-words",
+ "postcard",
  "reqwest",
  "serde",
  "serde_json",

@@ -498,11 +498,11 @@ impl Engine {
                         .filter_map(|v| {
                             let reference = proposals_refs.get(&v.version)?;
                             match lookups.digest(reads, &(dep.package.clone(), reference.clone())) {
-                                Some(Ok(digest)) => Some(digest),
+                                Some(Ok(digest)) => Some(digest.as_str()),
                                 Some(Err(_)) => None,
-                                None => v.digest.as_ref(),
+                                None => v.digest.as_deref(),
                             }
-                            .map(|digest| (v.version.clone(), digest.clone()))
+                            .map(|digest| (v.version.clone(), digest.to_owned()))
                         })
                         .collect()
                 } else {
