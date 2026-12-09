@@ -1874,8 +1874,6 @@ fn candidate_order(
     })
 }
 
-/// A commit pin with no version comment: which release it is can only be
-/// read from the tags pointing at its commit.
 /// The version text of `dep`'s ref, its version comment when it has one.
 /// A commit pin's comment may name a monorepo tag (`deploy/v1.2.3`), whose
 /// version follows the last `/` and which the pin's catalog confirms; a ref
@@ -1887,6 +1885,8 @@ fn ref_version(dep: &Dependency) -> &str {
         _ => current,
     }
 }
+/// A commit pin with no version comment: which release it is can only be
+/// read from the tags pointing at its commit.
 pub fn unnamed_pin(dep: &Dependency) -> bool {
     dep.proposing().pin.commit && dep.digest.is_some() && dep.resolved.is_none()
 }
