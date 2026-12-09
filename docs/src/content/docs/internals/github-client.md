@@ -222,6 +222,12 @@ to minimise secondary limits. A token run (the CLI) sizes it from the
 host limit capped at 16 (see [host limits](/internals/cache/#host-limits)).
 No cap guarantees against secondary throttling.
 
+Requests sent under `speculative`, such as the lookup's prefetch of what the
+last run read, hold at most all but a quarter of the in-flight slots between
+them, and above a cap of one always leave at least one: 12 of 16, 3 of 4, 1
+of 2. The rest stay free for requests a run waits on, such as a scan's head
+check.
+
 The governor tracks the `x-ratelimit-*` headers per resource, as
 `x-ratelimit-resource` names it (core and graphql for the requests the Count
 sends), reserves known remaining capacity for in-flight requests and waits

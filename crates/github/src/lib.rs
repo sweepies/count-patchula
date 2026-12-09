@@ -15,7 +15,7 @@ mod trees;
 pub mod unrevalidated;
 pub use blobs::blob_sha;
 pub use credentials::{Credentials, Invalidation, Permissions, RepositoryId, Token};
-pub use governor::{PrimaryLimit, Stats};
+pub use governor::{PrimaryLimit, Stats, speculative};
 pub use pagination::{GraphqlPage, next_link};
 pub use patchula_http::{Network, Response, Transport};
 

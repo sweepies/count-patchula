@@ -46,7 +46,7 @@ oci-config-notes	10	crates/datasource/src/docker.rs,crates/datasource/src/images
 oci-tags	10	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	de2968f7aeea17f8781147c1d891368c1efa2a3f8aa55e4eeeae332539d9f633
 image-platform	11	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2	bef1080f6c1d9f7f4b506cc642e1e9ce2406b6d68edafbe2e1ab1c4370bd39b9
 sbom-os	11	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2	bef1080f6c1d9f7f4b506cc642e1e9ce2406b6d68edafbe2e1ab1c4370bd39b9
-github-release-head	19	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	7b70fa0fa2aa85d17c45c3ea0e32967bea94eadc378fc8581002360965b99326
+github-release-head	20	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	80daee623264d40ed4c0967b3e4f40d9a889e2d804bd9486ca2dee608675c086
 mise-versions	1	crates/datasource/src/mirror.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json	4f3b7c725b0eea26b606b318400f0f9f509ab130f72fa8690793c6473a63caa1
 anonymous-registry-pull-token	10	crates/datasource/src/docker.rs	chrono,serde,serde_json	a49c9b9b665b9edc876a89ddd95ea261465b3690230045e08446f5b4583e41bc
 notes-adapter-listing	16	crates/notes/src/adapters.rs,crates/http/src/derive.rs	serde,serde_json	af124036425ba0c5f50902262d8b6a1ac20dc1979034e5b5217f331e175a6dd9
