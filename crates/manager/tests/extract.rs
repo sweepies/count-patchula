@@ -4478,6 +4478,86 @@ fn maven_lookups_fail_when_any_build_file_names_another_repository() {
         "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version><relativePath>base.pom</relativePath></parent>",
     );
     let mirror = "<settings><mirrors><mirror><id>acme</id><mirrorOf>*</mirrorOf><url>https://repo.acme.dev/maven</url></mirror></mirrors></settings>";
+    // A template or test POM, such as an archetype's, is no build POM: its
+    // repository does not count and its dependencies are not extracted.
+    for template in [
+        "streams/quickstart/java/src/main/resources/archetype-resources/pom.xml",
+        "src/test/resources/projects/basic/pom.xml",
+        "plugin/src/it/simple/pom.xml",
+        "src/test/pom.xml",
+        "src/integration-test/pom.xml",
+    ] {
+        let files: Files = [("pom.xml", plain.as_str()), (template, private.as_str())]
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), fixture(text)))
+            .collect();
+        let mut config = config();
+        config.managers = vec![Manager::Maven];
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        let mut found: Vec<_> = extraction
+            .dependencies
+            .iter()
+            .map(|d| (d.file.as_str(), d.registry.is_some()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("pom.xml", false)], "{template}");
+    }
+    // One that the build names as a module is one of its POMs after all.
+    let template_module = pom("<modules><module>src/it/simple</module></modules>");
+    let files: Files = [
+        ("pom.xml", template_module.as_str()),
+        ("src/it/simple/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Maven];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| (d.file.as_str(), fails(d.registry.as_ref().map(|r| r.recorded().to_owned()))))
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true), ("src/it/simple/pom.xml", true)]);
+    // So is the parent such a module finds at Maven's default `../pom.xml`
+    // when its `<parent>` names no `<relativePath>`: its repository fails the
+    // build's lookups. (`test` folders are excluded from extraction by
+    // default, so only the root POM's dependencies are listed.)
+    let test_module = pom("<modules><module>src/test/app</module></modules>");
+    let child = pom(
+        "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version></parent>",
+    );
+    let files: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+        ("src/test/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| (d.file.as_str(), fails(d.registry.as_ref().map(|r| r.recorded().to_owned()))))
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true)]);
+    // The scanner asks for that parent once the module is read.
+    let scanner = Scanner::new(&config).unwrap();
+    let read: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    assert_eq!(
+        scanner.more(&read, ["src/test/pom.xml", "src/test/other/pom.xml"]),
+        ["src/test/pom.xml"]
+    );
     for files in [
         vec![("pom.xml", private.as_str())],
         vec![("pom.xml", profile.as_str())],

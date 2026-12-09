@@ -742,7 +742,13 @@ feature key (`ghcr.io/devcontainers/features/node:1`).
 
 Maven reads `parent`, `dependencies`, `dependencyManagement`, build `plugins`,
 `pluginManagement` and `extensions`. A `${property}` version is edited where the
-property is defined.
+property is defined. A `pom.xml` under `src/<set>/resources/` or a test
+source set (`src/test/`, `src/it/`, or any set named for tests, such as
+`integrationTest` or `integration-test`) is a template, such as an
+archetype's, or a test fixture: it is neither updated nor read for
+repositories, unless a `<module>` or a parent's `<relativePath>` names it,
+or it is at `../pom.xml` from a POM whose parent has no `<relativePath>`,
+where Maven looks by default.
 
 Gradle reads version catalogs, literal coordinates, `group:/name:/version:`
 notation and `id "…" version "…"` plugins in every Gradle script. It resolves

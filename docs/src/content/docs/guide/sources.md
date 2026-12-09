@@ -596,10 +596,12 @@ dependency's `registry`:
   artifact comes from: any other repository anywhere fails every lookup of
   that build system, since private Maven repositories are not read yet.
   For Maven, that is a `repository`, `pluginRepository` or `mirror` other
-  than Central's or Google's in any POM or profile (including POMs a
+  than Central's or Google's in any build POM or profile (including POMs a
   `<module>`, a parent's `<relativePath>` or `.mvn/maven.config` names),
   or in any file named `*settings.xml` in the repository or named by
-  `.mvn/maven.config`; one in `distributionManagement` does not count. For
+  `.mvn/maven.config`; one in `distributionManagement` does not count, nor
+  does one in a template or test POM (see [Maven and
+  Gradle](/guide/managers/#maven-and-gradle)). For
   Gradle, the Count reads every script, the sources in `buildSrc`,
   `build-logic`, `build-conventions` and `gradle/plugins`, and everything
   the settings include and the scripts apply, leaving out test and resource
