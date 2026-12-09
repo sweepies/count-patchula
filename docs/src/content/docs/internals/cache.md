@@ -254,8 +254,12 @@ files and trees; over-include rather than miss, and batch cosmetic edits in
 listed files. Keep a derivation out of files that hold another state's
 `VERSION`, since such a file changes on every bump of that state: the engine's
 catalog lookups live in `catalogs.rs`, apart from the extraction and config
-states in `lib.rs` and `catalog-controls` in `controls.rs`, so an extraction,
-config or control bump keeps every cached catalog.
+states in `extract.rs` and `catalog-controls` in `controls.rs`, so an extraction,
+config or control bump keeps every cached catalog. Keep it out of busy files
+too: what the extraction and config states store is derived in the engine's
+`extract.rs`, the update crate's `snapshot.rs` and `tooling/inputs.rs`, and the
+lockfile crate's `base.rs`, apart from the engine's `lib.rs`, the planner and
+the tooling warnings, so a change to those keeps every cached extraction.
 The parity test also scans every `impl State` in the workspace's non-test sources — `#[cfg(test)]` modules and `tests/`
 directories do not count — and requires each to be either a row in
 `tests/state-versions.tsv` or an entry with a reason in

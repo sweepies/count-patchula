@@ -15,7 +15,7 @@ use patchula_manager::{
     roles::{self, LINK_HOPS, link_target},
 };
 use patchula_report::{Scope, Warning};
-use patchula_update::tooling;
+use patchula_update::tooling::inputs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -118,9 +118,9 @@ pub async fn view<S: Source>(
             .contains_key(patchula_words::ToolingRule::SecurityMergeWithoutDelivery.as_str());
     let manifests = entries
         .iter()
-        .filter(|entry| tooling::manifest(&entry.path) && !scanner.needs(&entry.path))
+        .filter(|entry| inputs::manifest(&entry.path) && !scanner.needs(&entry.path))
         .count();
-    let read_manifests = delivery && manifests <= tooling::MANIFEST_LIMIT;
+    let read_manifests = delivery && manifests <= inputs::MANIFEST_LIMIT;
     // A settings file a symlink stands for, or one inside a linked
     // `.bundle`, is unreadable rather than absent or read as the link's
     // target: without it, a scoped package would be looked up on the
@@ -147,8 +147,8 @@ pub async fn view<S: Source>(
     let mut links = Vec::new();
     for entry in &entries {
         if !(scanner.needs(&entry.path)
-            || tooling::reads(&entry.path)
-            || (read_manifests && tooling::manifest(&entry.path)))
+            || inputs::reads(&entry.path)
+            || (read_manifests && inputs::manifest(&entry.path)))
         {
             continue;
         }
@@ -261,12 +261,12 @@ pub async fn view<S: Source>(
     }
     // Explains why one tooling warning is quiet; says nothing about what
     // extraction or lookup found.
-    if delivery && manifests > tooling::MANIFEST_LIMIT {
+    if delivery && manifests > inputs::MANIFEST_LIMIT {
         warnings.push(Warning::new(
             Scope::Run,
             format!(
                 "delivery unknown: more than {} YAML files",
-                tooling::MANIFEST_LIMIT
+                inputs::MANIFEST_LIMIT
             ),
         ));
     }
@@ -604,7 +604,7 @@ mod tests {
                     "{path}: credential scan"
                 );
                 assert!(
-                    !tooling::reads(&path) && !tooling::manifest(&path),
+                    !inputs::reads(&path) && !inputs::manifest(&path),
                     "{path}: tooling"
                 );
                 for manager in Manager::ALL {
@@ -874,7 +874,7 @@ mod tests {
             "amends \"PatchulaConfig.pkl\"\nrules = new Listing {}\nmanagers = new Listing { \"bundler\" }\nprs { batchMerge = true }\n",
         );
         let scanner = Scanner::new(&config).unwrap();
-        let entries: Vec<_> = (0..=tooling::MANIFEST_LIMIT)
+        let entries: Vec<_> = (0..=inputs::MANIFEST_LIMIT)
             .map(|i| entry(&format!("deploy/{i}.yaml")))
             .collect();
         let mut source = Fixed(BTreeMap::new());
@@ -887,7 +887,7 @@ mod tests {
             view.warnings.iter().any(|w| w.message
                 == format!(
                     "delivery unknown: more than {} YAML files",
-                    tooling::MANIFEST_LIMIT
+                    inputs::MANIFEST_LIMIT
                 )),
             "{:?}",
             view.warnings
