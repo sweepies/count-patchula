@@ -539,7 +539,7 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     )
     .await;
     let blob = snapshot.files.get_mut("mise.toml").unwrap();
-    blob.content.push_str("# new base comment\n");
+    blob.content = format!("{}# new base comment\n", blob.content).into();
     blob.sha = blob_sha(&blob.content);
     {
         let mut state = server.state();
@@ -678,12 +678,10 @@ async fn stale_blob_content_tree_moved_base_unsigned_and_lease_race_fail_closed(
         {
             let mut s = server.state();
             match case {
-                0 => snapshot
-                    .files
-                    .get_mut("mise.toml")
-                    .unwrap()
-                    .content
-                    .push_str("# changed"),
+                0 => {
+                    let blob = snapshot.files.get_mut("mise.toml").unwrap();
+                    blob.content = format!("{}# changed", blob.content).into();
+                }
                 1 => s.repo_mut().trees.get_mut("base-tree").unwrap()[0]["sha"] = json!("changed"),
                 2 => {
                     s.repo_mut()
@@ -838,7 +836,7 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     let files = snapshot
         .files
         .iter()
-        .map(|(p, b)| (p.clone(), b.content.clone().into()))
+        .map(|(p, b)| (p.clone(), patchula_manager::Text::Read(b.content.clone())))
         .collect();
     let mut deps = Scanner::new(&config)
         .unwrap()
@@ -975,7 +973,7 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
                 BaseFile {
                     sha: blob_sha(content),
                     mode: "100644".into(),
-                    content: content.to_owned(),
+                    content: content.to_owned().into(),
                 },
             )
         })
@@ -1783,7 +1781,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
             patchula_http::Response {
                 status: reqwest::StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap(),
                 headers: Default::default(),
-                body: b"{}".to_vec(),
+                body: b"{}".to_vec().into(),
                 stale: None,
             }
         });
@@ -4130,7 +4128,7 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -4893,7 +4891,7 @@ async fn generated_lockfile_additions_and_deletions_share_the_manifest_commit() 
         BaseFile {
             sha: String::new(),
             mode: "100644".into(),
-            content: String::new(),
+            content: String::new().into(),
         },
     );
     let mut draft = Draft::from(p);
@@ -5017,13 +5015,13 @@ async fn merged_pr_branch_can_be_reused_for_the_next_update_on_its_major_line() 
             .insert("base2".into(), json!({"tree":tree}));
     }
     let blob = snapshot.files.get_mut("mise.toml").unwrap();
-    blob.content = blob.content.replace("20.0.0", "22.0.0");
+    blob.content = blob.content.replace("20.0.0", "22.0.0").into();
     blob.sha = blob_sha(&blob.content);
     let deps = Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&BTreeMap::from([(
             "mise.toml".into(),
-            blob.content.clone(),
+            blob.content.to_string(),
         )])))
         .unwrap()
         .dependencies;
@@ -5112,7 +5110,7 @@ fn reference_data_pins_get_their_own_branch() {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -6614,7 +6612,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
                 BaseFile {
                     sha: blob_sha(&pinned_text),
                     mode: "100644".into(),
-                    content: pinned_text.clone(),
+                    content: pinned_text.clone().into(),
                 },
             ),
             (
@@ -6622,7 +6620,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
                 BaseFile {
                     sha: blob_sha(&unpinned_text),
                     mode: "100644".into(),
-                    content: unpinned_text.clone(),
+                    content: unpinned_text.clone().into(),
                 },
             ),
         ]),

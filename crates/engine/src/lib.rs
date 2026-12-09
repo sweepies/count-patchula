@@ -614,13 +614,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 83;
+    const VERSION: u32 = 84;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 86;
+    const VERSION: u32 = 87;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -629,14 +629,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 86;
+    const VERSION: u32 = 87;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 83;
+    const VERSION: u32 = 84;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -2074,7 +2074,7 @@ mod tests {
                 Ok(patchula_http::Response {
                     status: reqwest::StatusCode::OK,
                     headers: reqwest::header::HeaderMap::new(),
-                    body: b"{}".to_vec(),
+                    body: b"{}".to_vec().into(),
                     stale: None,
                 })
             })
@@ -2190,9 +2190,9 @@ mod tests {
                         },
                         headers: Default::default(),
                         body: if npm {
-                            serde_json::to_vec(&body).unwrap()
+                            serde_json::to_vec(&body).unwrap().into()
                         } else {
-                            Vec::new()
+                            Default::default()
                         },
                         stale: None,
                     })

@@ -689,7 +689,7 @@ mod tests {
                 .unwrap()
                 .to_rfc3339();
             Box::pin(async move {
-                Ok(Response { status: reqwest::StatusCode::CREATED, headers: Default::default(), body: serde_json::to_vec(&serde_json::json!({"token":format!("offline-installation-token-{mint}"), "expires_at":expires})).unwrap(), stale: None })
+                Ok(Response { status: reqwest::StatusCode::CREATED, headers: Default::default(), body: serde_json::to_vec(&serde_json::json!({"token":format!("offline-installation-token-{mint}"), "expires_at":expires})).unwrap().into(), stale: None })
             })
         }
     }
@@ -884,7 +884,7 @@ mod tests {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers,
-                    body: serde_json::to_vec(&body).unwrap(),
+                    body: serde_json::to_vec(&body).unwrap().into(),
                     stale: None,
                 })
             })
@@ -946,7 +946,7 @@ mod tests {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: header::HeaderMap::new(),
-                    body: serde_json::to_vec(&answer).unwrap(),
+                    body: serde_json::to_vec(&answer).unwrap().into(),
                     stale: None,
                 })
             })
@@ -1038,7 +1038,7 @@ mod tests {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: header::HeaderMap::new(),
-                    body: serde_json::to_vec(&answer).unwrap(),
+                    body: serde_json::to_vec(&answer).unwrap().into(),
                     stale: None,
                 })
             })
@@ -1083,7 +1083,7 @@ mod tests {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: header::HeaderMap::new(),
-                    body,
+                    body: body.into(),
                     stale: None,
                 })
             })
@@ -1130,7 +1130,7 @@ mod tests {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers,
-                    body: serde_json::to_vec(&body).unwrap(),
+                    body: serde_json::to_vec(&body).unwrap().into(),
                     stale: None,
                 })
             })
@@ -1194,7 +1194,7 @@ mod tests {
                 Ok(Response {
                     status,
                     headers: Default::default(),
-                    body: serde_json::to_vec(&body).unwrap(),
+                    body: serde_json::to_vec(&body).unwrap().into(),
                     stale: None,
                 })
             })

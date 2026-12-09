@@ -1,4 +1,4 @@
-use crate::{Error, HttpEntry, Opened, Options, Origin, Release, ReleaseList, Result};
+use crate::{Error, HttpEntry, HttpMeta, Opened, Options, Origin, Release, ReleaseList, Result};
 
 /// Each migration sets `user_version` to its own number; a cache at version
 /// N runs the ones after it.
@@ -251,13 +251,15 @@ impl Store {
         };
         Ok(Some(HttpEntry {
             status,
-            etag,
-            last_modified,
-            headers: serde_json::from_str(&headers)?,
-            body,
-            fetched_at,
-            expires_at,
-            cache_control,
+            body: body.into(),
+            meta: HttpMeta {
+                etag,
+                last_modified,
+                headers: serde_json::from_str(&headers)?,
+                fetched_at,
+                expires_at,
+                cache_control,
+            },
         }))
     }
 
@@ -269,30 +271,31 @@ impl Store {
     pub fn http_put_many(&mut self, entries: &[(&str, &HttpEntry)]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (key, entry) in entries {
-            let body = zstd::stream::encode_all(entry.body.as_slice(), 3)?;
-            let headers = serde_json::to_string(&entry.headers)?;
+            let body = zstd::stream::encode_all(&entry.body[..], 3)?;
+            let meta = &entry.meta;
+            let headers = serde_json::to_string(&meta.headers)?;
             tx.prepare_cached("UPDATE access_clock SET value=value+1")?
                 .execute([])?;
             tx.prepare_cached("INSERT INTO http(key,status,etag,last_modified,headers,body,fetched_at,expires_at,cache_control,last_access) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,(SELECT value FROM access_clock)) ON CONFLICT(key) DO UPDATE SET status=excluded.status,etag=excluded.etag,last_modified=excluded.last_modified,headers=excluded.headers,body=excluded.body,fetched_at=excluded.fetched_at,expires_at=excluded.expires_at,cache_control=excluded.cache_control,last_access=excluded.last_access")?
-                .execute(params![key, entry.status, entry.etag, entry.last_modified, headers, body, entry.fetched_at, entry.expires_at, entry.cache_control])?;
+                .execute(params![key, entry.status, meta.etag, meta.last_modified, headers, body, meta.fetched_at, meta.expires_at, meta.cache_control])?;
         }
         tx.commit()?;
         self.evict().map(|_| ())
     }
 
     /// Write a 304's metadata over the entry, leaving its body untouched.
-    pub fn http_refresh(&mut self, key: &str, entry: &HttpEntry) -> Result<()> {
+    pub fn http_refresh(&mut self, key: &str, meta: &HttpMeta) -> Result<()> {
         self.conn.execute(
             "UPDATE http SET etag=?2,last_modified=?3,headers=?4,fetched_at=?5,expires_at=?6,\
              cache_control=?7 WHERE key=?1",
             params![
                 key,
-                entry.etag,
-                entry.last_modified,
-                serde_json::to_string(&entry.headers)?,
-                entry.fetched_at,
-                entry.expires_at,
-                entry.cache_control
+                meta.etag,
+                meta.last_modified,
+                serde_json::to_string(&meta.headers)?,
+                meta.fetched_at,
+                meta.expires_at,
+                meta.cache_control
             ],
         )?;
         Ok(())

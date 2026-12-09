@@ -620,7 +620,7 @@ impl Plan {
         let mut deleted = BTreeSet::new();
         let mut files = Vec::new();
         for (path, file) in generated.files {
-            let old = file.base.as_ref().map_or("", |b| b.content.as_str());
+            let old = file.base.as_ref().map_or("", |b| b.content.as_ref());
             let new = file.content.as_deref().unwrap_or("");
             files.push(FileAction {
                 path: path.clone(),
@@ -1160,7 +1160,7 @@ fn build(
     // The snapshot's text of a repository file, for decisions that read
     // contents: a path the tree has but the run did not read is unknown.
     let read = |path: &str| match snapshot.files.get(path) {
-        Some(blob) => Ok(Some(blob.content.clone())),
+        Some(blob) => Ok(Some(blob.content.to_string())),
         None if snapshot.paths.contains(path) => Err(format!("{path} was not read")),
         None => Ok(None),
     };
@@ -1311,7 +1311,7 @@ fn build(
     for (path, edits) in file_edits {
         let blob = &snapshot.files[&path];
         match patchula_manager::apply(&blob.content, edits) {
-            Ok(content) if content != blob.content => {
+            Ok(content) if *content != *blob.content => {
                 files.push(FileAction {
                     path: path.clone(),
                     blob_sha: blob.sha.clone(),

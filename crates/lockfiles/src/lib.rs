@@ -1082,12 +1082,13 @@ pub struct GeneratedFile {
     pub content: Option<String>,
 }
 
-/// A repository file as the base commit holds it.
+/// A repository file as the base commit holds it. The text is shared with
+/// the extraction's copy of the same file rather than held twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaseFile {
     pub sha: String,
     pub mode: String,
-    pub content: String,
+    pub content: std::sync::Arc<str>,
 }
 
 /// Why lockfile generation failed: a tool's process failure kept structured

@@ -598,77 +598,99 @@ pub(crate) fn shares_repositories(scanner: &Scanner, path: &str, releases: bool)
 /// are never manifests: often megabytes, and read by their own ecosystems.
 const LOCKFILES: &[&str] = &["pnpm-lock.yaml", "aube-lock.yaml"];
 
-/// The YAML documents and Flux repositories the family shares, parsed once
-/// for every selected file. The extraction loop hands each file's documents
-/// to its [`Lines`], so the other managers reading it as YAML share them too.
-pub(crate) struct Docs<'a> {
-    pub documents: BTreeMap<&'a str, Vec<Value>>,
+/// What the family shares across files: the Flux repositories a
+/// `HelmRelease` anywhere in the tree resolves its chart through. Each
+/// file's documents are parsed by its [`Lines`] in the extraction loop,
+/// shared by every manager reading it as YAML and dropped with it, so only
+/// one file's documents are held at a time.
+pub(crate) struct Family {
     pub repos: BTreeMap<(String, String), (String, bool)>,
     /// Whether a parsed `HelmRelease` resolves its chart through a
     /// `HelmRepository`, which any YAML file in the tree may hold.
     pub releases: bool,
-    /// Files whose scalar locations did not parse, already warned about.
-    unlocated: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// Files skipped for every manager of the family, already warned
+    /// about: they did not parse, or their scalar locations did not.
+    skipped: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
-/// Parse each file a YAML manager selects once, so the five managers share
-/// one parse. A file that does not parse (a template such as ERB-rendered
-/// YAML) is skipped with a warning scoped to it, so its open updates are
-/// never closed as obsolete; to the whole repository when it may have held
-/// the `HelmRepository` a release elsewhere resolves through (see
-/// [`shares_repositories`]). An unread file is warned about by the
-/// extraction loop, as every manager's is.
+/// Whether the family reads `path`: a YAML manager selects it and it is
+/// no lockfile.
+fn family(scanner: &Scanner, path: &str) -> bool {
+    !LOCKFILES.contains(&crate::roles::leaf(path))
+        && MANAGERS.iter().any(|m| scanner.selected(*m, path))
+}
+
+/// Whether `text` may declare a `HelmRepository`, or a `HelmRelease` while
+/// `releases` is unsettled. A document of either kind spells the kind out,
+/// unless a double-quoted scalar writes it with an escape, which takes a
+/// backslash.
+fn may_declare(text: &str, releases: bool) -> bool {
+    text.contains("HelmRepository")
+        || (!releases && text.contains("HelmRelease"))
+        || text.contains('\\')
+}
+
+/// Gather the Flux repositories and whether any release resolves through
+/// one, parsing only the files that may declare either; each file's
+/// documents are dropped once read. A file that does not parse (a template
+/// such as ERB-rendered YAML) is skipped with a warning scoped to it, so
+/// its open updates are never closed as obsolete; to the whole repository
+/// when it may have held the `HelmRepository` a release elsewhere resolves
+/// through (see [`shares_repositories`]). The extraction loop warns about
+/// the other files the same way when their own parse fails, and about an
+/// unread file, as every manager's is.
 ///
 /// Scalar locations, a second parse, are read only for a file the family
 /// takes something from (see [`Descriptor::prepare`]), and for one that
 /// names a Flux `HelmRepository`, which counts only when it locates. Most
 /// YAML files in a repository are no manifest at all.
-pub(crate) fn prepare<'a>(
-    scanner: &Scanner,
-    files: &'a Files,
-    warnings: &mut Vec<Warning>,
-) -> Docs<'a> {
-    let mut documents = BTreeMap::new();
+pub(crate) fn prepare(scanner: &Scanner, files: &Files, warnings: &mut Vec<Warning>) -> Family {
+    let mut repos = BTreeMap::new();
+    let mut releases = false;
     let mut failed = Vec::new();
-    for (path, text) in files.iter().filter(|(path, _)| {
-        !LOCKFILES.contains(&crate::roles::leaf(path))
-            && MANAGERS.iter().any(|m| scanner.selected(*m, path))
-    }) {
+    for (path, text) in files.iter().filter(|(path, _)| family(scanner, path)) {
         let Ok(text) = text.read() else {
             continue;
         };
+        if !may_declare(text, releases) {
+            continue;
+        }
         let parsed = docs(text).and_then(|d| {
-            if !repositories(&d).is_empty() {
+            let found = repositories(&d);
+            if !found.is_empty() {
                 yaml_locations::parse(&Lines::new(text))?;
             }
-            Ok(d)
+            Ok((found, d.iter().any(resolves_through_repository)))
         });
         match parsed {
-            Ok(docs) => {
-                documents.insert(path.as_str(), docs);
+            Ok((found, resolves)) => {
+                repos.extend(found);
+                releases |= resolves;
             }
-            Err(e) => failed.push(crate::skipped(path, e)),
+            Err(e) => failed.push((path.clone(), e)),
         }
     }
-    let repos = repositories(documents.values().flatten());
-    let releases = documents
-        .values()
-        .flatten()
-        .any(resolves_through_repository);
-    for mut warning in failed {
-        if let Scope::File { path } = &warning.scope
-            && shares_repositories(scanner, path, releases)
-        {
-            warning.scope = Scope::Repository;
-        }
-        warnings.push(warning);
+    let mut skipped = std::collections::BTreeSet::new();
+    for (path, e) in failed {
+        warnings.push(skip_warning(scanner, &path, e, releases));
+        skipped.insert(path);
     }
-    Docs {
-        documents,
+    Family {
         repos,
         releases,
-        unlocated: Default::default(),
+        skipped: skipped.into(),
     }
+}
+
+/// The warning that skips `path` for the family because it does not
+/// parse: scoped to the repository when it may have held a
+/// `HelmRepository` a release resolves through.
+fn skip_warning(scanner: &Scanner, path: &str, why: String, releases: bool) -> Warning {
+    let mut warning = crate::skipped(path, why);
+    if shares_repositories(scanner, path, releases) {
+        warning.scope = Scope::Repository;
+    }
+    warning
 }
 
 /// Whether `doc` is a `HelmRelease` whose chart comes through a
@@ -754,13 +776,24 @@ impl crate::Ecosystem for Descriptor {
         _files: &'a Files,
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        let yaml = shared.yaml.as_ref().expect("YAML documents prepared");
+        let yaml = shared.yaml.as_ref().expect("YAML family prepared");
         let manager = self.manager;
         Ok(Prepared {
             also: None,
             extract: Some(Box::new(move |path, text, out| {
-                let Some(documents) = yaml.documents.get(path) else {
+                if LOCKFILES.contains(&crate::roles::leaf(path))
+                    || yaml.skipped.borrow().contains(path)
+                {
                     return Ok(());
+                }
+                let documents = match text.yaml_documents() {
+                    Ok(documents) => documents,
+                    Err(e) => {
+                        yaml.skipped.borrow_mut().insert(path.to_owned());
+                        out.warnings
+                            .push(skip_warning(scanner, path, e, yaml.releases));
+                        return Ok(());
+                    }
                 };
                 let regenerated = scanner.selected(Manager::Flux, path);
                 let result = extract(manager, path, text, documents, &yaml.repos, regenerated).map(
@@ -775,9 +808,8 @@ impl crate::Ecosystem for Descriptor {
                 if !matches!(&result, Ok(dependencies) if dependencies.is_empty())
                     && let Err(e) = text.yaml_locations()
                 {
-                    if yaml.unlocated.borrow_mut().insert(path.to_owned()) {
-                        out.warnings.push(crate::skipped(path, e));
-                    }
+                    yaml.skipped.borrow_mut().insert(path.to_owned());
+                    out.warnings.push(crate::skipped(path, e));
                     return Ok(());
                 }
                 file_result(out, path, result);

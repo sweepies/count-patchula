@@ -32,7 +32,7 @@ impl Context<'_> {
     }
     pub(super) fn file_changed(&self, leaf: &str) -> bool {
         let path = join(self.directory, leaf);
-        self.baseline.get(&path).map(|b| b.content.as_str())
+        self.baseline.get(&path).map(|b| b.content.as_ref())
             != std::fs::read_to_string(self.root.join(&path))
                 .ok()
                 .as_deref()

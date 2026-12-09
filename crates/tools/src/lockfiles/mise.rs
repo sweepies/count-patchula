@@ -515,7 +515,7 @@ fn files_below<'a>(
     baseline
         .range(prefix.clone()..)
         .take_while(|(path, _)| path.starts_with(&prefix))
-        .map(|(path, file)| (&path[prefix.len()..], file.content.as_str()))
+        .map(|(path, file)| (&path[prefix.len()..], file.content.as_ref()))
         .collect()
 }
 
@@ -615,7 +615,7 @@ fn tools_files(
         .iter()
         .filter(|(path, _)| path.ends_with(".toml") && patchula_manager::mise_loaded_by_name(path))
     {
-        let doc = toml_edit::Document::parse(file.content.as_str()).map_err(|e| e.to_string())?;
+        let doc = toml_edit::Document::parse(file.content.as_ref()).map_err(|e| e.to_string())?;
         for include in doc
             .get("task_config")
             .and_then(|section| section.get("includes"))

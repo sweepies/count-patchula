@@ -1642,7 +1642,7 @@ async fn real_mise_layouts_follow_no_include_out_of_the_tree() {
                 BaseFile {
                     sha: String::new(),
                     mode: "100644".into(),
-                    content: text.clone(),
+                    content: text.clone().into(),
                 },
             )
         })
@@ -1843,7 +1843,7 @@ async fn real_mise_layouts_follow_no_include_into_a_sidecar() {
                 BaseFile {
                     sha: String::new(),
                     mode: "100644".into(),
-                    content: text.clone(),
+                    content: text.clone().into(),
                 },
             )
         })

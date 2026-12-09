@@ -134,7 +134,9 @@ impl Transport for Shadow {
                 Ok(Response {
                     status: reqwest::StatusCode::FORBIDDEN,
                     headers: Default::default(),
-                    body: br#"{"message":"the differential refuses every write"}"#.to_vec(),
+                    body: br#"{"message":"the differential refuses every write"}"#
+                        .to_vec()
+                        .into(),
                     stale: None,
                 })
             });

@@ -339,7 +339,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -670,7 +670,9 @@ mod tests {
             let response = Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: serde_json::to_vec(&json!({ "results": results })).unwrap(),
+                body: serde_json::to_vec(&json!({ "results": results }))
+                    .unwrap()
+                    .into(),
                 stale: None,
             };
             Box::pin(async move { Ok(response) })
@@ -964,7 +966,9 @@ mod tests {
             let response = Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: serde_json::to_vec(&json!({ "results": [] })).unwrap(),
+                body: serde_json::to_vec(&json!({ "results": [] }))
+                    .unwrap()
+                    .into(),
                 stale: None,
             };
             Box::pin(async move { Ok(response) })
@@ -1198,7 +1202,7 @@ mod tests {
             let response = Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             };
             Box::pin(async move { Ok(response) })

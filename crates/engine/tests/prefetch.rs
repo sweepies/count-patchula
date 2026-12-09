@@ -127,7 +127,7 @@ fn sandbox() -> Arc<Sandbox> {
         Response {
             status: reqwest::StatusCode::from_u16(status).unwrap(),
             headers,
-            body,
+            body: body.into(),
             stale: None,
         }
     });
@@ -135,7 +135,7 @@ fn sandbox() -> Arc<Sandbox> {
     hosts.script("mise-versions.jdx.dev", |_, _| Response {
         status: reqwest::StatusCode::NOT_FOUND,
         headers: Default::default(),
-        body: Vec::new(),
+        body: Default::default(),
         stale: None,
     });
     Arc::new(Sandbox { github, hosts })

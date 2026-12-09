@@ -647,7 +647,8 @@ pub(in crate::lockfiles) async fn tree(
     sidecars: &BTreeSet<String>,
 ) -> Result<Tree, String> {
     let text_of = |path: &str| {
-        std::fs::read_to_string(root.join(path)).unwrap_or_else(|_| baseline[path].content.clone())
+        std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|_| baseline[path].content.to_string())
     };
     let files: Vec<(&String, Kind, String)> = baseline
         .keys()
@@ -809,7 +810,7 @@ pub(super) async fn list_tree(
     let mut tools = toml_edit::Table::new();
     for path in lists {
         let text = std::fs::read_to_string(root.join(path))
-            .unwrap_or_else(|_| baseline[path].content.clone());
+            .unwrap_or_else(|_| baseline[path].content.to_string());
         for (name, pin) in pins(path, &text)? {
             if let Pin::Spec(spec) = pin
                 && selected.contains(&lock_key(&name))

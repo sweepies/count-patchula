@@ -88,7 +88,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 type SharedSections = Arc<tokio::sync::Mutex<Option<Arc<Vec<Section>>>>>;
 /// Parsed upstream blobs memoised per batch, keyed like their stored state.
 type ChangelogCache = Arc<tokio::sync::Mutex<BTreeMap<BlobScope, SharedSections>>>;
-type SharedRead = Arc<tokio::sync::Mutex<Option<std::result::Result<Vec<u8>, Failure>>>>;
+type SharedRead = Arc<tokio::sync::Mutex<Option<std::result::Result<bytes::Bytes, Failure>>>>;
 type ReadCache = Arc<tokio::sync::Mutex<BTreeMap<String, SharedRead>>>;
 
 /// The parsed sections of one immutable upstream blob: a changelog file or
@@ -106,7 +106,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 30;
+    const VERSION: u32 = 31;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
@@ -364,8 +364,8 @@ impl Client {
     async fn note_read(
         &self,
         key: &str,
-        fetch: impl std::future::Future<Output = Result<Vec<u8>>>,
-    ) -> Result<Vec<u8>> {
+        fetch: impl std::future::Future<Output = Result<bytes::Bytes>>,
+    ) -> Result<bytes::Bytes> {
         let read = self
             .note_reads
             .lock()
@@ -398,9 +398,7 @@ impl Client {
         let key = serde_json::to_string(&("note-source", id, target, access))?;
         let bytes = self
             .note_read(&key, async {
-                Ok(serde_json::to_vec(
-                    &self.source_repository(id, target).await?,
-                )?)
+                Ok(serde_json::to_vec(&self.source_repository(id, target).await?)?.into())
             })
             .await?;
         Ok(serde_json::from_slice(&bytes)?)
@@ -1367,7 +1365,7 @@ mod tests {
         let again = client
             .note_read(
                 "key",
-                std::future::poll_fn(|_| -> std::task::Poll<Result<Vec<u8>>> {
+                std::future::poll_fn(|_| -> std::task::Poll<Result<bytes::Bytes>> {
                     panic!("memoised reads do not fetch")
                 }),
             )

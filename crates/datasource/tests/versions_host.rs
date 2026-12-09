@@ -71,7 +71,7 @@ impl Transport for Host {
                 ]
                 .into_iter()
                 .collect(),
-                body: body.into_bytes(),
+                body: body.into_bytes().into(),
                 stale: None,
             })
         })
@@ -268,7 +268,7 @@ async fn cached_catalogs_do_not_freeze_mutable_lightweight_or_annotated_tag_targ
                 Ok(Response {status:reqwest::StatusCode::OK,headers:Default::default(),body:serde_json::to_vec(&json!({"data":{
                     "r0":{"t0":{"__typename":"Commit","oid":sha},
                     "t1":{"__typename":"Tag","oid":"c".repeat(40),"target":{"__typename":"Commit","oid":sha}}}
-                }})).unwrap(),stale:None})
+                }})).unwrap().into(),stale:None})
             })
         }
     }
@@ -322,7 +322,7 @@ async fn branches_and_missing_refs_resolve_in_the_tag_query() {
                 let ok = |status: u16, body: serde_json::Value| Response {
                     status: reqwest::StatusCode::from_u16(status).unwrap(),
                     headers: Default::default(),
-                    body: serde_json::to_vec(&body).unwrap(),
+                    body: serde_json::to_vec(&body).unwrap().into(),
                     stale: None,
                 };
                 if path == "/graphql" {
@@ -489,7 +489,7 @@ async fn a_tag_the_mirror_leaves_undated_is_dated_through_github() {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: Default::default(),
-                    body: body.to_string().into_bytes(),
+                    body: body.to_string().into_bytes().into(),
                     stale: None,
                 })
             })
@@ -556,7 +556,7 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
                     return Ok(Response {
                         status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
                         headers: Default::default(),
-                        body: Vec::new(),
+                        body: Default::default(),
                         stale: None,
                     });
                 } else if path.ends_with("tags.json") {
@@ -579,7 +579,7 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: Default::default(),
-                    body: body.to_string().into_bytes(),
+                    body: body.to_string().into_bytes().into(),
                     stale: None,
                 })
             })

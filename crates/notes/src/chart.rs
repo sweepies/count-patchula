@@ -138,9 +138,7 @@ impl Client {
         let key = serde_json::to_string(&("chart-changes", id, current, target))?;
         let bytes = self
             .note_read(&key, async {
-                Ok(serde_json::to_vec(
-                    &self.read_chart_range(id, current, target).await?,
-                )?)
+                Ok(serde_json::to_vec(&self.read_chart_range(id, current, target).await?)?.into())
             })
             .await?;
         let range: Option<ChartRange> = serde_json::from_slice(&bytes)?;

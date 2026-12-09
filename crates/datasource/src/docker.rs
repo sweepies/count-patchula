@@ -70,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 12, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 13, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -202,7 +202,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 12);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 13);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -362,11 +362,11 @@ fn compact_tags<K: Keep>(
 /// Every tag of a `tags/list` page, for a lookup whose `extract` pattern
 /// may read any of them. Public: tests read the cache key from it.
 pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 12, compact_tags::<Every>);
+    patchula_http::Derived::new("oci-tags", 13, compact_tags::<Every>);
 /// The tags of a `tags/list` page some version scheme could read
 /// ([`versionlike`]), for every other lookup.
 pub(crate) const OCI_VERSION_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-version-tags", 4, compact_tags::<Versions>);
+    patchula_http::Derived::new("oci-version-tags", 5, compact_tags::<Versions>);
 
 /// What a walk of `tags/list` pages read.
 #[derive(Default)]
@@ -417,7 +417,7 @@ pub(crate) enum CursorShare {
 }
 impl State for Cursor {
     const NAMESPACE: &'static str = "ghcr-tag-cursor";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     // Code-versioned: the stored tags are the ones this build's
     // `versionlike` keeps.
     const CODE_VERSIONED: bool = true;
@@ -556,9 +556,10 @@ impl Client {
             if let Some(key) = &persisted
                 && let Some(entry) = self.cache.http_get(key).await?
                 && let Some(expiry) = entry
+                    .meta
                     .expires_at
                     .filter(|expiry| *expiry > conditional::unix_now())
-                && let Ok(bearer) = String::from_utf8(entry.body)
+                && let Ok(bearer) = String::from_utf8(entry.body.into())
             {
                 *saved = Some(Pull {
                     bearer,
@@ -769,15 +770,17 @@ impl Client {
             self.cache
                 .http_put(
                     key,
-                    &HttpEntry {
+                    HttpEntry {
                         status: 200,
-                        etag: None,
-                        last_modified: None,
-                        headers: BTreeMap::new(),
-                        body: bearer.as_bytes().to_vec(),
-                        fetched_at: requested_at,
-                        expires_at: Some(expires_at),
-                        cache_control: None,
+                        body: bearer.as_bytes().to_vec().into(),
+                        meta: patchula_cache::HttpMeta {
+                            etag: None,
+                            last_modified: None,
+                            headers: BTreeMap::new(),
+                            fetched_at: requested_at,
+                            expires_at: Some(expires_at),
+                            cache_control: None,
+                        },
                     },
                 )
                 .await?;

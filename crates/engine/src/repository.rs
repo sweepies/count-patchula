@@ -186,7 +186,7 @@ pub async fn view<S: Source>(
     for link in &links {
         match follow(source, &by_path, link).await? {
             Some(text) => {
-                files.insert(link.path.clone(), Text::Read(text));
+                files.insert(link.path.clone(), Text::from(text));
                 followed.insert(link.path.clone());
             }
             None => {
@@ -353,6 +353,8 @@ fn place(
         .sha
         .clone()
         .unwrap_or_else(|| patchula_update::blob_sha(&text));
+    // One copy of the text, shared by extraction and the snapshot.
+    let text: std::sync::Arc<str> = text.into();
     files.insert(entry.path.clone(), Text::Read(text.clone()));
     blobs.insert(
         entry.path.clone(),

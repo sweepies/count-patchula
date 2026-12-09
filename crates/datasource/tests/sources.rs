@@ -26,7 +26,7 @@ impl Transport for Steps {
 fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> Response {
     Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
-        body: body.as_bytes().to_vec(),
+        body: body.as_bytes().to_vec().into(),
         headers: headers
             .iter()
             .map(|(k, v)| {

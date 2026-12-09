@@ -209,7 +209,7 @@ mod tests {
                 Ok(Response {
                     status: StatusCode::OK,
                     headers: Default::default(),
-                    body: b"new".to_vec(),
+                    body: b"new".to_vec().into(),
                     stale: None,
                 })
             })
@@ -227,7 +227,7 @@ mod tests {
                 Ok(Response {
                     status,
                     headers: Default::default(),
-                    body: Vec::new(),
+                    body: Default::default(),
                     stale: None,
                 })
             })
@@ -252,15 +252,17 @@ mod tests {
         cache
             .http_put(
                 &key(url),
-                &HttpEntry {
+                HttpEntry {
                     status: 200,
-                    body: b"catalog".to_vec(),
-                    headers: BTreeMap::new(),
-                    etag: etag.map(str::to_owned),
-                    last_modified: None,
-                    fetched_at: now - age,
-                    expires_at: Some(now - age + 60),
-                    cache_control: control.map(str::to_owned),
+                    body: b"catalog".to_vec().into(),
+                    meta: patchula_cache::HttpMeta {
+                        etag: etag.map(str::to_owned),
+                        last_modified: None,
+                        headers: BTreeMap::new(),
+                        fetched_at: now - age,
+                        expires_at: Some(now - age + 60),
+                        cache_control: control.map(str::to_owned),
+                    },
                 },
             )
             .await
@@ -323,7 +325,7 @@ mod tests {
                     )
                 })
                 .collect::<HeaderMap>(),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             stale: None,
         }
     }
@@ -402,14 +404,17 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(client.get(go, "text/plain").await.unwrap().body, b"catalog");
+        assert_eq!(
+            client.get(go, "text/plain").await.unwrap().body,
+            &b"catalog"[..]
+        );
         assert_eq!(
             client
                 .registry_get(tags, "text/plain", None)
                 .await
                 .unwrap()
                 .body,
-            b"catalog"
+            &b"catalog"[..]
         );
         let transport = Arc::new(Count(AtomicUsize::new(0)));
         let client = Cached::with_options(
@@ -464,7 +469,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"catalog"
+            &b"catalog"[..]
         );
         let transport = Arc::new(Count(AtomicUsize::new(0)));
         let client = Cached::with_options(
@@ -506,7 +511,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"catalog"
+            &b"catalog"[..]
         );
         let transport = Arc::new(Count(AtomicUsize::new(0)));
         client(rules(3600, 3600), transport.clone())
@@ -585,10 +590,10 @@ mod tests {
                         Default::default()
                     },
                     body: if header_only {
-                        Vec::new()
+                        Default::default()
                     } else {
                         br#"{"errors":[{"code":"TOOMANYREQUESTS","message":"You have reached your unauthenticated pull rate limit"}]}"#.to_vec()
-                    },
+                    }.into(),
                     stale: None,
                 })
             })
@@ -618,7 +623,7 @@ mod tests {
                         ]
                         .into_iter()
                         .collect(),
-                        body: Vec::new(),
+                        body: Default::default(),
                         stale: None,
                     })
                 })
@@ -697,7 +702,7 @@ mod tests {
                         header::CACHE_CONTROL,
                         HeaderValue::from_static("no-store"),
                     )]),
-                    body: b"blob".to_vec(),
+                    body: b"blob".to_vec().into(),
                     stale: None,
                 })
             })
@@ -740,7 +745,7 @@ mod tests {
                 Ok(Response {
                     status: StatusCode::TOO_MANY_REQUESTS,
                     headers: Default::default(),
-                    body: Vec::new(),
+                    body: Default::default(),
                     stale: None,
                 })
             })
@@ -792,7 +797,7 @@ mod tests {
                 .await
                 .unwrap()
                 .body,
-            b"catalog"
+            &b"catalog"[..]
         );
     }
 
@@ -811,7 +816,7 @@ mod tests {
                             header::HeaderName::from_static("ratelimit-remaining"),
                             HeaderValue::from_static("5;w=3600"),
                         )]),
-                        body: b"slow down".to_vec(),
+                        body: b"slow down".to_vec().into(),
                         stale: None,
                     })
                 })

@@ -366,6 +366,40 @@ fn unparseable_files_are_skipped_with_a_warning() {
         extraction.warnings
     );
 }
+/// A Flux release resolves its chart through a `HelmRepository` in any
+/// file, in any order, even one whose kind a double-quoted scalar spells
+/// with an escape.
+#[test]
+fn a_flux_release_resolves_a_repository_whose_kind_is_escaped() {
+    let mut config = config();
+    config.managers = vec![Manager::Flux];
+    let scanner = Scanner::new(&config).unwrap();
+    let files = read_files([
+        (
+            "a/release.yaml".into(),
+            "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: app\n  namespace: demo\nspec:\n  chart:\n    spec:\n      chart: podinfo\n      version: 6.7.1\n      sourceRef:\n        kind: HelmRepository\n        name: charts\n".into(),
+        ),
+        (
+            "b/source.yaml".into(),
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: \"Helm\\x52epository\"\nmetadata:\n  name: charts\n  namespace: demo\nspec:\n  url: https://stefanprodan.github.io/podinfo\n".into(),
+        ),
+    ]);
+    let extraction = scanner.extract(&files).unwrap();
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+    let charts: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| (d.file.as_str(), d.name.as_str(), d.current.as_str()))
+        .collect();
+    assert_eq!(charts, [("a/release.yaml", "podinfo", "6.7.1")]);
+    assert!(
+        extraction.dependencies[0]
+            .package
+            .contains("stefanprodan.github.io/podinfo"),
+        "{:?}",
+        extraction.dependencies[0]
+    );
+}
 #[test]
 fn catalogs_and_node_version_files_are_npm_dependencies() {
     let mut config = config();

@@ -33,7 +33,7 @@ impl Transport for Steps {
 fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> Response {
     Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
-        body: body.as_bytes().to_vec(),
+        body: body.as_bytes().to_vec().into(),
         headers: headers
             .iter()
             .map(|(k, v)| {
@@ -233,7 +233,7 @@ async fn rate_limited_catalogs_and_digests_reuse_cache_without_refreshing_it() {
     )
     .unwrap()
     .representation(&patchula_datasource::OCI_TAGS.representation());
-    let fetched = cache.http_get(&key).await.unwrap().unwrap().fetched_at;
+    let fetched = cache.http_get(&key).await.unwrap().unwrap().meta.fetched_at;
     assert_eq!(
         sources
             .lookup(&patchula_config::PackageId::public(Source::Docker, "spec"))
@@ -252,7 +252,7 @@ async fn rate_limited_catalogs_and_digests_reuse_cache_without_refreshing_it() {
     assert_eq!(stale[&StaleKey::CATALOG], fetched);
     assert!(stale.contains_key(&StaleKey::digest("1.0")));
     assert_eq!(
-        cache.http_get(&key).await.unwrap().unwrap().fetched_at,
+        cache.http_get(&key).await.unwrap().unwrap().meta.fetched_at,
         fetched
     );
     assert!(steps.0.lock().unwrap().is_empty());

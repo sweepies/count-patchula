@@ -30,7 +30,7 @@ fn ok(body: Vec<u8>) -> Response {
     Response {
         status: reqwest::StatusCode::OK,
         headers: Default::default(),
-        body,
+        body: body.into(),
         stale: None,
     }
 }

@@ -99,12 +99,12 @@ impl Location {
 ///
 /// It also keeps the file's YAML documents and scalar locations, parsed the
 /// first time a manager asks, so every manager that reads one file as YAML
-/// shares one parse of each.
+/// shares one parse of each, dropped with the file's `Lines`.
 pub(crate) struct Lines<'a> {
     text: &'a str,
     /// Byte offset of each line's first byte: 0, then one past each '\n'.
     starts: Vec<usize>,
-    documents: std::cell::OnceCell<Result<std::borrow::Cow<'a, [serde_yaml_ng::Value]>, String>>,
+    documents: std::cell::OnceCell<Result<Vec<serde_yaml_ng::Value>, String>>,
     spans: std::cell::OnceCell<YamlSpans>,
 }
 type YamlSpans = Result<(BTreeMap<String, Location>, yaml_locations::Aliases), String>;
@@ -119,26 +119,9 @@ impl<'a> Lines<'a> {
             spans: std::cell::OnceCell::new(),
         }
     }
-    /// `text` with its YAML documents already parsed, when `documents` has
-    /// them: what [`yaml::docs`] gave for the same text.
-    pub(crate) fn with_documents(
-        text: &'a str,
-        documents: Option<&'a [serde_yaml_ng::Value]>,
-    ) -> Self {
-        let lines = Self::new(text);
-        if let Some(documents) = documents {
-            let _ = lines
-                .documents
-                .set(Ok(std::borrow::Cow::Borrowed(documents)));
-        }
-        lines
-    }
     /// The file's YAML documents, as [`yaml::docs`] parses them.
     pub(crate) fn yaml_documents(&self) -> Result<&[serde_yaml_ng::Value], String> {
-        match self
-            .documents
-            .get_or_init(|| yaml::docs(self.text).map(std::borrow::Cow::Owned))
-        {
+        match self.documents.get_or_init(|| yaml::docs(self.text)) {
             Ok(documents) => Ok(documents),
             Err(e) => Err(e.clone()),
         }
@@ -631,10 +614,11 @@ pub type Files = BTreeMap<String, Text>;
 
 /// A file as the Count holds it: its text, or why the Count has none. An
 /// unread file is not an absent one: it may say anything, so whatever it
-/// could steer must fail rather than fall back to a default.
+/// could steer must fail rather than fall back to a default. The text is
+/// shared with the snapshot's copy of the same file rather than held twice.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Text {
-    Read(String),
+    Read(std::sync::Arc<str>),
     Unread(Unread),
 }
 impl Text {
@@ -651,17 +635,17 @@ impl Text {
 pub fn all_read(files: &BTreeMap<String, String>) -> Files {
     files
         .iter()
-        .map(|(path, text)| (path.clone(), Text::Read(text.clone())))
+        .map(|(path, text)| (path.clone(), Text::from(text.as_str())))
         .collect()
 }
 impl From<String> for Text {
     fn from(text: String) -> Self {
-        Self::Read(text)
+        Self::Read(text.into())
     }
 }
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Self::Read(text.to_owned())
+        Self::Read(text.into())
     }
 }
 /// A predicate for the paths among the tree a later round must read.
@@ -768,12 +752,12 @@ impl<'a> Prepared<'a> {
     }
 }
 
-/// State several ecosystems share: the YAML family parses each selected
-/// file once for all five managers, npm's registry settings serve the node
-/// extractor, custom extractors and locked packages, and NuGet's feeds serve
-/// NuGet and mise's dotnet redirects.
+/// State several ecosystems share: the YAML family's Flux repositories,
+/// which a release in any file resolves through, npm's registry settings
+/// serve the node extractor, custom extractors and locked packages, and
+/// NuGet's feeds serve NuGet and mise's dotnet redirects.
 pub(crate) struct Shared<'a> {
-    pub yaml: Option<yaml::Docs<'a>>,
+    pub yaml: Option<yaml::Family>,
     pub npmrcs: BTreeMap<&'a str, npm::Npmrc>,
     pub feeds: Option<nuget::Feeds>,
 }
@@ -1096,14 +1080,9 @@ impl Scanner {
                     continue;
                 }
             };
-            // The YAML family's documents for this file, which every other
-            // manager reading it as YAML shares.
-            let documents = shared
-                .yaml
-                .as_ref()
-                .and_then(|yaml| yaml.documents.get(path.as_str()))
-                .map(Vec::as_slice);
-            let text = Lines::with_documents(text, documents);
+            // Every manager reading the file as YAML shares one parse,
+            // dropped before the next file.
+            let text = Lines::new(text);
             for (manager, eco) in &mut prepared {
                 let Some(extract) = eco.extract.as_mut() else {
                     continue;
@@ -1640,7 +1619,7 @@ mod tests {
                 "{path}: credential_scope"
             );
             assert_eq!(
-                super::public::verdict(path, &super::Text::Read(String::new()), &files).is_some(),
+                super::public::verdict(path, &super::Text::from(""), &files).is_some(),
                 verdict,
                 "{path}: public verdict"
             );

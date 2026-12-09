@@ -543,7 +543,7 @@ mod tests {
                     )
                 })
                 .collect::<HeaderMap>(),
-            body: Vec::new(),
+            body: Default::default(),
             stale: None,
         }
     }
@@ -554,7 +554,9 @@ mod tests {
     async fn only_a_graphql_answer_reports_a_limit_in_its_body() {
         let governor = Governor::new(4, Duration::from_secs(3600), 12);
         let mut answer = response(200, &[("retry-after", "1".into())]);
-        answer.body = br#"{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}"#.to_vec();
+        answer.body = br#"{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}"#
+            .to_vec()
+            .into();
         assert!(!governor.rate_limited("core", &answer, 0).await.unwrap());
         assert!(governor.rate_limited("graphql", &answer, 0).await.unwrap());
     }
@@ -574,7 +576,7 @@ mod tests {
                 ("x-ratelimit-resource", "graphql".into()),
             ],
         );
-        answer.body = br#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for user ID 1."}]}"#.to_vec();
+        answer.body = br#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for user ID 1."}]}"#.to_vec().into();
         assert!(governor.rate_limited("graphql", &answer, 0).await.unwrap());
         let state = governor.state.lock().await;
         assert!(state.secondary_until.is_none());
@@ -606,7 +608,8 @@ mod tests {
             answer.body = serde_json::to_vec(&serde_json::json!({
                 "errors": [{"type": "RATE_LIMITED", "message": message}]
             }))
-            .unwrap();
+            .unwrap()
+            .into();
             assert!(governor.rate_limited("graphql", &answer, 0).await.unwrap());
             let state = governor.state.lock().await;
             assert!(state.secondary_until.is_some(), "{headers:?} {message}");
@@ -658,14 +661,15 @@ mod tests {
         answer.body = serde_json::to_vec(&serde_json::json!({
             "data": {"b0": {"text": text}}
         }))
-        .unwrap();
+        .unwrap()
+        .into();
         assert!(!governor.rate_limited("graphql", &answer, 0).await.unwrap());
         for errors in [r#""errors""#, r#""\u0065rrors""#] {
             let governor = Governor::new(4, Duration::from_secs(3600), 12);
             answer.body = format!(
                 r#"{{"data":{{"b0":{{"text":"{text}"}}}},{errors}:[{{"type":"RATE_LIMITED","message":"slow down"}}]}}"#
             )
-            .into_bytes();
+            .into_bytes().into();
             assert!(governor.rate_limited("graphql", &answer, 0).await.unwrap());
             assert!(governor.state.lock().await.secondary_until.is_some());
         }
@@ -677,7 +681,7 @@ mod tests {
     async fn a_graphql_answer_spending_the_last_point_is_not_limited() {
         let governor = Governor::new(4, Duration::from_secs(3600), 12);
         let mut answer = response(200, &[("x-ratelimit-remaining", "0".into())]);
-        answer.body = br#"{"data":{"viewer":{"login":"count"}}}"#.to_vec();
+        answer.body = br#"{"data":{"viewer":{"login":"count"}}}"#.to_vec().into();
         assert!(!governor.rate_limited("graphql", &answer, 0).await.unwrap());
     }
 

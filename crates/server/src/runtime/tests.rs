@@ -294,7 +294,7 @@ impl Transport for InstallationLookup {
             Ok(patchula_http::Response {
                 status,
                 headers: Default::default(),
-                body: serde_json::to_vec(&json!({"id":1})).unwrap(),
+                body: serde_json::to_vec(&json!({"id":1})).unwrap().into(),
                 stale: None,
             })
         })
@@ -741,7 +741,7 @@ impl Transport for StartupTransport {
                 return Ok(patchula_http::Response {
                     status: reqwest::StatusCode::OK,
                     headers: Default::default(),
-                    body: serde_json::to_vec(&json!({"id":1})).unwrap(),
+                    body: serde_json::to_vec(&json!({"id":1})).unwrap().into(),
                     stale: None,
                 });
             }
@@ -767,7 +767,7 @@ impl Transport for StartupTransport {
             Ok(patchula_http::Response {
                 status,
                 headers: Default::default(),
-                body: serde_json::to_vec(&value).unwrap(),
+                body: serde_json::to_vec(&value).unwrap().into(),
                 stale: None,
             })
         })

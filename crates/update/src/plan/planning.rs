@@ -57,7 +57,7 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
                     contract::BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.as_str().into(),
                     },
                 )
             })

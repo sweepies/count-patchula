@@ -14,12 +14,14 @@ pub struct Stale {
     pub fetched_at: i64,
 }
 
-/// Buffered response. Debug deliberately excludes headers and body.
+/// Buffered response. Debug deliberately excludes headers and body. The body
+/// is a shared buffer: cloning a response, caching it or answering coalesced
+/// callers with it never copies the bytes.
 #[derive(Clone)]
 pub struct Response {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     /// Set when the cache served the entry because the registry was rate
     /// limited; `None` for answers that came from the network or a fresh hit.
     pub stale: Option<Stale>,
@@ -58,7 +60,7 @@ impl Streaming {
         Ok(Response {
             status: self.status,
             headers: self.headers,
-            body: bytes,
+            body: bytes.into(),
             stale: None,
         })
     }
@@ -71,9 +73,7 @@ impl From<Response> for Streaming {
         Self {
             status: response.status,
             headers: response.headers,
-            body: Box::pin(futures_util::stream::once(async move {
-                Ok(Bytes::from(response.body))
-            })),
+            body: Box::pin(futures_util::stream::once(async move { Ok(response.body) })),
         }
     }
 }
@@ -221,7 +221,7 @@ impl Transport for Network {
         Box::pin(self.spawn_exchange(request, |response| async move {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = Vec::from(response.bytes().await.map_err(|error| Error::of(&error))?);
+            let body = response.bytes().await.map_err(|error| Error::of(&error))?;
             Ok(Response {
                 status,
                 headers,
@@ -304,7 +304,7 @@ mod tests {
         let request = reqwest::Request::new(reqwest::Method::GET, url);
         let response = network.send(request).await.unwrap();
         assert_eq!(response.status, reqwest::StatusCode::OK);
-        assert_eq!(response.body, b"hi");
+        assert_eq!(response.body, &b"hi"[..]);
         assert_eq!(response.stale, None);
     }
 

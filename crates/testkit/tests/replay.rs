@@ -66,7 +66,7 @@ impl Transport for Echo {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers,
-                body: request.body().unwrap().as_bytes().unwrap().to_vec(),
+                body: request.body().unwrap().as_bytes().unwrap().to_vec().into(),
                 stale: None,
             })
         })
@@ -191,7 +191,7 @@ impl Transport for Fixed {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: self.0.as_bytes().to_vec(),
+                body: self.0.as_bytes().to_vec().into(),
                 stale: None,
             })
         })

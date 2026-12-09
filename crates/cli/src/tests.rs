@@ -1299,7 +1299,7 @@ async fn run_dry_run_dir_plans_local_directory_and_requires_config() {
                 Ok(patchula_http::Response {
                     status: reqwest::StatusCode::OK,
                     headers: reqwest::header::HeaderMap::new(),
-                    body: serde_json::to_vec(&value).unwrap(),
+                    body: serde_json::to_vec(&value).unwrap().into(),
                     stale: None,
                 })
             })

@@ -385,7 +385,7 @@ impl Runner {
                 BaseFile {
                     sha: sha.clone(),
                     mode: mode.clone(),
-                    content,
+                    content: content.into(),
                 },
             );
         }

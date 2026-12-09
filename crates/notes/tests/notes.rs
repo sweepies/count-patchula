@@ -59,7 +59,7 @@ impl Transport for Routes {
                 return Ok(Response {
                     status: reqwest::StatusCode::OK,
                     headers: Default::default(),
-                    body: serde_json::to_vec(&body).unwrap(),
+                    body: serde_json::to_vec(&body).unwrap().into(),
                     stale: None,
                 });
             }
@@ -99,7 +99,8 @@ impl Transport for Routes {
                     text.as_bytes().to_vec()
                 } else {
                     serde_json::to_vec(body).unwrap()
-                },
+                }
+                .into(),
                 stale: None,
             })
         })
