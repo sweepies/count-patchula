@@ -107,7 +107,7 @@ impl Executor for Pinned {
         mut spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
         if let Some(git) = &self.git
-            && spec.args.iter().any(|arg| arg == "git")
+            && is_git(&spec)
         {
             return git.run(spec);
         }

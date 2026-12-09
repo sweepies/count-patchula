@@ -1968,6 +1968,20 @@ async fn human_authored_dashboard_checkboxes_never_request_branch_work() {
     assert_eq!(fake.state().repo().issues.len(), 2);
     check_transcript();
 }
+/// The paths a checkout's `git checkout` names in its NUL-separated
+/// pathspec file.
+fn pathspecs(args: &[String]) -> Vec<String> {
+    let file = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--pathspec-from-file="))
+        .expect("a checkout names its paths in a file");
+    std::fs::read(file)
+        .unwrap()
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8(path.to_vec()).unwrap())
+        .collect()
+}
 impl patchula_process::Executor for FailTools {
     fn run(
         &self,
@@ -2053,7 +2067,7 @@ impl patchula_process::Executor for ActionsTools {
             if spec.args.iter().any(|s| s == "uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
+            if spec.program == std::path::Path::new("git") {
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = std::path::Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -2072,14 +2086,14 @@ impl patchula_process::Executor for ActionsTools {
                         .collect::<String>()
                         .into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = std::path::Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let target = root.join(path);
                         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                         std::fs::write(target, &self.files[path]).unwrap();
@@ -4705,7 +4719,7 @@ impl patchula_process::Executor for Tools {
             if spec.args.iter().any(|s| s == "uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
+            if spec.program == std::path::Path::new("git") {
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = std::path::Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -4724,14 +4738,14 @@ impl patchula_process::Executor for Tools {
                         .collect::<String>()
                         .into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = std::path::Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let target = root.join(path);
                         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                         std::fs::write(target, &self.clone_files(&spec)[path]).unwrap();

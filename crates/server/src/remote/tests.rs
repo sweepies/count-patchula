@@ -95,7 +95,7 @@ impl Runner for Recorder {
         mode: Mode,
         login: &'a str,
         _settings: &'a Settings,
-    ) -> BoxFuture<'a, Result<Report, &'static str>> {
+    ) -> BoxFuture<'a, Result<Arc<Report>, &'static str>> {
         assert!(!self.panics_early, "the runner panicked before running");
         Box::pin(async move {
             self.calls.lock().unwrap().push((
@@ -108,7 +108,7 @@ impl Runner for Recorder {
                 gate.notified().await;
             }
             assert!(!self.panics, "the runner panicked");
-            Ok(Report {
+            Ok(Arc::new(Report {
                 schema_version: patchula_report::SCHEMA_VERSION,
                 repositories: repositories
                     .into_iter()
@@ -128,7 +128,7 @@ impl Runner for Recorder {
                     .collect(),
                 stats: None,
                 actions: None,
-            })
+            }))
         })
     }
 }
@@ -160,7 +160,7 @@ impl Runner for Hung {
         _mode: Mode,
         _login: &'a str,
         _settings: &'a Settings,
-    ) -> BoxFuture<'a, Result<Report, &'static str>> {
+    ) -> BoxFuture<'a, Result<Arc<Report>, &'static str>> {
         let started = self.started.clone();
         Box::pin(async move {
             started.notify_one();
@@ -489,4 +489,100 @@ async fn drain_waits_for_runs_in_progress() {
     );
     gate.notify_one();
     drained.await.unwrap();
+}
+
+fn empty_report() -> Arc<Report> {
+    Arc::new(Report {
+        schema_version: patchula_report::SCHEMA_VERSION,
+        repositories: Vec::new(),
+        stats: None,
+        actions: None,
+    })
+}
+
+#[tokio::test]
+async fn a_finished_job_expires_when_polled_past_its_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.pkl");
+    std::fs::write(&path, "amends \"PatchulaSettings.pkl\"\n").unwrap();
+    let api = Api::new(Parts {
+        app: app(),
+        client_id: Some("client".into()),
+        bot: "patchula[bot]".into(),
+        transport: Arc::new(GitHub),
+        cache: Cache::open(":memory:", patchula_cache::Options::default())
+            .await
+            .unwrap(),
+        settings: Reload::new(Settings::load(&path).unwrap()),
+        accepting: Arc::new(AtomicBool::new(true)),
+        runner: Arc::new(Recorder::default()),
+    });
+    let router = routes(api.clone());
+    let body = json!({"mode": "lookup", "repositories": ["acme/app"]});
+    let (status, started) = call(&router, start("ghu_writer", body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let id = started["id"].as_str().unwrap();
+    while call(&router, poll("ghu_writer", id)).await.1["status"] == "running" {
+        tokio::task::yield_now().await;
+    }
+    // The job finished one TTL ago, and no new run arrives to prune it.
+    {
+        let mut jobs = api.0.jobs.lock().await;
+        let JobState::Complete { at, .. } = &mut jobs.get_mut(id).unwrap().state else {
+            panic!("the job should be complete");
+        };
+        *at = patchula_cache::clock::unix_secs() - JOB_TTL_SECONDS;
+    }
+    let (status, body) = call(&router, poll("ghu_writer", id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["errorKind"], "unknown-run");
+    assert!(api.0.jobs.lock().await.is_empty());
+}
+
+#[test]
+fn prune_drops_the_oldest_reports_over_the_budget() {
+    let job = |state| Job {
+        login: "writer".into(),
+        state,
+    };
+    let complete = |bytes, at| {
+        job(JobState::Complete {
+            report: empty_report(),
+            bytes,
+            at,
+        })
+    };
+    let now = 10_000;
+    let mut jobs = BTreeMap::from([
+        ("expired".to_owned(), complete(10, now - JOB_TTL_SECONDS)),
+        ("oldest".to_owned(), complete(40, now - 3)),
+        ("middle".to_owned(), complete(40, now - 2)),
+        ("newest".to_owned(), complete(40, now - 1)),
+        ("running".to_owned(), job(JobState::Running)),
+    ]);
+    prune(&mut jobs, now, 100);
+    assert!(!jobs.contains_key("expired"));
+    assert!(matches!(jobs["running"].state, JobState::Running));
+    assert!(
+        matches!(jobs["oldest"].state, JobState::Failed { at, .. } if at == now - 3),
+        "the oldest report goes first and its job keeps its finish time"
+    );
+    assert!(matches!(jobs["middle"].state, JobState::Complete { .. }));
+    assert!(matches!(jobs["newest"].state, JobState::Complete { .. }));
+    // Within the budget, nothing more is dropped.
+    prune(&mut jobs, now, 80);
+    assert!(matches!(jobs["middle"].state, JobState::Complete { .. }));
+    prune(&mut jobs, now, 79);
+    assert!(matches!(jobs["middle"].state, JobState::Failed { .. }));
+    assert!(matches!(jobs["newest"].state, JobState::Complete { .. }));
+    assert_eq!(jobs.len(), 4);
+}
+
+#[test]
+fn a_report_counts_its_json_length() {
+    let report = empty_report();
+    assert_eq!(
+        serialized_len(&report),
+        serde_json::to_vec(&*report).unwrap().len()
+    );
 }

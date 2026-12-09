@@ -68,11 +68,8 @@ impl Runner {
         git_dir: &Path,
         args: Vec<String>,
     ) -> Result<Vec<u8>, Failure> {
-        let mut spec = self.command(driver).await?;
+        let mut spec = self.git_command(driver);
         spec.args.extend([
-            "exec".into(),
-            "--".into(),
-            "git".into(),
             "-c".into(),
             "core.hooksPath=/dev/null".into(),
             "-c".into(),
@@ -426,9 +423,10 @@ impl Runner {
         })
     }
 
-    /// Check `paths` out of `clone` at `base` into `tree`, 64 to a `git`
-    /// call.
-    async fn checkout_paths(
+    /// Check `paths` out of `clone` at `base` into `tree` in one `git`
+    /// call, so the partial clone fetches every missing blob in one batch
+    /// rather than one round trip per group of paths.
+    pub(super) async fn checkout_paths(
         &self,
         driver: &Path,
         clone: &Path,
@@ -436,20 +434,34 @@ impl Runner {
         tree: &Path,
         paths: impl Iterator<Item = &String>,
     ) -> Result<(), Failure> {
-        let paths: Vec<_> = paths.cloned().collect();
-        for chunk in paths.chunks(64) {
-            // Paths are repository paths, never patterns: a file named
-            // `prod[1].toml` is that file.
-            let mut args = vec![
-                "--literal-pathspecs".into(),
-                format!("--work-tree={}", tree.display()),
-                "checkout".into(),
-                base.to_owned(),
-                "--".into(),
-            ];
-            args.extend_from_slice(chunk);
-            self.git(driver, clone, args).await?;
+        // The paths go to git in a file, each ended by a NUL, so none is
+        // ever read as an option or unquoted, and no count of them can
+        // outgrow the command line.
+        let mut list = Vec::new();
+        for path in paths {
+            list.extend_from_slice(path.as_bytes());
+            list.push(0);
         }
+        if list.is_empty() {
+            return Ok(());
+        }
+        let pathspecs = tempfile::Builder::new()
+            .prefix("pathspecs")
+            .tempfile_in(driver)
+            .map_err(|e| format!("cannot write the checkout paths: {e}"))?;
+        std::fs::write(pathspecs.path(), &list)
+            .map_err(|e| format!("cannot write the checkout paths: {e}"))?;
+        // Paths are repository paths, never patterns: a file named
+        // `prod[1].toml` is that file.
+        let args = vec![
+            "--literal-pathspecs".into(),
+            format!("--work-tree={}", tree.display()),
+            "checkout".into(),
+            format!("--pathspec-from-file={}", pathspecs.path().display()),
+            "--pathspec-file-nul".into(),
+            base.to_owned(),
+        ];
+        self.git(driver, clone, args).await?;
         Ok(())
     }
 

@@ -213,16 +213,13 @@ impl Executor for Fixture {
             if store_command(&spec.args) == Some("install") {
                 return Ok(Vec::new());
             }
-            self.calls.lock().unwrap().push(spec.args.clone());
+            self.calls.lock().unwrap().push(command_line(&spec));
             self.envs.lock().unwrap().push(spec.env.clone());
             if store_command(&spec.args) == Some("uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
-                assert!(
-                    spec.env
-                        .contains_key(std::ffi::OsStr::new("GIT_CONFIG_VALUE_0"))
-                );
+            if is_git(&spec) {
+                assert_git_guards(&spec);
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -249,14 +246,14 @@ impl Executor for Fixture {
                         .expect("a listed blob");
                     return Ok(content.clone().into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let content = if self.tamper {
                             format!("{}x", self.files[path])
                         } else {
@@ -911,7 +908,7 @@ impl Executor for Overlap {
         use std::sync::atomic::Ordering;
         let target = self.target;
         Box::pin(async move {
-            let tool = !spec.args.iter().any(|arg| arg == "git");
+            let tool = !is_git(&spec);
             if tool {
                 let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
                 self.most.fetch_max(now, Ordering::SeqCst);
@@ -1177,6 +1174,71 @@ fn run_tree(cwd: &Path) -> PathBuf {
 
 /// The mise tool specifications and the command of one recorded invocation.
 /// `install` or `uninstall` for a command that changes the tool store.
+/// Whether `spec` is one of the checkout's Git runs.
+fn is_git(spec: &CommandSpec) -> bool {
+    spec.program == Path::new(super::process::GIT)
+}
+/// `spec` as a recorded call: a Git run's arguments behind `git`, as on a
+/// command line, and any other run's arguments alone.
+fn command_line(spec: &CommandSpec) -> Vec<String> {
+    let mut call = spec.args.clone();
+    if is_git(spec) {
+        call.insert(0, "git".into());
+    }
+    call
+}
+/// Every guard a checkout's Git run carries: the sandbox environment with
+/// Git's own configuration and transports shut, hooks and credential
+/// helpers off, and the token only in the per-run header.
+fn assert_git_guards(spec: &CommandSpec) {
+    let env = |key: &str| {
+        spec.env
+            .get(std::ffi::OsStr::new(key))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    assert_eq!(env("GIT_ALLOW_PROTOCOL").as_deref(), Some("https"));
+    assert_eq!(env("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
+    assert_eq!(env("GIT_CONFIG_GLOBAL").as_deref(), Some("/dev/null"));
+    assert_eq!(env("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+    assert_eq!(env("PATH").as_deref(), Some("/usr/local/bin:/usr/bin:/bin"));
+    assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("1"));
+    assert_eq!(
+        env("GIT_CONFIG_KEY_0").as_deref(),
+        Some("http.https://github.com/.extraheader")
+    );
+    assert!(env("GIT_CONFIG_VALUE_0").is_some());
+    assert!(
+        spec.secrets
+            .iter()
+            .any(|secret| secret.starts_with("Authorization: Basic "))
+    );
+    for flag in [
+        "core.hooksPath=/dev/null",
+        "credential.helper=",
+        "core.autocrlf=false",
+    ] {
+        let at = spec.args.iter().position(|arg| arg == flag);
+        assert!(
+            at.is_some_and(|at| at > 0 && spec.args[at - 1] == "-c"),
+            "{flag} missing from {:?}",
+            spec.args
+        );
+    }
+}
+/// The paths a `git checkout` run names in its NUL-separated pathspec file.
+fn pathspecs(args: &[String]) -> Vec<String> {
+    let file = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--pathspec-from-file="))
+        .expect("a checkout names its paths in a file");
+    assert!(args.iter().any(|arg| arg == "--pathspec-file-nul"));
+    std::fs::read(file)
+        .unwrap()
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8(path.to_vec()).unwrap())
+        .collect()
+}
 fn store_command(args: &[String]) -> Option<&str> {
     match args.get(1).map(String::as_str) {
         Some(command @ ("install" | "uninstall")) => Some(command),
@@ -1847,7 +1909,11 @@ impl Executor for LocalCheckout {
         mut spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
         Box::pin(async move {
-            self.calls.lock().unwrap().push(spec.args.clone());
+            let mut call = command_line(&spec);
+            if spec.args.iter().any(|arg| arg == "checkout") {
+                call.extend(pathspecs(&spec.args));
+            }
+            self.calls.lock().unwrap().push(call);
             for arg in &mut spec.args {
                 if arg == "https://github.com/demo/app.git" {
                     *arg = format!("file://{}", self.source.display());
@@ -1862,6 +1928,91 @@ impl Executor for LocalCheckout {
         })
     }
 }
+/// One real `git checkout` takes every path, however many and however
+/// named: a name that looks like an option, a glob, pathspec magic or a
+/// line break is that file and no other.
+#[tokio::test]
+async fn real_git_checks_out_every_path_literally_in_one_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let driver = temp.path().join("driver");
+    let tree = temp.path().join("tree");
+    std::fs::create_dir_all(&driver).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    let runner = Runner::new(temp.path().join("cache"), "offline-installation");
+    let git = async |args: &[&str]| {
+        let mut spec = runner.git_command(&driver);
+        spec.args
+            .extend(["-C".to_owned(), source.to_string_lossy().into_owned()]);
+        spec.args.extend(args.iter().map(|arg| (*arg).to_owned()));
+        String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
+    };
+    std::fs::create_dir_all(&source).unwrap();
+    git(&["init", "-q"]).await;
+    let mut wanted: Vec<String> = [
+        "-dash.toml",
+        "--work-tree=elsewhere",
+        "prod[1].toml",
+        "*.json",
+        ":(glob)magic",
+        "with space/file.txt",
+        "tab\tname",
+        "line\nbreak",
+        "ünïcode.txt",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    wanted.extend((0..100).map(|n| format!("many/{n}.txt")));
+    for path in &wanted {
+        write(&source, path, path).unwrap();
+    }
+    // Files a pattern reading of the names above would also take.
+    for path in ["a.json", "prod1.toml", "magic"] {
+        write(&source, path, "unwanted").unwrap();
+    }
+    git(&["add", "--all"]).await;
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+    ])
+    .await;
+    let base = git(&["rev-parse", "HEAD"]).await;
+    let executor = Arc::new(LocalCheckout {
+        source: source.clone(),
+        calls: Mutex::new(Vec::new()),
+    });
+    let runner = runner.with_executor(executor.clone());
+    runner
+        .checkout_paths(
+            &driver,
+            &source.join(".git"),
+            base.trim(),
+            &tree,
+            wanted.iter(),
+        )
+        .await
+        .unwrap();
+    for path in &wanted {
+        assert_eq!(std::fs::read_to_string(tree.join(path)).unwrap(), *path);
+    }
+    for path in ["a.json", "prod1.toml", "magic", "elsewhere"] {
+        assert!(!tree.join(path).exists(), "{path} was checked out");
+    }
+    let calls = executor.calls.lock().unwrap();
+    let checkouts: Vec<_> = calls
+        .iter()
+        .filter(|call| call.iter().any(|arg| arg == "checkout"))
+        .collect();
+    assert_eq!(checkouts.len(), 1, "{calls:?}");
+}
+
 #[tokio::test]
 async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() {
     let temp = tempfile::tempdir().unwrap();
@@ -1870,8 +2021,7 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
     std::fs::create_dir_all(&driver).unwrap();
     let runner = Runner::new(temp.path().join("cache"), "offline-installation");
     async fn git(runner: &Runner, driver: &Path, args: Vec<String>) -> String {
-        let mut spec = runner.command(driver).await.unwrap();
-        spec.args.extend(["exec".into(), "--".into(), "git".into()]);
+        let mut spec = runner.git_command(driver);
         spec.args.extend(args);
         String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
     }
@@ -2077,7 +2227,7 @@ impl Executor for CargoFixture {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         Box::pin(async move {
@@ -2294,7 +2444,7 @@ impl Executor for CargoEnv {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         Box::pin(async move {
@@ -2602,7 +2752,7 @@ impl Executor for MiseFixture {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         // The first run clears an unproven install of the pinned mise and

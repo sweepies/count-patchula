@@ -23,7 +23,7 @@ impl Executor for FluxFixture {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         if store_command(&spec.args).is_some() {
