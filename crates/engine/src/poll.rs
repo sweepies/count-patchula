@@ -72,7 +72,7 @@ impl Engine {
             }));
         }
         let wanted: BTreeSet<LookupKey> = parsed.iter().flatten().cloned().collect();
-        let (fetched, sends) = self
+        let (mut fetched, sends) = self
             .catalogs(
                 wanted,
                 &self.sources.revalidating(),
@@ -81,7 +81,7 @@ impl Engine {
             )
             .await;
         let stored = self
-            .store_views(&fetched, sends, &candidates, now, public)
+            .store_views(&mut fetched, sends, &candidates, now, public)
             .await?;
         Ok(parsed
             .iter()

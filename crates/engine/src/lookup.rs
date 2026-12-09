@@ -1375,11 +1375,11 @@ impl Engine {
                 .versions
                 .iter()
                 .find(|version| &version.version == reference)
-                .and_then(|version| version.digest.as_ref())
+                .and_then(|version| version.digest.as_deref())
             {
                 lookups
                     .digests
-                    .insert((package.clone(), reference.clone()), Ok(digest.clone()));
+                    .insert((package.clone(), reference.clone()), Ok(digest.to_owned()));
                 carried.insert((package.clone(), reference.clone()));
             }
         }

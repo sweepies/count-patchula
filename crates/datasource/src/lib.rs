@@ -8,7 +8,7 @@ pub use advisories::{
 mod candidates;
 pub use candidates::Candidates;
 mod catalog;
-pub use catalog::{Catalog, Version};
+pub use catalog::{Catalog, Published, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
 pub use compact::NPM_CATALOG;
@@ -494,7 +494,7 @@ impl Client {
                 &compact::NPM_CATALOG,
             )
             .await?;
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
     /// A crate's versions from crates.io's sparse index, or from the Cargo
     /// sparse index `index` (`sparse+https://…/`) names, which lays its files
@@ -524,7 +524,7 @@ impl Client {
                 &compact::CRATES_CATALOG,
             )
             .await?;
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
     async fn go(&self, package: &str) -> Result<Catalog> {
         let escaped = escape_go(package)?;
@@ -564,10 +564,7 @@ impl Client {
                     .body,
             )?;
             let latest_version = latest["Version"].as_str().ok_or(Error::Invalid)?.to_owned();
-            versions.push(Version {
-                published_at: latest["Time"].as_str().map(str::to_owned),
-                ..Version::new(latest_version.clone())
-            });
+            versions.push(Version::new(latest_version.clone()).dated(latest["Time"].as_str()));
             latest_version
         };
         sort(&mut versions, Ecosystem::Go);
@@ -631,7 +628,7 @@ impl Client {
             }
             Err(e) => return Err(e.into()),
         };
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
 }
 fn runners(package: &str) -> Result<Catalog> {

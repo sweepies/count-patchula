@@ -143,8 +143,8 @@ async fn a_new_release_below_the_newest_known_is_dated() {
     let catalog = lookup(&proxy, &cache).await;
     assert_eq!(proxy.infos(), ["v0.29.4"]);
     assert_eq!(
-        version(&catalog, "v0.29.4").published_at.as_deref(),
-        Some("2026-01-01T00:00:00Z")
+        version(&catalog, "v0.29.4").published_at,
+        patchula_datasource::Published::parse("2026-01-01T00:00:00Z")
     );
 }
 

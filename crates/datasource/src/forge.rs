@@ -9,18 +9,20 @@ const PAGES: u32 = 10;
 
 fn gitlab(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
     tags(body, |t| {
-        Some(Version {
+        Some(
+            Version {
+                digest: t["commit"]["id"].as_str().map(Into::into),
+                ..Version::new(t["name"].as_str()?.into())
+            }
             // Annotated tags carry their own date; commit dates never count.
-            published_at: t["created_at"].as_str().map(str::to_owned),
-            digest: t["commit"]["id"].as_str().map(str::to_owned),
-            ..Version::new(t["name"].as_str()?.into())
-        })
+            .dated(t["created_at"].as_str()),
+        )
     })
 }
 fn gitea(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
     tags(body, |t| {
         Some(Version {
-            digest: t["commit"]["sha"].as_str().map(str::to_owned),
+            digest: t["commit"]["sha"].as_str().map(Into::into),
             ..Version::new(t["name"].as_str()?.into())
         })
     })
@@ -35,9 +37,9 @@ fn tags(
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const FORGE_GITLAB_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("forge-gitlab-tags", 5, gitlab);
+    patchula_http::Derived::new("forge-gitlab-tags", 6, gitlab);
 pub(crate) const FORGE_GITEA_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("forge-gitea-tags", 5, gitea);
+    patchula_http::Derived::new("forge-gitea-tags", 6, gitea);
 
 fn forge(package: &str) -> Result<Forge> {
     Repository::from_url(&format!("https://{package}"))

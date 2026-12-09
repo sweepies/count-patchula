@@ -80,8 +80,8 @@ impl Client {
                 published_at: resolved
                     .last_modified
                     .and_then(|t| chrono::DateTime::<chrono::Utc>::from_timestamp(t, 0))
-                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-                digest: Some(resolved.revision.clone()),
+                    .and_then(Published::from_datetime),
+                digest: Some(resolved.revision.clone().into_boxed_str()),
                 ..Version::new(resolved.revision)
             }],
             dist_tags: BTreeMap::new(),

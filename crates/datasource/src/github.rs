@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 20, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 21, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 21;
+    const VERSION: u32 = 22;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 21;
+    const VERSION: u32 = 22;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 21;
+    const VERSION: u32 = 22;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -646,15 +646,18 @@ impl Client {
             .ok_or(Error::Invalid)
     }
 }
+/// `tags` dated by the releases of the same name. A release whose date did
+/// not parse leaves its tag unchecked too.
 fn with_release_dates(mut tags: Catalog, releases: &Catalog) -> Catalog {
-    let dates: BTreeMap<_, _> = releases
+    let dates: BTreeMap<&str, _> = releases
         .versions
         .iter()
-        .map(|v| (v.version.as_str(), &v.published_at))
+        .map(|v| (&*v.version, (v.published_at, v.unchecked)))
         .collect();
     for tag in &mut tags.versions {
-        if let Some(date) = dates.get(tag.version.as_str()) {
-            tag.published_at.clone_from(*date);
+        if let Some(&(published_at, unchecked)) = dates.get(&*tag.version) {
+            tag.published_at = published_at;
+            tag.unchecked |= unchecked;
         }
     }
     tags
@@ -854,18 +857,16 @@ mod tests {
                     .iter()
                     .find(|v| v.version == "v1.0.0")
                     .unwrap()
-                    .published_at
-                    .as_deref(),
-                Some(date)
+                    .published_at,
+                crate::Published::parse(date)
             );
             assert_eq!(
                 tags.versions
                     .iter()
                     .find(|v| v.version == "v2.0.0")
                     .unwrap()
-                    .published_at
-                    .as_deref(),
-                Some("2026-10-11T00:00:00Z")
+                    .published_at,
+                crate::Published::parse("2026-10-11T00:00:00Z")
             );
             assert_eq!(
                 tags.versions
@@ -966,15 +967,18 @@ mod tests {
         hydrated.sort();
         assert_eq!(hydrated, [sha(1), sha(3)]);
         let lightweight = find("v2.0.0");
-        assert_eq!(lightweight.digest, Some(sha(2)));
+        assert_eq!(lightweight.digest.as_deref(), Some(sha(2).as_str()));
         assert_eq!(lightweight.published_at, None);
         assert!(!lightweight.unchecked);
         for (name, object) in [("v1.0.0", 1), ("v2.1.0", 3)] {
             let annotated = find(name);
-            assert_eq!(annotated.digest, Some(format!("c{}", &sha(object)[1..])));
             assert_eq!(
-                annotated.published_at.as_deref(),
-                Some("2026-10-10T00:00:00Z")
+                annotated.digest.as_deref(),
+                Some(format!("c{}", &sha(object)[1..]).as_str())
+            );
+            assert_eq!(
+                annotated.published_at,
+                crate::Published::parse("2026-10-10T00:00:00Z")
             );
         }
     }
@@ -1245,8 +1249,9 @@ mod tests {
                 .iter()
                 .find(|v| v.version == "v1.0.0")
                 .unwrap()
-                .digest,
-            Some(format!("{:040x}", 9999))
+                .digest
+                .as_deref(),
+            Some(format!("{:040x}", 9999).as_str())
         );
         transport.step.store(3, Ordering::SeqCst);
         let deleted = client

@@ -583,7 +583,7 @@ impl Write<'_> {
         if !patchula_http::site::shadowed() {
             RECHECKED.fetch_add(keys.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
-        let (fetched, sends) = self
+        let (mut fetched, sends) = self
             .engine
             .catalogs(
                 keys,
@@ -596,7 +596,7 @@ impl Write<'_> {
         // reads what was fetched either way.
         if let Err(error) = self
             .engine
-            .store_views(&fetched, sends, &candidates, self.now, false)
+            .store_views(&mut fetched, sends, &candidates, self.now, false)
             .await
         {
             tracing::warn!(target: "patchula_engine", %error, "catalogs read again before a write were not stored");

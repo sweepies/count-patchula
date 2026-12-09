@@ -61,10 +61,10 @@ impl Client {
             .iter()
             .filter(|v| {
                 v.published_at.is_none()
-                    && !dates.0.contains_key(&v.version)
+                    && !dates.0.contains_key(&*v.version)
                     && candidates.contains(&v.version)
             })
-            .map(|v| v.version.clone())
+            .map(|v| v.version.to_string())
             .collect();
         let answers: Vec<(String, Option<Dated>)> = stream::iter(wanted)
             .map(|version| {
@@ -88,15 +88,15 @@ impl Client {
             }
         }
         versions.retain_mut(|version| {
-            if failed.contains(&version.version) {
+            if failed.contains(&*version.version) {
                 version.unchecked = true;
                 return true;
             }
-            match dates.0.get(&version.version) {
+            match dates.0.get(&*version.version) {
                 Some(Dated::Missing) => false,
                 Some(Dated::At(time)) => {
                     if version.published_at.is_none() {
-                        version.published_at.clone_from(time);
+                        version.date(time.as_deref());
                     }
                     true
                 }

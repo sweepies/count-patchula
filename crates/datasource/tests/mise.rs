@@ -53,8 +53,8 @@ async fn pypi_uses_real_metadata_shapes_and_fresh_bodies() {
     assert_eq!(pypi.versions.len(), 2);
     assert!(pypi.versions[0].yanked);
     assert_eq!(
-        pypi.versions[0].published_at.as_deref(),
-        Some("2026-10-14T10:00:00Z")
+        pypi.versions[0].published_at,
+        patchula_datasource::Published::parse("2026-10-14T10:00:00Z")
     );
     assert_eq!(http.stats().requests, 1);
     replay.assert_finished().unwrap();

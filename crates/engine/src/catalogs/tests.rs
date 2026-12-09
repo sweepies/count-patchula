@@ -951,6 +951,44 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
     }
 }
 
+/// A catalog read for a floor drops the releases below it, both in the run
+/// and in the view it stores; a lookup with a lower floor is not covered by
+/// that view, so it reads the catalog whole again.
+#[tokio::test]
+async fn a_view_keeps_only_releases_its_candidates_read() {
+    use patchula_datasource::Candidates;
+    let registry = Arc::new(Registry::default());
+    let engine = engine(memory().await, registry.clone(), "offline");
+    let key = key("fixture");
+    let after =
+        |floor: &str| Candidates::after(patchula_words::Scheme::Semver, Source::Npm, floor, false);
+    let versions = |catalog: &Catalog| -> Vec<String> {
+        catalog.versions.iter().map(|v| v.version.clone()).collect()
+    };
+    for (candidates, kept) in [
+        (after("1.5.0"), vec!["2.0.0"]),
+        (after("1.5.0"), vec!["2.0.0"]),
+        (after("1.0.0"), vec!["2.0.0", "1.0.0"]),
+    ] {
+        let crate::catalogs::Aged { catalogs, .. } = engine
+            .age_catalogs(
+                BTreeSet::from([key.clone()]),
+                &BTreeMap::from([(key.clone(), 24)]),
+                &BTreeSet::new(),
+                &MiseVias::new(),
+                &CatalogCandidates::from([(key.clone(), candidates)]),
+                now(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(versions(catalogs[&key].as_ref().unwrap()), kept);
+        let view = engine.stored_view(&key).await.unwrap().unwrap();
+        assert_eq!(versions(&view.catalog), kept);
+    }
+    assert_eq!(registry.requests.load(Ordering::SeqCst), 2);
+}
+
 /// Forge tag catalogs run in their own fan-out; registry keys don't.
 #[test]
 fn forge_tag_catalogs_are_chained() {
@@ -974,8 +1012,8 @@ async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
         versions: vec![
             Version {
                 version: "3.0.0-rc.1".into(),
-                published_at: Some("2026-10-14T13:00:00Z".into()),
-                digest: Some("sha256:".to_owned() + &"a".repeat(64)),
+                published_at: patchula_datasource::Published::parse("2026-10-14T13:00:00Z"),
+                digest: Some(("sha256:".to_owned() + &"a".repeat(64)).into()),
                 deprecated: false,
                 yanked: false,
                 prerelease: true,
@@ -983,7 +1021,7 @@ async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
             },
             Version {
                 version: "2.0.0".into(),
-                published_at: Some("2026-01-01T00:00:00.123Z".into()),
+                published_at: patchula_datasource::Published::parse("2026-01-01T00:00:00.123Z"),
                 digest: None,
                 deprecated: true,
                 yanked: true,

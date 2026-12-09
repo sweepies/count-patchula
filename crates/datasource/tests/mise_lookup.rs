@@ -77,8 +77,8 @@ async fn a_packslip_tool_lists_versions_with_dates_newest_first() {
     assert_eq!(catalog.versions[22].version, "1.58.1");
     // mise prints `17:27:39.0Z`; the Count keeps whole-second RFC 3339.
     assert_eq!(
-        catalog.versions[0].published_at.as_deref(),
-        Some("2026-11-30T17:27:39Z")
+        catalog.versions[0].published_at,
+        patchula_datasource::Published::parse("2026-11-30T17:27:39Z")
     );
     assert!(catalog.dist_tags.is_empty());
     assert_eq!(
@@ -163,7 +163,10 @@ async fn node_takes_its_lts_line_from_mise() {
         // Node publishes a date and no time.
         let newest = &catalog.versions[0];
         assert_eq!(newest.version, "27.0.0-alpha.0.2.0");
-        assert_eq!(newest.published_at.as_deref(), Some("2026-11-25T00:00:00Z"));
+        assert_eq!(
+            newest.published_at,
+            patchula_datasource::Published::parse("2026-11-25T00:00:00Z")
+        );
     }
     assert_eq!(
         replay.lookups(),
