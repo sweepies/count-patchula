@@ -133,6 +133,12 @@ See [GitHub Actions](/guide/github-actions/).
 - **The Count:** Every explicit `go.mod` requirement is maintained, indirect ones included
 - **Why:** A security fix should not wait for a direct dependency to move
 
+### Template and test POMs are not build POMs {#maven-template-poms}
+
+- **Renovate:** Reads every `pom.xml` its patterns match, including archetype templates under `src/main/resources/` and Maven Invoker tests under `src/it/`; `config:recommended` leaves out only paths with a `test` or `tests` folder
+- **The Count:** A `pom.xml` under `src/<set>/resources/` or a test source set (`src/test/`, `src/it/`, any set named for tests) is neither updated nor read for repositories, unless a `<module>` or a parent's `<relativePath>` (by default `../pom.xml`) names it
+- **Why:** Such a POM is a template or a fixture that Maven never builds, and a repository it declares would otherwise fail every Maven lookup of the real build. See [Maven and Gradle](/guide/managers/#maven-and-gradle)
+
 ### mise tools {#mise-backends}
 
 - **Renovate:** Looks each tool up through its backend's datasource, under the backend's package name

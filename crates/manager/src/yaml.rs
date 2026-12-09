@@ -62,6 +62,9 @@ pub(super) struct Scan<'a, 'b> {
     /// Anchored scalars whose aliases cannot share one update, by start,
     /// with the reason.
     conflicts: BTreeMap<usize, &'static str>,
+    /// Scalars left alone for a reason of their own, such as the image of a
+    /// Compose service that builds it.
+    skipped: Vec<Skipped>,
 }
 /// Why an anchored version that aliases use for different packages is not
 /// updated.
@@ -69,6 +72,20 @@ const SHARED: &str = "the value is shared through a YAML anchor whose aliases us
 /// Why an anchored tag that images with digests of their own share is not
 /// updated: moving it would leave every digest but one behind.
 const SHARED_DIGEST: &str = "the tag is shared through a YAML anchor by images whose digests are kept apart, so moving it would leave a digest behind that no longer matches it; give each image its own tag";
+/// Why the image of a Compose service with `build` is not looked up: Compose
+/// builds it and tags it with that name, so the name usually names nothing
+/// on a registry.
+const BUILT_LOCALLY: &str = "the service builds this image locally (`build`), so its name is the tag Compose gives the build, not an image to pull";
+/// Whether a Compose service builds its image: `build` is a context path or
+/// a build definition (the Compose specification's two forms). An empty or
+/// null `build` builds nothing, as Renovate reads it.
+fn built_locally(service: &Value) -> bool {
+    match service.get("build") {
+        Some(Value::String(context)) => !context.is_empty(),
+        Some(Value::Mapping(_)) => true,
+        _ => false,
+    }
+}
 /// Why a Helm values image is not updated when its tag holds a digest and
 /// so does a `digest` key beside it.
 const TWO_DIGESTS: &str = "the image has a digest after its tag and another in the `digest` key beside it, so it is unclear which one the chart reads; keep one of them";
@@ -116,6 +133,16 @@ impl Scan<'_, '_> {
             self.conflicts.entry(start).or_insert(SHARED_DIGEST);
         }
     }
+    /// Records `value`, the scalar at `pointer`, as left alone for `reason`.
+    fn skip(&mut self, value: &str, pointer: &str, reason: &str) {
+        self.skipped.push(Skipped {
+            manager: self.manager,
+            file: self.path.into(),
+            line: self.location(pointer).ok().map(|location| location.line),
+            value: value.into(),
+            reason: reason.into(),
+        });
+    }
     /// The start of the scalar at `pointer` when a dependency was recorded
     /// there.
     fn seen_at(&self, pointer: &str) -> Option<usize> {
@@ -125,7 +152,7 @@ impl Scan<'_, '_> {
     /// The dependencies found, and the scalars left alone with the reason,
     /// such as an anchor whose aliases name different packages.
     fn finish(mut self) -> (Vec<Dependency>, Vec<Skipped>) {
-        let mut skipped = Vec::new();
+        let mut skipped = std::mem::take(&mut self.skipped);
         let (path, text, manager) = (self.path, self.text, self.manager);
         let conflicts = std::mem::take(&mut self.conflicts);
         self.out.retain(|dep| {
@@ -324,6 +351,7 @@ pub(super) fn extract(
         out: Vec::new(),
         seen: BTreeMap::new(),
         conflicts: BTreeMap::new(),
+        skipped: Vec::new(),
     };
     let bundle = flux_bundle::generated(text);
     if manager == Manager::Flux
@@ -358,14 +386,15 @@ pub(super) fn extract(
                 if let Some(services) = doc.get("services").and_then(Value::as_mapping) {
                     for (name, service) in services {
                         if let Some(image) = get(service, "image") {
-                            scan.image(
-                                &image,
-                                &format!(
-                                    "{pointer}/services/{}/image",
-                                    name.as_str().unwrap_or("?")
-                                ),
-                                DigestField::Reference,
-                            )?;
+                            let image_pointer = format!(
+                                "{pointer}/services/{}/image",
+                                name.as_str().unwrap_or("?")
+                            );
+                            if built_locally(service) {
+                                scan.skip(&image, &image_pointer, BUILT_LOCALLY);
+                            } else {
+                                scan.image(&image, &image_pointer, DigestField::Reference)?;
+                            }
                         }
                     }
                 }

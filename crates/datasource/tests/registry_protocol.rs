@@ -500,6 +500,32 @@ async fn validator_free_tags_are_compact_and_survive_a_new_client() {
     );
 }
 
+/// docker.elastic.co answers any page in about the same time, so its tags
+/// are asked for in one page large enough for its biggest images.
+#[tokio::test]
+async fn docker_elastic_co_tags_are_read_in_one_request() {
+    let url = "https://docker.elastic.co/v2/elasticsearch/elasticsearch/tags/list?n=100000";
+    let steps = Arc::new(Steps(Mutex::new(VecDeque::from([(
+        url.into(),
+        response(
+            200,
+            r#"{"tags":["8.15.0","8.15.0-31eb4c2b-SNAPSHOT","9.0.0"]}"#,
+            &[],
+        ),
+    )]))));
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = client(steps.clone(), dir.path())
+        .await
+        .lookup(&patchula_config::PackageId::public(
+            Source::Docker,
+            "docker.elastic.co/elasticsearch/elasticsearch",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(catalog.versions.len(), 3);
+    assert!(steps.0.lock().unwrap().is_empty());
+}
+
 /// A lookup that lists no unversioned names keeps only the tags a version
 /// scheme could read, across pages that hold none of them; an `extract`
 /// lookup (every name) reads the pages again under its own representation
@@ -1473,9 +1499,10 @@ async fn basic_credentials_reach_a_token_service_on_the_registry_origin_only() {
     assert!(steps.0.lock().unwrap().is_empty());
 }
 
-/// A realm on the registry's host but another port, Docker Hub's auth host
-/// at another path, or a GitLab token path off port 443 is not one of the
-/// registry's token services: it is refused before any request to it.
+/// A realm on the registry's host but another port, a host under another
+/// registrable domain, a sibling host over plain HTTP, or a GitLab token
+/// path off port 443 is not one of the registry's token services: it is
+/// refused before any request to it, naming the token service.
 #[tokio::test]
 async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
     for (image, manifest, realm) in [
@@ -1487,7 +1514,23 @@ async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
         (
             "docker.io/library/app",
             "https://registry-1.docker.io/v2/library/app/manifests/1.0",
-            "https://auth.docker.io/elsewhere",
+            "https://auth.docker.com/token",
+        ),
+        (
+            "registry.acme.dev/team/app",
+            "https://registry.acme.dev/v2/team/app/manifests/1.0",
+            "http://auth.acme.dev/token",
+        ),
+        (
+            "registry.acme.dev/team/app",
+            "https://registry.acme.dev/v2/team/app/manifests/1.0",
+            "https://auth.acme.dev:8443/token",
+        ),
+        // `github.io` is a public suffix: its hosts are not siblings.
+        (
+            "acme.github.io/team/app",
+            "https://acme.github.io/v2/team/app/manifests/1.0",
+            "https://evil.github.io/token",
         ),
         (
             "registry.gitlab.acme.dev/team/app",
@@ -1524,15 +1567,75 @@ async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
                 .collect(),
         )));
         let dir = tempfile::tempdir().unwrap();
+        let refused = auth_client(steps.clone(), dir.path())
+            .await
+            .registry_digest(image, "1.0")
+            .await;
         assert!(
-            auth_client(steps.clone(), dir.path())
-                .await
-                .registry_digest(image, "1.0")
-                .await
-                .is_err(),
-            "{realm}"
+            matches!(
+                &refused,
+                Err(patchula_datasource::Error::RefusedRealm { realm: named, .. })
+                    if realm.starts_with(named.as_str())
+            ),
+            "{realm}: {refused:?}"
         );
         assert!(steps.0.lock().unwrap().is_empty(), "{realm}");
+    }
+}
+
+/// A token service on a sibling host of the registry, under the same
+/// registrable domain, is asked for an anonymous token: neither the
+/// registry's credentials nor an entry of the token service's own reach it.
+#[tokio::test]
+async fn a_sibling_token_service_mints_anonymous_tokens_and_never_receives_credentials() {
+    let manifest = "https://docker.elastic.co/v2/elasticsearch/elasticsearch/manifests/8.15.0";
+    let realm = "https://docker-auth.elastic.co/auth";
+    let digest = format!("sha256:{}", "9".repeat(64));
+    for (credentials, first) in [
+        (Vec::new(), None),
+        (
+            vec![
+                basic("https://docker.elastic.co", "reg", "reg-secret"),
+                basic("https://docker-auth.elastic.co", "ci", "hunter2"),
+            ],
+            Some("Basic cmVnOnJlZy1zZWNyZXQ=".to_owned()),
+        ),
+    ] {
+        let steps = Arc::new(AuthSteps(Mutex::new(VecDeque::from([
+            (
+                manifest.to_owned(),
+                first,
+                response(
+                    401,
+                    "",
+                    &[(
+                        "www-authenticate",
+                        &format!(r#"Bearer realm="{realm}",service="token-service""#),
+                    )],
+                ),
+            ),
+            // No authorization header at all.
+            (
+                format!(
+                    "{realm}?service=token-service&scope=repository%3Aelasticsearch%2Felasticsearch%3Apull"
+                ),
+                None,
+                response(200, r#"{"token":"anonymous","expires_in":300}"#, &[]),
+            ),
+            (
+                manifest.to_owned(),
+                Some("Bearer anonymous".to_owned()),
+                response(200, "", &[("docker-content-digest", digest.as_str())]),
+            ),
+        ]))));
+        let dir = tempfile::tempdir().unwrap();
+        let read = auth_client_with(steps.clone(), dir.path(), credentials)
+            .await
+            .registry_digest("docker.elastic.co/elasticsearch/elasticsearch", "8.15.0")
+            .await
+            .unwrap();
+        assert_eq!(read, digest);
+        assert!(steps.0.lock().unwrap().is_empty());
     }
 }
 

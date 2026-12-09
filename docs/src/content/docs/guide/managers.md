@@ -591,7 +591,10 @@ stage aliases; `scratch` and references to earlier stages are skipped. Heredoc
 bodies are not instructions. As in BuildKit, a heredoc opens only at a whole
 unquoted word (`<<EOF`, `<<-EOF`, `<<"EOF"`), not at a here-string (`<<<word`)
 or inside quotes. Compose
-reads each service's `image`. Kubernetes reads workload images, Kustomize its
+reads each service's `image`, except a service with `build` (a context path
+or a build definition), which is skipped with the reason: Compose builds that
+image and tags it with the name, so the name is usually on no registry, as
+Renovate skips it too. Kubernetes reads workload images, Kustomize its
 `images` and `helmCharts` transforms, Flux its repositories and releases (including
 `OCIRepository` `spec.ref.digest`, updating an existing digest or adding one beside
 `spec.ref.tag` when `imageDigests` is enabled), and
@@ -739,7 +742,13 @@ feature key (`ghcr.io/devcontainers/features/node:1`).
 
 Maven reads `parent`, `dependencies`, `dependencyManagement`, build `plugins`,
 `pluginManagement` and `extensions`. A `${property}` version is edited where the
-property is defined.
+property is defined. A `pom.xml` under `src/<set>/resources/` or a test
+source set (`src/test/`, `src/it/`, or any set named for tests, such as
+`integrationTest` or `integration-test`) is a template, such as an
+archetype's, or a test fixture: it is neither updated nor read for
+repositories, unless a `<module>` or a parent's `<relativePath>` names it,
+or it is at `../pom.xml` from a POM whose parent has no `<relativePath>`,
+where Maven looks by default.
 
 Gradle reads version catalogs, literal coordinates, `group:/name:/version:`
 notation and `id "…" version "…"` plugins in every Gradle script. It resolves

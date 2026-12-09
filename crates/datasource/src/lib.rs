@@ -81,6 +81,13 @@ pub enum Error {
     Invalid,
     #[error("{0}")]
     Registry(String),
+    /// A registry's 401 named a token service the Count does not ask: not
+    /// on the registry's origin, not one of its known token services, and
+    /// not an HTTPS host on port 443 under the registry's registrable domain.
+    #[error(
+        "the registry {registry} names the token service {realm}, which the Count does not ask for a token: it is neither the registry's own nor an HTTPS host under the registry's domain"
+    )]
+    RefusedRealm { registry: String, realm: String },
     #[error("registry rate limit reached; retry after {0} seconds")]
     RateLimit(u64),
     #[error(
@@ -136,7 +143,8 @@ impl Error {
             | Error::Nix(_)
             | Error::PklDerived
             | Error::Invalid
-            | Error::Registry(_) => LookupErrorKind::Other,
+            | Error::Registry(_)
+            | Error::RefusedRealm { .. } => LookupErrorKind::Other,
         }
     }
 }

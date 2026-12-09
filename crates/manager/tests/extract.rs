@@ -311,6 +311,74 @@ fn yaml_managers_share_a_parse_and_leave_lockfiles_alone() {
     );
 }
 
+/// A Compose service with `build` tags its own build with `image`, so that
+/// name is skipped, whichever form `build` takes; a service without one, or
+/// with an empty one, is looked up.
+#[test]
+fn compose_services_that_build_their_image_are_skipped() {
+    let defaults = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        std::collections::BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"".into(),
+        )]),
+    )
+    .unwrap();
+    let scanner = Scanner::new(&defaults).unwrap();
+    let compose = "services:
+  app:
+    build: .
+    image: sail-8.5/app
+  proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    image: grafana-proxy:dev
+  inline:
+    build:
+      dockerfile_inline: FROM scratch
+    image: example/inline:1.0
+  empty:
+    build: \"\"
+    image: redis:7.4.0
+  db:
+    image: postgres:16.4
+";
+    let files = read_files([("compose.yml".into(), compose.into())]);
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["postgres", "redis"]);
+    let mut skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.manager, s.file.as_str(), s.line, s.value.as_str()))
+        .collect();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            (Manager::Compose, "compose.yml", Some(4), "sail-8.5/app"),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(9),
+                "grafana-proxy:dev"
+            ),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(13),
+                "example/inline:1.0"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn unparseable_files_are_skipped_with_a_warning() {
     let defaults = patchula_config::load_files(
@@ -4420,6 +4488,96 @@ fn maven_lookups_fail_when_any_build_file_names_another_repository() {
         "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version><relativePath>base.pom</relativePath></parent>",
     );
     let mirror = "<settings><mirrors><mirror><id>acme</id><mirrorOf>*</mirrorOf><url>https://repo.acme.dev/maven</url></mirror></mirrors></settings>";
+    // A template or test POM, such as an archetype's, is no build POM: its
+    // repository does not count and its dependencies are not extracted.
+    for template in [
+        "streams/quickstart/java/src/main/resources/archetype-resources/pom.xml",
+        "src/test/resources/projects/basic/pom.xml",
+        "plugin/src/it/simple/pom.xml",
+        "src/test/pom.xml",
+        "src/integration-test/pom.xml",
+    ] {
+        let files: Files = [("pom.xml", plain.as_str()), (template, private.as_str())]
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), fixture(text)))
+            .collect();
+        let mut config = config();
+        config.managers = vec![Manager::Maven];
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        let mut found: Vec<_> = extraction
+            .dependencies
+            .iter()
+            .map(|d| (d.file.as_str(), d.registry.is_some()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("pom.xml", false)], "{template}");
+    }
+    // One that the build names as a module is one of its POMs after all.
+    let template_module = pom("<modules><module>src/it/simple</module></modules>");
+    let files: Files = [
+        ("pom.xml", template_module.as_str()),
+        ("src/it/simple/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Maven];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true), ("src/it/simple/pom.xml", true)]);
+    // So is the parent such a module finds at Maven's default `../pom.xml`
+    // when its `<parent>` names no `<relativePath>`: its repository fails the
+    // build's lookups. (`test` folders are excluded from extraction by
+    // default, so only the root POM's dependencies are listed.)
+    let test_module = pom("<modules><module>src/test/app</module></modules>");
+    let child = pom(
+        "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version></parent>",
+    );
+    let files: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+        ("src/test/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true)]);
+    // The scanner asks for that parent once the module is read.
+    let scanner = Scanner::new(&config).unwrap();
+    let read: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    assert_eq!(
+        scanner.more(&read, ["src/test/pom.xml", "src/test/other/pom.xml"]),
+        ["src/test/pom.xml"]
+    );
     for files in [
         vec![("pom.xml", private.as_str())],
         vec![("pom.xml", profile.as_str())],
@@ -4519,6 +4677,38 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         ),
     ];
     assert_eq!(lookup(&included), None);
+    // An included build's packages, imports and qualified names that hold
+    // a repository word are names, not calls, and its tests are not build
+    // logic.
+    let names = [
+        ("build.gradle.kts", plain.as_str()),
+        ("settings.gradle", "includeBuild 'api-checker'\n"),
+        (
+            "api-checker/build.gradle",
+            "plugins { id 'java' }\nrepositories { mavenCentral() }\n",
+        ),
+        (
+            "api-checker/src/main/java/org/apache/kafka/maven/CheckerMojo.java",
+            "package org.apache.kafka.maven;\n\nimport org.apache.maven.plugin.AbstractMojo;\nimport static org.apache.maven.plugins.annotations.LifecyclePhase.*;\n\nclass CheckerMojo extends AbstractMojo {\n    org.apache.maven.project.MavenProject project;\n    Object o = org.apache.ivy.Ivy.class;\n}\n",
+        ),
+        (
+            "api-checker/src/main/kotlin/Names.kt",
+            "package org.example.maven\nimport org.apache.maven.model.Model as M\nval x = 1\n",
+        ),
+        (
+            "api-checker/src/test/java/org/apache/kafka/maven/ParityTest.java",
+            "package org.apache.kafka.maven;\nclass ParityTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/java/org/apache/kafka/maven/ItTest.java",
+            "class ItTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/resources/sample/build.gradle",
+            "repositories { maven { url 'https://repo.acme.dev' } }\n",
+        ),
+    ];
+    assert_eq!(lookup(&names), None);
     // A plugin id in backticks, and a script applied by name, are read.
     let applied = [
         ("build.gradle.kts", plain.as_str()),
@@ -4635,6 +4825,52 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         vec![
             ("build.gradle.kts", plain.as_str()),
             ("gradle/composite.gradle", "includeBuild 'tools'\n"),
+        ],
+        // Calls after a `.`, and calls beside package and import statements,
+        // still count.
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle",
+                "repositories.maven { url 'https://repo.acme.dev' }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "project.repositories.flatDir dirs: 'lib'\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "repositories { flatDir dirs: 'lib' }\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle",
+                "repositories { ivy { url 'https://ivy.acme.dev' } }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle.kts",
+                "import org.gradle.api.Project\nrepositories { maven(\"https://repo.acme.dev\") }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("settings.gradle", "includeBuild 'logic'\n"),
+            (
+                "logic/src/main/java/org/acme/maven/Repos.java",
+                "package org.acme.maven; import org.gradle.api.Project;\nclass Repos { void f(Project p) { p.getRepositories().maven(r -> {}); } }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle.kts",
+                "import(repositories.maven(\"https://repo.acme.dev\"))\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),

@@ -275,13 +275,19 @@ until shortly before they expire. A token comes from the registry's own origin,
 except Docker Hub's from `auth.docker.io/token`, and a GitLab registry's
 (`registry.gitlab.com`, or `registry.<instance>` when self-hosted) from its
 GitLab instance's `/jwt/auth`, including a self-hosted registry on a port of
-the instance (`gitlab.example.com:5050`). A token service anywhere else is
-refused before any request reaches it. That includes a token service on
-another port of the registry's host, such as `registry:2` with
-cesanta/docker_auth on `:5001`, which therefore does not work. Docker Hub and
+the instance (`gitlab.example.com:5050`). A token service on another host
+under the registry's registrable domain (its eTLD+1 by the Public Suffix
+List), over HTTPS on port 443, gives anonymous tokens only, and no
+credentials ever go to it: `docker.elastic.co` takes its tokens from
+`docker-auth.elastic.co`. A token service anywhere else is refused before
+any request reaches it, and the lookup fails naming it. That includes a
+token service on another port of the registry's host, such as `registry:2`
+with cesanta/docker_auth on `:5001`, which therefore does not work. Docker Hub and
 GHCR anonymous tokens are fetched before the first read of an image, rather
 than after the registry refuses it. Docker Hub lists an image's tags in one
-request of up to 50,000; other registries are read 1,000 tags a page.
+request of up to 50,000, and docker.elastic.co, which takes about as long
+for any page, in one of up to 100,000; other registries are read 1,000 tags
+a page.
 
 An image or OCI catalog keeps only the tags some versioning scheme could read:
 past any leading `v`, `V` or whitespace, the tag starts with a digit. Tags
@@ -596,13 +602,20 @@ dependency's `registry`:
   artifact comes from: any other repository anywhere fails every lookup of
   that build system, since private Maven repositories are not read yet.
   For Maven, that is a `repository`, `pluginRepository` or `mirror` other
-  than Central's or Google's in any POM or profile (including POMs a
+  than Central's or Google's in any build POM or profile (including POMs a
   `<module>`, a parent's `<relativePath>` or `.mvn/maven.config` names),
   or in any file named `*settings.xml` in the repository or named by
-  `.mvn/maven.config`; one in `distributionManagement` does not count. For
+  `.mvn/maven.config`; one in `distributionManagement` does not count, nor
+  does one in a template or test POM (see [Maven and
+  Gradle](/guide/managers/#maven-and-gradle)). For
   Gradle, the Count reads every script, the sources in `buildSrc`,
   `build-logic`, `build-conventions` and `gradle/plugins`, and everything
-  the settings include and the scripts apply. `mavenCentral()`, `google()`,
+  the settings include and the scripts apply, leaving out test and resource
+  source sets (`src/test/`, `src/integration-test/`, `src/<set>/resources/`
+  and the like), which test
+  build logic rather than make it up. A repository word that is part of a
+  name, such as `org.apache.maven` in a `package` or `import` statement or
+  in a qualified type name, is not a call. `mavenCentral()`, `google()`,
   `gradlePluginPortal()` and `jcenter()` are fine, without a body, while
   `maven`, `ivy`, `flatDir`, `mavenLocal`, `exclusiveContent` or a
   custom `ArtifactRepository` outside a `publishing` block fails every
