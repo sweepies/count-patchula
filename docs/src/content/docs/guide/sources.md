@@ -275,13 +275,19 @@ until shortly before they expire. A token comes from the registry's own origin,
 except Docker Hub's from `auth.docker.io/token`, and a GitLab registry's
 (`registry.gitlab.com`, or `registry.<instance>` when self-hosted) from its
 GitLab instance's `/jwt/auth`, including a self-hosted registry on a port of
-the instance (`gitlab.example.com:5050`). A token service anywhere else is
-refused before any request reaches it. That includes a token service on
-another port of the registry's host, such as `registry:2` with
-cesanta/docker_auth on `:5001`, which therefore does not work. Docker Hub and
+the instance (`gitlab.example.com:5050`). A token service on another host
+under the registry's registrable domain (its eTLD+1 by the Public Suffix
+List), over HTTPS on port 443, gives anonymous tokens only, and no
+credentials ever go to it: `docker.elastic.co` takes its tokens from
+`docker-auth.elastic.co`. A token service anywhere else is refused before
+any request reaches it, and the lookup fails naming it. That includes a
+token service on another port of the registry's host, such as `registry:2`
+with cesanta/docker_auth on `:5001`, which therefore does not work. Docker Hub and
 GHCR anonymous tokens are fetched before the first read of an image, rather
 than after the registry refuses it. Docker Hub lists an image's tags in one
-request of up to 50,000; other registries are read 1,000 tags a page.
+request of up to 50,000, and docker.elastic.co, which takes about as long
+for any page, in one of up to 100,000; other registries are read 1,000 tags
+a page.
 
 An image or OCI catalog keeps only the tags some versioning scheme could read:
 past any leading `v`, `V` or whitespace, the tag starts with a digit. Tags

@@ -65,6 +65,20 @@ It may not:
 - **Scope credentials, don't strip them.** Give each lookup the narrowest
   credential its repository is entitled to. Don't withhold that credential
   because a repository-chosen host could see it.
+- **Registry credentials stay with their registry.** A container
+  registry's 401 names the token service to ask, and the repository picks
+  the registry, so the token service is the repository's choice too. A
+  registry's operator credentials go only to a token service on the
+  registry's own origin, or to Docker Hub's `auth.docker.io` and
+  gitlab.com's `/jwt/auth` for their own registries; a self-hosted GitLab
+  instance's `/jwt/auth` gets only the credentials of an operator entry of
+  its own. Any other HTTPS token service on port 443 whose host shares the
+  registry's registrable domain (its eTLD+1 by the Public Suffix List, as
+  `docker-auth.elastic.co` does `docker.elastic.co`'s) is asked for an
+  anonymous token only, with no credentials at all, even from an operator
+  entry of its own: whoever runs the registry's domain runs that host, and
+  an anonymous request carries nothing. Every other token service is
+  refused before any request reaches it, and the lookup fails naming it.
 - **Never run code a repository chose.** Plugin backends, lifecycle scripts,
   hooks, build backends and the like stay off for every repository. When a
   lock cannot be regenerated without running such code, the update that

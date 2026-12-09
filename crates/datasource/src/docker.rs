@@ -70,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 13, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 14, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {
@@ -92,6 +92,11 @@ impl ImageConfig {
 enum RealmTrust {
     /// Not a token service of this registry: no request goes to it.
     Refused,
+    /// A token service on a sibling host of the registry, under the same
+    /// registrable domain (`docker-auth.elastic.co` for `docker.elastic.co`).
+    /// It is asked for anonymous tokens only: no credentials go to it, not
+    /// even from an operator entry of its own.
+    Anonymous,
     /// A token service of this registry. It gets only credentials from an
     /// operator entry of its own.
     Tokens,
@@ -105,8 +110,10 @@ enum RealmTrust {
 /// Hub's auth.docker.io, or gitlab.com for its registry. A self-hosted
 /// GitLab's registry at `registry.<instance>`, or on a port of the instance
 /// (`<instance>:5050`), takes tokens from `<instance>/jwt/auth`, which needs
-/// its own entry for credentials. Every realm is HTTPS with no userinfo, and
-/// every realm off the registry's origin is on port 443.
+/// its own entry for credentials. Any other realm on a host under the
+/// registry's registrable domain (its eTLD+1 by the Public Suffix List) is
+/// asked for anonymous tokens only. Every realm is HTTPS with no userinfo,
+/// and every realm off the registry's origin is on port 443.
 fn realm_trust(host: &str, realm: &Url) -> RealmTrust {
     if realm.scheme() != "https" || !realm.username().is_empty() || realm.password().is_some() {
         return RealmTrust::Refused;
@@ -132,9 +139,16 @@ fn realm_trust(host: &str, realm: &Url) -> RealmTrust {
         && path == "/jwt/auth"
     {
         RealmTrust::Tokens
+    } else if registrable(&registry).is_some() && registrable(&registry) == registrable(realm) {
+        RealmTrust::Anonymous
     } else {
         RealmTrust::Refused
     }
+}
+/// The registrable domain of `url`'s host by the Public Suffix List: none
+/// for an IP address or a host that is itself a public suffix.
+fn registrable(url: &Url) -> Option<&str> {
+    psl::domain_str(url.domain()?)
 }
 /// The token service and `service` a registry's 401 always names, for the
 /// registries whose anonymous tokens are minted before the first read.
@@ -174,14 +188,18 @@ fn challenge(response: &patchula_http::Response) -> Result<(Url, Option<String>)
     Ok((realm, fields.get("service").map(|v| (*v).to_owned())))
 }
 /// The first `tags/list` page of an image. Docker Hub returns every tag of
-/// even its largest repositories in one page of `n=50000`; GHCR answers 100
-/// without `n`, ECR Public rejects `n=10000` and Quay caps pages at 100, so
-/// every other registry asks for 1000. Either way `Link` names the next page.
+/// even its largest repositories in one page of `n=50000`. docker.elastic.co
+/// takes about 13 seconds for any page, whatever its size, and lists tens of
+/// thousands of snapshot tags per image (50,774 for elasticsearch in
+/// December 2026), so it is asked for `n=100000`, which it answers in full.
+/// GHCR answers 100 without `n`, ECR Public rejects `n=10000` and Quay caps
+/// pages at 100, so every other registry asks for 1000. Either way `Link`
+/// names the next page.
 fn tags_url(host: &str, path: &str) -> Result<Url> {
-    let n = if host == "registry-1.docker.io" {
-        50_000
-    } else {
-        1000
+    let n = match host {
+        "registry-1.docker.io" => 50_000,
+        "docker.elastic.co" => 100_000,
+        _ => 1000,
     };
     Url::parse(&format!("https://{host}/v2/{path}/tags/list?n={n}")).map_err(|_| Error::Invalid)
 }
@@ -202,7 +220,7 @@ fn oci_catalog(tags: Vec<String>) -> Catalog {
 /// The persisted anonymous pull token: the code that picks and expires the
 /// bearer out of a token answer is its compaction, so it carries its own
 /// version like a `Derived` and `tests/derived-versions.tsv` guards it.
-pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 13);
+pub(crate) const PULL_TOKEN_REPRESENTATION: (&str, u32) = ("anonymous-registry-pull-token", 14);
 fn token_key(host: &str, path: &str) -> Result<HttpKey> {
     Ok(HttpKey::new(
         "GET",
@@ -362,11 +380,11 @@ fn compact_tags<K: Keep>(
 /// Every tag of a `tags/list` page, for a lookup whose `extract` pattern
 /// may read any of them. Public: tests read the cache key from it.
 pub const OCI_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-tags", 13, compact_tags::<Every>);
+    patchula_http::Derived::new("oci-tags", 14, compact_tags::<Every>);
 /// The tags of a `tags/list` page some version scheme could read
 /// ([`versionlike`]), for every other lookup.
 pub(crate) const OCI_VERSION_TAGS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-version-tags", 5, compact_tags::<Versions>);
+    patchula_http::Derived::new("oci-version-tags", 6, compact_tags::<Versions>);
 
 /// What a walk of `tags/list` pages read.
 #[derive(Default)]
@@ -417,7 +435,7 @@ pub(crate) enum CursorShare {
 }
 impl State for Cursor {
     const NAMESPACE: &'static str = "ghcr-tag-cursor";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     // Code-versioned: the stored tags are the ones this build's
     // `versionlike` keeps.
     const CODE_VERSIONED: bool = true;
@@ -705,7 +723,10 @@ impl Client {
     ) -> Result<Pull> {
         let trust = realm_trust(host, &realm);
         if trust == RealmTrust::Refused {
-            return Err(Error::Invalid);
+            return Err(Error::RefusedRealm {
+                registry: host.to_owned(),
+                realm: realm.origin().ascii_serialization(),
+            });
         }
         realm.set_query(None);
         if let Some(service) = service {
@@ -718,9 +739,13 @@ impl Client {
         let trusted_realm = trust == RealmTrust::Credentials;
         // Only a registry with its own entry gets an account token, so its
         // answers are always cached under that entry, never anonymously.
-        let realm_entry = self.http.credential(realm.as_str()).cloned();
-        let source =
-            entry.and_then(|entry| realm_entry.as_ref().or(trusted_realm.then_some(entry)));
+        // A sibling host's token service gets no credentials at all.
+        let realm_entry = (trust != RealmTrust::Anonymous)
+            .then(|| self.http.credential(realm.as_str()).cloned())
+            .flatten();
+        let source = entry
+            .filter(|_| trust != RealmTrust::Anonymous)
+            .and_then(|entry| realm_entry.as_ref().or(trusted_realm.then_some(entry)));
         let credentials = match source.map(|entry| &entry.auth) {
             Some(patchula_http::Auth::Basic { username, password }) => {
                 Some((username.as_str(), password.as_str()))
