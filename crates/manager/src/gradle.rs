@@ -363,7 +363,8 @@ pub(crate) fn build_logic(path: &str) -> bool {
                 .any(|(at, _)| at == 0 || path.as_bytes()[at - 1] == b'/')
         })
     };
-    ((leaf.ends_with(".gradle") || leaf.ends_with(".gradle.kts")) || logic_source(path) && in_logic())
+    ((leaf.ends_with(".gradle") || leaf.ends_with(".gradle.kts"))
+        || logic_source(path) && in_logic())
         && !fixture(path)
 }
 

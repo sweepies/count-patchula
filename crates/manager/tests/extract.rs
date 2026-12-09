@@ -363,8 +363,18 @@ fn compose_services_that_build_their_image_are_skipped() {
         skipped,
         [
             (Manager::Compose, "compose.yml", Some(4), "sail-8.5/app"),
-            (Manager::Compose, "compose.yml", Some(9), "grafana-proxy:dev"),
-            (Manager::Compose, "compose.yml", Some(13), "example/inline:1.0"),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(9),
+                "grafana-proxy:dev"
+            ),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(13),
+                "example/inline:1.0"
+            ),
         ]
     );
 }
@@ -4517,7 +4527,12 @@ fn maven_lookups_fail_when_any_build_file_names_another_repository() {
     let mut found: Vec<_> = extraction
         .dependencies
         .iter()
-        .map(|d| (d.file.as_str(), fails(d.registry.as_ref().map(|r| r.recorded().to_owned()))))
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
         .collect();
     found.sort();
     assert_eq!(found, [("pom.xml", true), ("src/it/simple/pom.xml", true)]);
@@ -4541,7 +4556,12 @@ fn maven_lookups_fail_when_any_build_file_names_another_repository() {
     let mut found: Vec<_> = extraction
         .dependencies
         .iter()
-        .map(|d| (d.file.as_str(), fails(d.registry.as_ref().map(|r| r.recorded().to_owned()))))
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
         .collect();
     found.sort();
     assert_eq!(found, [("pom.xml", true)]);
@@ -4810,7 +4830,10 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         // still count.
         vec![
             ("build.gradle.kts", plain.as_str()),
-            ("other.gradle", "repositories.maven { url 'https://repo.acme.dev' }\n"),
+            (
+                "other.gradle",
+                "repositories.maven { url 'https://repo.acme.dev' }\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
@@ -4822,7 +4845,10 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
-            ("other.gradle", "repositories { ivy { url 'https://ivy.acme.dev' } }\n"),
+            (
+                "other.gradle",
+                "repositories { ivy { url 'https://ivy.acme.dev' } }\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
@@ -4841,7 +4867,10 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
-            ("other.gradle.kts", "import(repositories.maven(\"https://repo.acme.dev\"))\n"),
+            (
+                "other.gradle.kts",
+                "import(repositories.maven(\"https://repo.acme.dev\"))\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),

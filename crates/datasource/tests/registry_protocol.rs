@@ -507,7 +507,11 @@ async fn docker_elastic_co_tags_are_read_in_one_request() {
     let url = "https://docker.elastic.co/v2/elasticsearch/elasticsearch/tags/list?n=100000";
     let steps = Arc::new(Steps(Mutex::new(VecDeque::from([(
         url.into(),
-        response(200, r#"{"tags":["8.15.0","8.15.0-31eb4c2b-SNAPSHOT","9.0.0"]}"#, &[]),
+        response(
+            200,
+            r#"{"tags":["8.15.0","8.15.0-31eb4c2b-SNAPSHOT","9.0.0"]}"#,
+            &[],
+        ),
     )]))));
     let dir = tempfile::tempdir().unwrap();
     let catalog = client(steps.clone(), dir.path())
