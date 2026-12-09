@@ -2233,6 +2233,205 @@ async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
     patchula_testkit::transcripts::check(&transcripts());
 }
 
+#[tokio::test]
+async fn deliveries_outside_the_allowlists_never_track_or_read_visibility() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    {
+        let mut state = github.state();
+        state.installations = vec![1, 2];
+        state.repo_mut().installed = true;
+        state.repo_mut().private = false;
+    }
+    let transport: Arc<dyn Transport> = github.clone();
+    let make_state = |settings: Settings| async {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let runner = Arc::new(Engines {
+            app: lookup_app(transport.clone(), 1),
+            transport: transport.clone(),
+            cache: cache.clone(),
+            engines: Mutex::new(BTreeMap::new()),
+            writers: Default::default(),
+            repositories: Default::default(),
+            pulls: Default::default(),
+            records: Arc::new(tokio::sync::Semaphore::new(RECORD_PERMITS as usize)),
+            record_tasks: Mutex::new(JoinSet::new()),
+            recheck: None,
+            bot_login: "patchula[bot]".into(),
+            derived_url: None,
+            signs_in: false,
+        });
+        Webhook::new(
+            cache,
+            Reload::new(settings),
+            "patchula[bot]".into(),
+            b"test-only-secret".to_vec(),
+        )
+        .with_visibility(runner)
+    };
+    let send =
+        |router: Router, state: Webhook, event: &'static str, id: &'static str, payload: &Value| {
+            let body = serde_json::to_vec(payload).unwrap();
+            async move {
+                let response = router.oneshot(request(body, event, id)).await.unwrap();
+                assert!(response.status().is_success(), "{event} {id}");
+                state.acknowledgements.drain(Duration::from_secs(60)).await;
+            }
+        };
+
+    // Disallowed installation: private -> public, removed, and renamed
+    // deliveries neither insert/remove rows nor mint tokens / read visibility.
+    let mut denied_installation = settings();
+    denied_installation.server.allowed_installations = vec![2];
+    let state = make_state(denied_installation).await;
+    state
+        .cache
+        .repositories_delivered(2, vec![("allowed/repo".into(), true)])
+        .await
+        .unwrap();
+    let app = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let mut privatized = payload();
+    privatized["action"] = json!("privatized");
+    privatized["repository"]["private"] = json!(true);
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-priv",
+        &privatized,
+    )
+    .await;
+    let mut publicized = payload();
+    publicized["action"] = json!("publicized");
+    publicized["repository"]["private"] = json!(false);
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-pub",
+        &publicized,
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "installation_repositories",
+        "denied-removed",
+        &json!({"action": "removed", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repositories_removed": [{"full_name": "allowed/repo"}]}),
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-renamed",
+        &json!({"action": "renamed", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repository": {"full_name": "allowed/renamed", "private": false},
+            "changes": {"repository": {"name": {"from": "repo"}}}}),
+    )
+    .await;
+    assert!(
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .is_none(),
+        "disallowed installation must not write server_repositories"
+    );
+    assert!(
+        state
+            .cache
+            .repository("allowed/repo")
+            .await
+            .unwrap()
+            .is_some(),
+        "disallowed installation must not remove an allowed installation's row"
+    );
+    assert!(
+        github.requests().is_empty(),
+        "disallowed installation must make no GitHub requests, got {:?}",
+        github.requests()
+    );
+
+    // Allowed installation, disallowed repository: private -> public neither
+    // tracks the repository nor reads its visibility; an allowlisted
+    // repository on the same installation still does.
+    let mut denied_repo = settings();
+    denied_repo.server.allowed_installations = vec![1];
+    denied_repo.server.allowed_repositories = vec!["owner/repo".into()];
+    let state = make_state(denied_repo).await;
+    let app = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let mut other_priv = privatized.clone();
+    other_priv["repository"]["full_name"] = json!("owner/other");
+    let mut other_pub = publicized.clone();
+    other_pub["repository"]["full_name"] = json!("owner/other");
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "repo-priv",
+        &other_priv,
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "repo-pub",
+        &other_pub,
+    )
+    .await;
+    assert!(
+        state
+            .cache
+            .repository("owner/other")
+            .await
+            .unwrap()
+            .is_none(),
+        "disallowed repository must not write server_repositories"
+    );
+    assert!(
+        github.requests().is_empty(),
+        "disallowed repository must make no GitHub requests, got {:?}",
+        github.requests()
+    );
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "allowed-priv",
+        &privatized,
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "allowed-pub",
+        &publicized,
+    )
+    .await;
+    assert!(
+        !state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private,
+        "allowlisted repository still updates visibility through a live read"
+    );
+    assert!(
+        github
+            .requests()
+            .iter()
+            .any(|(method, path)| method == "GET" && path == "/repos/owner/repo"),
+        "allowlisted repository triggers a live visibility read"
+    );
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
 /// Answers a live visibility read with public once released, signalling
 /// when the read has started.
 struct Gated {
