@@ -195,17 +195,25 @@ repositories keep their own tables, indexed (migration 018) by the times
 their prunes read and by the claim, priority and availability the next-work
 pick orders by. The [watch and input rows](#watch-and-input-rows) have their
 own tables and indexes (migration 020). A state row is one value, keyed by a
-namespace and a canonical-JSON scope. The value is JSON; a type that sets
-`COMPRESSED` (catalog views, which for an image with hundreds of thousands of
-tags run to tens of megabytes) keeps it zstd-compressed. A write serializes
-through the encoder, so it never holds the whole JSON document; a read
-decompresses the row whole and parses the slice, which is much faster
-than parsing through the streaming decoder. A `State` implementation names its
-`NAMESPACE` and `VERSION`, forming `name@v{VERSION}` (with a dependency
-fingerprint for a code-versioned state, below), and declares the `Scope` struct
-whose named fields say what the entry is about.
-Values are JSON. A stored value that fails to decode is a miss, logged at
-debug level; database errors remain errors. Each call site owns its value and
+namespace and a canonical-JSON scope. The value is JSON, or postcard for a
+type that sets `BINARY`; a type that sets `COMPRESSED` keeps it
+zstd-compressed. A write serializes through the encoder, so it never holds the
+whole serialized document; a read decompresses the row whole and parses the
+slice, which is much faster than parsing through the streaming decoder.
+Catalog views, which for an image with hundreds of thousands of tags run to
+tens of megabytes of JSON, set both: postcard is smaller and faster to read
+and write than JSON. Postcard is not self-describing, so a row written
+for another shape could decode into the wrong value rather than fail. A binary
+state must therefore be code-versioned (the cache refuses to compile one that
+is not), and its row in `tests/state-versions.tsv` hashes the codec,
+`crates/cache/src/codec.rs`, and lists `postcard`, so a change to its shape,
+its encoding or the postcard release misses instead. A postcard row must
+decode as exactly one value: trailing bytes are a miss. A `State`
+implementation names its `NAMESPACE` and `VERSION`, forming `name@v{VERSION}`
+(with a dependency fingerprint for a code-versioned state, below), and
+declares the `Scope` struct whose named fields say what the entry is about.
+A stored value that fails to decode is a miss, logged at debug level;
+database errors remain errors. Each call site owns its value and
 scope types, so a change to a stored shape bumps `VERSION` or `NAMESPACE`
 rather than silently reusing entries written for the old one. The exception
 is a shape that reads both ways: auto-merge history rows went from whole REST

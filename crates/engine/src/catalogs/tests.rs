@@ -961,3 +961,140 @@ fn forge_tag_catalogs_are_chained() {
     assert!(!chained(&key(Source::Npm, "a")));
     assert!(!chained(&key(Source::Crates, "serde")));
 }
+
+/// A saved view round-trips through the cache as postcard: every field of
+/// every release, the dist-tags and each kind of candidates come back as
+/// written. A row written under another version, or bytes that are not one
+/// postcard `Saved` (a JSON row, another shape), are a miss.
+#[tokio::test]
+async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
+    use patchula_datasource::{Candidates, Version};
+    use patchula_words::Scheme;
+    let catalog = Catalog {
+        versions: vec![
+            Version {
+                version: "3.0.0-rc.1".into(),
+                published_at: Some("2026-10-14T13:00:00Z".into()),
+                digest: Some("sha256:".to_owned() + &"a".repeat(64)),
+                deprecated: false,
+                yanked: false,
+                prerelease: true,
+                unchecked: false,
+            },
+            Version {
+                version: "2.0.0".into(),
+                published_at: Some("2026-01-01T00:00:00.123Z".into()),
+                digest: None,
+                deprecated: true,
+                yanked: true,
+                prerelease: false,
+                unchecked: false,
+            },
+            Version::unchecked("1.0.0".into()),
+            Version::new("latest".into()),
+            Version::new("é-ünïcode".into()),
+        ],
+        dist_tags: BTreeMap::from([
+            ("latest".into(), "2.0.0".into()),
+            ("next".into(), "3.0.0-rc.1".into()),
+        ]),
+    };
+    let saved = |candidates: Candidates| Saved {
+        fetched_at: -1_700_000_000_123,
+        catalog: std::borrow::Cow::Owned(catalog.clone()),
+        credentialed: true,
+        candidates,
+        urls: BTreeSet::from([
+            "https://registry.npmjs.org/fixture".into(),
+            "https://registry.npmjs.org/-/v1/fixture?page=2".into(),
+        ]),
+    };
+    let json = |saved: &Saved<'_>| serde_json::to_value(saved).unwrap();
+    let cache = memory().await;
+    let scope = public_scope(&key("fixture"));
+    for candidates in [
+        Candidates::all(),
+        Candidates::versions(),
+        Candidates::after(Scheme::Semver, Source::Npm, "1.0.0", true),
+        Candidates::after(Scheme::Pep440, Source::Pypi, "1.0", false),
+        Candidates::after(Scheme::Docker, Source::Docker, "1.25-alpine", false),
+    ] {
+        let written = saved(candidates);
+        cache.set_state(&scope, &written).await.unwrap();
+        let read = cache
+            .state::<Saved<'static>>(&scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(read.catalog, std::borrow::Cow::Owned(_)));
+        assert_eq!(json(&read), json(&written));
+    }
+
+    /// The real view's shape under another version: a different key.
+    #[derive(Serialize, Deserialize)]
+    struct Stale(Saved<'static>);
+    impl State for Stale {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION - 1;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        const BINARY: bool = true;
+        type Scope = CatalogScope;
+    }
+    /// The real view's key with JSON bytes.
+    #[derive(Serialize, Deserialize)]
+    struct Json(Saved<'static>);
+    impl State for Json {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        type Scope = CatalogScope;
+    }
+    /// The real view's key with another shape's postcard bytes.
+    #[derive(Serialize, Deserialize)]
+    struct Shape {
+        fetched_at: i64,
+        credentialed: bool,
+    }
+    impl State for Shape {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        const BINARY: bool = true;
+        type Scope = CatalogScope;
+    }
+    let miss = |cache: Cache| async move {
+        cache
+            .state::<Saved<'static>>(&public_scope(&key("fixture")))
+            .await
+            .unwrap()
+            .is_none()
+    };
+    let cache = memory().await;
+    cache
+        .set_state(&scope, &Stale(saved(Candidates::all())))
+        .await
+        .unwrap();
+    assert!(cache.state::<Stale>(&scope).await.unwrap().is_some());
+    assert!(miss(cache).await);
+    let cache = memory().await;
+    cache
+        .set_state(&scope, &Json(saved(Candidates::all())))
+        .await
+        .unwrap();
+    assert!(miss(cache).await);
+    let cache = memory().await;
+    cache
+        .set_state(
+            &scope,
+            &Shape {
+                fetched_at: 1,
+                credentialed: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(miss(cache).await);
+}

@@ -5,6 +5,7 @@
 #[path = "../build_support.rs"]
 mod build_support;
 pub mod clock;
+mod codec;
 pub mod installations;
 pub mod queue;
 pub mod repositories;
@@ -35,6 +36,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("cache serialization failed")]
     Serialization(#[from] serde_json::Error),
+    #[error("cache binary serialization failed")]
+    Binary(#[from] postcard::Error),
     #[error("cache worker is unavailable")]
     Worker,
     #[error("cache URL must be absolute HTTP(S) without credentials")]
@@ -61,6 +64,7 @@ impl Error {
             },
             Self::Io(_) => "cache-io",
             Self::Serialization(_) => "cache-serialization",
+            Self::Binary(_) => "cache-binary-serialization",
             Self::Worker => "cache-worker-unavailable",
             Self::Url => "cache-url",
             Self::FutureSchema(_) => "cache-future-schema",
@@ -175,31 +179,6 @@ pub struct RepositoryScope {
     pub repository: String,
 }
 
-/// `value` as its state row keeps it: JSON, through zstd for a
-/// `State::COMPRESSED` type.
-fn encode_state<T: State>(value: &T) -> Result<Vec<u8>> {
-    if !T::COMPRESSED {
-        return Ok(serde_json::to_vec(value)?);
-    }
-    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
-    {
-        let mut writer = std::io::BufWriter::with_capacity(1 << 16, &mut encoder);
-        serde_json::to_writer(&mut writer, value)?;
-        std::io::Write::flush(&mut writer)?;
-    }
-    Ok(encoder.finish()?)
-}
-
-/// A state row read back as `T`; an error is a row this build cannot read.
-fn decode_state<T: State>(bytes: &[u8]) -> Result<T> {
-    if !T::COMPRESSED {
-        return Ok(serde_json::from_slice(bytes)?);
-    }
-    // Parsing a decompressed slice is much faster than parsing through the
-    // streaming decoder, whose reader serde_json pulls a byte at a time.
-    Ok(serde_json::from_slice(&zstd::decode_all(bytes)?)?)
-}
-
 /// A value the Count keeps between runs, under its own namespace.
 pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// Names the stored shape. Never reused for a different shape.
@@ -217,12 +196,19 @@ pub trait State: serde::Serialize + serde::de::DeserializeOwned {
     /// releases whose derivation code and dependencies did not change.
     const CODE_VERSIONED: bool = false;
     /// Whether the value is kept zstd-compressed: serialized through the
-    /// encoder, so a write never holds the whole JSON document, and
+    /// encoder, so a write never holds the whole serialized document, and
     /// decompressed whole on read, where parsing a slice is much faster
     /// than parsing through the decoder. For values that can be
     /// large, such as the catalog view of an image with hundreds of
     /// thousands of tags.
     const COMPRESSED: bool = false;
+    /// Whether the value is kept as postcard instead of JSON: much faster
+    /// to read and write for a large value. Postcard is not
+    /// self-describing, so a binary state is code-versioned and its row in
+    /// `tests/state-versions.tsv` lists `crates/cache/src/codec.rs` and
+    /// `postcard`: a change to its shape or encoding misses instead of
+    /// decoding wrong.
+    const BINARY: bool = false;
     /// What one entry is about: a small serializable struct with named fields.
     type Scope: serde::Serialize;
 }
@@ -285,7 +271,11 @@ fn state_namespace<T: State>() -> String {
         assert!(
             plain(T::NAMESPACE),
             "a state namespace is nonempty and has no @ or ~"
-        )
+        );
+        assert!(
+            !T::BINARY || T::CODE_VERSIONED,
+            "a binary state is code-versioned, so its row versions its shape"
+        );
     };
     let fingerprint = if T::CODE_VERSIONED {
         fingerprint(STATE_ROWS, T::NAMESPACE)
@@ -756,7 +746,7 @@ impl Cache {
             let Some(bytes) = store.state(&namespace, &scope)? else {
                 return Ok(None);
             };
-            match decode_state::<T>(&bytes) {
+            match codec::decode::<T>(&bytes) {
                 Ok(value) => Ok(Some(value)),
                 Err(_) => {
                     tracing::debug!(%namespace, "cache state does not decode; treating it as a miss");
@@ -771,7 +761,7 @@ impl Cache {
     pub async fn set_state<T: State>(&self, scope: &T::Scope, value: &T) -> Result<()> {
         let namespace = state_namespace::<T>();
         let scope = serde_json::to_string(scope)?;
-        let value = encode_state(value)?;
+        let value = codec::encode(value)?;
         self.call(move |store| store.set_state(&namespace, &scope, &value))
             .await
     }
@@ -785,7 +775,7 @@ impl Cache {
         let namespace = state_namespace::<T>();
         let rows = entries
             .iter()
-            .map(|(scope, value)| Ok((serde_json::to_string(scope)?, encode_state(value)?)))
+            .map(|(scope, value)| Ok((serde_json::to_string(scope)?, codec::encode(value)?)))
             .collect::<Result<Vec<_>>>()?;
         self.call(move |store| store.set_states(&namespace, &rows))
             .await
@@ -990,6 +980,103 @@ mod tests {
         assert!(stored.len() * 4 < serde_json::to_vec(&tags).unwrap().len());
         assert_eq!(cache.state::<Tags>(&scope).await.unwrap(), Some(tags));
         assert_eq!(row("test-plain").await, b"7");
+    }
+
+    /// A binary state's row is postcard, through zstd when compressed, and
+    /// reads back whole; a row that is not exactly one postcard value of
+    /// its type (JSON, truncated, trailing bytes) is a miss.
+    #[tokio::test]
+    async fn binary_state_is_kept_as_postcard_and_fails_closed() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Tags {
+            names: Vec<String>,
+            newest: Option<String>,
+            yanked: bool,
+        }
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Packed(Tags);
+        #[derive(Serialize)]
+        struct Scope {
+            key: String,
+        }
+        impl State for Tags {
+            const NAMESPACE: &'static str = "test-binary";
+            const VERSION: u32 = 1;
+            const CODE_VERSIONED: bool = true;
+            const COMPRESSED: bool = true;
+            const BINARY: bool = true;
+            type Scope = Scope;
+        }
+        impl State for Packed {
+            const NAMESPACE: &'static str = "test-binary-plain";
+            const VERSION: u32 = 1;
+            const CODE_VERSIONED: bool = true;
+            const BINARY: bool = true;
+            type Scope = Scope;
+        }
+        let cache = Cache::open(":memory:", Options::default()).await.unwrap();
+        let scope = Scope { key: "k".into() };
+        let tags = || Tags {
+            names: (0..10_000).map(|n| format!("commit-{n:040x}")).collect(),
+            newest: Some("commit-0".into()),
+            yanked: true,
+        };
+        let raw = |namespace: String| {
+            let cache = cache.clone();
+            async move {
+                cache
+                    .read(move |store| {
+                        Ok(store.conn.query_row(
+                            "SELECT value FROM state WHERE namespace = ?1",
+                            [namespace.as_str()],
+                            |row| row.get::<_, Vec<u8>>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let put = |namespace: String, bytes: Vec<u8>| {
+            let cache = cache.clone();
+            let scope = serde_json::to_string(&Scope { key: "k".into() }).unwrap();
+            async move {
+                cache
+                    .call(move |store| store.set_state(&namespace, &scope, &bytes))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        cache.set_state(&scope, &tags()).await.unwrap();
+        let stored = raw(state_namespace::<Tags>()).await;
+        assert!(stored.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]));
+        let postcard = zstd::decode_all(stored.as_slice()).unwrap();
+        assert_eq!(postcard, postcard::to_stdvec(&tags()).unwrap());
+        assert!(postcard.len() < serde_json::to_vec(&tags()).unwrap().len());
+        assert_eq!(cache.state::<Tags>(&scope).await.unwrap(), Some(tags()));
+
+        cache.set_state(&scope, &Packed(tags())).await.unwrap();
+        let plain = raw(state_namespace::<Packed>()).await;
+        assert_eq!(plain, postcard::to_stdvec(&tags()).unwrap());
+        assert_eq!(
+            cache.state::<Packed>(&scope).await.unwrap(),
+            Some(Packed(tags()))
+        );
+
+        let compress = |bytes: &[u8]| zstd::encode_all(bytes, 3).unwrap();
+        let mut trailing = postcard.clone();
+        trailing.push(0);
+        for bytes in [
+            compress(&serde_json::to_vec(&tags()).unwrap()),
+            compress(&postcard[..postcard.len() - 1]),
+            compress(&trailing),
+            postcard.clone(),
+        ] {
+            put(state_namespace::<Tags>(), bytes).await;
+            assert_eq!(cache.state::<Tags>(&scope).await.unwrap(), None);
+        }
+        put(state_namespace::<Packed>(), trailing).await;
+        assert_eq!(cache.state::<Packed>(&scope).await.unwrap(), None);
     }
 
     /// Migration 014 drops state rows keyed under the retired per-build
