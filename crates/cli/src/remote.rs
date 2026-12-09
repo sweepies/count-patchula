@@ -197,7 +197,7 @@ async fn report_inner(
             )),
         })? {
             JobStatus::Running => continue,
-            JobStatus::Complete { report } => return Ok(report),
+            JobStatus::Complete { report } => return Ok(std::sync::Arc::unwrap_or_clone(report)),
             JobStatus::Failed { error } => {
                 return Err(fail(format!("{server}: {error}")));
             }

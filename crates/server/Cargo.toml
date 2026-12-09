@@ -35,7 +35,7 @@ patchula-update = { path = "../update" }
 patchula-tools = { path = "../tools" }
 patchula-words = { path = "../words" }
 tokio = { workspace = true, features = ["net", "signal"] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true

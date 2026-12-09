@@ -1801,12 +1801,12 @@ fn cron_obeys_timezone_and_can_be_disabled() {
 async fn report_directory_preserves_versioned_contract() {
     let _capture = LOG_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let report = Report {
+    let report = Arc::new(Report {
         schema_version: SCHEMA_VERSION,
         repositories: Vec::new(),
         stats: None,
         actions: None,
-    };
+    });
     let mut server = settings().server;
     server.report_directory = Some(dir.path().to_owned());
     output_report(&report, &server).await.unwrap();
@@ -1817,7 +1817,7 @@ async fn report_directory_preserves_versioned_contract() {
         .unwrap()
         .path();
     let decoded: Report = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(decoded, report);
+    assert_eq!(decoded, *report);
 }
 
 #[tokio::test]
@@ -1863,7 +1863,7 @@ async fn the_report_directory_keeps_only_the_newest_reports() {
         actions: None,
     };
     for n in 0..6 {
-        output_report(&report(n), &server).await.unwrap();
+        output_report(&Arc::new(report(n)), &server).await.unwrap();
     }
     let mut kept = Vec::new();
     let mut others = Vec::new();

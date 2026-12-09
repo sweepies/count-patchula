@@ -339,7 +339,7 @@ struct BatchOutcome {
     settled: patchula_engine::Settled,
 }
 
-/// A batch's public record as a task not yet spawned: the report clone,
+/// A batch's public record as a task not yet spawned: the shared report,
 /// the installation client and the membership check, owned and `Send`.
 struct RecordJob(BoxFuture<'static, ()>);
 impl std::fmt::Debug for RecordJob {
@@ -673,23 +673,29 @@ impl Batch for Engines {
                 slot.finish();
                 result
             };
+            // Shared from here on: the record, the outcome and the report
+            // writer all read the one report, which can carry megabytes of
+            // lockfile diffs.
             let (result, settled, seen) = match result {
-                Ok(ran) => (Ok(ran.report), ran.settled, (ran.open, ran.visibility)),
+                Ok(ran) => (
+                    Ok(Arc::new(ran.report)),
+                    ran.settled,
+                    (ran.open, ran.visibility),
+                ),
                 Err(error) => (Err(error), Default::default(), Default::default()),
             };
             // The record runs past the batch's end so its reads never hold
             // the batch's claims; the worker spawns it after the claims
             // finish, bounded by the record permits.
-            let record = result
-                .as_ref()
-                .ok()
-                .map(|report| self.record_job(id, client.clone(), report.clone(), seen, started));
+            let record = result.as_ref().ok().map(|report| {
+                self.record_job(id, client.clone(), Arc::clone(report), seen, started)
+            });
             let report = match &result {
-                Ok(report) => report.clone(),
+                Ok(report) => Arc::clone(report),
                 Err(error) => {
                     tracing::error!(target: "patchula_server", installation = id, %error,
                         "batch engine failed; work will be retried");
-                    Report {
+                    Arc::new(Report {
                         schema_version: SCHEMA_VERSION,
                         repositories: repositories
                             .iter()
@@ -703,7 +709,7 @@ impl Batch for Engines {
                             .collect(),
                         stats: None,
                         actions: None,
-                    }
+                    })
                 }
             };
             output_report(&report, &settings.server).await?;
@@ -727,7 +733,7 @@ impl Engines {
         &self,
         id: u64,
         client: Client,
-        report: Report,
+        report: Arc<Report>,
         (open, visibility): (patchula_engine::OpenPulls, BTreeMap<String, bool>),
         started: DateTime<Utc>,
     ) -> RecordJob {
@@ -1009,7 +1015,7 @@ impl crate::remote::Runner for Engines {
         mode: crate::remote::Mode,
         login: &'a str,
         settings: &'a Settings,
-    ) -> BoxFuture<'a, Result<Report, &'static str>> {
+    ) -> BoxFuture<'a, Result<Arc<Report>, &'static str>> {
         use crate::remote::Mode;
         Box::pin(async move {
             let started = now();
@@ -1053,7 +1059,8 @@ impl crate::remote::Runner for Engines {
                     "the run failed on the server"
                 });
                 slot.finish();
-                result?
+                let (report, seen) = result?;
+                (Arc::new(report), seen)
             };
             if mode == Mode::Run {
                 match installation_client(
@@ -1068,7 +1075,7 @@ impl crate::remote::Runner for Engines {
                             "remote run not recorded for the public API");
                     }
                     Ok(client) => {
-                        self.record_job(installation, client, report.clone(), seen, started)
+                        self.record_job(installation, client, Arc::clone(&report), seen, started)
                             .0
                             .await
                     }
@@ -1207,11 +1214,11 @@ fn skip_report(reason: &str, discovery_only: bool) {
     tracing::info!(target: "patchula_server", reason, discovery_only, repository_runs = 0, "batch report skipped");
 }
 async fn output_report(
-    report: &Report,
+    report: &Arc<Report>,
     server: &patchula_config::settings::Server,
 ) -> Result<(), Error> {
     if let Some(directory) = &server.report_directory {
-        let report = report.clone();
+        let report = Arc::clone(report);
         let directory = directory.to_owned();
         let kept = server.reports_kept;
         tokio::task::spawn_blocking(move || {
@@ -1231,7 +1238,7 @@ async fn output_report(
                 .create_new(true)
                 .open(&temporary)
                 .map_err(Error::cause("cannot create batch report"))?;
-            serde_json::to_writer(&file, &report)
+            serde_json::to_writer(&file, &*report)
                 .map_err(Error::cause("cannot write batch report"))?;
             file.sync_all()
                 .map_err(Error::cause("cannot sync batch report"))?;
@@ -1246,7 +1253,7 @@ async fn output_report(
         .map_err(Error::cause("report writer failed"))??;
     } else {
         let json =
-            serde_json::to_string(report).map_err(Error::cause("cannot encode batch report"))?;
+            serde_json::to_string(&**report).map_err(Error::cause("cannot encode batch report"))?;
         tracing::info!(target: "patchula_server", report = %json, "batch report");
     }
     Ok(())

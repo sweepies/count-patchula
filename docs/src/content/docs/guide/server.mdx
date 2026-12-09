@@ -325,6 +325,11 @@ repository's own `patchula.pkl` applies, and the server's own settings file
 decides the rest. A run in progress at shutdown finishes within the shutdown
 deadline.
 
+Jobs live in the server's memory, so a restart loses them. A finished run's
+report waits 15 minutes for the CLI to collect it. The server holds at most
+128 MiB of finished reports in all; past that it drops the oldest first, and
+polling a dropped run reports it as failed.
+
 ### Found from a repository
 
 The server hides its URL in an HTML comment in each PR and dashboard it writes.
