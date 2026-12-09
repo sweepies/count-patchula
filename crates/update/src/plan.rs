@@ -869,7 +869,10 @@ pub struct PlanControl {
 
 /// The branch, update key and changes of each plan [`plan`] builds from the
 /// same inputs, failing exactly when it fails, without editing a file,
-/// building a lockfile job or hashing a fingerprint.
+/// building a lockfile job or hashing a fingerprint. It reads no file's
+/// text, only whether the extraction read each manifest, so a read-only
+/// lookup, whose snapshot keeps no dependency file's text, saves the
+/// controls a run would.
 pub fn plan_controls(
     repo: &Repository,
     config: &Config,
@@ -886,7 +889,9 @@ pub fn plan_controls(
         |_, _, branch, items| {
             // The only failures `build` returns rather than holding.
             for item in items {
-                manifest(item, items, snapshot)?;
+                if edits_manifest(item, items) && !snapshot.read(&item.dep.file) {
+                    return Err(PlanError::MissingExtractedFile(item.dep.file.clone()));
+                }
             }
             base_commit(repo)?;
             let changes = changes(config, items, &Kind::Update);
@@ -1358,16 +1363,22 @@ fn manifest<'s>(
     items: &[Item<'_>],
     snapshot: &'s Snapshot,
 ) -> Result<Option<&'s contract::BaseFile>, PlanError> {
-    let dep = item.dep;
-    // A lockfile-only package changes through its lockfile tool alone.
-    if no_manifest_edit(dep, item.update) || rides_its_root(dep, items.iter().map(|i| i.dep)) {
+    if !edits_manifest(item, items) {
         return Ok(None);
     }
     snapshot
         .files
-        .get(&dep.file)
+        .get(&item.dep.file)
         .map(Some)
-        .ok_or_else(|| PlanError::MissingExtractedFile(dep.file.clone()))
+        .ok_or_else(|| PlanError::MissingExtractedFile(item.dep.file.clone()))
+}
+
+/// Whether `item` edits its manifest: a lockfile-only package changes
+/// through its lockfile tool alone, and an occurrence riding its root
+/// entry changes with it.
+fn edits_manifest(item: &Item<'_>, items: &[Item<'_>]) -> bool {
+    !no_manifest_edit(item.dep, item.update)
+        && !rides_its_root(item.dep, items.iter().map(|i| i.dep))
 }
 
 /// The commit the repository was extracted at, which every branch is based on.

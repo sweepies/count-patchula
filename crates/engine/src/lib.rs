@@ -605,13 +605,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 79;
+    const VERSION: u32 = 80;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 82;
+    const VERSION: u32 = 83;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -620,14 +620,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 82;
+    const VERSION: u32 = 83;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 79;
+    const VERSION: u32 = 80;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -996,7 +996,7 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Report> {
-        self.lookup_work_at(options, now, false, false)
+        self.lookup_work_at(options, now, false, false, false)
             .await
             .map(|(report, _)| report)
     }
@@ -1042,7 +1042,9 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(Report, Settled)> {
-        let (report, mut work) = self.lookup_work_at(options, now, false, true).await?;
+        let (report, mut work) = self
+            .lookup_work_at(options, now, false, true, false)
+            .await?;
         Ok((report, settled(&mut work)))
     }
     /// A run; `record` builds what each complete repository read, which is
@@ -1061,7 +1063,9 @@ impl Engine {
             ));
         }
         let started = Instant::now();
-        let (mut report, work) = self.lookup_work_at(options, now, !dry_run, record).await?;
+        let (mut report, work) = self
+            .lookup_work_at(options, now, !dry_run, record, true)
+            .await?;
         let write_started = Instant::now();
         let before = self.github.stats().await;
         // Each `Work` carries its own report row, so the write pairs them by
@@ -1201,12 +1205,16 @@ impl Engine {
             .await?;
         Ok(())
     }
+    /// The lookup stages. `plans` keeps every dependency file's text for a
+    /// run, dry or not, to plan its edits from; a lookup drops them after
+    /// the scan and keeps only the texts lookup itself reads.
     async fn lookup_work_at(
         &self,
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
         read_controls: bool,
         record: bool,
+        plans: bool,
     ) -> Result<(Report, Vec<Work>)> {
         if options.config.is_some() && options.config_dir.is_some() {
             return Err(Error::Configuration(
@@ -1232,9 +1240,14 @@ impl Engine {
         let discovery = self.discover(&options).await?;
         let discovery_time = micros(started);
         drop(phase);
-        let scanned = self
+        let mut scanned = self
             .scan_all(&discovery, &options, read_controls, sent)
             .await?;
+        if !plans {
+            for work in &mut scanned.work {
+                work.snapshot.keep_read_texts(&[]);
+            }
+        }
         let extraction_time = scanned.extraction;
         #[cfg(not(feature = "testing"))]
         let tail = self
@@ -2128,6 +2141,139 @@ mod tests {
         assert_eq!(
             saved.extraction.warnings,
             [Warning::new(Scope::Run, "current")]
+        );
+    }
+
+    /// A read-only lookup keeps no dependency file's text, only the texts
+    /// lookup reads (`actions.lock` and its workflows), and reports and
+    /// plans the controls a run's lookup does; a dry run keeps every text
+    /// and still diffs the manifest.
+    #[tokio::test]
+    async fn a_lookup_drops_dependency_texts_a_run_plans_from() {
+        struct Npm;
+        impl Transport for Npm {
+            fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+                let npm = request.url().host_str() == Some("registry.npmjs.org");
+                Box::pin(async move {
+                    let body = serde_json::json!({
+                        "dist-tags": {"latest": "2.0.0"},
+                        "versions": {"1.0.0": {}, "2.0.0": {}},
+                    });
+                    Ok(patchula_http::Response {
+                        status: if npm {
+                            reqwest::StatusCode::OK
+                        } else {
+                            reqwest::StatusCode::NOT_FOUND
+                        },
+                        headers: Default::default(),
+                        body: if npm {
+                            serde_json::to_vec(&body).unwrap()
+                        } else {
+                            Vec::new()
+                        },
+                        stale: None,
+                    })
+                })
+            }
+        }
+        const WORKFLOW: &str = ".github/workflows/ci.yml";
+        const LOCK: &str = patchula_manager::roles::ACTIONS_LOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        for (path, text) in [
+            (
+                "patchula.pkl",
+                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\n",
+            ),
+            (
+                "package.json",
+                "{\n  \"dependencies\": {\"fixture\": \"1.0.0\"}\n}\n",
+            ),
+            (
+                WORKFLOW,
+                "name: ci\non: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4.3.0\n",
+            ),
+            (
+                LOCK,
+                "version: 'v0.0.3'\nworkflows:\n    '.github/workflows/ci.yml':\n        - 'actions/checkout@v4.3.0'\n",
+            ),
+        ] {
+            let path = tree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let engine = Engine::with_transport(
+            "offline",
+            Cache::open(":memory:", Default::default()).await.unwrap(),
+            4,
+            Arc::new(Npm),
+        )
+        .unwrap()
+        .with_versions_host(false);
+        let options = || Options {
+            local: Some(tree.clone()),
+            ..Options::default()
+        };
+        let now: chrono::DateTime<chrono::Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
+        let (lookup, mut looked) = engine
+            .lookup_work_at(options(), now, false, false, false)
+            .await
+            .unwrap();
+        let (planning, mut planned) = engine
+            .lookup_work_at(options(), now, false, false, true)
+            .await
+            .unwrap();
+        let (looked, planned) = (looked.remove(0), planned.remove(0));
+        assert_eq!(
+            looked.report.status,
+            Status::Complete,
+            "{:?}",
+            looked.report
+        );
+
+        let texts = |work: &Work| work.snapshot.files.keys().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(
+            texts(&looked),
+            BTreeSet::from([LOCK.to_owned(), WORKFLOW.to_owned()])
+        );
+        assert!(looked.snapshot.blobs.contains_key("package.json"));
+        assert!(texts(&planned).contains("package.json"));
+        for work in [&looked, &planned] {
+            assert_eq!(
+                patchula_update::actions_locked_workflows(&work.snapshot),
+                BTreeSet::from([WORKFLOW.to_owned()])
+            );
+        }
+        assert_eq!(lookup.repositories, planning.repositories);
+        let controls = |work: &Work| {
+            let dependencies: Vec<Dependency> = work
+                .dependencies
+                .iter()
+                .map(|dep| dep.dependency.clone())
+                .collect();
+            patchula_update::plan_controls(
+                &work.report,
+                work.config.as_ref().unwrap(),
+                &dependencies,
+                &work.snapshot,
+                false,
+            )
+            .unwrap()
+        };
+        let looked_controls = controls(&looked);
+        assert!(!looked_controls.is_empty());
+        assert_eq!(looked_controls, controls(&planned));
+
+        let dry = engine.run_at(options(), true, false, now).await.unwrap();
+        let branches = &dry.actions.unwrap().branches;
+        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert_eq!(branches[0].files[0].path, "package.json");
+        assert!(
+            branches[0].files[0]
+                .diff
+                .contains("+  \"dependencies\": {\"fixture\": \"2.0.0\"}"),
+            "{:?}",
+            branches[0].files[0]
         );
     }
 }

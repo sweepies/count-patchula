@@ -211,6 +211,11 @@ resources (the tooling evidence). The rest, such as a large manifest with no
 dependency in it, keep only the SHA and mode, which the write still checks. A
 reader that asks for a text that was not kept finds the file unread and holds
 the plan or leaves the evidence unknown, as for a file the run never fetched.
+A `lookup` plans no edits, so right after the scan it drops the declared
+files' texts too and keeps only those lookup reads (`actions.lock` and the
+workflows it lists, for the pin decision). The catalog controls it saves need
+only that the extraction read each manifest, not its text, so they match a
+run's. `run --dry-run` keeps every text to diff its plans.
 
 **Edits.** The updater derives branches and scalar edits from proposals and
 extracted locations, with explicit renderers for forms such as npm aliases,
