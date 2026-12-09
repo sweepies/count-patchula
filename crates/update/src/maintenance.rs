@@ -15,7 +15,7 @@ pub fn maintenance(
     repository: &Repository,
     config: &Config,
     snapshot: &Snapshot,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Plan>, PlanError> {

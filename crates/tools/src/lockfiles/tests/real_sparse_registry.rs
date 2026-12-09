@@ -1169,9 +1169,16 @@ async fn real_cargo_maintenance_holds_inside_the_jobs_wait() {
     let mut config = config();
     config.defaults.wait_hours = 336;
     let deps = [cargo_dependency("Cargo.toml")];
-    let mut p = maintenance(&repo(), &config, &snapshot, &deps, None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = maintenance(
+        &repo(),
+        &config,
+        &snapshot,
+        &deps.iter().collect::<Vec<_>>(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(p.lock_jobs()[0].wait_hours, 336);
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());

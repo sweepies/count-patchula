@@ -140,10 +140,10 @@ impl Write<'_> {
         work.observed = inventory
             .as_ref()
             .and_then(|inventory| super::sweep::Observed::of(inventory, &config.prs.branch));
-        let dependencies: Vec<Dependency> = work
+        let dependencies: Vec<&Dependency> = work
             .dependencies
             .iter()
-            .map(|dep| dep.dependency.clone())
+            .map(|dep| &dep.dependency)
             .collect();
         // The proposals' catalogs the lookup served from a stored view; the
         // ones a write carries are read again before it.
@@ -665,7 +665,7 @@ impl Write<'_> {
         &self,
         repo: &Repository,
         config: &Config,
-        dependencies: &[Dependency],
+        dependencies: &[&Dependency],
         snapshot: &patchula_update::Snapshot,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> std::result::Result<Vec<Plan>, StepFailure> {
@@ -689,7 +689,7 @@ impl Write<'_> {
         repo: &Repository,
         config: &Config,
         snapshot: &patchula_update::Snapshot,
-        dependencies: &[Dependency],
+        dependencies: &[&Dependency],
         plans: &mut Vec<Plan>,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<std::result::Result<(), StepFailure>> {
@@ -724,7 +724,7 @@ impl Write<'_> {
         &self,
         repo: &Repository,
         config: &Config,
-        dependencies: &[Dependency],
+        dependencies: &[&Dependency],
         snapshot: &patchula_update::Snapshot,
         plans: &mut Vec<Plan>,
         controls: &mut Controls,

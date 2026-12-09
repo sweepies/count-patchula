@@ -635,7 +635,7 @@ async fn a_failed_plan_keeps_the_saved_controls() {
             &work
                 .dependencies
                 .iter()
-                .map(|dep| dep.dependency.clone())
+                .map(|dep| &dep.dependency)
                 .collect::<Vec<_>>(),
             &work.snapshot,
             false,

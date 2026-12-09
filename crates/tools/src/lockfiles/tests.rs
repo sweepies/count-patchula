@@ -3800,9 +3800,16 @@ async fn mise_lock_maintenance_leaves_a_redirected_tool_as_locked() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &dependencies, None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = maintenance(
+        &repo(),
+        &config,
+        &snapshot,
+        &dependencies.iter().collect::<Vec<_>>(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let calls = executor.calls.lock().unwrap();
@@ -6364,7 +6371,7 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
     let plans = patchula_update::plan(
         &repository,
         &config,
-        &dependencies,
+        &dependencies.iter().collect::<Vec<_>>(),
         &snapshot(&files),
         false,
         None,
@@ -6449,7 +6456,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
     assert_eq!(locked.len(), 1, "one dependency per version");
     // Both copies count: the hoisted one serves mkdirp, the nested one rc.
     assert_eq!(locked[0].via, ["mkdirp", "rc"]);
-    let dependencies = vec![locked[0].dependency()];
+    let dependency = locked[0].dependency();
     let mut repository = repo();
     repository.package_files = serde_json::from_value(serde_json::json!([{
         "path": "package-lock.json",
@@ -6467,7 +6474,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
     let plans = patchula_update::plan(
         &repository,
         &config,
-        &dependencies,
+        &[&dependency],
         &snapshot(&files),
         false,
         None,
@@ -6837,7 +6844,7 @@ async fn real_cargo_moves_a_locked_package_without_a_manifest_change() {
     let mut plans = patchula_update::plan(
         &repository,
         &config,
-        &[dep],
+        &[&dep],
         &snapshot,
         false,
         None,
@@ -6959,7 +6966,7 @@ async fn flake_update(
     let mut plans = patchula_update::plan(
         &repository,
         &config,
-        &extraction.dependencies,
+        &extraction.dependencies.iter().collect::<Vec<_>>(),
         &snapshot,
         false,
         None,
@@ -7645,7 +7652,7 @@ fn lock_only_plan(
     let mut plans = patchula_update::plan(
         &repository,
         &config,
-        &extraction.dependencies,
+        &extraction.dependencies.iter().collect::<Vec<_>>(),
         &snapshot(files),
         false,
         None,
