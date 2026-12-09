@@ -21,8 +21,8 @@ pub(crate) struct Named {
     pub tag: String,
     /// How a proposal writes its version comment.
     pub spelling: Spelling,
-    /// Why the comment was not followed, when it was not.
-    pub warning: Option<String>,
+    /// Why the comment was not followed, where it was not.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,7 +120,10 @@ fn family(catalog: &Catalog, prefix: &str, scheme: Ecosystem) -> Catalog {
 /// release, with a warning: the comment is stale. A comment whose tag sits
 /// at another commit names it, and the pin's digest check moves the pin to
 /// it, as for any moved tag. A comment naming no tag at all, on a commit no
-/// version tag points at, is an error the engine reports as a warning.
+/// version tag points at, is an error the engine reports as a warning. A
+/// comment whose prefix names no tags at all (`ghost/v1.3.1`) is stale: the
+/// pin follows the tag its commit carries, with a warning, or is that error
+/// when it carries none.
 pub(crate) fn name(dep: &Dependency, catalog: &Catalog) -> Result<Option<Named>> {
     let Some(commit) = dep.digest.as_deref() else {
         return Ok(None);
@@ -138,38 +141,46 @@ pub(crate) fn name(dep: &Dependency, catalog: &Catalog) -> Result<Option<Named>>
             .as_deref()
             .is_some_and(|d| d.eq_ignore_ascii_case(commit))
     };
+    let carries = |prefix: &str| {
+        catalog
+            .versions
+            .iter()
+            .filter(at_commit)
+            .any(|v| v.version.strip_prefix(prefix).is_some_and(version_tag))
+    };
+    let mut warnings = Vec::new();
     let (prefix, spelled) = match comment.and_then(|c| c.rsplit_once('/')) {
-        Some((prefix, version)) => (format!("{prefix}/"), Some(version)),
-        None => {
-            let own = dep
-                .subpath
-                .as_deref()
-                .and_then(|path| path.rsplit('/').next())
-                .map(|dir| format!("{dir}/"))
-                .filter(|own| {
-                    let tagged: Vec<&str> = catalog
-                        .versions
-                        .iter()
-                        .filter(at_commit)
-                        .map(|v| v.version.as_str())
-                        .collect();
-                    tagged
-                        .iter()
-                        .any(|t| t.strip_prefix(own.as_str()).is_some_and(version_tag))
-                        || (!tagged.iter().any(|t| version_tag(t))
-                            && comment.is_some_and(|c| {
-                                find(
-                                    c,
-                                    catalog
-                                        .versions
-                                        .iter()
-                                        .filter_map(|v| v.version.strip_prefix(own.as_str())),
-                                )
-                                .is_some()
-                            }))
-                });
-            (own.unwrap_or_default(), comment)
+        Some((written, version)) => {
+            let written = format!("{written}/");
+            if catalog
+                .versions
+                .iter()
+                .any(|v| v.version.starts_with(&written))
+            {
+                (written, Some(version))
+            } else {
+                // A family with no tags at all is a stale prefix: the
+                // commit's own tag names the pin, if it carries one.
+                let prefix = own_family(dep, catalog, commit, Some(version)).unwrap_or_default();
+                if !carries(&prefix) {
+                    return Err(format!(
+                        "the version comment `{}` names tags under `{written}`, and {} has none, nor does a version tag point at commit {commit}, so no release can replace it. Correct the comment to the release the commit is",
+                        comment.unwrap_or_default(),
+                        dep.package
+                    ));
+                }
+                warnings.push(format!(
+                    "the version comment `{}` names tags under `{written}`, and {} has none: the Count follows the tag at commit {commit}, and the next update rewrites the comment",
+                    comment.unwrap_or_default(),
+                    dep.package
+                ));
+                (prefix, Some(version))
+            }
         }
+        None => (
+            own_family(dep, catalog, commit, comment).unwrap_or_default(),
+            comment,
+        ),
     };
     let view = (!prefix.is_empty())
         .then(|| family(catalog, &prefix, Ecosystem::of(dep.scheme, dep.source)));
@@ -180,27 +191,27 @@ pub(crate) fn name(dep: &Dependency, catalog: &Catalog) -> Result<Option<Named>>
         .filter(at_commit)
         .map(|v| v.version.as_str())
         .collect();
-    let (tag, spelling, warning) = match spelled {
-        None => (pinned_tag(dep, tags)?, Spelling::Tag, None),
+    let (tag, spelling) = match spelled {
+        None => (pinned_tag(dep, tags)?, Spelling::Tag),
         Some(spelled) => {
             if let Some(tag) = find(spelled, tagged.iter().copied()) {
-                (tag.to_owned(), Spelling::Kept, None)
+                (tag.to_owned(), Spelling::Kept)
             } else if tagged
                 .iter()
                 .any(|t| version_tag(t) && !numeric_prefix(spelled, t))
             {
                 let tag = pinned_tag(dep, tags)?;
-                let warning = format!(
+                warnings.push(format!(
                     "the version comment `{}` names another release than commit {commit} is: it carries `{prefix}{tag}`, which the Count follows, and the next update rewrites the comment",
                     comment.unwrap_or_default()
-                );
-                (tag, Spelling::Corrected, Some(warning))
+                ));
+                (tag, Spelling::Corrected)
             } else if let Some(tag) =
                 find(spelled, tags.versions.iter().map(|v| v.version.as_str()))
             {
-                (tag.to_owned(), Spelling::Kept, None)
+                (tag.to_owned(), Spelling::Kept)
             } else if tagged.iter().any(|t| version_tag(t)) {
-                (pinned_tag(dep, tags)?, Spelling::Kept, None)
+                (pinned_tag(dep, tags)?, Spelling::Kept)
             } else {
                 return Err(format!(
                     "the version comment `{}` names no tag of {}, and no version tag points at commit {commit}, so no release can replace it. Correct the comment to the release the commit is",
@@ -215,6 +226,44 @@ pub(crate) fn name(dep: &Dependency, catalog: &Catalog) -> Result<Option<Named>>
         view,
         tag,
         spelling,
-        warning,
+        warnings,
     }))
+}
+
+/// The prefix of the directory's own tags (`deploy/` for an action at
+/// `owner/repo/actions/deploy`) when the commit pin `dep` follows them: its
+/// commit carries one, or it carries no version tag and `comment` names one
+/// of them.
+fn own_family(
+    dep: &Dependency,
+    catalog: &Catalog,
+    commit: &str,
+    comment: Option<&str>,
+) -> Option<String> {
+    let own = format!("{}/", dep.subpath.as_deref()?.rsplit('/').next()?);
+    let tagged: Vec<&str> = catalog
+        .versions
+        .iter()
+        .filter(|v| {
+            v.digest
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(commit))
+        })
+        .map(|v| v.version.as_str())
+        .collect();
+    let follows = tagged
+        .iter()
+        .any(|t| t.strip_prefix(own.as_str()).is_some_and(version_tag))
+        || (!tagged.iter().any(|t| version_tag(t))
+            && comment.is_some_and(|c| {
+                find(
+                    c,
+                    catalog
+                        .versions
+                        .iter()
+                        .filter_map(|v| v.version.strip_prefix(own.as_str())),
+                )
+                .is_some()
+            }));
+    follows.then_some(own)
 }

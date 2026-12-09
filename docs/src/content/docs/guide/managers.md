@@ -144,8 +144,9 @@ annotated tag counts as the commit it points to. An update writes the comment
 the way the pin spells it (`# 7.0.7`). When the commit carries another release
 than the comment names (`v7.0.8` under `# v7.0.6`), the comment is stale: the
 pin is that release, the next update rewrites the comment, and a warning says
-so. When the comment's tag points at another commit and no version tag at the
-pin's own, the tag has moved, and the pin moves to it. A comment that names no
+so; if that release's tag moves, the pin follows it and the comment is
+rewritten then. When the comment's tag points at another commit and no version
+tag at the pin's own, the tag has moved, and the pin moves to it. A comment that names no
 tag, on a commit no version tag points at, leaves the pin put with a warning.
 A pin without a comment is named by the version tags pointing at its commit,
 the most specific when several do (`v4.2.2` over `v4.2` and `v4`), and
@@ -163,7 +164,9 @@ carries no version tag and the comment names one, the action follows its own
 tags and only those: `deploy/v1.3.2`, never the repository's `v2.0.0` or
 another action's tags. The comment keeps its form, `# v1.3.1` becoming
 `# v1.3.2` and `# deploy/v1.3.1` becoming `# deploy/v1.3.2`; a pin without
-a comment gains the whole tag. A ref written as such a tag without a pin
+a comment gains the whole tag. A comment with a prefix the repository has no
+tags under (`# ghost/v1.3.1`) is stale: the pin follows the tag its commit
+carries, with a warning, and the next update drops the prefix. A ref written as such a tag without a pin
 (`@deploy/v1.3.1`) is read as a branch: it is pinned with the tag as its
 comment, and then follows its tags.
 A short tag such as `v4` keeps its precision when it moves to a release
