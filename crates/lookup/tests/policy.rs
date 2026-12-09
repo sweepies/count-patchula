@@ -37,6 +37,7 @@ fn catalog(values: &[&str]) -> Catalog {
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -1348,6 +1349,7 @@ fn flake_inputs_get_digest_updates_after_the_release_age_wait() {
             unchecked: false,
         }],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let moved = resolved("2".repeat(40));
     let early = eval
@@ -2014,6 +2016,7 @@ fn a_tagged_action_with_a_short_tag_resolves_through_its_commit_digest() {
             version("v1.9.9", "other"),
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     assert_eq!(
         eval.resolved_current_version(&dep, &cat)
@@ -2437,6 +2440,7 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
         let full = Catalog {
             versions: releases.iter().rev().map(|(v, at)| dated(v, at)).collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         };
         let mut scoped = full.clone();
         for version in &mut scoped.versions {
@@ -2777,4 +2781,183 @@ fn a_hyphenated_docker_counter_moves_to_the_next_then_the_release() {
         ),
         ["Patch 1.0"]
     );
+}
+
+/// A catalog its source sorted newest first is read only down to the
+/// baseline, and the evaluation is the one reading every release gives:
+/// the same proposals, holds, refusals and rejected releases.
+#[test]
+fn sorted_catalogs_stop_at_the_baseline_and_evaluate_as_a_full_read() {
+    use patchula_versioning::Ecosystem;
+    let now: chrono::DateTime<chrono::Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
+    let release = |text: &str, days: i64, yanked: bool, deprecated: bool| Version {
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::days(days),
+        ),
+        yanked,
+        deprecated,
+        ..Version::new(text.into())
+    };
+    let npm = [
+        ("0.1.0", 900, true, false),
+        ("0.9.0", 800, false, false),
+        ("1.0.0", 700, false, false),
+        ("1.1.0", 650, false, true),
+        ("1.2.0", 600, false, false),
+        ("1.2.3", 500, false, false),
+        ("1.3.0-rc.1", 400, false, false),
+        ("1.3.0", 390, false, false),
+        ("1.4.0", 300, true, false),
+        ("1.5.0", 200, false, true),
+        ("2.0.0-beta.1", 100, false, false),
+        ("2.0.0", 90, false, false),
+        ("2.1.0", 1, false, false),
+        ("3.0.0", 2, false, false),
+        ("latest-build", 5, false, false),
+    ];
+    let maven = [
+        ("1.0", 900, false, false),
+        ("1.1", 800, false, false),
+        ("1.1-jre", 800, false, false),
+        ("2.0-rc1", 500, false, false),
+        ("2.0", 400, false, false),
+        ("2.1-android", 300, false, false),
+        ("2.1", 300, false, false),
+        ("2.2", 1, false, false),
+        ("3.0-SNAPSHOT", 10, false, false),
+        ("junk", 10, false, false),
+    ];
+    let pep440 = [
+        ("0.9", 900, true, false),
+        ("1.0", 800, false, false),
+        ("1.0.post1", 700, false, false),
+        ("1.1rc1", 600, false, false),
+        ("1.1", 500, false, false),
+        ("1.2", 400, true, false),
+        ("2.0", 1, false, false),
+    ];
+    type Case<'a> = (
+        Manager,
+        Source,
+        Scheme,
+        Ecosystem,
+        &'a [(&'a str, i64, bool, bool)],
+        &'a [(&'a str, Option<&'a str>)],
+    );
+    let cases: [Case<'_>; 3] = [
+        (
+            Manager::Npm,
+            Source::Npm,
+            Scheme::Semver,
+            Ecosystem::Npm,
+            &npm,
+            &[
+                ("1.2.3", None),
+                ("1.2.3", Some("1.2.3")),
+                ("1.0.0", Some("1.2.3")),
+                ("^1.2.0", Some("1.2.3")),
+                ("^1.2.0", None),
+                ("1.4.0", None),
+                ("1.3.0-rc.1", None),
+                ("0.0.1", None),
+                ("3.0.0", None),
+            ],
+        ),
+        (
+            Manager::Maven,
+            Source::Maven,
+            Scheme::Maven,
+            Ecosystem::Maven,
+            &maven,
+            &[
+                ("1.1", None),
+                ("1.1-jre", None),
+                ("2.0-rc1", None),
+                ("[1.0,2.0)", None),
+                ("2.2", None),
+            ],
+        ),
+        (
+            Manager::Pyproject,
+            Source::Pypi,
+            Scheme::Pep440,
+            Ecosystem::Pep440,
+            &pep440,
+            &[("==1.0", Some("1.0")), ("1.1rc1", None), (">=1.0", None)],
+        ),
+    ];
+    for wait_hours in [0, 72] {
+        let mut cfg = config("benchmark-public");
+        cfg.defaults.wait_hours = wait_hours;
+        let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+        for (manager, source, scheme, ecosystem, releases, currents) in cases {
+            let mut sorted = Catalog {
+                versions: releases
+                    .iter()
+                    .map(|(text, days, yanked, deprecated)| {
+                        release(text, *days, *yanked, *deprecated)
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            sorted.sort(ecosystem);
+            assert_eq!(sorted.sorted.scheme(), Some(ecosystem));
+            // The same releases in the same order, with nothing vouching
+            // for it: every release is read.
+            let unmarked = Catalog {
+                versions: sorted.versions.clone(),
+                ..Default::default()
+            };
+            for (current, resolved) in currents {
+                let mut dep = dependency("lib");
+                dep.manager = manager;
+                dep.kind = DependencyKind::Production;
+                dep.source = source;
+                dep.scheme = scheme;
+                dep.current = (*current).into();
+                dep.resolved = resolved.map(Into::into);
+                let read = |catalog: &Catalog| {
+                    eval.evaluate_at(&dep, catalog, now).map(|evaluation| {
+                        format!(
+                            "{:?}",
+                            (
+                                evaluation.updates,
+                                evaluation.held_back,
+                                evaluation.not_proposed,
+                                evaluation.resolved_current,
+                                evaluation.lookup_evidence,
+                            )
+                        )
+                    })
+                };
+                assert_eq!(
+                    read(&sorted),
+                    read(&unmarked),
+                    "{ecosystem:?} {current} {resolved:?} wait {wait_hours}"
+                );
+            }
+        }
+    }
+    // The pass does stop: a release no sorted catalog could hold after the
+    // baseline goes unread, where a full read finds it.
+    let eval = Evaluator::new(&config("benchmark-public"), Default::default()).unwrap();
+    let mut dep = dependency("lib");
+    dep.current = "1.2.3".into();
+    dep.resolved = Some("1.2.3".into());
+    let mut sorted = catalog(&["1.0.0", "1.2.3", "1.3.0"]);
+    sorted.sort(Ecosystem::Npm);
+    sorted.versions.push(Version::new("9.0.0".into()));
+    let newest = |catalog: &Catalog| {
+        eval.evaluate_at(&dep, catalog, now)
+            .unwrap()
+            .updates
+            .iter()
+            .any(|p| p.new_version.as_deref() == Some("9.0.0"))
+    };
+    assert!(!newest(&sorted));
+    let unmarked = Catalog {
+        versions: sorted.versions.clone(),
+        ..Default::default()
+    };
+    assert!(newest(&unmarked));
 }

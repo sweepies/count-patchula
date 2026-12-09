@@ -116,6 +116,7 @@ impl Client {
         Ok(Some(Catalog {
             versions,
             dist_tags: BTreeMap::new(),
+            ..Default::default()
         }))
     }
     pub(super) async fn mirror_release_catalogs(

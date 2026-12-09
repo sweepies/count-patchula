@@ -182,6 +182,7 @@ async fn real_pkl_evaluates_the_checksum_the_count_writes() {
             .map(|version| Version::new(version.into()))
             .collect(),
         dist_tags: BTreeMap::new(),
+        ..Default::default()
     };
     let served = client.pkl_served(PACKAGE, "1.0.0", catalog).await.unwrap();
     let versions: Vec<_> = served

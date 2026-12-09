@@ -47,7 +47,7 @@ fn versions(
     serde_json::to_vec(&listed).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const PACKAGIST_P2: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("packagist-p2", 7, versions);
+    patchula_http::Derived::new("packagist-p2", 8, versions);
 
 /// One package version's metadata as a release: its version and time, and
 /// none for a branch (`dev-…` or `….x-dev`), which no tag pins.
@@ -182,7 +182,7 @@ impl<'de> Deserialize<'de> for Keys {
     }
 }
 pub(crate) const COMPOSER_ROOT: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-root", 3, root);
+    patchula_http::Derived::new("composer-root", 4, root);
 
 /// What an included file lists: the packages it lists in full, and the
 /// files it includes in turn, which Composer reads from the same base.
@@ -208,7 +208,7 @@ fn include(
     serde_json::to_vec(&included).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const COMPOSER_INCLUDE: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-include", 3, include);
+    patchula_http::Derived::new("composer-include", 4, include);
 
 /// Whether `url` names Packagist's repository.
 fn packagist_url(url: &str) -> bool {
@@ -220,12 +220,14 @@ fn packagist_url(url: &str) -> bool {
 
 impl Client {
     pub(crate) async fn packagist(&self, package: &str) -> Result<Catalog> {
-        let mut versions = self.packagist_listed(package).await?.unwrap_or_default();
-        sort(&mut versions, Ecosystem::Composer);
-        Ok(Catalog {
+        let versions = self.packagist_listed(package).await?.unwrap_or_default();
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Composer);
+        Ok(catalog)
     }
     /// A package's releases on Packagist: none when its metadata document
     /// does not list it.
@@ -317,11 +319,13 @@ impl Client {
                 ))
             }));
         }
-        sort(&mut versions, Ecosystem::Composer);
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Composer);
+        Ok(catalog)
     }
     /// A package's releases in the Composer repository at `url`, read as
     /// Composer 2 reads it: none when the repository does not have it. A

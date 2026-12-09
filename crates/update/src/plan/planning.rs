@@ -555,6 +555,7 @@ fn hk_plans(config: &Config, tool: &str, package: &str, release: &str) -> Vec<Pl
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
     for dep in &dependencies {
@@ -3025,6 +3026,7 @@ fn proposed_plans(
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
     for dep in &dependencies {

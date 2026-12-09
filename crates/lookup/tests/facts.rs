@@ -39,6 +39,7 @@ fn catalog(values: &[&str]) -> Catalog {
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     }
 }
 

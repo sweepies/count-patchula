@@ -59,7 +59,7 @@ fn versions(
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const MAVEN_METADATA: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("maven-metadata", 8, versions);
+    patchula_http::Derived::new("maven-metadata", 9, versions);
 
 /// The directory holding an artifact's `maven-metadata.xml`.
 fn base(package: &str) -> Result<String> {
@@ -129,9 +129,13 @@ impl Client {
             }
         })
         .await?;
-        Ok(Catalog {
+        // Dating keeps the order; sorting the sorted list again marks it.
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Maven);
+        Ok(catalog)
     }
 }

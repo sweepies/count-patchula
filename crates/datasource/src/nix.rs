@@ -85,6 +85,7 @@ impl Client {
                 ..Version::new(resolved.revision)
             }],
             dist_tags: BTreeMap::new(),
+            ..Default::default()
         })
     }
 }

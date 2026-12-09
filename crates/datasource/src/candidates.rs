@@ -261,6 +261,7 @@ mod prune_tests {
                 .iter()
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
+            ..Default::default()
         }
     }
     fn kept(catalog: &Catalog) -> Vec<&str> {

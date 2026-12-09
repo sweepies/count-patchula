@@ -1031,15 +1031,91 @@ impl Evaluator {
             .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
             .ok();
         let mut rejected = Vec::new();
+        // An npm range under exact versions is also pinned to its highest
+        // satisfying release, which this same pass looks for. A declared
+        // value that is no npm range at all is an evaluation error; it, or
+        // the first error the pin's search meets, is reported where the
+        // search's answer is used, after everything that comes before it.
+        let pins_range = scheme == Ecosystem::Npm
+            && pinned.policy.versions == VersionPolicy::Exact
+            && scheme.parse(&dep.current).is_err();
+        let pin_range = pins_range
+            .then(|| scheme.requirement(&dep.current).ok())
+            .flatten();
+        let mut pin_error = pins_range
+            .then(|| scheme.satisfies(&dep.current, "0.0.0").err())
+            .flatten()
+            .map(|e| e.to_string());
+        let pin_secure = pins_range.then(|| self.secured(pinned.clone()));
+        let mut pin_selected: Option<(&Version, Parsed, &Effective<'_>)> = None;
+        // A catalog its source sorted newest first under this scheme lists
+        // nothing this pass reads after its first release at or below both
+        // baselines, so the pass stops there. An extraction pattern reads
+        // other text than the sort did, and the pin's search reads every
+        // release.
+        let stop_at = (catalog.sorted.scheme() == Some(scheme)
+            && extractor.is_none()
+            && !pins_range)
+            .then(|| match &evidence_baseline {
+                Some(evidence) if scheme.order(evidence, &baseline).is_lt() => evidence,
+                _ => &baseline,
+            });
+        let past = |parsed: &Parsed| {
+            stop_at.is_some_and(|stop| scheme.order(parsed, stop) != Ordering::Greater)
+        };
         for version in &catalog.versions {
+            if let Some(range) = &pin_range
+                && pin_error.is_none()
+            {
+                let effective = match &pin_secure {
+                    Some(secure) if !fixes(&version.version).is_empty() => secure,
+                    _ => pinned,
+                };
+                let found: Result<Option<Parsed>> = 'found: {
+                    if !effective.policy.active || version.deprecated || version.yanked {
+                        break 'found Ok(None);
+                    }
+                    match permitted_matches(effective.permitted, scheme, &version.version) {
+                        Ok(true) => {}
+                        Ok(false) => break 'found Ok(None),
+                        Err(error) => break 'found Err(error),
+                    }
+                    let Ok(parsed) = scheme.parse(&version.version) else {
+                        break 'found Ok(None);
+                    };
+                    match range.satisfies(&version.version) {
+                        Ok(true) => {}
+                        Ok(false) => break 'found Ok(None),
+                        Err(error) => break 'found Err(error.to_string()),
+                    }
+                    if dep.resolved.as_deref() == Some(version.version.as_str()) {
+                        break 'found Ok(Some(parsed));
+                    }
+                    eligible(version, &version.version, Update::Pin, effective)
+                        .map(|eligible| eligible.then_some(parsed))
+                };
+                match found {
+                    Ok(Some(parsed)) => {
+                        if pin_selected.as_ref().is_none_or(|(previous, p, _)| {
+                            candidate_order(scheme, &parsed, version, p, previous).is_gt()
+                        }) {
+                            pin_selected = Some((version, parsed, effective));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => pin_error = Some(error),
+                }
+            }
             if version.yanked || version.deprecated {
                 if let Some(value) = extracted(extractor.as_ref(), &version.version)
                     && let Some(baseline) = &evidence_baseline
-                    && scheme
-                        .parse(value)
-                        .is_ok_and(|v| scheme.order(&v, baseline).is_gt())
+                    && let Ok(v) = scheme.parse(value)
                 {
-                    rejected.push(rejected_version(version, value));
+                    if scheme.order(&v, baseline).is_gt() {
+                        rejected.push(rejected_version(version, value));
+                    } else if past(&v) {
+                        break;
+                    }
                 }
                 continue;
             }
@@ -1050,6 +1126,9 @@ impl Evaluator {
                 continue;
             };
             if scheme.order(&parsed, &baseline) != Ordering::Greater {
+                if past(&parsed) {
+                    break;
+                }
                 continue;
             }
             // Only Actions float a short tag such as v4 along its release line;
@@ -1071,10 +1150,9 @@ impl Evaluator {
             ) {
                 continue;
             }
-            let kind = if scheme == Ecosystem::Npm
-                && scheme.parse(&dep.current).is_err()
-                && pinned.policy.versions == VersionPolicy::Exact
-                && scheme.matches(&dep.current, &parsed).unwrap_or(false)
+            let kind = if pin_range
+                .as_ref()
+                .is_some_and(|range| range.matches(&parsed).unwrap_or(false))
             {
                 Update::Pin
             } else {
@@ -1283,53 +1361,12 @@ impl Evaluator {
                 break;
             }
         }
-        if scheme == Ecosystem::Npm
-            && pinned.policy.versions == VersionPolicy::Exact
-            && scheme.parse(&dep.current).is_err()
-        {
+        if pins_range {
             // Pin a range even when its highest satisfying release is unchanged.
-            let plain = pinned;
-            let secure = self.secured(plain.clone());
-            // A declared value that is not an npm range at all is an
-            // evaluation error, before the candidates are looked at.
-            scheme
-                .satisfies(&dep.current, "0.0.0")
-                .map_err(|e| e.to_string())?;
-            let mut selected: Option<(&Version, Parsed, &Effective<'_>)> = None;
-            for v in &catalog.versions {
-                let effective = if fixes(&v.version).is_empty() {
-                    plain
-                } else {
-                    &secure
-                };
-                if !effective.policy.active
-                    || v.deprecated
-                    || v.yanked
-                    || !permitted_matches(effective.permitted, scheme, &v.version)?
-                {
-                    continue;
-                }
-                let Ok(parsed) = scheme.parse(&v.version) else {
-                    continue;
-                };
-                if !scheme
-                    .satisfies(&dep.current, &v.version)
-                    .map_err(|e| e.to_string())?
-                {
-                    continue;
-                }
-                if dep.resolved.as_deref() != Some(v.version.as_str())
-                    && !eligible(v, &v.version, Update::Pin, effective)?
-                {
-                    continue;
-                }
-                if selected.as_ref().is_none_or(|(previous, p, _)| {
-                    candidate_order(scheme, &parsed, v, p, previous).is_gt()
-                }) {
-                    selected = Some((v, parsed, effective));
-                }
+            if let Some(error) = pin_error {
+                return Err(error);
             }
-            if let Some((v, _, effective)) = selected {
+            if let Some((v, _, effective)) = pin_selected {
                 let value = scheme
                     .new_range(&dep.current, &v.version, VersionPolicy::Exact)
                     .map_err(|e| e.to_string())?;
@@ -1452,13 +1489,17 @@ impl Evaluator {
     ) -> Result<Option<String>> {
         if dep.proposing().runtime_toolchain {
             let scheme = Ecosystem::of(dep.scheme, dep.source);
+            // A range that does not parse matches nothing.
+            let Ok(range) = scheme.requirement(&dep.current) else {
+                return Ok(None);
+            };
             return Ok(catalog
                 .versions
                 .iter()
                 .filter(|v| !v.yanked && !v.deprecated)
                 .filter_map(|v| Some((scheme.parse(&v.version).ok()?, &v.version)))
                 .filter(|(parsed, _)| {
-                    parsed.0.pre.is_empty() && scheme.matches(&dep.current, parsed).unwrap_or(false)
+                    parsed.0.pre.is_empty() && range.matches(parsed).unwrap_or(false)
                 })
                 .max_by(|(a, av), (b, bv)| scheme.order(a, b).then_with(|| av.cmp(bv)))
                 .map(|(_, version)| version.trim_start_matches('v').into()));
@@ -1924,6 +1965,7 @@ mod tests {
                 })
                 .collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -2253,6 +2295,7 @@ mod tests {
                 })
                 .collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         };
         let other = "b".repeat(40);
         let releases = tagged(&[

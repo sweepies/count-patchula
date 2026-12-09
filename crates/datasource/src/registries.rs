@@ -34,11 +34,11 @@ fn terraform(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, Cache
             .collect(),
         ..Default::default()
     };
-    sort(&mut catalog.versions, Ecosystem::Hashicorp);
+    catalog.sort(Ecosystem::Hashicorp);
     encode(&catalog)
 }
 pub(crate) const TERRAFORM_CATALOG: Derived<CacheError> =
-    Derived::new("terraform-catalog", 12, terraform);
+    Derived::new("terraform-catalog", 13, terraform);
 
 /// One chart from a Helm repository index: its versions, and what release
 /// notes read from each version's metadata.
@@ -426,13 +426,13 @@ fn simple_any(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, Cach
     serde_json::to_vec(&catalogs).map_err(|_| CacheError::Document)
 }
 pub(crate) const PYPI_INDEX_CATALOG: Derived<CacheError> =
-    Derived::new("pypi-index-catalog", 12, simple_any);
+    Derived::new("pypi-index-catalog", 13, simple_any);
 
 fn simple(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, CacheError> {
     encode(&catalog_of(&simple_files(body)?))
 }
 pub(crate) const PYPI_SIMPLE_CATALOG: Derived<CacheError> =
-    Derived::new("pypi-simple-catalog", 12, simple);
+    Derived::new("pypi-simple-catalog", 13, simple);
 
 #[derive(Deserialize)]
 struct SimpleFile {
@@ -500,7 +500,7 @@ fn catalog_of(files: &[SimpleFile]) -> Catalog {
         versions: releases.into_values().collect(),
         ..Default::default()
     };
-    sort(&mut catalog.versions, Ecosystem::Pep440);
+    catalog.sort(Ecosystem::Pep440);
     catalog
 }
 

@@ -47,7 +47,7 @@ fn info(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_h
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_INFO: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-info", 3, info);
+    patchula_http::Derived::new("rubygems-info", 4, info);
 
 fn versions(
     body: &mut dyn std::io::Read,
@@ -77,7 +77,7 @@ fn versions(
         .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_VERSIONS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-versions", 7, versions);
+    patchula_http::Derived::new("rubygems-versions", 8, versions);
 
 impl Client {
     pub(crate) async fn rubygems(&self, package: &str) -> Result<Catalog> {
@@ -90,12 +90,14 @@ impl Client {
                 &RUBYGEMS_VERSIONS,
             )
             .await?;
-        let mut versions: Vec<Version> = serde_json::from_slice(&response.body)?;
-        sort(&mut versions, Ecosystem::Rubygems);
-        Ok(Catalog {
+        let versions: Vec<Version> = serde_json::from_slice(&response.body)?;
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Rubygems);
+        Ok(catalog)
     }
     /// A gem's versions from the gem source `source`, an https URL, read
     /// through its compact index as Bundler reads it.
@@ -109,12 +111,14 @@ impl Client {
                 &RUBYGEMS_INFO,
             )
             .await?;
-        let mut versions: Vec<Version> = serde_json::from_slice(&response.body)?;
-        sort(&mut versions, Ecosystem::Rubygems);
-        Ok(Catalog {
+        let versions: Vec<Version> = serde_json::from_slice(&response.body)?;
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Rubygems);
+        Ok(catalog)
     }
 }
 

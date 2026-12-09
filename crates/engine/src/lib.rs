@@ -179,6 +179,15 @@ pub struct Ran {
     pub visibility: BTreeMap<String, bool>,
 }
 /// The inputs of each repository in `work` that ended complete.
+/// The lookup stages' report, which `lookup_work_at` returns without rows,
+/// with its rows. A `run` attaches `actions` after the writes and validates
+/// again; a repository that raced here is `stale` before that section
+/// exists.
+fn with_rows(mut report: Report, rows: Vec<Repository>) -> Result<Report> {
+    report.repositories = rows;
+    report.validate_before_actions()?;
+    Ok(report)
+}
 fn settled(work: &mut [Work]) -> Settled {
     work.iter_mut()
         .filter(|w| w.report.status == Status::Complete)
@@ -605,13 +614,13 @@ impl State for BranchHint {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 82;
+    const VERSION: u32 = 83;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 85;
+    const VERSION: u32 = 86;
     const CODE_VERSIONED: bool = true;
     // The snapshot keeps the text of every file with a dependency, which
     // in a large repository runs to megabytes of JSON.
@@ -620,14 +629,14 @@ impl State for CachedExtraction {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 85;
+    const VERSION: u32 = 86;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 82;
+    const VERSION: u32 = 83;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -996,9 +1005,11 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Report> {
-        self.lookup_work_at(options, now, false, false, false)
-            .await
-            .map(|(report, _)| report)
+        let (report, work) = self
+            .lookup_work_at(options, now, false, false, false)
+            .await?;
+        // Nothing reads the work after: its rows move into the report.
+        with_rows(report, work.into_iter().map(|w| w.report).collect())
     }
     pub async fn run(
         &self,
@@ -1045,6 +1056,7 @@ impl Engine {
         let (report, mut work) = self
             .lookup_work_at(options, now, false, true, false)
             .await?;
+        let report = with_rows(report, work.iter().map(|w| w.report.clone()).collect())?;
         Ok((report, settled(&mut work)))
     }
     /// A run; `record` builds what each complete repository read, which is
@@ -1063,9 +1075,10 @@ impl Engine {
             ));
         }
         let started = Instant::now();
-        let (mut report, work) = self
+        let (report, work) = self
             .lookup_work_at(options, now, !dry_run, record, true)
             .await?;
+        let mut report = with_rows(report, work.iter().map(|w| w.report.clone()).collect())?;
         let write_started = Instant::now();
         let before = self.github.stats().await;
         // Each `Work` carries its own report row, so the write pairs them by
@@ -1205,9 +1218,11 @@ impl Engine {
             .await?;
         Ok(())
     }
-    /// The lookup stages. `plans` keeps every dependency file's text for a
-    /// run, dry or not, to plan its edits from; a lookup drops them after
-    /// the scan and keeps only the texts lookup itself reads.
+    /// The lookup stages: the report, its rows left in the work for the
+    /// caller to copy or move with [`with_rows`], and the work. `plans`
+    /// keeps every dependency file's text for a run, dry or not, to plan
+    /// its edits from, and hashes each row for the sweep; a lookup drops
+    /// the texts after the scan and keeps only those lookup itself reads.
     async fn lookup_work_at(
         &self,
         options: Options,
@@ -1269,12 +1284,20 @@ impl Engine {
             );
             tail
         };
-        let work = tail.work;
+        let mut work = tail.work;
+        if plans {
+            // A run's sweep replays this stage against its stored answer:
+            // hash each row now, before the write path adds its tooling and
+            // warnings.
+            for work in &mut work {
+                work.lookup_hash = sweep::hash(&mut work.report)?;
+            }
+        }
         let after_g = self.github.stats().await;
         let after_h = self.http.stats();
         let report = Report {
             schema_version: SCHEMA_VERSION,
-            repositories: work.iter().map(|w| w.report.clone()).collect(),
+            repositories: Vec::new(),
             actions: None,
             stats: Some(patchula_report::Stats {
                 requests: after_g.requests + after_h.requests
@@ -1299,9 +1322,6 @@ impl Engine {
                 ]),
             }),
         };
-        // A `run` attaches `actions` after the writes and validates again;
-        // a repository that raced here is `stale` before that section exists.
-        report.validate_before_actions()?;
         Ok((report, work))
     }
     async fn repositories(&self) -> Result<Vec<String>> {
@@ -2218,11 +2238,11 @@ mod tests {
             ..Options::default()
         };
         let now: chrono::DateTime<chrono::Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
-        let (lookup, mut looked) = engine
+        let (_, mut looked) = engine
             .lookup_work_at(options(), now, false, false, false)
             .await
             .unwrap();
-        let (planning, mut planned) = engine
+        let (_, mut planned) = engine
             .lookup_work_at(options(), now, false, false, true)
             .await
             .unwrap();
@@ -2247,7 +2267,7 @@ mod tests {
                 BTreeSet::from([WORKFLOW.to_owned()])
             );
         }
-        assert_eq!(lookup.repositories, planning.repositories);
+        assert_eq!(looked.report, planned.report);
         let controls = |work: &Work| {
             let dependencies: Vec<Dependency> = work
                 .dependencies

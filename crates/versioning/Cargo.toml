@@ -15,4 +15,5 @@ patchula-words = { path = "../words" }
 pep440_rs = "0.7.3"
 nodejs-semver = "8.0.0"
 semver = "1.0.28"
+serde.workspace = true
 thiserror.workspace = true
