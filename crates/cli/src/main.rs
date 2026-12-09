@@ -925,16 +925,26 @@ fn write_report(
     report: &patchula_report::Report,
     is_run: bool,
 ) -> Result<u8, (u8, miette::Report)> {
-    let write = |text: &str| -> Result<(), (u8, miette::Report)> {
-        write!(io::stdout().lock(), "{text}").map_err(fail)
-    };
     if app.json {
-        write(&format!(
-            "{}\n",
-            serde_json::to_string(report).map_err(|e| fail(format!("cannot write report: {e}")))?
-        ))?;
+        // Streamed: a large report is never held whole as text.
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        serde_json::to_writer(&mut out, report).map_err(|e| {
+            if e.is_io() {
+                fail(io::Error::from(e))
+            } else {
+                fail(format!("cannot write report: {e}"))
+            }
+        })?;
+        out.write_all(b"\n")
+            .and_then(|()| out.flush())
+            .map_err(fail)?;
     } else {
-        write(&output::report(report, &output::Style::stdout(app.color)))?;
+        write!(
+            io::stdout().lock(),
+            "{}",
+            output::report(report, &output::Style::stdout(app.color))
+        )
+        .map_err(fail)?;
     }
     if app.verbose > 0
         && let Some(stats) = &report.stats

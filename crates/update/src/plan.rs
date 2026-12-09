@@ -85,13 +85,13 @@ impl Snapshot {
 fn evaluator(
     config: &Config,
     snapshot: &Snapshot,
-    dependencies: &[Dependency],
+    dependencies: Vec<&Dependency>,
 ) -> Result<patchula_lookup::Evaluator, PlanError> {
     patchula_lookup::Evaluator::new(
         config,
         patchula_lookup::Context {
             locked_workflows: actions_locked_workflows(snapshot),
-            dependencies: dependencies.iter().collect(),
+            dependencies,
         },
     )
     .map_err(PlanError::Lookup)
@@ -834,7 +834,7 @@ pub fn plan(
     each_branch(
         repo,
         config,
-        dependencies,
+        &dependencies.iter().collect::<Vec<_>>(),
         snapshot,
         allow_pending,
         |evaluator, identity, branch, items| {
@@ -877,7 +877,7 @@ pub struct PlanControl {
 pub fn plan_controls(
     repo: &Repository,
     config: &Config,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
 ) -> Result<Vec<PlanControl>, PlanError> {
@@ -937,7 +937,7 @@ fn equivalence<'a>(declared: &patchula_manager::Declaration<'a>) -> Equivalence<
 fn each_branch<'a, T>(
     repo: &'a Repository,
     config: &Config,
-    dependencies: &'a [Dependency],
+    dependencies: &[&'a Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
     mut branch: impl FnMut(
@@ -947,7 +947,7 @@ fn each_branch<'a, T>(
         &[Item<'a>],
     ) -> Result<T, PlanError>,
 ) -> Result<Vec<T>, PlanError> {
-    let evaluator = evaluator(config, snapshot, dependencies)?;
+    let evaluator = evaluator(config, snapshot, dependencies.to_vec())?;
     let mut package_names = PackageNames::new();
     for dep in dependencies {
         package_names
@@ -964,7 +964,7 @@ fn each_branch<'a, T>(
     // compares, in extraction order, so each reported dependency finds its
     // own without a scan of every extracted one.
     let mut declared_deps = std::collections::HashMap::<_, Vec<&Dependency>>::new();
-    for dep in dependencies {
+    for &dep in dependencies {
         // An inherited reference plans nothing of its own: it rides its
         // root entry's update, whatever lookup proposed for it.
         if !matches!(dep.form, EditForm::Inherited { .. }) {
@@ -1642,9 +1642,9 @@ fn superseded(dep: &Dependency, target: &Change) -> bool {
 /// The references that inherit each root entry, by the entry's file and
 /// pointer.
 type Inheritors<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a Dependency>>;
-fn inheritors(dependencies: &[Dependency]) -> Inheritors<'_> {
+fn inheritors<'a>(dependencies: &[&'a Dependency]) -> Inheritors<'a> {
     let mut out = Inheritors::new();
-    for dep in dependencies {
+    for &dep in dependencies {
         if let EditForm::Inherited { file, pointer } = &dep.form {
             out.entry((file.as_str(), pointer.as_str()))
                 .or_default()
@@ -1706,7 +1706,7 @@ fn branch_identity(
     dep: &Dependency,
     reported: &patchula_report::Dependency,
     update: &Update,
-    dependencies: &[Dependency],
+    dependencies: &[&Dependency],
     package_names: &PackageNames,
     snapshot: Option<&Snapshot>,
 ) -> (String, String) {
@@ -1867,7 +1867,7 @@ pub fn batch_plan(
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Plan>, PlanError> {
-    let evaluator = evaluator(config, snapshot, dependencies)?;
+    let evaluator = evaluator(config, snapshot, dependencies.iter().collect())?;
     let targets: Vec<Change> = items.iter().flat_map(|i| i.targets.clone()).collect();
     let mut pending = Vec::new();
     for target in &targets {
@@ -2322,14 +2322,8 @@ mod frozen_bytes {
             let mut names = BTreeSet::from([(dep.source, dep.package.clone(), None)]);
             names.insert((dep.source, dep.package.clone(), dep.registry.clone()));
             let names = PackageNames::from([(package_slug(&dep.package), names)]);
-            let (identity_json, branch) = branch_identity(
-                &dep,
-                &reported(&dep),
-                &update(),
-                std::slice::from_ref(&dep),
-                &names,
-                None,
-            );
+            let (identity_json, branch) =
+                branch_identity(&dep, &reported(&dep), &update(), &[&dep], &names, None);
             let expected = match rslug {
                 Some(rslug) => format!("{rslug}-{pslug}-1.x"),
                 None => format!("{pslug}-1.x"),
@@ -2542,7 +2536,7 @@ mod tests {
             ]),
         )]);
         let (identity, branch) =
-            branch_identity(&dep, &reported(), &update(), &[dep.clone()], &names, None);
+            branch_identity(&dep, &reported(), &update(), &[&dep], &names, None);
         assert!(identity.contains("npm.acme.dev"), "{identity}");
         assert!(branch.starts_with("npm-acme-dev-"), "{branch}");
 
@@ -2551,8 +2545,7 @@ mod tests {
             package_slug(&dep.package),
             BTreeSet::from([(Source::Npm, "left-pad".into(), None)]),
         )]);
-        let (_, plain) =
-            branch_identity(&dep, &reported(), &update(), &[dep.clone()], &names, None);
+        let (_, plain) = branch_identity(&dep, &reported(), &update(), &[&dep], &names, None);
         assert!(plain.starts_with("left-pad-"), "{plain}");
     }
 
@@ -2588,7 +2581,7 @@ mod tests {
             &linux,
             &reported(),
             &update(),
-            std::slice::from_ref(&linux),
+            &[&linux],
             &names(&[&linux]),
             None,
         );
@@ -2596,12 +2589,11 @@ mod tests {
         assert!(identity.contains("os=linux"), "{identity}");
 
         let macos = tool("forgejo:org/tool[os=macos]");
-        let both = [linux.clone(), macos.clone()];
         let (_, apart) = branch_identity(
             &macos,
             &reported(),
             &update(),
-            &both,
+            &[&linux, &macos],
             &names(&[&linux, &macos]),
             None,
         );
@@ -2626,9 +2618,9 @@ mod tests {
             "mise.toml",
             r#"rust[components="clippy,rustfmt",mr_boxington=true,profile="minimal"]"#,
         );
-        let both = [plain.clone(), options.clone()];
+        let both = [&plain, &options];
         let mut names = PackageNames::new();
-        for dep in &both {
+        for dep in both {
             names
                 .entry(package_slug(dep.bare_package()))
                 .or_default()

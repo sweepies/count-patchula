@@ -3560,8 +3560,13 @@ fn assert_controls_match(
             None,
             monday(),
         );
-        let controls =
-            crate::plan_controls(repository, config, dependencies, snapshot, allow_pending);
+        let controls = crate::plan_controls(
+            repository,
+            config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            snapshot,
+            allow_pending,
+        );
         match (plans, controls) {
             (Ok(plans), Ok(controls)) => {
                 let expected: Vec<_> = plans
@@ -3676,14 +3681,15 @@ fn plan_controls_match_the_plans() {
     assert_controls_match(&repository, &config, &dependencies, &linked);
 
     // A manifest whose text was not kept fails both.
+    let refs: Vec<_> = dependencies.iter().collect();
     let mut unread = snapshot.clone();
     unread.files.remove("a/Cargo.toml");
-    assert!(crate::plan_controls(&repository, &config, &dependencies, &unread, false).is_err());
+    assert!(crate::plan_controls(&repository, &config, &refs, &unread, false).is_err());
     assert_controls_match(&repository, &config, &dependencies, &unread);
 
     // A report without its extraction commit fails both.
     let mut uncommitted = repository.clone();
     uncommitted.commit = None;
-    assert!(crate::plan_controls(&uncommitted, &config, &dependencies, &snapshot, false).is_err());
+    assert!(crate::plan_controls(&uncommitted, &config, &refs, &snapshot, false).is_err());
     assert_controls_match(&uncommitted, &config, &dependencies, &snapshot);
 }

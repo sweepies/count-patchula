@@ -1221,8 +1221,9 @@ impl Engine {
     /// The lookup stages: the report, its rows left in the work for the
     /// caller to copy or move with [`with_rows`], and the work. `plans`
     /// keeps every dependency file's text for a run, dry or not, to plan
-    /// its edits from, and hashes each row for the sweep; a lookup drops
-    /// the texts after the scan and keeps only those lookup itself reads.
+    /// its edits from, keeps the reused catalogs the write re-reads, and
+    /// hashes each row for the sweep; a lookup drops the texts after the
+    /// scan and keeps only those lookup itself reads.
     async fn lookup_work_at(
         &self,
         options: Options,
@@ -1266,12 +1267,13 @@ impl Engine {
         let extraction_time = scanned.extraction;
         #[cfg(not(feature = "testing"))]
         let tail = self
-            .lookup_tail(&discovery, scanned, now, sent, record)
+            .lookup_tail(&discovery, scanned, now, sent, record, plans)
             .await?;
         #[cfg(feature = "testing")]
         let tail = {
             let (tail, reads) =
-                inputs::logged(self.lookup_tail(&discovery, scanned, now, sent, record)).await;
+                inputs::logged(self.lookup_tail(&discovery, scanned, now, sent, record, plans))
+                    .await;
             let tail = tail?;
             // The completeness guard: each read a lookup stage sent to a
             // source is one of some repository's inputs. Every repository
@@ -2269,10 +2271,10 @@ mod tests {
         }
         assert_eq!(looked.report, planned.report);
         let controls = |work: &Work| {
-            let dependencies: Vec<Dependency> = work
+            let dependencies: Vec<&Dependency> = work
                 .dependencies
                 .iter()
-                .map(|dep| dep.dependency.clone())
+                .map(|dep| &dep.dependency)
                 .collect();
             patchula_update::plan_controls(
                 &work.report,

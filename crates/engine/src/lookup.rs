@@ -564,6 +564,7 @@ impl Engine {
         now: DateTime<Utc>,
         sent: &Mutex<BTreeSet<Sent>>,
         record: bool,
+        plans: bool,
     ) -> Result<LookupTail> {
         let mut work = scanned.work;
         let mut prefetch = scanned.prefetch;
@@ -614,34 +615,37 @@ impl Engine {
         drop(phase);
         // The catalogs that came from a stored view and could feed a version
         // change in the write path, shared across the batch so each is hashed
-        // at most once and every other catalog drops with `lookups`.
+        // at most once and every other catalog drops with `lookups`. Only a
+        // run (`plans`) writes, so a lookup keeps none of them.
         let mut evaluated: BTreeMap<&LookupKey, Arc<super::write::Evaluated>> = BTreeMap::new();
         for repo in &mut work {
-            let mut reused = BTreeMap::new();
-            for key in repo
-                .dependencies
-                .iter()
-                .filter(|dep| {
-                    dep.evaluation
-                        .updates
-                        .iter()
-                        .any(|p| p.new_version.is_some())
-                        || !dep.evaluation.held_back.is_empty()
-                })
-                .filter_map(|dep| dep.needs.catalog_key.as_ref())
-            {
-                if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
-                    continue;
+            if plans {
+                let mut reused = BTreeMap::new();
+                for key in repo
+                    .dependencies
+                    .iter()
+                    .filter(|dep| {
+                        dep.evaluation
+                            .updates
+                            .iter()
+                            .any(|p| p.new_version.is_some())
+                            || !dep.evaluation.held_back.is_empty()
+                    })
+                    .filter_map(|dep| dep.needs.catalog_key.as_ref())
+                {
+                    if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
+                        continue;
+                    }
+                    let Some((key, Ok(catalog))) = lookups.catalogs.get_key_value(key) else {
+                        continue;
+                    };
+                    let entry = evaluated
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(super::write::Evaluated::new(catalog.clone())));
+                    reused.insert(key.clone(), entry.clone());
                 }
-                let Some((key, Ok(catalog))) = lookups.catalogs.get_key_value(key) else {
-                    continue;
-                };
-                let entry = evaluated
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(super::write::Evaluated::new(catalog.clone())));
-                reused.insert(key.clone(), entry.clone());
+                repo.reused = reused;
             }
-            repo.reused = reused;
             // A forced catalog read fresh has this run's evidence; a quota
             // fallback leaves none, and the catalog stays forced.
             repo.forced_read = !repo.forced_catalogs.is_empty()
