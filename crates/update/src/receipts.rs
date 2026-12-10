@@ -1833,8 +1833,6 @@ pub async fn restore_inventory(
     {
         let result = if plan.retry() {
             Err("checkbox-recheck")
-        } else if plan.take_back().is_some() {
-            Err("checkbox-take-back")
         } else if let Some(receipt) = receipts.closed.get(&plan.action().branch) {
             restore_closed(
                 receipt,

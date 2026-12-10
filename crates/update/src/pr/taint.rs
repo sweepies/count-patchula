@@ -152,11 +152,25 @@ pub(crate) fn shown(body: &str) -> Option<Shown> {
     })
 }
 
-/// The head whose callout's tick box is ticked in `body`, when it is: the
-/// one head a take-back, or an obsolete PR's closure, may act on.
-pub(crate) fn ticked(body: &str) -> Option<String> {
+/// The head a ticked box in `body` asks him to take the branch back over:
+/// only a callout for someone else's commits or a rewritten history offers
+/// that. An obsolete PR's box promises to keep the branch, so its tick
+/// never rewrites one, whatever the plan later wants.
+pub(crate) fn take_back(body: &str) -> Option<String> {
+    ticked(body, |taint| taint != Taint::Obsolete)
+}
+
+/// The head a ticked box on an obsolete PR's callout asks him to close the
+/// PR at, leaving the branch as it is.
+pub(crate) fn close_anyway(body: &str) -> Option<String> {
+    ticked(body, |taint| taint == Taint::Obsolete)
+}
+
+/// The head of the callout in `body` whose box is ticked, when its reason
+/// passes `reason`.
+fn ticked(body: &str, reason: impl Fn(Taint) -> bool) -> Option<String> {
     shown(body)
-        .filter(|shown| shown.ticked)
+        .filter(|shown| shown.ticked && reason(shown.taint))
         .map(|shown| shown.head)
 }
 
@@ -244,14 +258,19 @@ mod tests {
     fn a_tick_counts_for_the_head_it_was_made_on_and_comes_off_with_the_callout() {
         let body = owned(&format!("{}\n| Package |\n", markers::START));
         let marked = with_callout(&body, Taint::Commits, "h1").unwrap();
-        assert_eq!(ticked(&marked), None);
+        assert_eq!(take_back(&marked), None);
         let ticked_body = tick(&marked);
-        assert_eq!(ticked(&ticked_body).as_deref(), Some("h1"));
+        assert_eq!(take_back(&ticked_body).as_deref(), Some("h1"));
+        assert_eq!(close_anyway(&ticked_body), None);
+        // An obsolete PR's box closes it and never takes the branch back.
+        let obsolete = tick(&with_callout(&body, Taint::Obsolete, "h1").unwrap());
+        assert_eq!(close_anyway(&obsolete).as_deref(), Some("h1"));
+        assert_eq!(take_back(&obsolete), None);
         // A ticked callout comes off whole, box and all.
         assert_eq!(without_callout(&ticked_body), body);
         // A new head clears the box.
         let moved = with_callout(&ticked_body, Taint::Commits, "h2").unwrap();
-        assert_eq!(ticked(&moved), None);
+        assert_eq!(take_back(&moved), None);
         assert_eq!(shown(&moved).unwrap().head, "h2");
         // A second box, or a ticked box quoted outside his section, ticks
         // nothing.
@@ -264,12 +283,12 @@ mod tests {
             ),
             1,
         );
-        assert_eq!(ticked(&doubled), None);
+        assert_eq!(take_back(&doubled), None);
         let quoted = format!("- [x] {}\n\n{marked}", markers::TAKE_BACK);
-        assert_eq!(ticked(&quoted), None);
+        assert_eq!(take_back(&quoted), None);
         // A box ticked inside fenced code is no tick.
         let fenced = marked.replacen("- [ ]", "```\n- [x]", 1);
-        assert_eq!(ticked(&fenced), None);
+        assert_eq!(take_back(&fenced), None);
     }
 
     #[test]

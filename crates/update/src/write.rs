@@ -6,7 +6,7 @@ use futures_util::{FutureExt, StreamExt, stream};
 use patchula_config::Rebase;
 use patchula_github::{
     Client,
-    model::{GitCommit, GitRef, Repository, TreeEntry},
+    model::{GitCommit, GitRef, PullRequest, Repository, TreeEntry},
 };
 use patchula_report::BranchStatus;
 use serde::{Deserialize, Serialize};
@@ -412,6 +412,7 @@ pub async fn apply_all(
         .collect::<Vec<_>>()
         .await;
     if let Ok(base) = &base {
+        patchula_http::site::scope("take-back", confirm_take_backs(client, plans, actor)).await;
         // Bound each atomic mutation to `REFS_PER_UPDATE` branch refs. The
         // default branch is never named: rulesets that require pull requests
         // reject even a no-op update of it.
@@ -464,6 +465,45 @@ pub async fn apply_all(
         }
     }
 }
+/// A take-back discards someone else's commits, and the tick it acts on
+/// was read with the listing, well before the ref moves. So right before
+/// the ref updates, each one's PR is read again: it must still be his,
+/// open, on the branch and at the ticked head, with the take-back box
+/// still ticked for that head. Otherwise, or when the read fails, the
+/// rewrite is dropped and the branch left tainted, as without the tick;
+/// the other refs in the batch go ahead.
+async fn confirm_take_backs(client: &Client, plans: &mut [Plan], actor: &str) {
+    for plan in plans.iter_mut() {
+        let (Some((taint, reason)), Some((number, head))) = (plan.taken_back(), plan.take_back())
+        else {
+            continue;
+        };
+        if plan.action().status != BranchStatus::Updated {
+            continue;
+        }
+        let (reason, head) = (reason.to_owned(), head.to_owned());
+        let repo = plan.action().repository.as_str();
+        let confirmed = match client
+            .get_fresh::<PullRequest>(&format!("repos/{repo}/pulls/{number}"))
+            .await
+        {
+            Ok(fresh) => {
+                fresh.state == "open"
+                    && crate::pull_requests::owned_pr(&fresh, actor, repo)
+                    && crate::pull_requests::branch(&fresh) == plan.action().branch
+                    && fresh.head.sha == head
+                    && crate::pr::taint::take_back(crate::pull_requests::body(&fresh)).as_deref()
+                        == Some(head.as_str())
+            }
+            Err(_) => false,
+        };
+        if !confirmed {
+            plan.unpublished(Some(head));
+            plan.taint(taint, reason);
+        }
+    }
+}
+
 /// GitHub's error for a stale `beforeOid` carries no type, only its
 /// generic message (or none), so that is all a lease refusal can be told
 /// by. A specific message, such as a ruleset's, is another refusal.
@@ -723,7 +763,8 @@ async fn apply_inner(
 /// on `old` refuses the write if anyone pushed since, so nothing pushed
 /// after the tick is lost.
 fn tainted(plan: &mut Plan, old: &str, taint: Taint, reason: &str) -> Option<Existing> {
-    if plan.take_back() == Some(old) {
+    if plan.take_back().is_some_and(|(_, head)| head == old) {
+        plan.taking_back(taint, reason);
         return Some(Existing::Rewrite { moved_base: false });
     }
     plan.taint(taint, reason);

@@ -5899,6 +5899,60 @@ async fn a_ticked_callout_takes_the_branch_back_over_the_head_it_names() {
     assert_eq!(body().matches(take_back).count(), 1);
     assert!(!ticked());
 
+    // An obsolete PR's ticked "close anyway" box, left over once the update
+    // is wanted again, promised to keep the branch: it never takes it back.
+    // The callout comes back for the current reason with its box clear.
+    {
+        let mut state = fake.state();
+        let pr = state.repo_mut().prs.get_mut(&number).unwrap();
+        let text = pr["body"].as_str().unwrap().replace(
+            "<!-- patchula-tainted:commits@",
+            "<!-- patchula-tainted:obsolete@",
+        );
+        pr["body"] = json!(text);
+    }
+    tick_pr(&fake, number, take_back);
+    assert!(ticked());
+    fake.clear_log();
+    let obsolete = run().await;
+    assert_eq!(status(&obsolete), BranchStatus::Tainted, "{obsolete:?}");
+    assert!(ref_updates(&fake.log()).is_empty());
+    assert_eq!(head(), "human3");
+    assert!(
+        !body().contains("<!-- patchula-tainted:obsolete@"),
+        "{}",
+        body()
+    );
+    assert!(!ticked());
+
+    // Ticked, then unticked while the run builds the rewrite: the tick is
+    // read again right before the ref moves, so nothing is sent.
+    tick_pr(&fake, number, take_back);
+    fake.github
+        .on(Matcher::Route {
+            method: reqwest::Method::POST,
+            path: "/repos/demo/sandbox/git/commits".into(),
+        })
+        .times(1)
+        .mutate(move |state, _| {
+            let pr = state.repo_mut().prs.get_mut(&number).unwrap();
+            let text = pr["body"].as_str().unwrap().replace("- [x]", "- [ ]");
+            pr["body"] = json!(text);
+        });
+    fake.clear_log();
+    let unticked = run().await;
+    assert_eq!(status(&unticked), BranchStatus::Tainted, "{unticked:?}");
+    assert_eq!(unticked.repositories[0].status, Status::Complete);
+    assert!(
+        fake.log()
+            .iter()
+            .any(|(m, p, _)| m == "POST" && p == "/repos/demo/sandbox/git/commits"),
+        "the rewrite was built"
+    );
+    assert!(ref_updates(&fake.log()).is_empty());
+    assert_eq!(head(), "human3");
+    assert!(!ticked());
+
     // Ticked for the head it stands at: rebuilt from scratch on the base,
     // leased on that head, the foreign commits gone and the body fresh.
     tick_pr(&fake, number, take_back);

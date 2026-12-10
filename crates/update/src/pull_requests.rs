@@ -976,7 +976,7 @@ impl Lifecycle {
                 *pr = Tracked::from(fresh);
                 continue;
             }
-            if !ours && taint::ticked(body(&fresh)).as_deref() != Some(sha.as_str()) {
+            if !ours && taint::close_anyway(body(&fresh)).as_deref() != Some(sha.as_str()) {
                 let fresh = match taint::with_callout(body(&fresh), Taint::Obsolete, &sha) {
                     Some(text) => {
                         let marked = patchula_http::site::scope(

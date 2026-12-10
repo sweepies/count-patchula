@@ -129,7 +129,9 @@ own on the base, and every commit on it that isn't his is discarded. Under
 tick counts only for the head the callout names. The ref update is leased
 on that head, so a push after the tick, before the run or during it, makes
 the rewrite fail rather than be lost: the branch keeps the push, and the
-callout goes up again for the new head with its box clear. The rewrite
+callout goes up again for the new head with its box clear. He also reads
+the description again right before the ref moves, so unticking the box
+until then stops the rewrite. The rewrite
 renders his part of the description afresh, without the callout or its
 box. A ticked box on a branch that is his again does nothing, and his next
 write of the description drops it with the callout.
@@ -141,7 +143,8 @@ update is suppressed until a newer version. Deleting the branch closes its
 PR too.
 
 On an update no longer needed, the box reads **Close this PR anyway**
-instead. Ticking it has him close the PR as he closes any obsolete one,
+instead, and its tick never rebuilds the branch, even if the update is
+wanted again later. Ticking it has him close the PR as he closes any obsolete one,
 leasing on the head the callout names, and leave the branch with its
 commits as they are: no plan wants the branch, so rebuilding it would
 discard someone's work only to close the PR, and he never deletes a branch
