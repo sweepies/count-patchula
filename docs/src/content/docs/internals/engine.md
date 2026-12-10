@@ -69,7 +69,11 @@ batch. Forge tag catalogs (GitHub tags and releases, forge tags) run in a
 fan-out of their own beside the registry reads: each is a tag listing
 followed by serial date pages, the longest chain of a cold lookup, so it
 starts with the stage instead of behind hundreds of registry reads, and a
-batch with many of them never holds the registry reads back. Persisted lookup hints let warm source reads — current refs, the
+batch with many of them never holds the registry reads back. mise
+listings get a fan-out of their own too: each runs the pinned mise, which a
+cold tool store installs first, and in the shared fan-out they would wait
+behind every key that sorts before them, such as hundreds of Go modules,
+and finish after them. Persisted lookup hints let warm source reads — current refs, the
 mutable tags of GitHub tag catalogs the next run may reuse, and the image
 tags the last run resolved — overlap revalidation, so the first warm run
 after a cold one already prefetches them. The prefetch starts beside the

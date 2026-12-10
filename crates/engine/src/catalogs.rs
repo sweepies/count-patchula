@@ -30,6 +30,15 @@ fn chained((_, id, _): &LookupKey) -> bool {
     )
 }
 
+/// Whether `key` is a mise listing: a run of the pinned mise, which a cold
+/// tool store installs first. Those runs share the mise lookup's few slots,
+/// so they too get a fan-out of their own and start with the stage: in the
+/// shared one they would wait behind every key that sorts before `mise`,
+/// such as hundreds of Go modules, and finish after them.
+fn listed_by_mise((_, id, _): &LookupKey) -> bool {
+    id.source == Source::Mise
+}
+
 /// Saved catalogs read at once while deciding what to refetch.
 const READ_FAN_OUT: usize = 4;
 
@@ -81,7 +90,7 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 105;
+    const VERSION: u32 = 106;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
@@ -640,10 +649,13 @@ impl Engine {
         /// enough to keep a forge's request slots busy while chains wait on
         /// their date pages.
         const CHAIN_FAN_OUT: usize = 32;
+        /// mise listings run this many at once, beside the others.
+        const MISE_FAN_OUT: usize = 8;
         let (releases, others): (Vec<_>, Vec<_>) = keys
             .into_iter()
             .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
         let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
+        let (listings, others): (Vec<_>, Vec<_>) = others.into_iter().partition(listed_by_mise);
         let mut groups = Vec::new();
         for enabled in [true, false] {
             let packages: Vec<_> = releases
@@ -711,15 +723,20 @@ impl Engine {
             .map(lookup)
             .buffer_unordered(CHAIN_FAN_OUT)
             .collect::<Vec<_>>();
+        let listings = stream::iter(listings)
+            .map(lookup)
+            .buffer_unordered(MISE_FAN_OUT)
+            .collect::<Vec<_>>();
         let others = stream::iter(others)
             .map(lookup)
             .buffer_unordered(LOOKUP_FAN_OUT)
             .collect::<Vec<_>>();
-        let (groups, chains, others) = tokio::join!(batched, chains, others);
+        let (groups, chains, listings, others) = tokio::join!(batched, chains, listings, others);
         let mut results = Catalogs::new();
         let mut sends = Sends::new();
         for (key, (result, sent)) in chains
             .into_iter()
+            .chain(listings)
             .chain(others)
             .chain(groups.into_iter().flatten())
         {
