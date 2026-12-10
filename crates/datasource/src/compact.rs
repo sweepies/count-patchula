@@ -51,72 +51,89 @@ impl Deprecated {
 }
 
 pub(super) fn npm(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> {
-    let mut document: Npm = conditional::json_document(body).map_err(|_| CacheError::Document)?;
+    let document: Npm = conditional::json_document(body).map_err(|_| CacheError::Document)?;
+    let kept = without_superseded_prereleases(document.versions, &document.dist_tags);
+    // `kept` and `time` are both in key order, so one walk over `time` dates
+    // every kept version, skipping the dropped ones and `created`/`modified`.
+    let mut times = document.time.into_iter().peekable();
+    let versions = kept
+        .into_iter()
+        // npm's integrity and shasum are not consumed by lookup, so no
+        // digest is kept.
+        .map(|(version, deprecated)| {
+            while times.next_if(|(key, _)| *key < version).is_some() {}
+            let published = times
+                .next_if(|(key, _)| *key == version)
+                .map(|(_, time)| time);
+            Version {
+                deprecated,
+                ..Version::new(version)
+            }
+            .dated(published.as_deref())
+        })
+        .collect();
     let mut catalog = Catalog {
         dist_tags: document.dist_tags,
-        versions: document
-            .versions
-            .into_iter()
-            // npm's integrity and shasum are not consumed by lookup, so no
-            // digest is kept.
-            .map(|(version, node)| {
-                let published = document.time.remove(&version);
-                Version {
-                    deprecated: node.deprecated.is_some_and(|d| d.active()),
-                    ..Version::new(version)
-                }
-                .dated(published.as_deref())
-            })
-            .collect(),
+        versions,
         ..Default::default()
     };
-    drop_superseded_prereleases(&mut catalog);
     catalog.sort(Ecosystem::Npm);
     encode(catalog)
 }
 /// The npm catalog's derived representation; tests read the cache key from it.
-pub const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 8, npm);
+pub const NPM_CATALOG: Derived<CacheError> = Derived::new("npm-catalog-v2", 9, npm);
 
-/// Drops each npm prerelease that a stable release on its `major.minor`
-/// line has passed: one whose patch is above the prerelease's. Some packages
-/// publish a prerelease per commit (`@grafana/data` lists about 15,000
-/// versions, all but about 450 of them such prereleases), and lookup never
-/// proposes one: a dependency on a prerelease moves to the newest release
-/// it may take, which is at least that stable one. A deprecated stable
-/// release passes nothing, since lookup skips it, and a prerelease a
-/// dist-tag names is kept.
-fn drop_superseded_prereleases(catalog: &mut Catalog) {
+/// The listed versions in key order, each with whether it is deprecated,
+/// less each prerelease that a stable release on its `major.minor` line has
+/// passed: one whose patch is above the prerelease's. Some packages publish
+/// a prerelease per commit (`@grafana/data` lists about 15,000 versions, all
+/// but about 450 of them such prereleases), and lookup never proposes one: a
+/// dependency on a prerelease moves to the newest release it may take, which
+/// is at least that stable one. A deprecated stable release passes nothing,
+/// since lookup skips it, and a prerelease a dist-tag names is kept. Each
+/// version is parsed once, and nothing is built for the ones dropped.
+fn without_superseded_prereleases(
+    versions: BTreeMap<String, NpmVersion>,
+    dist_tags: &BTreeMap<String, String>,
+) -> Vec<(String, bool)> {
     let scheme = Ecosystem::Npm;
-    // The highest patch of a stable, undeprecated release on each line.
-    let mut stable: HashMap<(u64, u64), u64> = HashMap::new();
-    for version in &catalog.versions {
-        if version.deprecated {
-            continue;
-        }
-        if let Ok(parsed) = scheme.parse(&version.version)
-            && parsed.0.pre.is_empty()
-        {
-            let patch = stable.entry((parsed.0.major, parsed.0.minor)).or_default();
-            *patch = (*patch).max(parsed.0.patch);
-        }
-    }
-    let tagged: BTreeSet<&str> = catalog.dist_tags.values().map(String::as_str).collect();
-    let keep: Vec<bool> = catalog
-        .versions
-        .iter()
-        .map(|version| {
-            let Ok(parsed) = scheme.parse(&version.version) else {
-                return true;
-            };
-            parsed.0.pre.is_empty()
-                || tagged.contains(&*version.version)
-                || stable
-                    .get(&(parsed.0.major, parsed.0.minor))
-                    .is_none_or(|&patch| patch <= parsed.0.patch)
+    // Each version's line, patch and whether it is a prerelease, when it
+    // parses.
+    let listed: Vec<_> = versions
+        .into_iter()
+        .map(|(version, node)| {
+            let parsed = scheme.parse(&version).ok().map(|parsed| {
+                let semver = &parsed.0;
+                (
+                    (semver.major, semver.minor),
+                    semver.patch,
+                    !semver.pre.is_empty(),
+                )
+            });
+            (version, node.deprecated.is_some_and(|d| d.active()), parsed)
         })
         .collect();
-    let mut keep = keep.into_iter();
-    catalog.versions.retain(|_| keep.next().unwrap_or(true));
+    // The highest patch of a stable, undeprecated release on each line.
+    let mut stable: HashMap<(u64, u64), u64> = HashMap::new();
+    for (_, deprecated, parsed) in &listed {
+        if let (false, Some((line, patch, false))) = (deprecated, parsed) {
+            let highest = stable.entry(*line).or_default();
+            *highest = (*highest).max(*patch);
+        }
+    }
+    let tagged: BTreeSet<&str> = dist_tags.values().map(String::as_str).collect();
+    listed
+        .into_iter()
+        .filter(|(version, _, parsed)| {
+            let Some((line, patch, prerelease)) = parsed else {
+                return true;
+            };
+            !prerelease
+                || tagged.contains(version.as_str())
+                || stable.get(line).is_none_or(|highest| highest <= patch)
+        })
+        .map(|(version, deprecated, _)| (version, deprecated))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -145,7 +162,7 @@ pub(super) fn crates(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError
     catalog.versions.reverse(); // Sparse index is append-only publication order.
     encode(catalog)
 }
-pub(crate) const CRATES_CATALOG: Derived<CacheError> = Derived::new("crates-catalog-v2", 8, crates);
+pub(crate) const CRATES_CATALOG: Derived<CacheError> = Derived::new("crates-catalog-v2", 9, crates);
 
 #[derive(Deserialize)]
 struct Pypi {
@@ -181,7 +198,7 @@ pub(super) fn pypi(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> 
     catalog.sort(Ecosystem::Pep440);
     encode(catalog)
 }
-pub(crate) const PYPI_CATALOG: Derived<CacheError> = Derived::new("pypi-catalog-v2", 8, pypi);
+pub(crate) const PYPI_CATALOG: Derived<CacheError> = Derived::new("pypi-catalog-v2", 9, pypi);
 
 #[cfg(test)]
 mod tests {
