@@ -1,13 +1,16 @@
-// Count Patchula keeps his own repository up to date, through
-// .github/workflows/patchula.yml.
+// Count Patchula keeps his own repository up to date, through the scheduled
+// .github/workflows/patchula.yml run and the App server's sweeps.
 amends "PatchulaConfig.pkl"
 
-// defaults.toml lists the tools his lockfile jobs install by default, in
-// mise's own format, so mise reads it beside the usual mise files. mise never
-// loads it as configuration, so the root mise.toml's [env] does not hold its
-// tools back, and the mise.lock beside it, which `test:tools` installs
-// against, moves with it. A tool that is in more than one of these files
-// moves in all of them on one branch.
+// The mise manager's own files, plus defaults.toml: the tools the lockfile jobs
+// install by default, in mise's format. mise never loads defaults.toml as
+// configuration, so the Count reads it only because it is listed here, and the
+// mise.lock beside it, which `test:tools` installs from, moves with it. A
+// `files` entry replaces the manager's built-in list instead of adding to it,
+// so the list repeats this repository's mise configuration and the task files
+// it includes (`task_config.includes` in mise.toml). A new kind of mise file,
+// such as `.config/mise.toml` or `mise.ci.toml`, must be added here too. A tool
+// in more than one of these files moves in all of them on one branch.
 files {
   new FileSet {
     manager = "mise"
