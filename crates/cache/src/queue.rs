@@ -1,5 +1,5 @@
 //! Durable single-process queue and transactional webhook delivery deduplication.
-use crate::{Cache, Result};
+use crate::{Cache, Result, store::Cached};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -186,7 +186,7 @@ fn retry_once(
     repo: &str,
     generation: i64,
 ) -> Result<()> {
-    tx.execute(
+    tx.execute_cached(
         RETRY_CAUSE_ONCE,
         params![installation, repo, generation, retry_cause()?],
     )?;
@@ -222,9 +222,9 @@ impl Cache {
     ) -> Result<bool> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
-            tx.execute(PRUNE_DELIVERIES, [now - DELIVERY_RETENTION_MS])?;
+            tx.execute_cached(PRUNE_DELIVERIES, [now - DELIVERY_RETENTION_MS])?;
             if let Some(delivery) = &delivery {
-                let inserted = tx.execute(INSERT_DELIVERY, params![delivery, now])?;
+                let inserted = tx.execute_cached(INSERT_DELIVERY, params![delivery, now])?;
                 if inserted == 0 {
                     return Ok(false);
                 }
@@ -235,7 +235,7 @@ impl Cache {
             for item in &work {
                 let installation = item.installation as i64;
                 let previous: Option<Option<String>> = tx
-                    .query_row(QUEUED_CHECKS, params![installation, item.repo], |r| {
+                    .query_row_cached(QUEUED_CHECKS, params![installation, item.repo], |r| {
                         r.get(0)
                     })
                     .optional()?;
@@ -249,7 +249,7 @@ impl Cache {
                     // A push, checkbox or sweep takes precedence over check hints.
                     _ => None,
                 };
-                tx.execute(
+                tx.execute_cached(
                     UPSERT_WORK,
                     params![
                         installation,
@@ -259,7 +259,7 @@ impl Cache {
                         item.priority as i64
                     ],
                 )?;
-                tx.execute(INSERT_CAUSE, params![installation, item.repo, attribution])?;
+                tx.execute_cached(INSERT_CAUSE, params![installation, item.repo, attribution])?;
             }
             tx.commit()?;
             Ok(true)
@@ -273,13 +273,13 @@ impl Cache {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             let installation: Option<i64> = tx
-                .query_row(NEXT_INSTALLATION, [now], |r| r.get(0))
+                .query_row_cached(NEXT_INSTALLATION, [now], |r| r.get(0))
                 .optional()?;
             let Some(installation) = installation else {
                 return Ok(Vec::new());
             };
             let rows = {
-                let mut query = tx.prepare(CLAIMABLE)?;
+                let mut query = tx.prepare_cached(CLAIMABLE)?;
                 query
                     .query_map(params![now, installation, limit as i64], |r| {
                         Ok((
@@ -311,7 +311,7 @@ impl Cache {
                 })
                 .collect::<Result<Vec<_>>>()?;
             for claim in &mut claims {
-                let mut query = tx.prepare(CAUSES)?;
+                let mut query = tx.prepare_cached(CAUSES)?;
                 let causes = query.query_map(
                     params![installation, claim.work.repo, claim.generation],
                     |r| r.get::<_, String>(0),
@@ -324,7 +324,7 @@ impl Cache {
                 if claim.attribution.reasons.is_empty() {
                     claim.attribution.reasons.insert("recovered work".into());
                 }
-                tx.execute(CLAIM, params![installation, claim.work.repo])?;
+                tx.execute_cached(CLAIM, params![installation, claim.work.repo])?;
             }
             tx.commit()?;
             Ok(claims)
@@ -351,7 +351,7 @@ impl Cache {
                 let key = params![installation, claim.work.repo, claim.generation];
                 // Work that arrived during the run waits only for coalescing.
                 let state: Option<(i64, i64)> = tx
-                    .query_row(CLAIMED_STATE, key, |r| Ok((r.get(0)?, r.get(1)?)))
+                    .query_row_cached(CLAIMED_STATE, key, |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?;
                 let Some((generation, failures)) = state else {
                     continue;
@@ -359,14 +359,14 @@ impl Cache {
                 let newer = generation != claim.generation;
                 let (failures, requeues, delay) = match finish {
                     Finish::Done => {
-                        tx.execute(DELETE_CAUSES, key)?;
-                        tx.execute(DELETE_WORK, key)?;
+                        tx.execute_cached(DELETE_CAUSES, key)?;
+                        tx.execute_cached(DELETE_WORK, key)?;
                         // A repository removed while its run went on
                         // keeps no input rows: removal deleted them, and
                         // nothing would delete them again.
                         if let Some(inputs) = settle.get(&claim.work.repo)
                             && tx
-                                .query_row(
+                                .query_row_cached(
                                     crate::watch::LISTED,
                                     params![installation, claim.work.repo],
                                     |_| Ok(()),
@@ -402,7 +402,7 @@ impl Cache {
                         (failures, requeues, delay)
                     }
                 };
-                tx.execute(
+                tx.execute_cached(
                     UNCLAIM,
                     params![
                         installation,
@@ -424,8 +424,8 @@ impl Cache {
     pub async fn release_work(&self) -> Result<()> {
         self.call(|store| {
             let tx = store.conn.transaction()?;
-            tx.execute(RETRY_CLAIMED, [retry_cause()?])?;
-            tx.execute("UPDATE server_work SET claimed=NULL", [])?;
+            tx.execute_cached(RETRY_CLAIMED, [retry_cause()?])?;
+            tx.execute_cached("UPDATE server_work SET claimed=NULL", [])?;
             tx.commit()?;
             Ok(())
         })
@@ -440,7 +440,7 @@ impl Cache {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             let claimed = {
-                let mut query = tx.prepare(CLAIMED)?;
+                let mut query = tx.prepare_cached(CLAIMED)?;
                 query
                     .query_map([], |r| {
                         Ok((
@@ -457,7 +457,7 @@ impl Cache {
                 let failures = failures + 1;
                 // Work that arrived during the run keeps the time its trigger set.
                 let at = now + retry_delay_ms(installation as u64, &repo, failures);
-                tx.execute(RECOVER, params![installation, repo, failures, at])?;
+                tx.execute_cached(RECOVER, params![installation, repo, failures, at])?;
             }
             tx.commit()?;
             Ok(())
@@ -468,7 +468,7 @@ impl Cache {
         self.call(|store| {
             Ok(store
                 .conn
-                .query_row("SELECT count(*) FROM server_work", [], |r| {
+                .query_row_cached("SELECT count(*) FROM server_work", [], |r| {
                     r.get::<_, i64>(0)
                 })? as usize)
         })

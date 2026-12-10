@@ -22,7 +22,7 @@
 //!
 //! The rule relies on the server's wall clock moving forward between a
 //! write and a later observation.
-use crate::{Cache, Result};
+use crate::{Cache, Result, store::Cached};
 use rusqlite::{OptionalExtension, params};
 
 /// One repository. `summary` and `snapshot` are the server's own JSON.
@@ -79,7 +79,7 @@ pub fn now_ms() -> i64 {
 
 /// Whether a known repository is stored private; `None` when unknown.
 fn stored_private(conn: &rusqlite::Connection, repo: &str) -> rusqlite::Result<Option<bool>> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT private FROM server_repositories WHERE repo=?1",
         [repo],
         |r| r.get(0),
@@ -106,9 +106,9 @@ fn observe(
     observed_at: i64,
 ) -> rusqlite::Result<()> {
     if private {
-        conn.execute(PRIVATE, params![repo, installation as i64, now_ms()])?;
+        conn.execute_cached(PRIVATE, params![repo, installation as i64, now_ms()])?;
     } else {
-        conn.execute(PUBLIC, params![repo, installation as i64, observed_at])?;
+        conn.execute_cached(PUBLIC, params![repo, installation as i64, observed_at])?;
     }
     Ok(())
 }
@@ -127,8 +127,8 @@ impl Cache {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
             let known = {
-                let mut query =
-                    tx.prepare("SELECT repo FROM server_repositories WHERE installation=?1")?;
+                let mut query = tx
+                    .prepare_cached("SELECT repo FROM server_repositories WHERE installation=?1")?;
                 query
                     .query_map([installation as i64], |r| r.get::<_, String>(0))?
                     .collect::<std::result::Result<Vec<_>, _>>()?
@@ -136,7 +136,7 @@ impl Cache {
             let names: std::collections::HashSet<&str> =
                 listed.iter().map(|(name, _)| name.as_str()).collect();
             for repo in known.iter().filter(|repo| !names.contains(repo.as_str())) {
-                tx.execute("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
+                tx.execute_cached("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
             }
             crate::watch::retain_listed(&tx, installation, &names)?;
             for (repo, private) in &listed {
@@ -186,10 +186,10 @@ impl Cache {
             let mut unread = Vec::new();
             for (repo, private) in &delivered {
                 if *private {
-                    tx.execute(PRIVATE, params![repo, installation as i64, now_ms()])?;
+                    tx.execute_cached(PRIVATE, params![repo, installation as i64, now_ms()])?;
                     continue;
                 }
-                tx.execute(
+                tx.execute_cached(
                     "INSERT INTO server_repositories (repo,installation,private,private_at) \
                      VALUES (?1,?2,1,0) ON CONFLICT(repo) DO UPDATE SET installation=excluded.installation",
                     params![repo, installation as i64],
@@ -220,7 +220,7 @@ impl Cache {
         let repo = repo.to_owned();
         self.call(move |store| {
             if private {
-                store.conn.execute(
+                store.conn.execute_cached(
                     "INSERT INTO server_repositories (repo,installation,private,private_at) \
                      VALUES (?1,?2,1,?3) ON CONFLICT(repo) DO UPDATE SET \
                      private=1,private_at=MAX(private_at,excluded.private_at)",
@@ -244,7 +244,7 @@ impl Cache {
                     watches.push(watch?);
                 }
                 drop(delete);
-                tx.execute("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
+                tx.execute_cached("DELETE FROM server_repositories WHERE repo=?1", [repo])?;
             }
             crate::watch::rebound(&tx, &watches)?;
             tx.commit()?;
@@ -266,12 +266,12 @@ impl Cache {
         let repo = repo.to_owned();
         self.call(move |store| {
             Ok(if private {
-                store.conn.execute(
+                store.conn.execute_cached(
                     "UPDATE server_repositories SET private=1,private_at=MAX(private_at,?2) WHERE repo=?1",
                     params![repo, now_ms()],
                 )?
             } else {
-                store.conn.execute(
+                store.conn.execute_cached(
                     "UPDATE server_repositories SET private=0 WHERE repo=?1 AND private_at<?2",
                     params![repo, observed_at],
                 )?
@@ -286,7 +286,7 @@ impl Cache {
     /// was read before a webhook may have changed it.
     pub async fn repository_ran(&self, run: Run) -> Result<bool> {
         self.call(move |store| {
-            Ok(store.conn.execute(
+            Ok(store.conn.execute_cached(
                 "UPDATE server_repositories SET private=MAX(private,?3),\
                  private_at=CASE WHEN ?3 THEN MAX(private_at,?7) ELSE private_at END,\
                  ran_at=?4,summary=?5,snapshot=?6 \
@@ -337,7 +337,7 @@ impl Cache {
     /// Every repository in name order, without snapshots.
     pub async fn repositories(&self) -> Result<Vec<Row>> {
         self.read(|store| {
-            let mut query = store.conn.prepare(&format!(
+            let mut query = store.conn.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM server_repositories r {QUEUE} ORDER BY r.repo"
             ))?;
             let rows = query
@@ -354,7 +354,7 @@ impl Cache {
         self.read(move |store| {
             Ok(store
                 .conn
-                .query_row(
+                .query_row_cached(
                     &format!(
                         "SELECT {COLUMNS},r.snapshot FROM server_repositories r {QUEUE} WHERE r.repo=?1"
                     ),
