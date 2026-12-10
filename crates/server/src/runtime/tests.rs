@@ -2404,6 +2404,9 @@ async fn deliveries_outside_the_allowlists_never_track_or_read_visibility() {
         &privatized,
     )
     .await;
+    // A public observation counts only when it starts after the private
+    // one: the clock moves on first.
+    tick().await;
     send(
         app.clone(),
         state.clone(),
