@@ -1,13 +1,9 @@
-// Count Patchula keeps his own repository up to date, through
-// .github/workflows/patchula.yml.
+// Count Patchula keeps his own repository up to date, through the scheduled
+// .github/workflows/patchula.yml run and the App server's sweeps.
 amends "PatchulaConfig.pkl"
 
-// defaults.toml lists the tools his lockfile jobs install by default, in
-// mise's own format, so mise reads it beside the usual mise files. mise never
-// loads it as configuration, so the root mise.toml's [env] does not hold its
-// tools back, and the mise.lock beside it, which `test:tools` installs
-// against, moves with it. A tool that is in more than one of these files
-// moves in all of them on one branch.
+// Adds defaults.toml (the lockfile jobs' default tools) to the mise files.
+// `files` replaces the built-in list, so the usual ones are repeated here.
 files {
   new FileSet {
     manager = "mise"
@@ -22,7 +18,20 @@ files {
   }
 }
 
+// Once a day: updates are proposed after 03:00 UTC, in time for the scheduled
+// workflow run at 03:17. Security fixes and reference data skip the window.
+defaults {
+  windows {
+    new Window { cron { "0 3 * * *" } }
+  }
+}
+
 rules {
+  new Rule {
+    note = "Patch updates merge on their own once CI passes."
+    select { updates { "patch" } }
+    apply { merge = true }
+  }
   new Rule {
     note =
       "mise, php and composer are installed outside mise's registry: mise itself, a static PHP build and Composer's own download. mise cannot look them up by these names, so they move by hand."

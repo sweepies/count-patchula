@@ -454,3 +454,17 @@ jobs:
         with:
           path: *mise-downloads
           key: *mise-downloads-docs-key
+
+  # The one check the main ruleset requires. ci:plan skips jobs a change
+  # cannot affect and the unit tests run as a matrix, so no fixed list of job
+  # names reports on every pull request; this job always does. A skipped job
+  # passes, a failed or cancelled one fails it.
+  required:
+    name: "CI: required"
+    needs: [changes, lint, build, test, tools, corpus, docs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

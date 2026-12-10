@@ -469,10 +469,9 @@ fn the_concurrent_pr_limit_can_be_lifted_with_null() {
 
 /// The Count keeps his own repository on the schema's policy: the dashboard, 10
 /// open PRs and preserved Cargo ranges all come from the schema. His config only
-/// adds the lockfile jobs' default tools to the mise manager's files, a rule
-/// for them after the built-in rules, an extractor for the mise release its
-/// workflows install, and a group that moves hk's tool and its Pkl package
-/// together.
+/// adds a daily window, auto-merge for patch updates, the lockfile jobs' default
+/// tools to the mise manager's files with a rule for them, and an extractor for
+/// the mise release its workflows install.
 #[test]
 fn the_repositorys_own_config_keeps_the_schema_policy() {
     let (_directory, path) = fixture("");
@@ -502,9 +501,20 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     // Tools installed outside mise's registry are never looked up there.
     // hk's mise tool and Pkl package share the built-in `jdx/hk` group, so
     // no rule groups them.
-    let [unlisted] = &rules[built_in.len()..] else {
-        panic!("one rule after the built-in ones: {rules:?}");
+    let [patches, unlisted] = &rules[built_in.len()..] else {
+        panic!("two rules after the built-in ones: {rules:?}");
     };
+    // Patch updates merge on their own.
+    assert_eq!(patches["select"]["updates"], serde_json::json!(["patch"]));
+    assert_eq!(patches["apply"]["merge"].as_bool(), Some(true));
+    // Updates are proposed once a day.
+    let windows = own["defaults"]["windows"].take();
+    assert_eq!(
+        windows[0]["cron"],
+        serde_json::json!(["0 3 * * *"]),
+        "{windows}"
+    );
+    defaults["defaults"]["windows"].take();
     assert_eq!(
         unlisted["select"]["packages"],
         serde_json::json!(["mise", "php", "composer"])
