@@ -22,7 +22,20 @@ files {
   }
 }
 
+// Once a day: updates are proposed after 03:00 UTC, in time for the scheduled
+// workflow run at 03:17. Security fixes and reference data skip the window.
+defaults {
+  windows {
+    new Window { cron { "0 3 * * *" } }
+  }
+}
+
 rules {
+  new Rule {
+    note = "Patch updates merge on their own once CI passes."
+    select { updates { "patch" } }
+    apply { merge = true }
+  }
   new Rule {
     note =
       "mise, php and composer are installed outside mise's registry: mise itself, a static PHP build and Composer's own download. mise cannot look them up by these names, so they move by hand."
