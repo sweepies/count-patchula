@@ -916,8 +916,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Stage: fetch — OSV advisories beside the rest of the prefetch, then
-    /// aged catalogs and current-ref digests once it ends; then the
+    /// Stage: fetch — OSV advisories and aged catalogs beside the rest of
+    /// the prefetch, and current-ref digests once it ends; then the
     /// vulnerable catalog refetch and lockfile promotions a vulnerable
     /// package earns. Returns what the prefetch read and how long it took.
     pub(super) async fn fetch_lookups(
@@ -970,27 +970,36 @@ impl Engine {
         }));
         let fresh_sources = &self.sources.revalidating();
         let vias = mise_vias(work);
-        // The OSV batch needs only the plan, so it goes out beside the
-        // prefetch; the catalog and current-ref reads wait for the prefetch,
-        // whose answers they reuse.
+        // The OSV batch and catalog aging need only the plan, so they go out
+        // beside the prefetch; the current-ref reads wait for the prefetch,
+        // whose answers they reuse. Refs the prefetch answered count as done
+        // in the stage's total.
+        self.progress
+            .stage(Stage::Lookup, plan.keys.len() + plan.current_refs.len());
         let reads = async {
-            prefetch.as_mut().await;
-            let prefetched = prefetch
-                .as_mut()
-                .take_output()
-                .expect("the prefetch is awaited once");
-            // Hints may refer to dependencies removed by the new
-            // commit/config. A ref under a manual retry is read again even
-            // when a hint has it.
-            let current_refs: BTreeMap<DigestKey, bool> = plan
-                .current_refs
-                .iter()
-                .filter(|(key, revalidate)| **revalidate || !prefetched.digests.contains_key(*key))
-                .map(|(key, revalidate)| (key.clone(), *revalidate))
-                .collect();
-            self.progress
-                .stage(Stage::Lookup, plan.keys.len() + current_refs.len());
-            let (remaining, refs) = tokio::join!(
+            let refs = async {
+                prefetch.as_mut().await;
+                let prefetched = prefetch
+                    .as_mut()
+                    .take_output()
+                    .expect("the prefetch is awaited once");
+                // Hints may refer to dependencies removed by the new
+                // commit/config. A ref under a manual retry is read again
+                // even when a hint has it.
+                let current_refs: BTreeMap<DigestKey, bool> = plan
+                    .current_refs
+                    .iter()
+                    .filter(|(key, revalidate)| {
+                        **revalidate || !prefetched.digests.contains_key(*key)
+                    })
+                    .map(|(key, revalidate)| (key.clone(), *revalidate))
+                    .collect();
+                self.progress
+                    .advance(plan.current_refs.len() - current_refs.len());
+                let refs = self.digests(current_refs, fresh_sources, true, sent).await;
+                (prefetched, refs)
+            };
+            let (remaining, (prefetched, refs)) = tokio::join!(
                 self.age_catalogs(
                     plan.keys.clone(),
                     &plan.waits,
@@ -1000,7 +1009,7 @@ impl Engine {
                     now,
                     true,
                 ),
-                self.digests(current_refs, fresh_sources, true, sent),
+                refs,
             );
             (prefetched, remaining, refs)
         };

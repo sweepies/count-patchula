@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 24, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 25, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 25;
+    const VERSION: u32 = 26;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 25;
+    const VERSION: u32 = 26;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 25;
+    const VERSION: u32 = 26;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -340,26 +340,33 @@ impl Client {
     async fn github_tags(&self, package: &str) -> Result<Catalog> {
         // Releases can be published after their tags. Revalidate release history
         // independently of the immutable object/namespace caches on every run.
-        let releases = self
-            .api_release_catalogs(&[package.to_owned()])
-            .await?
-            .remove(package)
-            .ok_or(Error::Invalid)??;
-        // Unlike a cursor connection, matching-refs returns the namespace in
-        // one read. Hydrate new/retargeted refs through bounded parallel object
-        // queries. This also notices changes below the newest tag.
-        let mut refs: Vec<Value> = self
-            .github
-            .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
-                false
-            })
-            .await?;
-        // Some repositories return an empty matching-refs namespace even while
-        // the tags API exposes version tags. Do not cache that partial view as
-        // a complete version catalog. Both APIs supply immutable object SHAs.
-        if refs.is_empty() {
-            refs = self
+        // Release dates are merged only at the end, so the release read goes
+        // out beside the tag namespace read.
+        let releases = async {
+            self.api_release_catalogs(&[package.to_owned()])
+                .await?
+                .remove(package)
+                .ok_or(Error::Invalid)?
+        };
+        let refs = async {
+            // Unlike a cursor connection, matching-refs returns the namespace
+            // in one read. Hydrate new/retargeted refs through bounded
+            // parallel object queries. This also notices changes below the
+            // newest tag.
+            let refs: Vec<Value> = self
                 .github
+                .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
+                    false
+                })
+                .await?;
+            if !refs.is_empty() {
+                return Ok(refs);
+            }
+            // Some repositories return an empty matching-refs namespace even
+            // while the tags API exposes version tags. Do not cache that
+            // partial view as a complete version catalog. Both APIs supply
+            // immutable object SHAs.
+            self.github
                 .rest_pages(&format!("repos/{package}/tags?per_page=100"), |_| false)
                 .await?
                 .into_iter()
@@ -374,8 +381,13 @@ impl Client {
                         "object": {"sha": sha, "type": "commit"},
                     }))
                 })
-                .collect::<Result<_>>()?;
-        }
+                .collect::<Result<Vec<Value>>>()
+        };
+        // A failed release read is reported ahead of a failed tag read, as
+        // when the two ran in turn.
+        let (releases, refs) = tokio::join!(releases, refs);
+        let releases = releases?;
+        let refs = refs?;
         let identity: Vec<_> = refs
             .iter()
             .map(|reference| (&reference["ref"], &reference["object"]["sha"]))

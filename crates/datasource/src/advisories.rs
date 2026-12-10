@@ -25,6 +25,8 @@ pub fn advisory_urls() -> [String; 2] {
 }
 /// OSV accepts at most this many queries in one batch.
 const BATCH: usize = 1000;
+/// How many of a generation's querybatch chunks are in flight at once.
+const BATCH_FAN_OUT: usize = 4;
 /// Pages one query may take. OSV pages a package's advisories by the
 /// thousand, so a listing this long is a broken server, not a real package.
 const MAX_PAGES: usize = 100;
@@ -339,7 +341,7 @@ pub(crate) struct AdvisoryScope {
 }
 impl State for Stored {
     const NAMESPACE: &'static str = "osv-advisory";
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
     // Code-versioned: the stored advisory is this build's `Record`-to-
     // `Advisory` mapping of the record the scope's id names.
     const CODE_VERSIONED: bool = true;
@@ -447,26 +449,41 @@ impl Client {
         let mut sent = patchula_http::Sent::default();
         while !pending.is_empty() {
             let mut next = Vec::new();
-            for chunk in pending.chunks(BATCH) {
-                let queries: Vec<_> = chunk
-                    .iter()
-                    .map(|(q, token)| {
-                        let mut query = json!({
-                            "package": {"ecosystem": q.ecosystem, "name": q.package},
-                            "version": q.version,
-                        });
-                        if let Some(token) = token {
-                            query["page_token"] = json!(token);
-                        }
-                        query
-                    })
-                    .collect();
-                let (response, batch_sent) = patchula_http::tracked(self.http.json(
-                    Method::POST,
-                    &format!("{OSV}/querybatch"),
-                    Some(serde_json::to_vec(&json!({ "queries": queries }))?),
-                ))
-                .await;
+            // A generation's chunks go out a few at once; their answers are
+            // taken in chunk order, so the first failing chunk is the one
+            // reported, as when they ran in turn. Streamed by index, as the
+            // stored listings are.
+            let chunks: Vec<&[(&AdvisoryQuery, Option<String>)]> = pending.chunks(BATCH).collect();
+            let mut batches = stream::iter(0..chunks.len())
+                .map(|at| {
+                    let chunk = chunks[at];
+                    async move {
+                        let queries: Vec<_> = chunk
+                            .iter()
+                            .map(|(q, token)| {
+                                let mut query = json!({
+                                    "package": {"ecosystem": q.ecosystem, "name": q.package},
+                                    "version": q.version,
+                                });
+                                if let Some(token) = token {
+                                    query["page_token"] = json!(token);
+                                }
+                                query
+                            })
+                            .collect();
+                        let body = serde_json::to_vec(&json!({ "queries": queries }))?;
+                        let (response, batch_sent) = patchula_http::tracked(self.http.json(
+                            Method::POST,
+                            &format!("{OSV}/querybatch"),
+                            Some(body),
+                        ))
+                        .await;
+                        Ok::<_, Error>((chunk, response, batch_sent))
+                    }
+                })
+                .buffered(BATCH_FAN_OUT);
+            while let Some(batch) = batches.next().await {
+                let (chunk, response, batch_sent) = batch?;
                 sent.credentials |= batch_sent.credentials;
                 sent.urls.extend(batch_sent.urls);
                 let response = response?;
@@ -485,6 +502,7 @@ impl Client {
                     }
                 }
             }
+            drop(batches);
             pending = next;
         }
         let fetched_at = patchula_cache::clock::unix_ms();
@@ -1346,5 +1364,103 @@ mod tests {
             assert_eq!(listing.is_none(), public);
             assert_eq!(record.is_none(), public);
         }
+    }
+
+    /// An OSV batch endpoint that answers each query with an advisory named
+    /// after its package and page, finishes later chunks first, and pages
+    /// `paged` once.
+    struct Chunked {
+        paged: String,
+        batches: std::sync::atomic::AtomicUsize,
+        in_flight: std::sync::atomic::AtomicUsize,
+        most_in_flight: std::sync::atomic::AtomicUsize,
+    }
+    impl Transport for Chunked {
+        fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let body: Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            let results: Vec<Value> = body["queries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let name = q["package"]["name"].as_str().unwrap();
+                    let page = q["page_token"].as_str().unwrap_or("0");
+                    let mut result = json!({
+                        "vulns": [{"id": format!("{name}-{page}"), "modified": "2026-01-01T00:00:00Z"}],
+                    });
+                    if name == self.paged && page == "0" {
+                        result["next_page_token"] = json!("1");
+                    }
+                    result
+                })
+                .collect();
+            // The first chunk is the slowest, the last the quickest.
+            let delay = 30 - 10 * self.batches.fetch_add(1, SeqCst).min(2) as u64;
+            Box::pin(async move {
+                let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+                self.most_in_flight.fetch_max(now, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                self.in_flight.fetch_sub(1, SeqCst);
+                Ok(Response {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: serde_json::to_vec(&json!({ "results": results }))
+                        .unwrap()
+                        .into(),
+                    stale: None,
+                })
+            })
+        }
+    }
+
+    /// A listing past one batch goes out in chunks at once; however they
+    /// finish, each query keeps its own answer, and a paged query is asked
+    /// again for its next page.
+    #[tokio::test(start_paused = true)]
+    async fn chunks_in_flight_together_keep_each_query_its_own_answer() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let queries: BTreeSet<AdvisoryQuery> = (0..2500)
+            .map(|at| query("npm", &format!("pkg-{at:04}"), "1.0.0"))
+            .collect();
+        let transport = Arc::new(Chunked {
+            paged: "pkg-1500".into(),
+            batches: Default::default(),
+            in_flight: Default::default(),
+            most_in_flight: Default::default(),
+        });
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let github = patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            transport.clone(),
+        )
+        .unwrap();
+        let http = patchula_http::Cached::with_options(
+            cache.clone(),
+            transport.clone(),
+            patchula_http::Options {
+                advisory_freshness_secs: 3600,
+                ..crate::http_options()
+            },
+        )
+        .unwrap();
+        let client = Client::new(github, http, cache);
+        let (listing, _) = client.advisory_listing(&queries, &PUBLIC).await.unwrap();
+        assert_eq!(listing.len(), 2500);
+        for (query, vulns) in &listing {
+            let ids: Vec<&str> = vulns.iter().map(|(id, _)| id.as_str()).collect();
+            let name = &query.package;
+            if *name == "pkg-1500" {
+                assert_eq!(ids, ["pkg-1500-0", "pkg-1500-1"]);
+            } else {
+                assert_eq!(ids, [format!("{name}-0")]);
+            }
+        }
+        // Three chunks, then the second page on its own.
+        assert_eq!(transport.batches.load(SeqCst), 4);
+        assert_eq!(transport.most_in_flight.load(SeqCst), 3);
     }
 }
