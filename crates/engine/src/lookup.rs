@@ -1278,7 +1278,9 @@ impl Engine {
                                     .any(|(a, b)| a.pending != b.pending);
                             (key, Ok(Arc::new(dated)), failed, moved)
                         }
-                        Err(error) => (key, Err(Failure::from(error)), false, false),
+                        // Undated too, so its input row holds no content
+                        // a quiet sweep could stand on.
+                        Err(error) => (key, Err(Failure::from(error)), true, false),
                     }
                 })
                 .buffer_unordered(DATE_FAN_OUT)
