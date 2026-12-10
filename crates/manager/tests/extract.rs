@@ -5917,6 +5917,105 @@ fn the_counts_lockfile_tool_defaults_are_looked_up() {
     }
 }
 
+/// A `files` entry adds paths to a manager's built-in selection, and
+/// `exclude` leaves out built-in and added paths alike.
+#[test]
+fn files_add_to_the_built_in_selection_and_exclude_still_narrows() {
+    let mut config = config();
+    config.managers = vec![Manager::Dockerfile];
+    config.files = vec![patchula_config::FileSet {
+        manager: Manager::Dockerfile,
+        paths: pats(&["images/base.containerfile"]),
+    }];
+    config.exclude = pats(&["legacy/**"]);
+    let scanner = Scanner::new(&config).unwrap();
+    for path in ["Dockerfile", "app/Dockerfile", "images/base.containerfile"] {
+        assert!(scanner.selected(Manager::Dockerfile, path), "{path}");
+    }
+    for path in ["legacy/Dockerfile", "images/other.containerfile"] {
+        assert!(!scanner.selected(Manager::Dockerfile, path), "{path}");
+    }
+    config.files[0].paths = pats(&["legacy/base.containerfile"]);
+    let scanner = Scanner::new(&config).unwrap();
+    assert!(!scanner.selected(Manager::Dockerfile, "legacy/base.containerfile"));
+}
+
+/// A `mise` entry of `files` adds a tool list mise never loads, and every
+/// configuration and task file mise's own rules find is still read: a file
+/// task in a default task directory, and a task file a configuration
+/// includes from elsewhere, which a later round reads. `exclude` leaves
+/// out any of them.
+#[test]
+fn a_mise_file_set_adds_to_the_configurations_and_task_files_mise_reads() {
+    let extract = |config: &patchula_config::Config, files: &[(&str, &str)]| {
+        let files: Files = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+            .collect();
+        let mut found: Vec<(String, String)> = Scanner::new(config)
+            .unwrap()
+            .extract(&files)
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .map(|d| (d.file, d.name))
+            .collect();
+        found.sort();
+        found
+    };
+    let pair = |file: &str, name: &str| (file.to_owned(), name.to_owned());
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    config.files = vec![patchula_config::FileSet {
+        manager: Manager::Mise,
+        paths: pats(&["crates/x/defaults.toml"]),
+    }];
+    let defaults = ("crates/x/defaults.toml", "[tools]\nyarn = \"4.19.0\"\n");
+    let directories = [
+        ("mise.toml", "[tools]\njq = \"1.7.1\"\n"),
+        ("mise-tasks/build", "#MISE tools={gh=\"2.1.0\"}\n"),
+        defaults,
+    ];
+    assert_eq!(
+        extract(&config, &directories),
+        [
+            pair("crates/x/defaults.toml", "yarn"),
+            pair("mise-tasks/build", "gh"),
+            pair("mise.toml", "jq"),
+        ]
+    );
+    let root = (
+        "mise.toml",
+        "[task_config]\nincludes = [\"ops/tasks.toml\"]\n[tools]\njq = \"1.7.1\"\n",
+    );
+    let included = [
+        root,
+        ("ops/tasks.toml", "[lint.tools]\nhk = \"1.2.0\"\n"),
+        defaults,
+    ];
+    assert_eq!(
+        extract(&config, &included),
+        [
+            pair("crates/x/defaults.toml", "yarn"),
+            pair("mise.toml", "jq"),
+            pair("ops/tasks.toml", "hk"),
+        ]
+    );
+    let read: Files = [root, defaults]
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let tree = ["mise.toml", "ops/tasks.toml", "crates/x/defaults.toml"];
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&read, tree),
+        ["ops/tasks.toml"]
+    );
+    config.exclude = pats(&["mise-tasks/**", "ops/**", "crates/**"]);
+    assert_eq!(extract(&config, &directories), [pair("mise.toml", "jq")]);
+    assert_eq!(extract(&config, &included), [pair("mise.toml", "jq")]);
+    assert!(Scanner::new(&config).unwrap().more(&read, tree).is_empty());
+}
+
 /// The full extraction of `files`, as (file, name, package, registry).
 fn mise_extract(files: &[(&str, &str)]) -> Vec<(String, String, String, Option<String>)> {
     let files: Files = files
@@ -7602,9 +7701,13 @@ fn mise_reads_every_configuration_mise_reads() {
         scanner.more(&read, tree),
         ["ops/tasks.toml", "scripts/release"]
     );
+    // A `mise` file set adds to them and leaves the included task files in.
     config.files = vec![patchula_config::FileSet {
         manager: Manager::Mise,
         paths: patchula_config::Patterns::compile(&["**/mise.toml".to_owned()]).unwrap(),
     }];
-    assert!(Scanner::new(&config).unwrap().more(&read, tree).is_empty());
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&read, tree),
+        ["ops/tasks.toml", "scripts/release"]
+    );
 }

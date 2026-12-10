@@ -219,7 +219,7 @@ fn migration_preserves_critical_intent() {
     let config = load(&workspace().join("examples/kubernetes-infra.pkl")).unwrap();
     assert_eq!(config.rules[3].select.updates, [Update::Major]);
     assert_eq!(config.rules[3].apply.active, Some(false));
-    assert_eq!(config.files.len(), 3);
+    assert_eq!(config.files.len(), 1);
     let config = load(&workspace().join("examples/preserve-ranges.pkl")).unwrap();
     assert_eq!(config.defaults.versions, VersionPolicy::Preserve);
     let (_directory, path) = fixture("");
@@ -479,12 +479,9 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     let mut defaults = serde_json::to_value(load(&path).unwrap()).unwrap();
     let files = own["files"].take();
     assert_eq!(files[0]["manager"], "mise", "{files}");
-    assert!(
-        files[0]["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p == "crates/tools/src/lockfiles/defaults.toml"),
+    assert_eq!(
+        files[0]["paths"],
+        serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"]),
         "{files}"
     );
     defaults["files"].take();
@@ -524,14 +521,6 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"])
     );
     assert_eq!(unlisted["apply"]["active"].as_bool(), Some(false));
-    assert!(
-        files[0]["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p == "tasks.toml"),
-        "{files}"
-    );
     assert_eq!(own, defaults);
 }
 

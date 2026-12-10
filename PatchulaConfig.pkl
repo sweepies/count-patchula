@@ -180,7 +180,8 @@ class Rule {
 
 class FileSet {
   manager: Manager
-  /// Replaces that manager's built-in file selection; empty is invalid.
+  /// Added to that manager's built-in file selection; `exclude` still leaves
+  /// out what it matches. Empty is invalid.
   paths: Listing<String>
 }
 

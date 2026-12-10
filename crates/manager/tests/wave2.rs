@@ -14,13 +14,23 @@ fn read_files<const N: usize>(entries: [(String, String); N]) -> patchula_manage
 fn read<'a>(files: &'a patchula_manager::Files, path: &str) -> &'a str {
     files[path].read().expect("read in the test")
 }
-fn extract(files: &Files) -> Vec<patchula_manager::Dependency> {
-    let config = patchula_config::load(std::path::Path::new(concat!(
+fn infra() -> patchula_config::Config {
+    patchula_config::load(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/kubernetes-infra.pkl"
     )))
-    .unwrap();
-    let result = Scanner::new(&config).unwrap().extract(files).unwrap();
+    .unwrap()
+}
+
+fn extract(files: &Files) -> Vec<patchula_manager::Dependency> {
+    extract_with(&infra(), files)
+}
+
+fn extract_with(
+    config: &patchula_config::Config,
+    files: &Files,
+) -> Vec<patchula_manager::Dependency> {
+    let result = Scanner::new(config).unwrap().extract(files).unwrap();
     assert!(result.warnings.is_empty());
     for dep in &result.dependencies {
         let text = read(files, &dep.file);
@@ -388,10 +398,11 @@ fn a_generated_flux_bundle_moves_only_with_its_flux_release() {
 /// images still never move on their own: they say how to update it.
 #[test]
 fn a_generated_flux_bundle_flux_does_not_read_tells_how_to_update_it() {
-    // The example config gives `flux` only apps/, infrastructure/ and
-    // clusters/; `kubernetes` reads every YAML file.
+    // `flux` is off; `kubernetes` reads every YAML file.
+    let mut config = infra();
+    config.managers.retain(|manager| *manager != Manager::Flux);
     let path = "system/gotk-components.yaml";
-    let deps = extract(&read_files([(path.into(), FLUX_BUNDLE.into())]));
+    let deps = extract_with(&config, &read_files([(path.into(), FLUX_BUNDLE.into())]));
     assert!(deps.iter().all(|d| d.package != "fluxcd/flux2"), "{deps:?}");
     let image = deps
         .iter()

@@ -34,7 +34,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `enabledManagers` | `managers` (Renovate names differ: `gomod` is `go`, `docker-compose` is `compose`, `pep621` and `poetry` are `pyproject` (`pip_requirements` has no equivalent), `helmv3` is `helm`) |
 | `ignoreDeps` | `ignore`, with globs and regexes |
 | `ignorePaths` | `exclude` |
-| `managerFilePatterns` | `files` |
+| `managerFilePatterns` | `files` (adds to the manager's built-in files, as Renovate does; narrow with `exclude`) |
 | `packageRules` | `rules` |
 | `matchPackageNames` | `select { packages { ... } }` |
 | `matchDepNames` | `select { dependencies { ... } }` |
