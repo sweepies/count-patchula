@@ -39,6 +39,7 @@ pub(super) fn maven(
         scheme: Scheme::Maven,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }
 }
@@ -263,6 +264,7 @@ fn wrapper(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         scheme: Scheme::Loose,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }]
 }

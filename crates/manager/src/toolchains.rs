@@ -28,6 +28,7 @@ fn pin(
         scheme: Scheme::Loose,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }
 }

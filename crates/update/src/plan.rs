@@ -1541,10 +1541,24 @@ fn proposal_order(dep: &Dependency, a: &Update, b: &Update) -> std::cmp::Orderin
             .unwrap_or_else(|| dep.current.clone())
     };
     let scheme = patchula_versioning::Ecosystem::of(dep.scheme, dep.source);
-    if let (Ok(a), Ok(b)) = (scheme.parse(&value(a)), scheme.parse(&value(b))) {
+    let (a, b) = (value(a), value(b));
+    if let (Ok(a), Ok(b)) = (
+        scheme.parse(tag_version(dep, &a)),
+        scheme.parse(tag_version(dep, &b)),
+    ) {
         return scheme.order(&a, &b);
     }
-    value(a).cmp(&value(b))
+    a.cmp(&b)
+}
+/// The version an action's monorepo tag names after its component's prefix
+/// (`v1.2.3` of `deploy/v1.2.3`), or `value` itself. Only a commit-pinned
+/// action follows such tags.
+fn tag_version<'a>(dep: &Dependency, value: &'a str) -> &'a str {
+    if dep.proposing().pin.commit && dep.digest.is_some() {
+        value.rsplit_once('/').map_or(value, |(_, version)| version)
+    } else {
+        value
+    }
 }
 /// A batch target the dependency has already moved past, such as an update
 /// whose PR was ticked into the batch after a later batch carried a newer
@@ -1554,7 +1568,7 @@ fn superseded(dep: &Dependency, target: &Change) -> bool {
         return false;
     };
     let scheme = patchula_versioning::Ecosystem::of(dep.scheme, dep.source);
-    let Ok(wanted) = scheme.parse(version) else {
+    let Ok(wanted) = scheme.parse(tag_version(dep, version)) else {
         return false;
     };
     // The locked version is what is installed; a ranged declaration such as
@@ -1565,7 +1579,7 @@ fn superseded(dep: &Dependency, target: &Change) -> bool {
         .as_deref()
         .into_iter()
         .chain(declared)
-        .filter_map(|current| scheme.parse(current).ok())
+        .filter_map(|current| scheme.parse(tag_version(dep, current)).ok())
         .any(|current| scheme.order(&wanted, &current).is_lt())
 }
 /// The references that inherit each root entry, by the entry's file and
@@ -2024,6 +2038,7 @@ mod frozen_bytes {
             scheme: Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: registry.map(Registry::from_recorded),
         }
     }
@@ -2416,6 +2431,7 @@ mod tests {
             scheme: Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         }
     }
@@ -2450,6 +2466,34 @@ mod tests {
             fixes: vec![],
             image: None,
         }
+    }
+
+    /// A monorepo action's proposals compare by the version after their
+    /// tag's prefix, so `deploy/v1.10.0` is newer than `deploy/v1.9.5`.
+    #[test]
+    fn monorepo_action_proposals_order_by_their_version() {
+        let dep = Dependency {
+            manager: Manager::GithubActions,
+            form: EditForm::Scalar(Syntax::Yaml),
+            name: "acme/shared".into(),
+            package: "acme/shared".into(),
+            kind: DependencyKind::Action,
+            current: "v1.9.0".into(),
+            resolved: Some("v1.9.0".into()),
+            digest: Some("a".repeat(40)),
+            source: Source::GithubTags,
+            scheme: Scheme::Loose,
+            subpath: Some("actions/deploy".into()),
+            ..dep()
+        };
+        let to = |tag: &str| Update {
+            new_version: Some(tag.into()),
+            ..update()
+        };
+        assert_eq!(
+            proposal_order(&dep, &to("deploy/v1.10.0"), &to("deploy/v1.9.5")),
+            std::cmp::Ordering::Greater
+        );
     }
 
     /// A package looked up in its own registry is a different branch than

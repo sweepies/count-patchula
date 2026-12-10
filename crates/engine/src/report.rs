@@ -123,6 +123,11 @@ impl Engine {
             quiet_images,
         } = *ctx;
         let mut proposals = std::mem::take(&mut dep.evaluation.updates);
+        for warning in std::mem::take(&mut dep.evaluation.warnings) {
+            report
+                .warnings
+                .push(package_warning(&dep.dependency, warning));
+        }
         // The dependency's catalog, when its read succeeded.
         let catalog = dep
             .needs
@@ -191,9 +196,10 @@ impl Engine {
                     }
                 }
             }
-            let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
-            if let Some(result) =
-                lookups.digest(reads, &(dep.package.clone(), reference.to_owned()))
+            // The tag the lookup checked the pin against, if any.
+            if let Some(reference) = dep.evaluation.current_tag.as_deref()
+                && let Some(result) =
+                    lookups.digest(reads, &(dep.package.clone(), reference.to_owned()))
             {
                 match result {
                     Ok(sha) => {

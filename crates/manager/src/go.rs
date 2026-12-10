@@ -79,6 +79,7 @@ pub(super) fn extract(
                 scheme: Scheme::Go,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: replacements
                     .as_ref()
                     .err()
@@ -112,6 +113,7 @@ pub(super) fn extract(
                 scheme: Scheme::Loose,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         }

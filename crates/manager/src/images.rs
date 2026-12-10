@@ -45,6 +45,7 @@ pub(super) fn dependency(
         scheme: Scheme::Docker,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     })
 }

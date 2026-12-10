@@ -388,6 +388,7 @@ fn walk(
                     scheme: Scheme::Semver,
                     extract: None,
                     included_by: None,
+                    subpath: None,
                     registry: None,
                 });
             }

@@ -97,6 +97,7 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
         let dep = patchula_manager::Dependency {
             file: file.into(),
             included_by: included_by.map(str::to_owned),
+            subpath: None,
             ..patchula_manager::testing::dependency(
                 Manager::Mise,
                 patchula_words::DependencyKind::Tool,

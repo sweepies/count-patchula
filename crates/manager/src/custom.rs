@@ -64,6 +64,7 @@ pub(super) fn extract(
                     scheme,
                     extract: extractor.extract.as_ref().map(|r| r.as_str().to_owned()),
                     included_by: None,
+                    subpath: None,
                     // An optional capture that did not take part, or is empty,
                     // means the source's public registry — an explicit public
                     // answer the `.npmrc` fallback must not override. A value

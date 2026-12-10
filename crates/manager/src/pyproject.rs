@@ -144,6 +144,7 @@ impl Scan<'_, '_> {
                 scheme: Scheme::Pep440,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         }
@@ -202,6 +203,7 @@ impl Scan<'_, '_> {
                 scheme: Scheme::Poetry,
                 extract: None,
                 included_by: None,
+                subpath: None,
                 registry: None,
             });
         }
@@ -349,6 +351,7 @@ fn python_version(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         scheme: Scheme::Loose,
         extract: None,
         included_by: None,
+        subpath: None,
         registry: None,
     }]
 }

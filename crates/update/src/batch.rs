@@ -877,6 +877,7 @@ mod tests {
             scheme: patchula_words::Scheme::Semver,
             extract: None,
             included_by: None,
+            subpath: None,
             registry: None,
         };
         let repository: Repository = serde_json::from_value(json!({
