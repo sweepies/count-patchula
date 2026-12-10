@@ -214,9 +214,10 @@ resources (the tooling evidence). The rest, such as a large manifest with no
 dependency in it, keep only the SHA and mode, which the write still checks. A
 reader that asks for a text that was not kept finds the file unread and holds
 the plan or leaves the evidence unknown, as for a file the run never fetched.
-A `lookup` plans no edits, so right after the scan it drops the declared
-files' texts too and keeps only those lookup reads (`actions.lock` and the
-workflows it lists, for the pin decision). The catalog controls it saves need
+A `lookup` plans no edits, so it keeps only the texts lookup reads
+(`actions.lock` and the workflows it lists, for the pin decision): the
+declared files' texts are stored apart in `extract-texts`, which only a run
+reads, and a fresh extraction drops them right after the scan. The catalog controls it saves need
 only that the extraction read each manifest, not its text, so they match a
 run's. `run --dry-run` keeps every text to diff its plans.
 

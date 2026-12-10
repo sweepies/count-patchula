@@ -15,6 +15,10 @@ fn states() -> std::collections::BTreeMap<&'static str, u32> {
             extract::CachedExtraction::VERSION,
         ),
         (
+            extract::CachedTexts::NAMESPACE,
+            extract::CachedTexts::VERSION,
+        ),
+        (
             extract::FileExtraction::NAMESPACE,
             extract::FileExtraction::VERSION,
         ),

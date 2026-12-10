@@ -1142,8 +1142,9 @@ impl Engine {
     /// caller to copy or move with [`with_rows`], and the work. `plans`
     /// keeps every dependency file's text for a run, dry or not, to plan
     /// its edits from, keeps the reused catalogs the write re-reads, and
-    /// hashes each row for the sweep; a lookup drops the texts after the
-    /// scan and keeps only those lookup itself reads.
+    /// hashes each row for the sweep; a lookup reads a cached extraction
+    /// without the planning texts, and drops a fresh one's after the scan,
+    /// keeping only those lookup itself reads.
     async fn lookup_work_at(
         &self,
         options: Options,
@@ -1177,7 +1178,7 @@ impl Engine {
         let discovery_time = micros(started);
         drop(phase);
         let mut scanned = self
-            .scan_all(&discovery, &options, read_controls, sent)
+            .scan_all(&discovery, &options, read_controls, plans, sent)
             .await?;
         if !plans {
             for work in &mut scanned.work {
@@ -1258,7 +1259,14 @@ impl Engine {
         };
         Ok(repos.into_iter().map(|repo| repo.full_name).collect())
     }
-    async fn scan(&self, repo: &str, override_config: Option<&Config>) -> Result<Work> {
+    /// The scan of `repo` at its default branch's head; `texts` keeps the
+    /// texts planning reads.
+    async fn scan(
+        &self,
+        repo: &str,
+        override_config: Option<&Config>,
+        texts: bool,
+    ) -> Result<Work> {
         let hint_scope = self.credential_scope(repo);
         let hint = self
             .cache
@@ -1324,22 +1332,32 @@ impl Engine {
                 tree: tree_sha,
                 private,
             },
+            texts,
         )
         .await
     }
     /// The scan of `repo` at a head already read: a server run's comes
     /// from its inventory, so the scan sends no head request of its own.
+    /// `texts` keeps the texts planning reads.
     async fn scan_at(
         &self,
         repo: &str,
         override_config: Option<&Config>,
         head: ScanHead,
+        texts: bool,
     ) -> Result<Work> {
         let mut report = repo_report(repo, Status::Complete, None);
         report.default_branch = Some(head.branch);
         report.commit = Some(head.commit.clone());
         let mut work = self
-            .extract(repo, override_config, report, head.commit, &head.tree)
+            .extract(
+                repo,
+                override_config,
+                report,
+                head.commit,
+                &head.tree,
+                texts,
+            )
             .await?;
         work.private = head.private;
         Ok(work)

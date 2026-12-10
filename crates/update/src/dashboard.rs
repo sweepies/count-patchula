@@ -543,7 +543,7 @@ pub fn render(
                 let previous = dep
                     .updates
                     .iter()
-                    .filter_map(|u| u.image.as_ref())
+                    .filter_map(|u| u.image.as_deref())
                     .find(|check| check.state == patchula_report::ImageState::PreviousUnavailable);
                 for check in metadata.image.iter().chain(previous) {
                     let row = match &check.silenced {

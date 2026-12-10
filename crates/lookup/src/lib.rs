@@ -73,6 +73,10 @@ pub struct Evaluator {
     groups: repository::Groups,
     /// `dep.extract` patterns, compiled once per distinct pattern.
     extractors: std::sync::Mutex<std::collections::BTreeMap<String, Result<Regex>>>,
+    /// The update policies proposals carry, one shared value per distinct
+    /// effective policy: a repository's rules give its many proposals a
+    /// few policies.
+    policies: std::sync::Mutex<Vec<std::sync::Arc<UpdatePolicy>>>,
 }
 /// The advisories affecting a dependency's current version, with the query
 /// that found them.
@@ -188,6 +192,72 @@ impl Evaluator {
         cache.insert(pattern.to_owned(), compiled.clone());
         compiled.map(Some)
     }
+    /// A proposal under `policy`, carrying the shared value of its update
+    /// policy.
+    fn proposal(
+        &self,
+        value: Option<String>,
+        version: Option<String>,
+        digest: Option<String>,
+        update: Update,
+        policy: &Policy,
+    ) -> Proposal {
+        Proposal {
+            new_value: value,
+            new_version: version,
+            new_digest: digest,
+            update_type: update,
+            group: policy.group.clone().filter(|g| !g.is_empty()),
+            policy: Some(self.update_policy(policy)),
+            release_age: None,
+            fixes: Vec::new(),
+            image: None,
+            cooldown: None,
+        }
+    }
+    /// The shared update policy `policy` gives a proposal, made on first
+    /// use.
+    fn update_policy(&self, policy: &Policy) -> std::sync::Arc<UpdatePolicy> {
+        let same = |shared: &UpdatePolicy| {
+            let UpdatePolicy {
+                versions,
+                channel,
+                wait_hours,
+                windows,
+                merge,
+                labels,
+                commit_prefix,
+                release_notes,
+                body_notes,
+            } = shared;
+            *versions == Some(policy.versions)
+                && *channel == Some(policy.channel)
+                && *wait_hours == policy.wait_hours
+                && *windows == policy.windows
+                && *merge == policy.merge
+                && *labels == policy.labels
+                && *commit_prefix == policy.commit_prefix
+                && *release_notes == policy.release_notes
+                && *body_notes == policy.body_notes
+        };
+        let mut policies = self.policies.lock().expect("update policies");
+        if let Some(shared) = policies.iter().find(|shared| same(shared)) {
+            return shared.clone();
+        }
+        let shared = std::sync::Arc::new(UpdatePolicy {
+            versions: Some(policy.versions),
+            channel: Some(policy.channel),
+            wait_hours: policy.wait_hours,
+            windows: policy.windows.clone(),
+            merge: policy.merge,
+            labels: policy.labels.clone(),
+            commit_prefix: policy.commit_prefix.clone(),
+            release_notes: policy.release_notes,
+            body_notes: policy.body_notes.clone(),
+        });
+        policies.push(shared.clone());
+        shared
+    }
     pub fn lookup_evidence(
         &self,
         dep: &Dependency,
@@ -227,6 +297,7 @@ impl Evaluator {
             locked_workflows: context.locked_workflows,
             groups: Default::default(),
             extractors: Default::default(),
+            policies: Default::default(),
         };
         let groups = repository::Groups::collect(context.dependencies, |dep, kind| {
             evaluator
@@ -481,7 +552,7 @@ impl Evaluator {
         {
             return Ok(false);
         }
-        let secured = proposal(None, None, None, Update::Digest, &effective.policy);
+        let secured = self.proposal(None, None, None, Update::Digest, &effective.policy);
         update.policy = secured.policy;
         update.group = secured.group;
         Ok(true)
@@ -524,7 +595,7 @@ impl Evaluator {
         let Some((update, effective)) = self.digest_effective(dep)? else {
             return Ok(None);
         };
-        Ok(Some(proposal(
+        Ok(Some(self.proposal(
             dep.resolved.clone().or_else(|| Some(dep.current.clone())),
             dep.resolved.clone(),
             Some(new_digest.into()),
@@ -719,7 +790,7 @@ impl Evaluator {
                 });
             }
         }
-        let mut update = proposal(None, Some(target.clone()), None, kind, &effective.policy);
+        let mut update = self.proposal(None, Some(target.clone()), None, kind, &effective.policy);
         update.fixes = fixes;
         // The runner moves the transitive package by Cargo's own resolve:
         // `allow` waives the check for every crate the resolve touches, so
@@ -964,7 +1035,8 @@ impl Evaluator {
                     ..Default::default()
                 });
             }
-            let mut update = proposal(None, None, Some(digest), Update::Digest, &effective.policy);
+            let mut update =
+                self.proposal(None, None, Some(digest), Update::Digest, &effective.policy);
             update.release_age = release_age(version, now);
             return Ok(Evaluation {
                 updates: vec![update],
@@ -1035,7 +1107,7 @@ impl Evaluator {
                         ..Default::default()
                     });
                 };
-                let mut update = proposal(
+                let mut update = self.proposal(
                     Some(
                         scheme
                             .new_range(&dep.current, &target, VersionPolicy::Exact)
@@ -1435,7 +1507,7 @@ impl Evaluator {
                     // Lockfile maintenance is a separate, explicitly enabled operation.
                     continue 'tracks;
                 }
-                let mut update = proposal(
+                let mut update = self.proposal(
                     (!lock_only).then_some(new_value),
                     Some(normalized),
                     if (effective.digest || proposing.pin.checksum) && proposing.pin.from_catalog {
@@ -1469,7 +1541,7 @@ impl Evaluator {
                     .iter()
                     .any(|p| p.new_version.as_deref() == Some(&v.version))
                 {
-                    let mut update = proposal(
+                    let mut update = self.proposal(
                         Some(value),
                         Some(v.version.clone()),
                         None,
@@ -1659,13 +1731,15 @@ fn inside_cooldown(
     dep: &Dependency,
     published_at: Option<Published>,
     now: DateTime<Utc>,
-) -> Option<patchula_report::Cooldown> {
+) -> Option<Box<patchula_report::Cooldown>> {
     let cooldown = dep.cooldown.as_ref()?;
     let inside =
         published_at.is_some_and(|published| eligible_at(published.at(), cooldown.hours) > now);
-    inside.then(|| patchula_report::Cooldown {
-        hours: cooldown.hours,
-        file: cooldown.file.clone(),
+    inside.then(|| {
+        Box::new(patchula_report::Cooldown {
+            hours: cooldown.hours,
+            file: cooldown.file.clone(),
+        })
     })
 }
 fn summarize(mut releases: Vec<HeldBack>, scheme: Ecosystem) -> Vec<HeldBack> {
@@ -1800,36 +1874,6 @@ fn permitted_matches(permitted: Option<&Filter>, scheme: Ecosystem, text: &str) 
     match permitted {
         Some(filter) => filter.matches(scheme, text),
         None => Ok(true),
-    }
-}
-fn proposal(
-    value: Option<String>,
-    version: Option<String>,
-    digest: Option<String>,
-    update: Update,
-    policy: &Policy,
-) -> Proposal {
-    Proposal {
-        new_value: value,
-        new_version: version,
-        new_digest: digest,
-        update_type: update,
-        group: policy.group.clone().filter(|g| !g.is_empty()),
-        policy: Some(UpdatePolicy {
-            versions: Some(policy.versions),
-            channel: Some(policy.channel),
-            wait_hours: policy.wait_hours,
-            windows: policy.windows.clone(),
-            merge: policy.merge,
-            labels: policy.labels.clone(),
-            commit_prefix: policy.commit_prefix.clone(),
-            release_notes: policy.release_notes,
-            body_notes: policy.body_notes.clone(),
-        }),
-        release_age: None,
-        fixes: Vec::new(),
-        image: None,
-        cooldown: None,
     }
 }
 fn timestamp(value: DateTime<Utc>) -> String {

@@ -1,7 +1,8 @@
 //! The repository-derived states and the code that derives what they
 //! store: a repository's config (`config`), the config its modules evaluate
-//! to (`config-files`), the extraction of the files it reads (`files`), and
-//! that extraction with its snapshot (`extract`). The tree and blob reads,
+//! to (`config-files`), the extraction of the files it reads (`files`),
+//! that extraction with its snapshot (`extract`), and the snapshot texts
+//! only planning reads (`extract-texts`). The tree and blob reads,
 //! the repository view and the config evaluation that produce their values
 //! live here too. Their rows in `tests/state-versions.tsv` hash this file
 //! rather than `lib.rs`, so the rest of the engine changes without
@@ -24,12 +25,21 @@ pub(super) struct Extracted {
 // Reading the value still takes that key, as it did when the key was the
 // scope: the commit comes from a head read under the run's own credential.
 /// A repository's extraction at `commit` under the config `config_hash`
-/// names.
+/// names, its snapshot holding only the texts lookup reads.
 #[derive(Serialize, Deserialize)]
 pub(super) struct CachedExtraction {
     commit: String,
     config_hash: String,
     extracted: Extracted,
+}
+/// The snapshot texts of the same extraction that only planning reads
+/// ([`patchula_update::Snapshot::split_planning_texts`]): most of a large
+/// repository's, read only by a run.
+#[derive(Serialize, Deserialize)]
+pub(super) struct CachedTexts {
+    commit: String,
+    config_hash: String,
+    files: BTreeMap<String, patchula_lockfiles::BaseFile>,
 }
 /// A repository's config at `commit`, `None` when it has none.
 #[derive(Serialize, Deserialize)]
@@ -65,29 +75,36 @@ fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 90;
+    const VERSION: u32 = 91;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 93;
+    const VERSION: u32 = 94;
     const CODE_VERSIONED: bool = true;
-    // The snapshot keeps the text of every file with a dependency, which
-    // in a large repository runs to megabytes of JSON.
+    const COMPRESSED: bool = true;
+    type Scope = patchula_cache::RepositoryScope;
+}
+impl State for CachedTexts {
+    const NAMESPACE: &'static str = "extract-texts";
+    const VERSION: u32 = 94;
+    const CODE_VERSIONED: bool = true;
+    // The text of every file with a dependency, which in a large
+    // repository runs to megabytes of JSON.
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 93;
+    const VERSION: u32 = 94;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 90;
+    const VERSION: u32 = 91;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
@@ -219,6 +236,7 @@ impl Engine {
         mut report: Repository,
         commit: String,
         tree_sha: &str,
+        texts: bool,
     ) -> Result<Work> {
         let mut tree = None;
         let config = if let Some(config) = override_config {
@@ -255,39 +273,34 @@ impl Engine {
             return Ok(Work::empty(report, None));
         };
         let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
-        let cached: Extracted =
-            if let Some(cached) = self.saved_extraction(repo, &commit, &config_hash).await? {
-                self.extraction_hits.fetch_add(1, Ordering::Relaxed);
-                cached
+        let cached: Extracted = if let Some(cached) = self
+            .saved_extraction(repo, &commit, &config_hash, texts)
+            .await?
+        {
+            self.extraction_hits.fetch_add(1, Ordering::Relaxed);
+            cached
+        } else {
+            let scanner = Scanner::new(&config).map_err(Error::Invalid)?;
+            let entries = if let Some(tree) = tree {
+                tree
             } else {
-                let scanner = Scanner::new(&config).map_err(Error::Invalid)?;
-                let entries = if let Some(tree) = tree {
-                    tree
-                } else {
-                    self.tree(repo, tree_sha).await?
-                };
-                let view = self.repository_view(repo, entries, &config).await?;
-                let cached = match self
-                    .extract_view(repo, scanner, view, config_hash.clone())
-                    .await?
-                {
-                    Ok(cached) => cached,
-                    Err(reason) => {
-                        report.status = Status::Error;
-                        report.reason = Some(reason);
-                        return Ok(Work::empty(report, Some(config)));
-                    }
-                };
-                let saved = CachedExtraction {
-                    commit,
-                    config_hash,
-                    extracted: cached,
-                };
-                self.cache
-                    .set_state(&repository_scope(repo), &saved)
-                    .await?;
-                saved.extracted
+                self.tree(repo, tree_sha).await?
             };
+            let view = self.repository_view(repo, entries, &config).await?;
+            let cached = match self
+                .extract_view(repo, scanner, view, config_hash.clone())
+                .await?
+            {
+                Ok(cached) => cached,
+                Err(reason) => {
+                    report.status = Status::Error;
+                    report.reason = Some(reason);
+                    return Ok(Work::empty(report, Some(config)));
+                }
+            };
+            self.save_extraction(repo, commit, config_hash, cached, texts)
+                .await?
+        };
         Ok(Work::from_extraction(report, config, cached))
     }
     /// The repository's saved config at `commit`: `Some(None)` when it has
@@ -304,20 +317,78 @@ impl Engine {
             .filter(|saved| saved.commit == commit && saved.schema_hash == schema_hash())
             .map(|saved| saved.config))
     }
+    /// Saves `extracted` as the repository's extraction at `commit`, its
+    /// planning-only texts in their own row, written first: an extraction
+    /// row never answers for texts that were not saved. Returns it with
+    /// those texts when `texts` asks for them.
+    async fn save_extraction(
+        &self,
+        repo: &str,
+        commit: String,
+        config_hash: String,
+        mut extracted: Extracted,
+        texts: bool,
+    ) -> Result<Extracted> {
+        let scope = repository_scope(repo);
+        let planning = CachedTexts {
+            commit,
+            config_hash,
+            files: extracted.snapshot.split_planning_texts(),
+        };
+        self.cache.set_state(&scope, &planning).await?;
+        let CachedTexts {
+            commit,
+            config_hash,
+            files,
+        } = planning;
+        let saved = CachedExtraction {
+            commit,
+            config_hash,
+            extracted,
+        };
+        self.cache.set_state(&scope, &saved).await?;
+        let mut extracted = saved.extracted;
+        if texts {
+            extracted.snapshot.restore_texts(files);
+        }
+        Ok(extracted)
+    }
     /// The repository's saved extraction at `commit` under the config
-    /// `config_hash` names.
+    /// `config_hash` names. Its snapshot keeps the texts lookup reads, and
+    /// with `texts` also those planning reads, which a run needs: a
+    /// missing texts row misses the whole extraction.
     pub(super) async fn saved_extraction(
         &self,
         repo: &str,
         commit: &str,
         config_hash: &str,
+        texts: bool,
     ) -> Result<Option<Extracted>> {
-        Ok(self
+        let scope = repository_scope(repo);
+        let answers = |saved_commit: &str, saved_config: &str| {
+            saved_commit == commit && saved_config == config_hash
+        };
+        let Some(saved) = self
             .cache
-            .state::<CachedExtraction>(&repository_scope(repo))
+            .state::<CachedExtraction>(&scope)
             .await?
-            .filter(|saved| saved.commit == commit && saved.config_hash == config_hash)
-            .map(|saved| saved.extracted))
+            .filter(|saved| answers(&saved.commit, &saved.config_hash))
+        else {
+            return Ok(None);
+        };
+        let mut extracted = saved.extracted;
+        if texts {
+            let Some(saved) = self
+                .cache
+                .state::<CachedTexts>(&scope)
+                .await?
+                .filter(|saved| answers(&saved.commit, &saved.config_hash))
+            else {
+                return Ok(None);
+            };
+            extracted.snapshot.restore_texts(saved.files);
+        }
+        Ok(Some(extracted))
     }
     async fn config(&self, repo: &str, path: &str, entries: &[Entry]) -> Result<Config> {
         // The config's local-module closure is the config crate's walk; the

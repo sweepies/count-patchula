@@ -227,14 +227,19 @@ pull requests to the five fields its readers use, and each shape decodes as
 the other, so they stay at version 1.
 
 The states derived from a repository's files (`config`, `config-files`,
-`files` and `extract`) keep one row per repository, scoped by its name alone.
+`files`, `extract` and `extract-texts`) keep one row per repository, scoped
+by its name alone.
 The value holds the key it answers for (the commit, or the hash of the files
 read, with the config's hash), a read under any other key misses, and a write
 replaces the row, so a repository's rows stay one per state however many
 commits it is scanned at. The commit a read asks for still comes from a head
 read under the run's own credential, as it did when the commit was part of
-the scope. `files` and `extract`, which can hold megabytes, are kept
-zstd-compressed (`COMPRESSED`).
+the scope. `files`, `extract` and `extract-texts`, which can hold megabytes,
+are kept zstd-compressed (`COMPRESSED`). `extract-texts` holds the texts of
+the same extraction that only planning reads, apart from `extract`, so a
+`lookup` or the quiet sweep never reads them. It is written before `extract`,
+and a run that finds it missing or answering for another commit extracts
+again.
 
 A value derived from an immutable input by this build's code — an evaluated
 config, an extraction, a parsed changelog, a `not-ours` verdict — sets

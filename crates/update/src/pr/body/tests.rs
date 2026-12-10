@@ -467,7 +467,7 @@ mod image_tests {
             release_notes: true,
             body_notes: Vec::new(),
             advisories: Vec::new(),
-            image: Some(check),
+            image: Some(Box::new(check)),
             via: Vec::new(),
         }
     }

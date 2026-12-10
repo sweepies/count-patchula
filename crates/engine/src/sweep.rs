@@ -561,7 +561,11 @@ impl Engine {
             return Ok(None);
         };
         let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
-        let Some(cached) = self.saved_extraction(repo, commit, &config_hash).await? else {
+        // The check plans nothing: it reads only the texts lookup reads.
+        let Some(cached) = self
+            .saved_extraction(repo, commit, &config_hash, false)
+            .await?
+        else {
             verdict(repo, "no-stored-extraction");
             return Ok(None);
         };
@@ -569,10 +573,7 @@ impl Engine {
         let mut report = repo_report(repo, Status::Complete, None);
         report.default_branch = Some(branch.to_owned());
         report.commit = Some(commit.to_owned());
-        let mut work = Work::from_extraction(report, config, cached);
-        // The check plans nothing: keep only the texts lookup itself reads.
-        work.snapshot.keep_read_texts(&[]);
-        Ok(Some(work))
+        Ok(Some(Work::from_extraction(report, config, cached)))
     }
 
     /// The run's observation, keeping the passing checks the stored one

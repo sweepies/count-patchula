@@ -323,12 +323,81 @@ async fn saved_extractions_do_not_accumulate_per_commit() {
     fake.github.seed_files("main", "fourth", &files, vec![]);
     let last = run().await.unwrap();
     assert_eq!(last.repositories[0].commit.as_deref(), Some("fourth"));
-    for name in ["config", "config-files", "extract", "files"] {
+    for name in [
+        "config",
+        "config-files",
+        "extract",
+        "extract-texts",
+        "files",
+    ] {
         let rows = cache.state_rows(name).await.unwrap();
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
     }
     let extract = cache.state_rows("extract").await.unwrap();
     assert!(extract[0].1 < 64 * 1024, "{extract:?}");
+    check_transcript();
+}
+
+/// A lookup saves the texts only planning reads beside its extraction, and
+/// a later dry run plans from them as a cold one does. A run that finds
+/// the texts row missing extracts again rather than plan without them.
+#[tokio::test]
+async fn a_run_plans_from_the_texts_a_lookup_saved() {
+    let fake = sandbox(base_files(), None, vec![]);
+    let directory = tempfile::tempdir().unwrap();
+    let engine = |cache: Cache| {
+        Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false)
+    };
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let planned = |report: &Report| {
+        assert_eq!(report.repositories[0].status, Status::Complete);
+        let branches = &report.actions.as_ref().unwrap().branches;
+        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert!(
+            branches[0].files[0].diff.contains("\"fixture\": \"2.0.0\""),
+            "{:?}",
+            branches[0].files
+        );
+        serde_json::to_value(branches).unwrap()
+    };
+    let cold_cache = Cache::open(directory.path().join("cold.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let cold = planned(
+        &engine(cold_cache)
+            .run(options(), true, false)
+            .await
+            .unwrap(),
+    );
+
+    let cache = Cache::open(directory.path().join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let looked = engine(cache.clone()).lookup(options()).await.unwrap();
+    assert_eq!(looked.repositories[0].status, Status::Complete);
+    assert_eq!(cache.state_rows("extract-texts").await.unwrap().len(), 1);
+    let warm = engine(cache.clone())
+        .run(options(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(warm.stats.as_ref().unwrap().extraction_hits, 1);
+    assert_eq!(planned(&warm), cold);
+
+    let copy = cache
+        .copy_without(&directory.path().join("copy.sqlite"), &["extract-texts"])
+        .await
+        .unwrap();
+    let rerun = engine(copy.clone())
+        .run(options(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(planned(&rerun), cold);
+    assert_eq!(copy.state_rows("extract-texts").await.unwrap().len(), 1);
     check_transcript();
 }
 
