@@ -17,7 +17,7 @@ explains how the pieces fit together.
 | `managers` | `Listing<Manager>` | every manager |
 | `defaults` | `Policy` | see the schema |
 | `rules` | `Listing<Rule>` | two built-in rules: [reference data](/guide/configuration/#reference-data) fast-tracked, and `preserve` for Cargo, pyproject, Bundler and Composer |
-| `files` | `Listing<FileSet>` | each manager's own patterns |
+| `files` | `Listing<FileSet>` | none: each manager reads its built-in files |
 | `extractors` | `Listing<Extractor>` | none |
 | `ignore` | `Listing<String>` | none |
 | `exclude` | `Listing<String>` | `**/node_modules/**`, `**/bower_components/**`, `**/vendor/**`, `**/.git/**`, `**/test/**`, `**/tests/**`, `**/__tests__/**`, `**/__fixtures__/**`, `**/fixtures/**`, `**/examples/**` |

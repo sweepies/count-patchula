@@ -2,19 +2,11 @@
 // .github/workflows/patchula.yml run and the App server's sweeps.
 amends "PatchulaConfig.pkl"
 
-// Adds defaults.toml (the lockfile jobs' default tools) to the mise files.
-// `files` replaces the built-in list, so the usual ones are repeated here.
+// mise never loads defaults.toml (the lockfile jobs' default tools), so it is added here.
 files {
   new FileSet {
     manager = "mise"
-    paths {
-      "**/mise.toml"
-      "**/.mise.toml"
-      "**/.tool-versions"
-      "crates/tools/src/lockfiles/defaults.toml"
-      "tasks.toml"
-      "mise-tasks/**"
-    }
+    paths { "crates/tools/src/lockfiles/defaults.toml" }
   }
 }
 

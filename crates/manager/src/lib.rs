@@ -666,7 +666,7 @@ pub(crate) type Finisher<'a> = Box<dyn FnMut(&mut Extraction) -> Result<(), Stri
 /// finishes. One type per ecosystem implements it; managers that share an
 /// implementation share a type with a manager parameter.
 pub(crate) trait Ecosystem {
-    /// The default file rule, used unless `files` config overrides it.
+    /// The built-in file rule, which `files` entries add to.
     fn selected(&self, config: &Config, path: &str) -> bool;
     /// Whether another format shares `path`'s name with this ecosystem's
     /// files, so a selected file of that name may not be one of its own:
@@ -1027,16 +1027,19 @@ impl Scanner {
         self.enabled(manager) && !self.excluded(path) && self.selects(manager, path)
     }
     /// Whether `manager`'s file patterns take `path`, before whether the
-    /// manager is enabled and whether `exclude` leaves the path out.
+    /// manager is enabled and whether `exclude` leaves the path out: its
+    /// built-in selection and the paths every `files` entry for it adds.
     fn selects(&self, manager: Manager, path: &str) -> bool {
         // mise's own dependency sidecars are no project of any manager.
         if mise::sidecar(path) {
             return false;
         }
-        if let Some(files) = self.config.files.iter().find(|f| f.manager == manager) {
-            return files.paths.matches(path);
-        }
         ecosystem(manager).selected(&self.config, path)
+            || self
+                .config
+                .files
+                .iter()
+                .any(|f| f.manager == manager && f.paths.matches(path))
     }
     pub fn extract(&self, files: &Files) -> Result<Extraction, String> {
         let mut result = Extraction::default();

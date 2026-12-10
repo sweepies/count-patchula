@@ -3,13 +3,18 @@ amends "PatchulaConfig.pkl"
 // Bounded, reproducible public batch: real image declarations and six common
 // Go modules from root manifests. Full catalogs are still enumerated.
 managers = new Listing { "regex"; "dockerfile"; "kubernetes"; "kustomize"; "github-actions" }
-files = new Listing {
-  new FileSet { manager = "dockerfile"; paths = new Listing { "Dockerfile" } }
-  new FileSet { manager = "kubernetes"; paths = new Listing { "kustomize/deployment.yaml" } }
-  new FileSet {
-    manager = "kustomize"
-    paths = new Listing { "manifests/bases/*/kustomization.yaml"; "kustomize/kustomization.yaml" }
-  }
+// Only the root Dockerfile, the workflows and these manifests are read.
+exclude {
+  "**/Dockerfile*"
+  "**/*.Dockerfile"
+  "**/*.dockerfile"
+  "!Dockerfile"
+  "**/*.yaml"
+  "**/*.yml"
+  "!.github/**"
+  "!kustomize/deployment.yaml"
+  "!kustomize/kustomization.yaml"
+  "!manifests/bases/*/kustomization.yaml"
 }
 extractors = new Listing {
   new Extractor {

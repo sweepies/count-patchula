@@ -2,16 +2,8 @@ amends "PatchulaConfig.pkl"
 
 defaults { bodyNotes = new Listing { "{releaseNotes}" } }
 ignore = new Listing { "acme/token-minter" }
+// Every YAML file may hold Helm values, not only values*.yaml.
 files = new Listing {
-  new FileSet { manager = "kubernetes"; paths = new Listing { #"regex:\.yaml$"# } }
-  new FileSet {
-    manager = "flux"
-    paths = new Listing {
-      #"regex:(^|/)apps/.+\.yaml$"#
-      #"regex:(^|/)infrastructure/.+\.yaml$"#
-      #"regex:(^|/)clusters/.+\.yaml$"#
-    }
-  }
   new FileSet { manager = "helm-values"; paths = new Listing { #"regex:\.yaml$"# } }
 }
 extractors = new Listing {

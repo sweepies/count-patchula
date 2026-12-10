@@ -272,9 +272,10 @@ See [branches and PRs](/guide/pull-requests/),
 
 `managers` lists the active managers and `exclude` the excluded paths. Both
 start out full, so assign a `new Listing` to replace them: amending with
-`managers { ... }` adds to the defaults instead. `files` replaces one manager's
-file selection. `ignore` lists dependency names to leave alone, with the same
-pattern syntax.
+`managers { ... }` adds to the defaults instead. A `files` entry adds paths to
+one manager's built-in file selection: the manager reads the files it finds on
+its own plus the ones listed. `ignore` lists dependency names to leave alone,
+with the same pattern syntax.
 
 ```pkl
 managers = new Listing { "npm"; "github-actions"; "mise" }
@@ -298,6 +299,14 @@ exclude { "!examples/app/**" }
 
 Assigning `exclude = new Listing { ... }` drops the defaults, so list any you
 still want.
+
+`exclude` wins over `files`: a path that `exclude` matches is read by no
+manager, even when a `files` entry lists it. To narrow a manager's built-in
+selection, exclude the paths it should skip:
+
+```pkl
+exclude { "legacy/**/Dockerfile" }
+```
 
 `useVersionsHost = false` skips the public
 [mise-versions](/guide/sources/#mise-versions-host) mirror, for GitHub releases and

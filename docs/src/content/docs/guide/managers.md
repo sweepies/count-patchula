@@ -4,7 +4,8 @@ description: "Every package manager Count Patchula supports, the files each one 
 ---
 A manager finds dependencies in one kind of file and knows how to edit them.
 Every manager is on by default; `managers` in your config replaces the list,
-and `files` replaces one manager's file patterns.
+a `files` entry adds paths to one manager's built-in file patterns, and
+`exclude` leaves paths out.
 
 Edits are surgical. Each dependency is extracted with the exact byte range of
 its version, and an update rewrites those bytes and nothing else, keeping your
@@ -292,8 +293,9 @@ it is each checkout's own and not committed. `.miserc.toml` holds settings,
 not tools. The task files a configuration includes are read wherever they
 are, and those in the default task directories when it includes none. A
 `mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
-replaces these defaults with the files it lists, task files included, and can
-add a tool list mise never loads (see [mise lookups](/guide/sources/#mise-lookups)).
+adds the files it lists to these, such as a tool list mise never loads (see
+[mise lookups](/guide/sources/#mise-lookups)); every configuration and task
+file above is still read. `exclude` leaves out any of them.
 
 The Count asks mise
 itself for each tool's versions (`mise ls-remote --json`), so a tool is found
