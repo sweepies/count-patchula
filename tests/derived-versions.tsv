@@ -22,9 +22,9 @@
 # that every listed package is in Cargo.lock, so a typo fails.
 #
 # name	version	sources	deps	sha256
-npm-catalog-v2	8	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,postcard,semver,serde,serde_json	10bfce31c8429c1cbbd48c85062c7bb90aaf4fb7484d2d176e289b4030feed4f
-crates-catalog-v2	8	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	postcard,serde,serde_json	275b738288bd8bac0e2021a12aca46f17c0eee67e8d78c837876d5d206b6eb3f
-pypi-catalog-v2	8	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,postcard,semver,serde,serde_json	223b7ced0ade76c06f4d67921097590785587a18dfe380559bb5be655a9c06d1
+npm-catalog-v2	9	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,postcard,semver,serde,serde_json	25194d8eee502be56a6ebac76fa722b86b0399d1edfe1b5dc3fa2850d32beb9c
+crates-catalog-v2	9	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	postcard,serde,serde_json	53706e8572baa2f5a520617d33f39611a47403420f8977dc2a1f2d2753efc772
+pypi-catalog-v2	9	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,postcard,semver,serde,serde_json	3fa57d1c5d0df592d15745c4a735f7a1516f28f800bf15a30336c6f65c60f40d
 terraform-catalog	13	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json	ae2449757acc37bd06f9bd747fa47dbc22b1c198bdd075a987493ad859073e40
 terraform-services	1	crates/datasource/src/terraform.rs,crates/http/src/derive.rs	serde,serde_json	923bc1edd08e95752a9b89515a0e87bfcf40ffe4f2400a4c22bf0a0a29968cc0
 helm-index	13	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json	4a4a9f1abe72759ee74ecf6b557d7d0b66497309dc48d039ca585e2681861893
