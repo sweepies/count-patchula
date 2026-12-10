@@ -311,7 +311,9 @@ must initialise tracing for the warnings to show.
   16 and the server keeps 4. That is below GitHub's 100 simultaneous requests, but does not
   by itself avoid its point and CPU
   [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits).
-- The shared reqwest pool keeps up to 32 idle connections per host.
+- The shared reqwest pool keeps up to 32 idle connections per host. A burst
+  to an origin with no open connection opens one connection, not one per
+  request (see [Transport](/internals/github-client/#transport)).
 - A registry 429 sets a cooldown for that host and is retried at most three
   times, honouring `Retry-After` or backing off 1, 2 and 4 seconds. Waits over
   60 seconds and exhausted retries fail, and queued callers wait out the

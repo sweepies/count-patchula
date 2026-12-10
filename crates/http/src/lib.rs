@@ -141,8 +141,18 @@ impl Network {
         Self::build(true)
     }
     fn build(loopback_http: bool) -> Result<Self, Error> {
+        Self::configured(loopback_http, opening::Timing::DEFAULT, |builder| builder)
+    }
+    /// The client `build` makes, with the gate's `timing` and `configure`
+    /// applied last; tests use them for short waits and their own certificate
+    /// authority.
+    fn configured(
+        loopback_http: bool,
+        timing: opening::Timing,
+        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self, Error> {
         use std::time::Duration;
-        reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
@@ -154,6 +164,10 @@ impl Network {
             .retry(reqwest::retry::never())
             .https_only(!loopback_http)
             .dns_resolver(std::sync::Arc::new(resolve::Resolver::default()))
+            .connector_layer(opening::Gate(std::sync::Arc::new(opening::Openings::new(
+                timing,
+            ))));
+        configure(builder)
             .build()
             .map(|client| Self {
                 client,
@@ -199,8 +213,8 @@ impl Network {
         let client = self.client.clone();
         let exchange = AbortOnDrop(tokio::spawn(
             async move {
-                let response = client
-                    .execute(request)
+                let url = request.url().clone();
+                let response = opening::scope(&url, client.execute(request))
                     .await
                     .map_err(|error| Error::of(&error))?;
                 tracing::Span::current()
@@ -273,6 +287,7 @@ mod cached;
 pub mod conditional;
 mod credentials;
 mod derive;
+mod opening;
 mod resolve;
 pub use cached::{
     Bearer, Cached, Derived, Error as CacheError, NoRules, Options, RegistryRules, Stats,
