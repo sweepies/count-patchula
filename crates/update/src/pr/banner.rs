@@ -45,6 +45,7 @@ pub(crate) fn banner(rebuild: Rebuild, base: &str) -> String {
 const BLOCK: Block = Block {
     opens,
     close: markers::REBASING_END,
+    inner: super::block::quoted,
 };
 
 /// Whether `line` opens a banner.

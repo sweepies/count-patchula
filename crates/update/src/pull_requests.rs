@@ -550,8 +550,8 @@ pub(crate) fn failure_status(error: &Error) -> PullRequestStatus {
 pub(crate) fn marker_update(text: &str) -> Option<String> {
     markers::ownership_marker(text).map(|m| m.update)
 }
-/// Whether an edit ticked a patchula control: re-check, add to batch or
-/// remove from batch.
+/// Whether an edit ticked a patchula control: re-check, add to batch,
+/// remove from batch or take a tainted branch back.
 pub fn controls_edited(before: &str, after: &str) -> bool {
     let controls = |text| -> BTreeSet<String> {
         markers::ticked_lines(text)
@@ -560,6 +560,7 @@ pub fn controls_edited(before: &str, after: &str) -> bool {
                 l.ends_with(markers::RECHECK)
                     || l.ends_with(markers::ADD)
                     || l.contains(markers::REMOVE)
+                    || l.ends_with(markers::TAKE_BACK)
             })
             .map(str::to_owned)
             .collect()
@@ -930,13 +931,21 @@ impl Lifecycle {
             let name = branch(&pr.pr).to_owned();
             let sha = pr.pr.head.sha.clone();
             // A branch with history that is not his is tainted: the PR
-            // stays open and says so, once.
+            // stays open and says so, once, until someone ticks the
+            // callout's box for this very head to have him close it anyway.
+            // The branch and the commits on it stay either way: cleanup
+            // deletes only a branch that is wholly his.
             let ours =
                 patchula_http::site::scope("obsolete", crate::owned(client, repo, &sha, actor))
                     .await?;
             let tainted =
                 || Some("obsolete PR branch has unowned history; left open and untouched".into());
-            if !ours && taint::shown(body(&pr.pr)) == Some(Taint::Obsolete) {
+            let shown = taint::shown(body(&pr.pr));
+            if !ours
+                && shown.is_some_and(|shown| {
+                    shown.taint == Taint::Obsolete && shown.head == sha && !shown.ticked
+                })
+            {
                 state.actions.push(action(
                     repo,
                     &name,
@@ -967,8 +976,8 @@ impl Lifecycle {
                 *pr = Tracked::from(fresh);
                 continue;
             }
-            if !ours {
-                let fresh = match taint::with_callout(body(&fresh), Taint::Obsolete) {
+            if !ours && taint::ticked(body(&fresh)).as_deref() != Some(sha.as_str()) {
+                let fresh = match taint::with_callout(body(&fresh), Taint::Obsolete, &sha) {
                     Some(text) => {
                         let marked = patchula_http::site::scope(
                             "obsolete",
@@ -1191,8 +1200,9 @@ impl Lifecycle {
         self.mark_tainted(client, plans).await;
     }
     /// Marks the open PR of his on each tainted plan's branch with the
-    /// callout for its taint, once. A PR the listing already shows with
-    /// that callout is neither read again nor written. Otherwise the PR is
+    /// callout for its taint and head, once. A PR the listing already shows
+    /// with that callout is neither read again nor written; a callout for
+    /// another head, ticked or not, is written over with a clear box. Otherwise the PR is
     /// read fresh and written only while it is still his, open, on the
     /// branch and at the head the write found tainted; the rest of his
     /// section stays as it is on GitHub, since the branch no longer holds
@@ -1212,7 +1222,10 @@ impl Lifecycle {
             else {
                 continue;
             };
-            if taint::shown(body(&open.pr)) == Some(taint) {
+            let head = plan.action().previous_commit.as_deref().unwrap_or("");
+            if taint::shown(body(&open.pr))
+                .is_some_and(|shown| shown.taint == taint && shown.head == head)
+            {
                 self.actions.push(action(
                     &self.repo,
                     name,
@@ -1242,12 +1255,12 @@ impl Lifecycle {
                 if fresh.state != "open" {
                     return Ok((fresh, false));
                 }
-                if fresh.head.sha != plan.action().previous_commit.as_deref().unwrap_or("") {
+                if fresh.head.sha != head {
                     return Err(Error::Raced(
                         "PR head moved after its branch was found tainted; rerun",
                     ));
                 }
-                let Some(text) = taint::with_callout(body(&fresh), taint) else {
+                let Some(text) = taint::with_callout(body(&fresh), taint, head) else {
                     return Ok((fresh, false));
                 };
                 let marked = client

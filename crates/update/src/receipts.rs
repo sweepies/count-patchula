@@ -1799,8 +1799,13 @@ pub async fn restore_inventory(
         })
         .filter(|p| evidence.certain(&crate::Depends::of_tracked(p)).is_some())
         .any(|p| {
-            crate::pr::taint::shown(crate::pull_requests::body(&p.pr))
-                != Some(crate::pr::taint::Taint::Obsolete)
+            // Marked and unticked for the head it stands at, it settles as
+            // it is; anything else needs the full write path.
+            !crate::pr::taint::shown(crate::pull_requests::body(&p.pr)).is_some_and(|shown| {
+                shown.taint == crate::pr::taint::Taint::Obsolete
+                    && shown.head == p.pr.head.sha
+                    && !shown.ticked
+            })
         });
     // The open PRs of his the full write path could not close this run:
     // those on a branch a plan wants. They all count against
@@ -1828,6 +1833,8 @@ pub async fn restore_inventory(
     {
         let result = if plan.retry() {
             Err("checkbox-recheck")
+        } else if plan.take_back().is_some() {
+            Err("checkbox-take-back")
         } else if let Some(receipt) = receipts.closed.get(&plan.action().branch) {
             restore_closed(
                 receipt,

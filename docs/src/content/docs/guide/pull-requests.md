@@ -112,7 +112,8 @@ deletes the branch. He says so once, in a caution callout at the top of his
 part of the PR description: the branch is tainted, why, and how to hand it
 back. The rest of his part stays as it is on GitHub, since the branch no
 longer holds what he would render, and text outside his part is kept as
-always. A later run writes the description again only when the reason
+always. The callout records the branch head he found tainted, and a later
+run writes the description again only when the reason or that head
 changes, so repeat runs on a branch that stays tainted write nothing. A
 tainted branch with no open PR gets no callout.
 
@@ -121,12 +122,32 @@ An update that is no longer needed normally has its PR
 instead, with a callout saying the update is no longer needed but he won't
 close it.
 
-To hand a branch back, remove the commits that aren't his, or for a replaced
-tip, reset the branch to his last commit. The next run treats the branch as
-his again, and his next write of the description drops the callout; for an
-update no longer needed, that write is the closure. Closing the PR yourself
-works like closing any update PR: the update is suppressed until a newer
-version. Deleting the branch closes its PR too.
+The callout ends in a box. To hand the branch back, tick **Take this branch
+back**: his next run rebuilds the branch from scratch as one commit of his
+own on the base, and every commit on it that isn't his is discarded. Under
+[the server](/guide/server/) the tick starts that run straight away. The
+tick counts only for the head the callout names. The ref update is leased
+on that head, so a push after the tick, before the run or during it, makes
+the rewrite fail rather than be lost: the branch keeps the push, and the
+callout goes up again for the new head with its box clear. The rewrite
+renders his part of the description afresh, without the callout or its
+box. A ticked box on a branch that is his again does nothing, and his next
+write of the description drops it with the callout.
+
+You can also remove the commits that aren't his yourself; the next run
+treats the branch as his again, and his next write of the description drops
+the callout. Closing the PR yourself works like closing any update PR: the
+update is suppressed until a newer version. Deleting the branch closes its
+PR too.
+
+On an update no longer needed, the box reads **Close this PR anyway**
+instead. Ticking it has him close the PR as he closes any obsolete one,
+leasing on the head the callout names, and leave the branch with its
+commits as they are: no plan wants the branch, so rebuilding it would
+discard someone's work only to close the PR, and he never deletes a branch
+that isn't wholly his. Delete the branch yourself once you no longer need
+those commits. Removing the commits that aren't his also lets him close the
+PR and delete the branch on his own.
 
 A tainted branch is not a failure. The report lists the branch and its PR as
 `tainted` with the reason, the repository's run still completes, and the

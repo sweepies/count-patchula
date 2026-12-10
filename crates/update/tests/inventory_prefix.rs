@@ -318,7 +318,7 @@ async fn an_obsolete_pr_on_a_tainted_branch_settles_only_once_marked() {
     server.state().repo_mut().prs.insert(
         7,
         pr(body(
-            "<!-- patchula-tainted:obsolete -->\n> tainted\n<!-- patchula-tainted-end -->\n\n",
+            "<!-- patchula-tainted:obsolete@taken -->\n> tainted\n\n- [ ] close <!-- patchula-take-back -->\n<!-- patchula-tainted-end -->\n\n",
         )),
     );
     let marked = Inventory::read(&github, &cache, &repo, &config)
@@ -328,6 +328,21 @@ async fn an_obsolete_pr_on_a_tainted_branch_settles_only_once_marked() {
         decisions(&cache, &repo, &config, &marked).await.0,
         RestoreOutcome::Complete
     );
+    // A ticked box asks the full path to close it, so it holds the
+    // receipts path up again.
+    server.state().repo_mut().prs.insert(
+        7,
+        pr(body(
+            "<!-- patchula-tainted:obsolete@taken -->\n> tainted\n\n- [x] close <!-- patchula-take-back -->\n<!-- patchula-tainted-end -->\n\n",
+        )),
+    );
+    let ticked = Inventory::read(&github, &cache, &repo, &config)
+        .await
+        .unwrap();
+    assert!(matches!(
+        decisions(&cache, &repo, &config, &ticked).await.0,
+        RestoreOutcome::Partial(_)
+    ));
     check_transcript();
 }
 

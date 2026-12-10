@@ -716,6 +716,20 @@ async fn apply_inner(
     Ok(())
 }
 
+/// A branch at `old` that is not provably his: left alone and the plan
+/// tainted, unless its PR's callout was ticked to take it back over
+/// exactly `old`. Then the plan is written over it as a fresh commit on its
+/// base, discarding the commits that are not his; the ref update's lease
+/// on `old` refuses the write if anyone pushed since, so nothing pushed
+/// after the tick is lost.
+fn tainted(plan: &mut Plan, old: &str, taint: Taint, reason: &str) -> Option<Existing> {
+    if plan.take_back() == Some(old) {
+        return Some(Existing::Rewrite { moved_base: false });
+    }
+    plan.taint(taint, reason);
+    None
+}
+
 /// The full check of an existing branch at `old`: its tip, the history
 /// since its recorded base, and its tree when the plan may already be on
 /// it. `None` when the branch is not provably the Count's and was left
@@ -735,32 +749,39 @@ async fn inspect(
         .await?;
     let tip_message = existing_tip.message.as_str();
     if trailers::base(tip_message).is_none() {
-        plan.taint(Taint::Rewritten, "unmarked branch history; left untouched");
-        return Ok(None);
+        return Ok(tainted(
+            plan,
+            old,
+            Taint::Rewritten,
+            "unmarked branch history; left untouched",
+        ));
     }
     let Some(recorded) = recorded_base(tip_message) else {
-        plan.taint(
+        return Ok(tainted(
+            plan,
+            old,
             Taint::Rewritten,
             "invalid recorded branch base; left untouched",
-        );
-        return Ok(None);
+        ));
     };
     let Some(compare) = crate::cleanup::compare(client, repo, recorded, old).await? else {
-        plan.taint(
+        return Ok(tainted(
+            plan,
+            old,
             Taint::Rewritten,
             "recorded branch base is not a commit here; left untouched",
-        );
-        return Ok(None);
+        ));
     };
     let commits = &compare.commits;
     let total = compare.total_commits;
     let owned = total == commits.len() as u64 && all_ours(commits, actor);
     if !owned {
-        plan.taint(
+        return Ok(tainted(
+            plan,
+            old,
             Taint::Commits,
             "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
-        );
-        return Ok(None);
+        ));
     }
     // `all_ours` holds only for a non-empty history.
     if commits.last().is_none_or(|latest| latest.sha != *old) {

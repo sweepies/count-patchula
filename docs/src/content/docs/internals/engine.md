@@ -339,7 +339,9 @@ be authored by the authenticated actor, committed by the bot or GitHub,
 verified, and carry the Count's version and identity trailers. Otherwise the
 branch is tainted: it is left alone, its plan reports `tainted`, and the
 lifecycle marks its open PR with the [tainted
-callout](/guide/pull-requests/#tainted-branches) once. The writer proves this by reading the branch ref, its
+callout](/guide/pull-requests/#tainted-branches) once. When that callout's
+box is ticked for exactly the head the writer read, the branch is written
+over instead, as a fresh commit on the base leased on that head. The writer proves this by reading the branch ref, its
 tip commit, a compare from the base the tip records, and the tip's tree when
 the plan may already be on it — unless the run's inventory decoded every
 ref and found the branch at exactly the commit and tree a

@@ -135,6 +135,9 @@ pub struct Plan {
     /// Why the branch is tainted, when the write found it someone else's:
     /// what the callout on its PR says. Set only with `Tainted`.
     taint: Option<crate::pr::taint::Taint>,
+    /// The foreign head the PR's tainted callout was ticked for: the write
+    /// takes the branch back over exactly that head.
+    take_back: Option<String>,
 }
 
 /// What a plan's pull request carries, fixed at construction: one update, a
@@ -238,6 +241,7 @@ impl Plan {
             hold: None,
             members: None,
             taint: None,
+            take_back: None,
         }
     }
     /// The lockfile-maintenance plan: the refresh `jobs` its run owes and
@@ -464,6 +468,15 @@ impl Plan {
         self.action.status = BranchStatus::Tainted;
         self.taint = Some(taint);
         self.set_reason(Some(reason.into()));
+    }
+    /// The PR's tainted callout was ticked for `head`: a write that finds
+    /// the branch tainted at exactly that head rebuilds it instead.
+    pub(crate) fn request_take_back(&mut self, head: String) {
+        self.take_back = Some(head);
+    }
+    /// The head a ticked callout asks to take the branch back over.
+    pub(crate) fn take_back(&self) -> Option<&str> {
+        self.take_back.as_deref()
     }
     /// Why the branch is tainted, when it is.
     pub(crate) fn tainted(&self) -> Option<crate::pr::taint::Taint> {

@@ -2749,6 +2749,41 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_tainted() {
             );
             assert_eq!(server.state().writes().len(), writes);
             assert_eq!(callouts(), 1);
+            // Ticking the callout's box has him close it anyway, as no
+            // longer needed: the closure body drops the callout, and the
+            // branch with its foreign commits stays for its owner.
+            {
+                let mut s = server.state();
+                let pr = s.repo_mut().prs.get_mut(&1).unwrap();
+                let body = pr["body"].as_str().unwrap().to_owned();
+                let line = body
+                    .lines()
+                    .find(|l| l.ends_with("<!-- patchula-take-back -->"))
+                    .unwrap();
+                pr["body"] = json!(body.replace(line, &line.replacen("- [ ]", "- [x]", 1)));
+            }
+            let ticked = patchula_update::Lifecycle::prepare_with_controls(
+                &github,
+                &repo,
+                &mut [],
+                &config,
+                chrono::Utc::now(),
+                Default::default(),
+                &Default::default(),
+                &patchula_update::Inventory {
+                    actor: "patchula[bot]".into(),
+                    ..Default::default()
+                },
+                patchula_update::Listing::Rest,
+                &patchula_update::Evidence::of(&repo),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                ticked.actions[0].status,
+                patchula_report::PullRequestStatus::Closed
+            );
+            assert_eq!(callouts(), 0);
         }
         let cache = github.cache();
         let inventory = read_inventory(&github, &cache).await;
@@ -2767,9 +2802,12 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_tainted() {
         .unwrap();
         assert_eq!(cleanup.len(), usize::from(!human));
         let s = server.state();
+        assert_eq!(s.repo().prs[&1]["state"], "closed");
         assert_eq!(
-            s.repo().prs[&1]["state"],
-            if human { "open" } else { "closed" }
+            s.repo()
+                .refs
+                .contains_key(&format!("refs/heads/{}", p.action().branch)),
+            human
         );
         if !human && case != "closed-by-owner" {
             let close = s
@@ -5530,6 +5568,15 @@ fn only_newly_ticked_controls_count_as_edits() {
     assert!(!controls_edited(&line(" ", add), &line(" ", add)));
     let remove = "<!-- patchula-batch-remove:abc -->";
     assert!(controls_edited("", &line("x", remove)));
+    let take_back = "<!-- patchula-take-back -->";
+    assert!(controls_edited(
+        &line(" ", take_back),
+        &line("x", take_back)
+    ));
+    assert!(!controls_edited(
+        &line("x", take_back),
+        &line(" ", take_back)
+    ));
     // `checked` wants exactly one recheck marker and a ticked line ending in it.
     let pr = |text: &str| {
         serde_json::from_value::<patchula_github::model::PullRequest>(json!({

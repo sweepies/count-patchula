@@ -11,6 +11,9 @@ pub(crate) struct Block {
     pub(crate) opens: fn(&str) -> bool,
     /// The line closing the block.
     pub(crate) close: &'static str,
+    /// Whether a line, without its line ending, may stand between the
+    /// opening and closing lines.
+    pub(crate) inner: fn(&str) -> bool,
 }
 
 impl Block {
@@ -69,11 +72,11 @@ impl Block {
     }
 
     /// `body` without any such block in his section; unchanged when it has
-    /// none. Every block — its opening line, its quoted lines, its closing
+    /// none. Every block — its opening line, its inner lines, its closing
     /// line and the blank line after — comes off whole. A marker line that
     /// bounds no such block, edited or quoted into his section, comes off on
     /// its own: whatever stands between two stray markers is never removed
-    /// unless every line of it is quoted.
+    /// unless every line of it is one the block allows inside.
     pub(crate) fn remove<'a>(&self, body: &'a str) -> Cow<'a, str> {
         let Some((before, section, after)) = markers::regions(body) else {
             return Cow::Borrowed(body);
@@ -85,12 +88,12 @@ impl Block {
         let mut kept = String::with_capacity(section.len());
         let mut at = 0;
         while at < lines.len() {
-            // The quoted lines after an opening marker, if a closing one ends them.
+            // The inner lines after an opening marker, if a closing one ends them.
             let block = (self.opens)(bare(lines[at]))
                 .then(|| {
                     lines[at + 1..]
                         .iter()
-                        .take_while(|l| bare(l).starts_with("> "))
+                        .take_while(|l| !self.marker(l) && (self.inner)(bare(l)))
                         .count()
                 })
                 .filter(|&quoted| {
@@ -117,6 +120,11 @@ impl Block {
         }
         Cow::Owned(format!("{before}{kept}{after}"))
     }
+}
+
+/// Whether `line` is a quoted line, as an alert's lines are.
+pub(crate) fn quoted(line: &str) -> bool {
+    line.starts_with("> ")
 }
 
 /// `line` without its line ending.

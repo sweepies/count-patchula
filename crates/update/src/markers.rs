@@ -27,6 +27,9 @@ pub(crate) const REBASING_END: &str = "<!-- patchula-rebasing-end -->";
 pub(crate) const TAINTED: &str = "<!-- patchula-tainted:";
 /// `<!-- patchula-tainted-end -->`, the line closing that callout.
 pub(crate) const TAINTED_END: &str = "<!-- patchula-tainted-end -->";
+/// `<!-- patchula-take-back -->`, ending the tick box in that callout that
+/// asks him to take the branch back.
+pub(crate) const TAKE_BACK: &str = "<!-- patchula-take-back -->";
 /// `<!-- patchula-closed:obsolete -->`, the last line of a body he closed
 /// because the update was superseded.
 pub(crate) const OBSOLETE: &str = "<!-- patchula-closed:obsolete -->";
