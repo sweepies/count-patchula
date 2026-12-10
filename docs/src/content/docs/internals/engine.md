@@ -80,9 +80,10 @@ check, which is all a warm scan reads, finds a slot free beside them. Hints only
 schedule work: the
 validated extraction and policy decide the report, a manual retry reads a
 hinted answer again, and a prefetched image digest the run no longer wants
-is dropped. The OSV advisory batch needs only the extraction, so it goes out
-as soon as the scan ends and the plan names its queries, beside a prefetch
-that may still be in flight; the catalog and current-ref reads wait for the
+is dropped. The OSV advisory batch and the catalog reads need only the
+extraction, so they go out as soon as the scan ends and the plan names
+them, beside a prefetch that may still be in flight; the OSV batch sends
+up to four 1,000-query chunks at once. The current-ref reads wait for the
 prefetch, whose answers they reuse. The second pass, which promotes a
 vulnerable lockfile package and re-reads a vulnerable dependency's
 catalog, still runs after the advisories, and reads that catalog live. On
