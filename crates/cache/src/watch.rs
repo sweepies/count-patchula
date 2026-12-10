@@ -12,7 +12,7 @@
 //! leaves the old rows. Removing a repository or an installation deletes its
 //! input rows with its `server_repositories` row. A watch row no input lists
 //! is deleted once it has had no dependents for [`ORPHAN_MS`].
-use crate::{Cache, Result};
+use crate::{Cache, Result, store::Cached};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
 
@@ -662,8 +662,8 @@ impl Cache {
     pub async fn prune_watch(&self, now: i64) -> Result<usize> {
         self.call(move |store| {
             let tx = store.conn.transaction()?;
-            let deleted = tx.execute(PRUNE_ORPHANS, [now - ORPHAN_MS])?;
-            tx.execute(MARK_ORPHANS, [now])?;
+            let deleted = tx.execute_cached(PRUNE_ORPHANS, [now - ORPHAN_MS])?;
+            tx.execute_cached(MARK_ORPHANS, [now])?;
             tx.commit()?;
             Ok(deleted)
         })
@@ -676,7 +676,7 @@ impl Cache {
             let mut summary = Summary::default();
             let mut query = store
                 .conn
-                .prepare("SELECT kind,count(*) FROM fleet_watch GROUP BY kind")?;
+                .prepare_cached("SELECT kind,count(*) FROM fleet_watch GROUP BY kind")?;
             for row in query.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
             })? {
@@ -685,14 +685,15 @@ impl Cache {
                     summary.watched.insert(kind, count);
                 }
             }
-            summary.inputs = store
-                .conn
-                .query_row("SELECT count(*) FROM fleet_inputs", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as u64;
-            let mut query = store
-                .conn
-                .prepare("SELECT count(*) AS n FROM fleet_inputs GROUP BY watch ORDER BY n")?;
+            summary.inputs =
+                store
+                    .conn
+                    .query_row_cached("SELECT count(*) FROM fleet_inputs", [], |r| {
+                        r.get::<_, i64>(0)
+                    })? as u64;
+            let mut query = store.conn.prepare_cached(
+                "SELECT count(*) AS n FROM fleet_inputs GROUP BY watch ORDER BY n",
+            )?;
             let counts: Vec<u64> = query
                 .query_map([], |r| r.get::<_, i64>(0).map(|n| n as u64))?
                 .collect::<std::result::Result<_, _>>()?;
