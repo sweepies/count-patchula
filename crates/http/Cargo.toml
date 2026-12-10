@@ -20,6 +20,7 @@ base64 = "0.23"
 bytes = "1"
 futures-util = "0.3"
 httpdate = "1"
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy"] }
 reqwest.workspace = true
 patchula-cache = { path = "../cache" }
 serde = { workspace = true, features = ["derive"] }
@@ -29,6 +30,14 @@ tokio.workspace = true
 tracing = "0.1"
 percent-encoding = "2"
 sha2 = "0.11.1"
+tower-layer = "0.3"
+tower-service = "0.3"
 
 [dev-dependencies]
+h2 = "0.4"
+http = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = "0.23"
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+tokio-rustls = { version = "0.26", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry"] }
