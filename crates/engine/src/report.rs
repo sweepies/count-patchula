@@ -236,6 +236,26 @@ impl Engine {
                 }
             }
             let platforms = &platforms;
+            // Every key the sides below read, absent ones included, must
+            // hold an answer the digest alone decides for the sweep to skip
+            // on it: a referrer, a cosign tag or a missing SBOM can appear
+            // or change under the same digest.
+            dep.sboms_fixed = std::iter::once(old)
+                .chain(proposals.iter().filter_map(|p| p.new_digest.as_ref()))
+                .all(|digest| {
+                    platforms.iter().all(|platform| {
+                        let key = (dep.package.clone(), digest.clone(), platform.clone());
+                        matches!(
+                            lookups.image_sboms.get(&key),
+                            Some(Ok(patchula_datasource::ImageSbom::Found(
+                                patchula_datasource::Sbom {
+                                    source: patchula_words::SbomSource::Attestation,
+                                    ..
+                                }
+                            ))) | Some(Ok(patchula_datasource::ImageSbom::NoPlatform(_)))
+                        )
+                    })
+                });
             let before = image_side(&lookups.image_sboms, &dep.package, old, platforms);
             let silenced = quiet_images
                 .iter()

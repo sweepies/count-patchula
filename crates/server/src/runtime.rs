@@ -615,6 +615,7 @@ impl Batch for Engines {
                 !w.repo.is_empty() && w.priority == Priority::Sweep && w.check_prs.is_none()
             }) && attribution.deliveries.is_empty()
                 && attribution.reasons.iter().all(|reason| reason == "sweep");
+            let mut quiet_settled = patchula_engine::Settled::new();
             if quiet_sweep {
                 let quiet = {
                     let mut slot = self.engine(id, settings).await?;
@@ -624,9 +625,18 @@ impl Batch for Engines {
                     quiet
                 };
                 match quiet {
-                    Ok(quiet) if !quiet.is_empty() => {
-                        tracing::info!(target: "patchula_server", quiet = quiet.len(), repositories = repositories.len(), "quiet repositories skipped on the sweep");
-                        repositories.retain(|repo| !quiet.contains(repo));
+                    Ok(quiet) if !quiet.repositories.is_empty() => {
+                        tracing::info!(target: "patchula_server", quiet = quiet.repositories.len(),
+                            unchanged_inputs = quiet.skipped.len(), repositories = repositories.len(),
+                            "quiet repositories skipped on the sweep");
+                        repositories.retain(|repo| !quiet.repositories.contains(repo));
+                        // A lookup that found a repository quiet settles
+                        // what it read with the repository's claim.
+                        quiet_settled = quiet
+                            .settled
+                            .into_iter()
+                            .map(|(repo, inputs)| (repo.to_ascii_lowercase(), inputs))
+                            .collect();
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -635,7 +645,10 @@ impl Batch for Engines {
                 }
                 if repositories.is_empty() {
                     skip_report("every repository's stored answer stood on the sweep", false);
-                    return Ok(BatchOutcome::default());
+                    return Ok(BatchOutcome {
+                        settled: quiet_settled,
+                        ..BatchOutcome::default()
+                    });
                 }
             }
             let started = now();
@@ -719,6 +732,7 @@ impl Batch for Engines {
                 .into_iter()
                 .map(|(repo, inputs)| (repo.to_ascii_lowercase(), inputs))
                 .collect();
+            outcome.settled.extend(quiet_settled);
             if result.is_err() {
                 outcome.error_kinds.insert("engine-error", 1);
             }

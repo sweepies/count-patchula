@@ -585,7 +585,9 @@ read their freshness.
   last complete run read, the content hash it read from each and the bound
   (`max_age_ms`) its run promises for it. It is keyed by repository and
   indexed by watch row, the reverse lookup from a changed row to the
-  repositories that read it.
+  repositories that read it. The quiet sweep reads a repository's rows
+  joined to their watch rows by that key, to skip its rebuild while they
+  still stand.
 
 A run's inputs come from the same per-repository record its lookup hint is
 saved from (`RepoHint` in `crates/engine/src/lookup.rs`): the catalogs its
@@ -614,7 +616,9 @@ advisory records) are covered by that input.
 
 The settle runs on the cache's writer thread, in the transaction that
 finishes the repository's queue claim, and only for a claim that finishes
-done after a run whose report ended complete: a run that fails, is
+done after a run whose report ended complete, or after the quiet sweep's
+rebuild found its stored answer standing (that rebuild is a complete
+computation of the answer, see [the quiet sweep](/internals/engine/)): a run that fails, is
 requeued or does not complete settles nothing and keeps the old rows, which
 can only over-state what the repository depends on. A repository that is
 no longer in `server_repositories` when its claim finishes (removed while

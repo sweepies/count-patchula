@@ -152,7 +152,82 @@ and its `next_due` has not passed; any missing state, failed
 reconstruction, passed due or hash mismatch runs it in full — the check
 fails open toward running, never skipping. A repository whose row says it
 has no config is quiet without a rebuild while the probe finds no
-`patchula.pkl` at its head. A full run
+`patchula.pkl` at its head.
+
+On the server, a configured repository can be quiet without the rebuild
+too, when its stored answer provably still stands. The report the rebuild
+would produce is a function of the Count's code, the operator settings,
+the config and extraction at the head, the content of every input the
+lookup reads, and the time. The skip proves each one unchanged:
+
+- **Code and settings.** The row stores a context digest: the Count's
+  version, the credential scope and operator registry entries scoped
+  inputs are kept under, the `http` and `github` settings, the
+  versions-host choice, whether advisories are read and `pollSecs`. Any
+  difference looks the answer up again.
+- **Head.** The probe, as above.
+- **Inputs.** The row stores a fingerprint of the inputs the answer was
+  computed from (kind, scope, key, content and bound per watch row, as the
+  settle stores them). The sweep reads the repository's input rows beside
+  their watch rows in one indexed query. The rows must give the same
+  fingerprint, which ties them to the computation the stored hash came
+  from: a run whose claim did not finish leaves rows that don't match. Each
+  watch row must also hold the content the run read, confirmed within the
+  shorter of its bound and the run's, the rule by which the lookup itself
+  serves a catalog from the store. The plan is a function of the
+  extraction and config, and each later read (the second pass, promoted
+  lockfile packages, digests, SBOM queries) of earlier reads' contents. So
+  equal contents give an equal read set.
+- **Digests.** Refs, mutable tags and image tags are never polled: the
+  promise for them is that every sweep reads them again. The row stores
+  each digest the answer read, and the sweep reads them again in the
+  lookup's own hinted prefetch, one batch for the installation's quiet
+  candidates (mutable tags in `FreshTagDigests` documents, other refs as
+  conditional REST reads, image tags as manifest `HEAD`s). A candidate skips only when every
+  digest read answers what the answer read. The rest are looked up from
+  the same prefetch, so the sweep sends no read the rebuild would not. A
+  ref that every dependency asking for it reads from a forge's tag catalog
+  is not read: the rebuild resolves it from that catalog alone, whose row
+  is an input. Its watch row only counts by its content: one another
+  repository's run has already moved does not stand.
+- **Image SBOMs.** An SBOM read is keyed by the image digest. Its answer
+  is fixed by the digest when it is an attestation inside the image index,
+  or when the index has no manifest for the platform: the index is
+  verified against its digest, and the attestation manifest and the SBOM
+  blob are read by digest. A referrer, a cosign tag or a missing SBOM can
+  appear or change under the same digest, so a dependency for which any
+  SBOM the report reads is one of those, or was not read, is not vouched
+  for.
+- **Time.** `next_due` has not passed.
+
+The fingerprint is stored only when every input can be vouched for. It is
+not stored when an input other than a digest has a bound of 0 (mise
+listings and flake inputs, which run tools under the repository's token,
+and OSV queries when `advisoryFreshnessSecs` is 0) or when any input
+failed to read. It is not stored when the run's second pass reads a
+catalog live (a vulnerable dependency, so a fix release is seen at the
+next sweep, or a forge action pinned to a commit), when an image SBOM is
+not fixed by its digest, or when changed catalogs are still remembered. A
+report with an advisory, a fix proposal, a committed cooldown or a
+registry's quota fallback doesn't get one either. Such a repository is
+looked up on every sweep, as before.
+
+A stored view can be newer than its watch row: a read that stored it may
+not have settled yet. The skip then answers from the content the row
+holds until the poller confirms the newer one, within the row's bound.
+That is the delay the poller already allows for any change ([bounds](/internals/scheduler/#bounds)).
+
+A skip never runs a repository in full: whatever it can't vouch for falls
+back to the rebuild. A rebuild that finds the answer standing records its
+own inputs' fingerprint, and the server settles those inputs with the
+repository's claim, as a full run's. A catalog that changed without
+changing the answer then costs one rebuild, not a rebuild on every sweep
+until the next full run. A stored answer is rebuilt at least once a day,
+which bounds anything time can change that `next_due` does not name. Test
+builds check every skip against the rebuild it saved, and fail when the
+same inputs answer differently.
+
+A full run
 of such a repository reads no inventory, and its scan reads the head
 itself, unless a config override applies to it (`--config` for every
 repository, or its file under `--config-dir`), which always reads one; a

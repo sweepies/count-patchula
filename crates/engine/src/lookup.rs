@@ -32,7 +32,7 @@ pub(super) struct Discovery {
     inputs_hash: String,
     /// The credential scope the hints are scoped by.
     credential_scope: String,
-    hint: LookupHint,
+    pub(super) hint: LookupHint,
     /// Each repository's stored hint as read, so an unchanged one is not
     /// written again.
     known: BTreeMap<String, LookupHint>,
@@ -56,9 +56,9 @@ pub(super) type Digests = BTreeMap<DigestKey, std::result::Result<String, Failur
 /// What the hinted digest prefetch read.
 pub(super) struct Prefetched {
     /// Hinted ref and mutable tag digests.
-    digests: Digests,
+    pub(super) digests: Digests,
     /// Hinted image tag digests.
-    image_digests: Digests,
+    pub(super) image_digests: Digests,
     /// How long the prefetch took, in microseconds.
     micros: u64,
     /// When it ended.
@@ -1086,6 +1086,7 @@ impl Engine {
                     needs,
                     evaluation: Evaluation::default(),
                     via,
+                    sboms_fixed: false,
                 });
             }
         }
@@ -1119,17 +1120,22 @@ impl Engine {
                 {
                     let key = self.catalog_key(repo, &dep.dependency);
                     repo.dependencies[i].needs.catalog_key = Some(key.clone());
+                    repo.second_pass = true;
                     vulnerable.insert(key);
                     continue;
                 }
                 let Some(key) = &dep.needs.catalog_key else {
                     continue;
                 };
-                if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
-                    continue;
-                }
-                if dep.needs.forge || (dep.needs.versions && advisory_found) {
-                    vulnerable.insert(key.clone());
+                let live = dep.needs.forge || (dep.needs.versions && advisory_found);
+                // Whether this run reused the catalog or not, the next one
+                // may, and then reads it again here.
+                if live {
+                    let key = key.clone();
+                    repo.second_pass = true;
+                    if lookups.evidence.get(&key).is_some_and(|e| e.reused) {
+                        vulnerable.insert(key);
+                    }
                 }
             }
         }
