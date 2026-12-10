@@ -1021,6 +1021,7 @@ async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
                 yanked: false,
                 prerelease: true,
                 unchecked: false,
+                pending: false,
             },
             Version {
                 version: "2.0.0".into(),
@@ -1030,6 +1031,7 @@ async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
                 yanked: true,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             },
             Version::unchecked("1.0.0".into()),
             Version::new("latest".into()),

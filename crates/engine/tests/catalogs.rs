@@ -212,3 +212,147 @@ async fn a_security_fix_is_proposed_when_only_security_apply_activates_it() {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv"),
     );
 }
+
+/// Two repositories on `example.com/mod` at v1.0.0 and v1.2.0, the proxy
+/// listing every release up to v1.9.0, and the `.info` requests it answered.
+fn go_sandbox(
+    now: chrono::DateTime<chrono::Utc>,
+) -> (Arc<Sandbox>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let github = Arc::new(FakeGitHub::new("demo/app"));
+    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"go\" }\n";
+    let go_mod = |version: &str| {
+        BTreeMap::from([
+            ("patchula.pkl".to_owned(), config.to_owned()),
+            (
+                "go.mod".to_owned(),
+                format!("module example.com/app\n\ngo 1.23\n\nrequire example.com/mod {version}\n"),
+            ),
+        ])
+    };
+    github.seed_files("main", "head", &go_mod("v1.0.0"), vec![]);
+    github.add_repository("demo/lib", true);
+    github.seed_files_on("demo/lib", "main", "head", &go_mod("v1.2.0"), vec![]);
+    let hosts = Arc::new(Hosts::new(github.clone()));
+    // Hours before `now` each release was published: the newest minor and
+    // each line's newest patch are inside the 24-hour wait.
+    let releases: BTreeMap<&str, i64> = BTreeMap::from([
+        ("v1.0.0", 9000),
+        ("v1.0.1", 1),
+        ("v1.1.0", 8000),
+        ("v1.2.0", 7000),
+        ("v1.2.1", 3),
+        ("v1.3.0", 6000),
+        ("v1.4.0", 5000),
+        ("v1.5.0", 4000),
+        ("v1.6.0", 3000),
+        ("v1.7.0", 2000),
+        ("v1.8.0", 240),
+        ("v1.9.0", 2),
+    ]);
+    let infos = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = infos.clone();
+    hosts.script("proxy.golang.org", move |request, _| {
+        let path = request.url().path();
+        let body = if path == "/example.com/mod/@v/list" {
+            releases.keys().copied().collect::<Vec<_>>().join("\n")
+        } else {
+            let version = path
+                .strip_prefix("/example.com/mod/@v/")
+                .and_then(|p| p.strip_suffix(".info"))
+                .unwrap_or_else(|| panic!("unexpected request {path}"));
+            asked.lock().unwrap().push(version.to_owned());
+            let time = now - chrono::Duration::hours(releases[version]);
+            json!({"Version": version, "Time": time.to_rfc3339()}).to_string()
+        };
+        Response {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body: body.into_bytes().into(),
+            stale: None,
+        }
+    });
+    (
+        Arc::new(Sandbox {
+            hosts,
+            _github: github,
+        }),
+        infos,
+    )
+}
+
+/// What a Go dependency's report row proposes and holds back, by version
+/// and class.
+fn go_outcome(report: &patchula_report::Report, repo: &str) -> (Vec<String>, Vec<String>) {
+    let row = report
+        .repositories
+        .iter()
+        .find(|r| r.repository == repo)
+        .unwrap_or_else(|| panic!("no row for {repo}: {report:?}"));
+    assert_eq!(row.status, patchula_report::Status::Complete, "{row:?}");
+    let dep = row
+        .package_files
+        .iter()
+        .flat_map(|f| &f.dependencies)
+        .find(|d| d.package == "example.com/mod")
+        .unwrap_or_else(|| panic!("no example.com/mod in {row:?}"));
+    let updates = dep
+        .updates
+        .iter()
+        .map(|u| {
+            format!(
+                "{} {}",
+                u.update_type,
+                u.new_version.as_deref().unwrap_or("-")
+            )
+        })
+        .collect();
+    let held = dep
+        .metadata
+        .iter()
+        .flat_map(|m| &m.held_back)
+        .map(|h| format!("{} {}", h.update_type, h.version))
+        .collect();
+    (updates, held)
+}
+
+/// A Go catalog is dated only as far as policy reads it: each class newest
+/// first down to the first release past the wait, for both dependencies on
+/// the shared catalog, rather than every release above the older one. The
+/// proposals and held-back releases are those of dating every release, and
+/// a warm lookup answers every date from the store.
+#[tokio::test]
+async fn a_go_catalog_is_dated_only_as_far_as_policy_reads_it() {
+    let now = chrono::Utc::now();
+    let (fake, infos) = go_sandbox(now);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake)
+        .unwrap()
+        .with_versions_host(false);
+    let options = || Options {
+        repositories: vec!["demo/app".into(), "demo/lib".into()],
+        ..Default::default()
+    };
+    let cold = engine.lookup(options()).await.unwrap();
+    let expected_app = (
+        vec!["minor v1.8.0".to_owned()],
+        vec!["minor v1.9.0".to_owned(), "patch v1.0.1".to_owned()],
+    );
+    let expected_lib = (
+        vec!["minor v1.8.0".to_owned()],
+        vec!["minor v1.9.0".to_owned(), "patch v1.2.1".to_owned()],
+    );
+    assert_eq!(go_outcome(&cold, "demo/app"), expected_app);
+    assert_eq!(go_outcome(&cold, "demo/lib"), expected_lib);
+    let mut asked = std::mem::take(&mut *infos.lock().unwrap());
+    asked.sort();
+    // Eleven releases sit above v1.0.0. The minor track asked for v1.9.0,
+    // then for v1.8.0 with one more after it, since one release was held.
+    assert_eq!(asked, ["v1.0.1", "v1.2.1", "v1.7.0", "v1.8.0", "v1.9.0"]);
+    let warm = engine.lookup(options()).await.unwrap();
+    assert_eq!(go_outcome(&warm, "demo/app"), expected_app);
+    assert_eq!(go_outcome(&warm, "demo/lib"), expected_lib);
+    assert_eq!(*infos.lock().unwrap(), Vec::<String>::new());
+    patchula_testkit::transcripts::check(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transcripts.tsv"),
+    );
+}

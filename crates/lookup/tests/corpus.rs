@@ -112,6 +112,7 @@ fn ladder(dep: &Dependency) -> Catalog {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             }],
             dist_tags: Default::default(),
             ..Default::default()
@@ -232,6 +233,7 @@ fn ladder(dep: &Dependency) -> Catalog {
                 yanked: rung.yanked,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             });
         }
     }
@@ -265,6 +267,7 @@ fn ladder(dep: &Dependency) -> Catalog {
             yanked: false,
             prerelease: false,
             unchecked: false,
+            pending: false,
         }));
     catalog
 }

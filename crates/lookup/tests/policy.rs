@@ -34,6 +34,7 @@ fn catalog(values: &[&str]) -> Catalog {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
@@ -1347,6 +1348,7 @@ fn flake_inputs_get_digest_updates_after_the_release_age_wait() {
             yanked: false,
             prerelease: false,
             unchecked: false,
+            pending: false,
         }],
         dist_tags: Default::default(),
         ..Default::default()
@@ -1641,6 +1643,7 @@ fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     });
     let result = Evaluator::new(&filtered, Default::default())
         .unwrap()
@@ -2008,6 +2011,7 @@ fn a_tagged_action_with_a_short_tag_resolves_through_its_commit_digest() {
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let cat = Catalog {
         versions: vec![
@@ -2383,6 +2387,7 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let go = |current: &str| {
         let mut dep = dependency("example.com/mod");

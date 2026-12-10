@@ -47,7 +47,7 @@ fn versions(
     serde_json::to_vec(&listed).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const PACKAGIST_P2: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("packagist-p2", 8, versions);
+    patchula_http::Derived::new("packagist-p2", 9, versions);
 
 /// One package version's metadata as a release: its version and time, and
 /// none for a branch (`dev-…` or `….x-dev`), which no tag pins.
@@ -182,7 +182,7 @@ impl<'de> Deserialize<'de> for Keys {
     }
 }
 pub(crate) const COMPOSER_ROOT: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-root", 4, root);
+    patchula_http::Derived::new("composer-root", 5, root);
 
 /// What an included file lists: the packages it lists in full, and the
 /// files it includes in turn, which Composer reads from the same base.
@@ -208,7 +208,7 @@ fn include(
     serde_json::to_vec(&included).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const COMPOSER_INCLUDE: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-include", 4, include);
+    patchula_http::Derived::new("composer-include", 5, include);
 
 /// Whether `url` names Packagist's repository.
 fn packagist_url(url: &str) -> bool {

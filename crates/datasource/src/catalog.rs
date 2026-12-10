@@ -122,6 +122,15 @@ pub struct Version {
     /// the release-age wait.
     #[serde(default)]
     pub unchecked: bool,
+    /// The source can date this release one request at a time and has not
+    /// yet: it may also turn out not to exist (Go's proxy lists versions it
+    /// cannot describe). Policy reads nothing of it, not even that it is
+    /// listed, without asking for it first (`Evaluation::dates_wanted`);
+    /// the caller dates it through `Client::date_pending` and evaluates
+    /// again. Only a source whose per-version request yields nothing but a
+    /// date and existence lists one.
+    #[serde(default)]
+    pub pending: bool,
 }
 impl Version {
     /// A listed version with no date or digest, neither deprecated nor
@@ -135,6 +144,7 @@ impl Version {
             yanked: false,
             prerelease: false,
             unchecked: false,
+            pending: false,
         }
     }
     /// A listed version whose date and flags the source was not asked for.

@@ -177,6 +177,7 @@ impl Engine {
                 let content = catalog_contents
                     .entry(key)
                     .or_insert_with(|| match lookups.catalogs.get(key) {
+                        Some(Ok(_)) if lookups.undated.contains(key) => None,
                         Some(Ok(catalog)) => patchula_manager::hash_json(&**catalog).ok(),
                         _ => None,
                     })

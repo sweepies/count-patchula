@@ -48,6 +48,21 @@ pub struct Evaluation {
     /// What evaluation found wrong without failing, such as a version
     /// comment that names another release than its pin.
     pub warnings: Vec<String>,
+    /// The catalog's pending releases (see `Version::pending`) whose date
+    /// or existence this evaluation had to read, as the catalog spells
+    /// them. When it is not empty the rest of the evaluation is empty: the
+    /// caller dates these and evaluates again. A caller that cannot must
+    /// not use the evaluation.
+    pub dates_wanted: std::collections::BTreeSet<String>,
+}
+impl Evaluation {
+    /// An evaluation that stopped to ask for the dates of `wanted`.
+    fn wanting(wanted: std::collections::BTreeSet<String>) -> Self {
+        Self {
+            dates_wanted: wanted,
+            ..Self::default()
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NotProposed {
@@ -764,6 +779,9 @@ impl Evaluator {
                 .iter()
                 .find(|version| version.version == target)
         });
+        if let Some(version) = released.filter(|version| version.pending) {
+            return Ok(Evaluation::wanting([version.version.clone()].into()));
+        }
         // The fix answers to `security.apply`'s wait as a direct target does
         // to its own, so the proposal and Cargo's `deny` agree instead of the
         // branch failing each run until the fix ages.
@@ -952,23 +970,66 @@ impl Evaluator {
         let mut not_proposed = Vec::new();
         // Releases held because their source could not be asked for a date.
         let mut unread: Vec<(String, Update)> = Vec::new();
-        let mut eligible = |version: &Version,
-                            selected: &str,
-                            kind: Update,
-                            effective: &Effective<'_>|
-         -> Result<bool> {
+        // Pending releases (`Version::pending`) whose date or existence a
+        // decision below reads; a phase that wants some returns them alone.
+        let wanted = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
+        let want = |version: &Version| {
+            wanted.borrow_mut().insert(version.version.clone());
+        };
+        // `candidate_order`, reading a pending release's date only where it
+        // breaks a tie: between two releases of the same text.
+        let ordered = |a: &Parsed, av: &Version, b: &Parsed, bv: &Version| {
+            if (av.pending || bv.pending) && av.version == bv.version && scheme.order(a, b).is_eq()
+            {
+                for version in [av, bv].into_iter().filter(|v| v.pending) {
+                    want(version);
+                }
+            }
+            candidate_order(scheme, a, av, b, bv)
+        };
+        // The release channel's part of eligibility, which reads no date.
+        let channel_admits = |selected: &str, effective: &Effective<'_>| -> Result<bool> {
             if effective.policy.channel == ReleaseChannel::Lts {
                 let lts = catalog
                     .dist_tags
                     .get("lts")
                     .and_then(|v| scheme.parse(v).ok())
                     .ok_or_else(|| "catalog has no LTS channel evidence".to_owned())?;
-                if !scheme
+                return Ok(scheme
                     .parse(selected)
-                    .is_ok_and(|v| v.0.major == lts.0.major)
-                {
-                    return Ok(false);
+                    .is_ok_and(|v| v.0.major == lts.0.major));
+            }
+            Ok(true)
+        };
+        // A check that reads no date but fails for a pending release fails
+        // only if the release exists, so the failure asks for it instead.
+        let guarded = |version: &Version, checked: Result<bool>| -> Result<bool> {
+            match checked {
+                Err(_) if version.pending => {
+                    want(version);
+                    Ok(false)
                 }
+                checked => checked,
+            }
+        };
+        let mut eligible = |version: &Version,
+                            selected: &str,
+                            kind: Update,
+                            effective: &Effective<'_>|
+         -> Result<Check> {
+            match channel_admits(selected, effective) {
+                Ok(false) => return Ok(Check::Ineligible),
+                // Whether a pending release fails the check rests on it
+                // existing.
+                Err(error) if !version.pending => return Err(error),
+                _ => {}
+            }
+            // A pending release may not exist, so it is wanted whatever
+            // the wait: eager dating would have dropped one the source
+            // cannot describe.
+            if version.pending {
+                want(version);
+                return Ok(Check::Pending);
             }
             // The gate chooses proposals; it never removes extracted/current releases.
             // A dashboard tick narrows the wait to a committed cooldown's:
@@ -983,15 +1044,15 @@ impl Evaluator {
             // until a lookup reads it, never skips the wait.
             if version.unchecked && wait > 0 {
                 unread.push((selected.into(), kind));
-                return Ok(false);
+                return Ok(Check::Ineligible);
             }
             let Some(published) = version.published_at.filter(|_| wait > 0) else {
-                return Ok(true);
+                return Ok(Check::Eligible);
             };
             let published = published.at();
             let until = eligible_at(published, wait);
             if until <= now {
-                return Ok(true);
+                return Ok(Check::Eligible);
             }
             held_back.push(HeldBack {
                 version: selected.into(),
@@ -1012,7 +1073,7 @@ impl Evaluator {
                         file: cooldown.file.clone(),
                     }),
             });
-            Ok(false)
+            Ok(Check::Ineligible)
         };
         // A flake input follows whatever its reference resolves to now, so its
         // only update is a new locked revision, dated by that commit.
@@ -1028,12 +1089,16 @@ impl Evaluator {
             else {
                 return Ok(Evaluation::default());
             };
-            if !eligible(version, &digest, Update::Digest, &effective)? {
-                return Ok(Evaluation {
-                    updates: Vec::new(),
-                    held_back,
-                    ..Default::default()
-                });
+            match eligible(version, &digest, Update::Digest, &effective)? {
+                Check::Eligible => {}
+                Check::Pending => return Ok(Evaluation::wanting(wanted.take())),
+                Check::Ineligible => {
+                    return Ok(Evaluation {
+                        updates: Vec::new(),
+                        held_back,
+                        ..Default::default()
+                    });
+                }
             }
             let mut update =
                 self.proposal(None, None, Some(digest), Update::Digest, &effective.policy);
@@ -1088,16 +1153,26 @@ impl Evaluator {
                             && (!prerelease(p, v) || !ceiling.0.pre.is_empty())
                     })
                     .collect();
-                candidates.sort_by(|a, b| candidate_order(scheme, &b.2, b.0, &a.2, a.0));
+                candidates.sort_by(|a, b| ordered(&b.2, b.0, &a.2, a.0));
                 let mut selected = None;
                 for (version, value, _) in candidates {
-                    if !permitted_matches(effective.permitted, scheme, &value)? {
+                    if !guarded(
+                        version,
+                        permitted_matches(effective.permitted, scheme, &value),
+                    )? {
                         continue;
                     }
-                    if eligible(version, &value, Update::Pin, &effective)? {
-                        selected = Some((version, value));
-                        break;
+                    match eligible(version, &value, Update::Pin, &effective)? {
+                        Check::Eligible => {
+                            selected = Some((version, value));
+                            break;
+                        }
+                        Check::Pending => break,
+                        Check::Ineligible => {}
                     }
+                }
+                if !wanted.borrow().is_empty() {
+                    return Ok(Evaluation::wanting(wanted.take()));
                 }
                 let Some((version, target)) = selected else {
                     return Ok(Evaluation {
@@ -1158,10 +1233,24 @@ impl Evaluator {
             })?;
         // The current version is a prerelease by its syntax, or because its
         // source marks it one.
+        let marked = |v: &&Version| {
+            v.prerelease && normalize(&v.version).as_deref() == Some(current.as_str())
+        };
         let current_prerelease = !baseline.0.pre.is_empty()
-            || catalog.versions.iter().any(|v| {
-                v.prerelease && normalize(&v.version).as_deref() == Some(current.as_str())
-            });
+            || catalog
+                .versions
+                .iter()
+                .filter(|v| !v.pending)
+                .any(|v| marked(&v));
+        // Only a pending release says so: whether it exists decides.
+        if !current_prerelease {
+            for version in catalog.versions.iter().filter(|v| v.pending).filter(marked) {
+                want(version);
+            }
+            if !wanted.borrow().is_empty() {
+                return Ok(Evaluation::wanting(wanted.take()));
+            }
+        }
         let policies = [Update::Major, Update::Minor, Update::Patch, Update::Pin]
             .into_iter()
             .map(|kind| self.effective(dep, kind).map(|effective| (kind, effective)))
@@ -1187,11 +1276,10 @@ impl Evaluator {
             })
             .collect::<Vec<_>>();
         let mut fix_candidates: Vec<(Parsed, &Version, String, Update, usize)> = Vec::new();
-        let mut best: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> =
-            Vec::with_capacity(3);
-        // Eligible releases a track's best displaced, kept in case its declaration
-        // cannot be rewritten for the best one.
-        let mut alternates: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> = Vec::new();
+        // Releases past every filter that reads no date, in catalog order;
+        // their dates are read below, newest first per track, and only as
+        // far as a decision needs them.
+        let mut admitted: Vec<Admitted<'_, '_>> = Vec::new();
         // `lookup_evidence`'s rejected releases, gathered in the same pass:
         // it compares against the declared current version, not `baseline`.
         let evidence_baseline = scheme
@@ -1242,7 +1330,10 @@ impl Evaluator {
                     if !effective.policy.active || version.deprecated || version.yanked {
                         break 'found Ok(None);
                     }
-                    match permitted_matches(effective.permitted, scheme, &version.version) {
+                    match guarded(
+                        version,
+                        permitted_matches(effective.permitted, scheme, &version.version),
+                    ) {
                         Ok(true) => {}
                         Ok(false) => break 'found Ok(None),
                         Err(error) => break 'found Err(error),
@@ -1250,16 +1341,24 @@ impl Evaluator {
                     let Ok(parsed) = scheme.parse(&version.version) else {
                         break 'found Ok(None);
                     };
-                    match range.satisfies(&version.version) {
+                    match guarded(
+                        version,
+                        range.satisfies(&version.version).map_err(|e| e.to_string()),
+                    ) {
                         Ok(true) => {}
                         Ok(false) => break 'found Ok(None),
-                        Err(error) => break 'found Err(error.to_string()),
+                        Err(error) => break 'found Err(error),
                     }
                     if dep.resolved.as_deref() == Some(version.version.as_str()) {
+                        // Taken without a date, but only if it exists.
+                        if version.pending {
+                            want(version);
+                            break 'found Ok(None);
+                        }
                         break 'found Ok(Some(parsed));
                     }
                     eligible(version, &version.version, Update::Pin, effective)
-                        .map(|eligible| eligible.then_some(parsed))
+                        .map(|check| (check == Check::Eligible).then_some(parsed))
                 };
                 match found {
                     Ok(Some(parsed)) => {
@@ -1335,7 +1434,10 @@ impl Evaluator {
                 .expect("version classification")
                 .1;
             if !effective.policy.active
-                || !permitted_matches(effective.permitted, scheme, &normalized)?
+                || !guarded(
+                    version,
+                    permitted_matches(effective.permitted, scheme, &normalized),
+                )?
             {
                 continue;
             }
@@ -1354,22 +1456,107 @@ impl Evaluator {
             {
                 continue;
             }
-            if !eligible(version, &normalized, kind, effective)? {
+            if !guarded(version, channel_admits(&normalized, effective))? {
                 continue;
             }
-            if let Some(existing) = best
-                .iter_mut()
-                .find(|(p, _, _, k, _)| same_track(&baseline, (p, *k), (&parsed, kind)))
-            {
-                let candidate = (parsed, version, normalized, kind, effective);
-                if candidate_order(scheme, &candidate.0, version, &existing.0, existing.1).is_gt() {
-                    alternates.push(std::mem::replace(existing, candidate));
-                } else {
-                    alternates.push(candidate);
-                }
-            } else {
-                best.push((parsed, version, normalized, kind, effective));
+            admitted.push(Admitted {
+                parsed,
+                version,
+                normalized,
+                kind,
+                effective,
+            });
+        }
+        // A range pin's search asked for dates as it went.
+        if !wanted.borrow().is_empty() {
+            return Ok(Evaluation::wanting(wanted.take()));
+        }
+        // Tracks (`same_track`) in order of first appearance, each newest
+        // first; a stable sort keeps catalog order among equals, so the
+        // first eligible release of a track is the one an eager pass over
+        // every release would have kept as its best.
+        let mut tracks: Vec<Vec<usize>> = Vec::new();
+        for (index, candidate) in admitted.iter().enumerate() {
+            let track = tracks.iter_mut().find(|track| {
+                let first = &admitted[track[0]];
+                same_track(
+                    &baseline,
+                    (&first.parsed, first.kind),
+                    (&candidate.parsed, candidate.kind),
+                )
+            });
+            match track {
+                Some(track) => track.push(index),
+                None => tracks.push(vec![index]),
             }
+        }
+        for track in &mut tracks {
+            track.sort_by(|&a, &b| {
+                let (a, b) = (&admitted[a], &admitted[b]);
+                ordered(&b.parsed, b.version, &a.parsed, a.version)
+            });
+        }
+        // Each admitted release's check, once made: a release is checked at
+        // most once, so its hold is reported once, as an eager pass would.
+        let mut checked: Vec<Option<Check>> = vec![None; admitted.len()];
+        macro_rules! check_at {
+            ($index:expr) => {{
+                let index = $index;
+                match checked[index] {
+                    Some(check) => check,
+                    None => {
+                        let candidate = &admitted[index];
+                        let check = eligible(
+                            candidate.version,
+                            &candidate.normalized,
+                            candidate.kind,
+                            candidate.effective,
+                        )?;
+                        checked[index] = Some(check);
+                        check
+                    }
+                }
+            }};
+        }
+        // Each track's best: its first eligible release. The newer ones are
+        // checked on the way, so their holds are reported; the older ones
+        // are checked only when a decision below reads them. A pending
+        // release stops its track this round, with a window of the pending
+        // releases after it as long as the holds already met, so a long
+        // run of fresh releases takes few rounds.
+        let mut best: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> =
+            Vec::with_capacity(3);
+        for track in &tracks {
+            let mut held = 0;
+            for (position, &index) in track.iter().enumerate() {
+                match check_at!(index) {
+                    Check::Eligible => {
+                        let top = &admitted[index];
+                        best.push((
+                            top.parsed.clone(),
+                            top.version,
+                            top.normalized.clone(),
+                            top.kind,
+                            top.effective,
+                        ));
+                        break;
+                    }
+                    Check::Ineligible => held += 1,
+                    Check::Pending => {
+                        for &next in track[position + 1..]
+                            .iter()
+                            .filter(|&&next| admitted[next].version.pending)
+                            .take(held)
+                        {
+                            want(admitted[next].version);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if !wanted.borrow().is_empty() {
+            return Ok(Evaluation::wanting(wanted.take()));
         }
         // When no proposal fixes as much as some release could, also propose
         // the lowest release that fixes the most.
@@ -1378,7 +1565,17 @@ impl Evaluator {
             .map(|(_, _, normalized, _, _)| fixes(normalized).len())
             .max()
             .unwrap_or(0);
-        if fix_candidates.iter().any(|c| c.4 > covered) {
+        // Whether the pass runs can rest on a pending candidate existing.
+        let fixes_more = fix_candidates.iter().any(|c| c.4 > covered && !c.1.pending);
+        if !fixes_more {
+            for candidate in fix_candidates.iter().filter(|c| c.4 > covered) {
+                want(candidate.1);
+            }
+            if !wanted.borrow().is_empty() {
+                return Ok(Evaluation::wanting(wanted.take()));
+            }
+        }
+        if fixes_more {
             fix_candidates.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| scheme.order(&a.0, &b.0)));
             for (parsed, version, normalized, kind, _) in fix_candidates {
                 let effective = &unfiltered
@@ -1393,30 +1590,68 @@ impl Evaluator {
                 {
                     continue;
                 }
-                if eligible(version, &normalized, kind, effective)? {
-                    best.push((parsed, version, normalized, kind, effective));
-                    break;
+                match eligible(version, &normalized, kind, effective)? {
+                    Check::Eligible => {
+                        best.push((parsed, version, normalized, kind, effective));
+                        break;
+                    }
+                    Check::Pending => break,
+                    Check::Ineligible => {}
                 }
+            }
+            if !wanted.borrow().is_empty() {
+                return Ok(Evaluation::wanting(wanted.take()));
             }
         }
         let mut result = Vec::with_capacity(best.len() + 1);
-        // Each track's best release, then the lower ones it displaced, newest first.
-        let chains: Vec<Vec<_>> = best
-            .into_iter()
-            .map(|top| {
-                let mut lower: Vec<_> = alternates
-                    .iter()
-                    .filter(|alt| same_track(&baseline, (&top.0, top.3), (&alt.0, alt.3)))
-                    .filter(|alt| candidate_order(scheme, &alt.0, alt.1, &top.0, top.1).is_lt())
-                    .cloned()
-                    .collect();
-                lower.sort_by(|a, b| candidate_order(scheme, &b.0, b.1, &a.0, a.1));
-                std::iter::once(top).chain(lower).collect()
-            })
-            .collect();
-        'tracks: for chain in chains {
+        // Each best release, then the eligible releases of its track below
+        // it, newest first: the ones tried when its declaration cannot be
+        // rewritten for it. They are checked only when reached.
+        'tracks: for top in best {
             let mut reported = false;
-            for (_, version, normalized, kind, effective) in chain {
+            let track = tracks
+                .iter()
+                .find(|track| {
+                    let first = &admitted[track[0]];
+                    same_track(&baseline, (&top.0, top.3), (&first.parsed, first.kind))
+                })
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut lower = track.iter();
+            let mut first = Some((top.1, top.2.clone(), top.3, top.4));
+            loop {
+                // The best first; past it, the next eligible release below
+                // it, found only when the one before was not proposed.
+                let entry = match first.take() {
+                    Some(entry) => Some(entry),
+                    None => {
+                        let mut found = None;
+                        for &index in lower.by_ref() {
+                            let candidate = &admitted[index];
+                            if !ordered(&candidate.parsed, candidate.version, &top.0, top.1).is_lt()
+                            {
+                                continue;
+                            }
+                            match check_at!(index) {
+                                Check::Eligible => {
+                                    found = Some((
+                                        candidate.version,
+                                        candidate.normalized.clone(),
+                                        candidate.kind,
+                                        candidate.effective,
+                                    ));
+                                    break;
+                                }
+                                Check::Pending => break,
+                                Check::Ineligible => {}
+                            }
+                        }
+                        found
+                    }
+                };
+                let Some((version, normalized, kind, effective)) = entry else {
+                    break;
+                };
                 let new_value = match proposing.written {
                     Written::TagAtPrecision => action_value(&dep.current, &version.version),
                     Written::VersionAtPrecision => action_value(&dep.current, &normalized),
@@ -1528,6 +1763,9 @@ impl Evaluator {
                 break;
             }
         }
+        if !wanted.borrow().is_empty() {
+            return Ok(Evaluation::wanting(wanted.take()));
+        }
         if pins_range {
             // Pin a range even when its highest satisfying release is unchanged.
             if let Some(error) = pin_error {
@@ -1557,6 +1795,25 @@ impl Evaluator {
         }
         result.sort();
         result.dedup();
+        // The releases no decision read yet. Each one's hold or unread
+        // date is reported unless a proposal of its class supersedes it, so
+        // only those are checked; an eager pass would have checked them all
+        // and dropped the rest below.
+        for index in 0..admitted.len() {
+            if checked[index].is_none()
+                && !superseded(
+                    scheme,
+                    &result,
+                    &admitted[index].normalized,
+                    admitted[index].kind,
+                )
+            {
+                check_at!(index);
+            }
+        }
+        if !wanted.borrow().is_empty() {
+            return Ok(Evaluation::wanting(wanted.take()));
+        }
         // Only report releases newer than the eligible proposal of their class.
         held_back.retain(|held| !superseded(scheme, &result, &held.version, held.update_type));
         held_back.sort();
@@ -1883,6 +2140,24 @@ fn timestamp(value: DateTime<Utc>) -> String {
 /// same npm-style class against `baseline`. A next pre-1.0 compatibility
 /// boundary and a numeric-major alternative are both kept, even though Cargo
 /// calls both major.
+/// What checking one release's eligibility found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    Eligible,
+    /// Held back, its date unread, or outside the release channel.
+    Ineligible,
+    /// Pending: its date must be read first (`Evaluation::dates_wanted`).
+    Pending,
+}
+/// A release past every filter that reads no date, as `evaluate_catalog`
+/// classified it.
+struct Admitted<'v, 'e> {
+    parsed: Parsed,
+    version: &'v Version,
+    normalized: String,
+    kind: Update,
+    effective: &'e Effective<'e>,
+}
 fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> bool {
     match (a.1 == Update::Pin, b.1 == Update::Pin) {
         (true, true) => true,
@@ -2113,6 +2388,7 @@ mod tests {
                     yanked: *yanked,
                     prerelease: false,
                     unchecked: false,
+                    pending: false,
                 })
                 .collect(),
             dist_tags: Default::default(),

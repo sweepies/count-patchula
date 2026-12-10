@@ -552,6 +552,7 @@ fn hk_plans(config: &Config, tool: &str, package: &str, release: &str) -> Vec<Pl
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
@@ -3024,6 +3025,7 @@ fn proposed_plans(
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),

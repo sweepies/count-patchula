@@ -36,6 +36,7 @@ fn catalog(values: &[&str]) -> Catalog {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),

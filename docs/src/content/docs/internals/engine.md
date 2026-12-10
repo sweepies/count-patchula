@@ -90,7 +90,23 @@ them, beside a prefetch that may still be in flight; the OSV batch sends
 up to four 1,000-query chunks at once. The current-ref reads wait for the
 prefetch, whose answers they reuse. The second pass, which promotes a
 vulnerable lockfile package and re-reads a vulnerable dependency's
-catalog, still runs after the advisories, and reads that catalog live. On
+catalog, still runs after the advisories, and reads that catalog live.
+A Go catalog lists every version pending: it says nothing of a version's
+date, nor that the proxy can serve it, until asked. The settle stage, after
+the second pass, evaluates every dependency on such a catalog as the
+evaluate stage and the report will, advisories and dashboard ticks
+included. Evaluation names each pending version whose date or existence a
+decision reads (`Evaluation::dates_wanted`): per update class, releases
+newest first down to the first one past the wait, and older ones only for a
+lowest fix, a fallback when the declaration cannot be rewritten, or a hold
+no proposal supersedes. Those are dated, and the dependencies on catalogs
+that changed are evaluated again until none wants more, so the evaluate
+stage reads only settled dates and gives the answer dating every candidate
+would. The dated copies are for evaluation and the report only: the stored
+view, the catalog's input row and the write path's re-check all hash the
+listing, which the poller's re-read reproduces. A key whose date request
+failed gets an input row without content, so the next run evaluates it
+again. On
 the server, a run also builds each complete repository's inputs from the
 record its hint is saved from, for the [watch and input
 rows](/internals/cache/#watch-and-input-rows), and a queued batch's run

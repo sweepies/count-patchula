@@ -9,7 +9,7 @@ manager, and rules can select by it.
 |---|---|---|
 | `npm` | package name | the npm registry, full metadata for publication times, dist-tags and deprecations |
 | `crates` | crate name | the crates.io sparse index, or the sparse index of the alternate registry a dependency names, with publication times; yanked releases are skipped |
-| `go` | module path | the Go module proxy (`@v/list`, and `.info` once for each candidate version it has not dated yet) |
+| `go` | module path | the Go module proxy (`@v/list`, and `.info` once for each version whose date policy reads and that it has not dated yet) |
 | `pypi` | normalised name | the PyPI JSON API, falling back to the PEP 691 simple API |
 | `docker` | image | registry v2 tags and manifests on Docker Hub, GHCR and other registries |
 | `oci` | `registry/chart` | OCI registry tags for Helm charts |
@@ -771,9 +771,15 @@ version a candidate. Older versions are listed unchecked; they can never be
 proposed. Each answer is kept, so a later lookup from an older version asks
 only about the versions it adds.
 
-Go dates each candidate once through the proxy's `.info` documents and keeps
-the answer, so a warm lookup asks only about versions it has not seen;
-versions the proxy lists but cannot describe are dropped. npm, crates, PyPI,
+Go dates a candidate through the proxy's `.info` documents only when policy
+reads its date: for each update class, the releases newer than the first
+one past the wait, that one, and older ones only when a decision needs
+them, such as a lowest security fix or a release tried because a newer one
+cannot be written into the declaration. A module with a hundred releases
+since the version a dependency is on usually needs two or three. The
+proposals and held-back releases are the ones dating every candidate would
+give. Each answer is kept, so a warm lookup asks only about versions it has
+not seen; versions the proxy lists but cannot describe are dropped. npm, crates, PyPI,
 RubyGems and Packagist report dates directly; a gem source's compact index
 dates a version where the server records when it was pushed, and a Composer
 repository where it records a `time`. NuGet reads them from the
