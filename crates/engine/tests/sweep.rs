@@ -1188,11 +1188,12 @@ async fn a_stale_input_stops_the_skip() {
     check_transcript();
 }
 
-/// A digest input nothing polls (an action pinned to a commit reads its
-/// ref on every run) means the answer never skips the lookup, though it
-/// stays quiet.
+/// A git ref the poller never reads (the action's tag, read on every run)
+/// is read again in the sweep's prefetch: while it answers the commit the
+/// answer read, the lookup is skipped; once the tag moves, the lookup runs,
+/// and the answer it stores is skipped with again.
 #[tokio::test]
-async fn an_unwatched_digest_input_stops_the_skip() {
+async fn a_moved_tag_stops_the_skip() {
     let server = Server::new(files(NOWAIT)).await;
     tag(
         &server.fake.github,
@@ -1204,11 +1205,227 @@ async fn an_unwatched_digest_input_stops_the_skip() {
     server.run("2026-10-15T00:00:00Z").await;
     let inputs = server.cache.standing(1, "demo/app".into()).await.unwrap();
     assert!(
-        inputs.iter().any(|input| input.max_age_ms == 0),
+        inputs.iter().any(|input| matches!(
+            input.kind,
+            Some(patchula_cache::watch::Kind::Ref | patchula_cache::watch::Kind::Tag)
+        )),
         "{inputs:?}"
     );
     assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    {
+        let mut state = server.fake.github.state();
+        let repo = state.repositories.get_mut("actions/checkout").unwrap();
+        let moved = "e".repeat(40);
+        repo.refs.insert("refs/tags/v20.0.0".into(), moved.clone());
+        repo.commits.insert(moved.clone(), json!({"sha": moved}));
+    }
+    assert!(!verdict(&server.sweep("2026-10-15T00:30:00Z").await).1);
+    check_transcript();
+}
+
+/// `registry.example/spec/base`: tag `1.0` at the digest `current` holds,
+/// and the content of every image in `images`. Anything else is not found.
+fn image_registry(
+    hosts: &Hosts,
+    current: Arc<std::sync::Mutex<String>>,
+    images: BTreeMap<String, String>,
+) {
+    hosts.script("registry.example", move |request, _| {
+        let path = request.url().path();
+        let respond = |status: u16, body: Vec<u8>| patchula_http::Response {
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            headers: Default::default(),
+            body: body.into(),
+            stale: None,
+        };
+        if path == "/v2/spec/base/tags/list" {
+            return respond(200, serde_json::to_vec(&json!({"tags": ["1.0"]})).unwrap());
+        }
+        let current = current.lock().unwrap().clone();
+        if current == "fail" {
+            return respond(500, Vec::new());
+        }
+        if path == "/v2/spec/base/manifests/1.0" {
+            let mut response = respond(200, Vec::new());
+            response
+                .headers
+                .insert("docker-content-digest", current.parse().unwrap());
+            return response;
+        }
+        match images.get(path) {
+            Some(body) => respond(200, body.clone().into_bytes()),
+            None => respond(404, Vec::new()),
+        }
+    });
+}
+
+/// An image index for `linux/amd64`, with its SBOM as an attestation
+/// inside the index when `attested`: its digest and the registry paths
+/// that serve it.
+fn image(seed: &str, attested: bool) -> (String, BTreeMap<String, String>) {
+    use sha2::Digest as _;
+    let sha = |text: &str| {
+        let hex: String = sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{hex}")
+    };
+    let spdx = json!({
+        "_type": "https://in-toto.io/Statement/v0.1",
+        "predicateType": "https://spdx.dev/Document",
+        "subject": [],
+        "predicate": {"spdxVersion": "SPDX-2.3",
+            "creationInfo": {"creators": ["Organization: Docker, Inc", "Tool: docker-scout-1.18.1"]},
+            "packages": [{"name": "openssl", "externalRefs": [{"referenceType": "purl",
+                "referenceLocator": "pkg:deb/debian/openssl@1?os_name=debian&os_version=12"}]}]}
+    })
+    .to_string();
+    let child = sha(&format!("{seed}{spdx}"));
+    let attestation = format!(
+        r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"application/vnd.in-toto+json","digest":"{}","size":{},"annotations":{{"in-toto.io/predicate-type":"https://spdx.dev/Document"}}}}]}}"#,
+        sha(&spdx),
+        spdx.len()
+    );
+    let mut manifests =
+        vec![json!({"digest": child, "platform": {"os": "linux", "architecture": "amd64"}})];
+    if attested {
+        manifests.push(json!({"digest": sha(&attestation),
+            "platform": {"os": "unknown", "architecture": "unknown"},
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                "vnd.docker.reference.digest": child}}));
+    }
+    let index = json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": manifests,
+    })
+    .to_string();
+    let digest = sha(&index);
+    let paths = BTreeMap::from([
+        (format!("/v2/spec/base/manifests/{digest}"), index),
+        (
+            format!("/v2/spec/base/manifests/{}", sha(&attestation)),
+            attestation,
+        ),
+        (format!("/v2/spec/base/blobs/{}", sha(&spdx)), spdx),
+    ]);
+    (digest, paths)
+}
+
+/// `demo/app` pinning `registry.example/spec/base:1.0` at `digest`, read
+/// with no release-age wait.
+fn pinned(digest: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = false }\ndefaults { waitHours = 0\n releaseNotes = false }\nmanagers = new Listing { \"dockerfile\" }\n".into(),
+        ),
+        (
+            "Dockerfile".into(),
+            format!("FROM registry.example/spec/base:1.0@{digest}\n"),
+        ),
+    ])
+}
+
+/// A server installation pinning an image whose tag is at `current`.
+async fn image_server(
+    images: BTreeMap<String, String>,
+    pin: &str,
+    current: &Arc<std::sync::Mutex<String>>,
+) -> Server {
+    let server = Server::new(pinned(pin)).await;
+    image_registry(&server.fake.hosts, current.clone(), images);
+    server
+}
+
+/// An image tag the poller never reads is read again in the sweep's
+/// prefetch: while it answers the digest the answer read, the lookup is
+/// skipped; once the tag moves to another digest, the lookup runs and
+/// proposes it.
+#[tokio::test]
+async fn a_moved_image_digest_stops_the_skip() {
+    let (old, mut images) = image("old", false);
+    let (new, more) = image("new", false);
+    images.extend(more);
+    let current = Arc::new(std::sync::Mutex::new(old.clone()));
+    let server = image_server(images, &old, &current).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    *current.lock().unwrap() = new;
+    assert_eq!(
         verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A digest read that fails in the sweep's prefetch vouches for nothing:
+/// the lookup runs.
+#[tokio::test]
+async fn a_failed_digest_read_stops_the_skip() {
+    let (old, images) = image("old", false);
+    let current = Arc::new(std::sync::Mutex::new(old.clone()));
+    let server = image_server(images, &old, &current).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    *current.lock().unwrap() = "fail".into();
+    assert!(!verdict(&server.sweep("2026-10-15T00:30:00Z").await).1);
+    check_transcript();
+}
+
+/// A server installation pinning an image built with `attested`, with
+/// advisories read, so the image's SBOM is part of its answer.
+async fn sbom_server(attested: bool) -> Server {
+    let (pin, images) = image("pinned", attested);
+    let current = Arc::new(std::sync::Mutex::new(pin.clone()));
+    let mut server = image_server(images, &pin, &current).await;
+    server.fake.hosts.script("api.osv.dev", |request, body| {
+        assert_eq!(request.url().path(), "/v1/querybatch");
+        let queries = body["queries"].as_array().map_or(0, Vec::len);
+        patchula_http::Response {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body: serde_json::to_vec(&json!({ "results": vec![json!({}); queries] }))
+                .unwrap()
+                .into(),
+            stale: None,
+        }
+    });
+    server.engine = Server::engine(&server.fake, &server.cache, POLL_MS).with_advisories();
+    server
+}
+
+/// An SBOM carried inside the content-addressed index is fixed by the
+/// image's digest, so the sweep skips on it.
+#[tokio::test]
+async fn an_sbom_inside_the_index_allows_the_skip() {
+    let server = sbom_server(true).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// An image whose SBOM the Count cannot find may publish one later under
+/// the same digest, as a referrer or a cosign tag: its lookup always runs.
+#[tokio::test]
+async fn a_missing_sbom_stops_the_skip() {
+    let server = sbom_server(false).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
         (true, false)
     );
     check_transcript();

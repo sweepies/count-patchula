@@ -8,11 +8,13 @@
 //! stored one was. A match means nothing changed; anything unknown, due or
 //! stale fails toward running in full.
 //!
-//! On the server, a repository whose every input is watched skips even that
-//! lookup when its settled input rows still hold what the watch rows hold,
-//! each confirmed within its bound, under the operator context the stored
-//! answer was computed in ([`Engine::inputs_stand`]). Anything it cannot
-//! vouch for falls back to the lookup, never to skipping.
+//! On the server, a repository whose every input is watched or a digest
+//! skips even that lookup when its settled input rows still hold what the
+//! watch rows hold, each confirmed within its bound, under the operator
+//! context the stored answer was computed in ([`Engine::inputs_stand`]),
+//! and its digests, read again in the lookup's own prefetch, still answer
+//! what it read. Anything it cannot vouch for falls back to the lookup,
+//! never to skipping.
 use super::lookup::Scanned;
 use super::probe::{Ask, Probed, Row};
 use super::*;
@@ -85,6 +87,19 @@ pub fn report_hash(repo: &Repository) -> String {
 /// debug level: a simulation counts full runs by cause from it.
 fn verdict(repo: &str, verdict: &'static str) {
     tracing::debug!(target: "patchula_engine::sweep", repo, verdict, "quiet check");
+}
+
+/// Finds `repo` quiet from its inputs, and whether its lookup is skipped:
+/// always, but in test builds' `shadow` mode, which still looks it up to
+/// check the verdict.
+fn skip(repo: &str, quiet: &mut Quiet) -> bool {
+    verdict(repo, "inputs-stand");
+    quiet.repositories.insert(repo.to_owned());
+    quiet.skipped.insert(repo.to_owned());
+    #[cfg(feature = "testing")]
+    return skip_mode() == SkipMode::On;
+    #[cfg(not(feature = "testing"))]
+    true
 }
 
 /// The answer a complete run, or a run that found no config, stored for
@@ -243,13 +258,63 @@ enum Answer {
         /// of the run's own time when one could not be computed so the
         /// repository always runs.
         next_due: Option<i64>,
-        /// [`fingerprint`] of the inputs the row was computed from, as
-        /// the server settles them: what the sweep compares the settled
-        /// input rows with to skip the lookup. `None` when the answer
-        /// depends on anything the watch rows cannot vouch for
-        /// ([`Engine::standing_inputs`]): the sweep then always looks up.
-        inputs: Option<String>,
+        /// What the sweep compares to skip the lookup. `None` when the
+        /// answer depends on anything neither the watch rows nor a digest
+        /// read can vouch for ([`Engine::standing_inputs`]): the sweep then
+        /// always looks up.
+        inputs: Option<Inputs>,
     },
+}
+
+/// The inputs a stored answer was computed from, as the sweep checks them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Inputs {
+    /// [`fingerprint`] of every input, as the server settles them: what the
+    /// sweep compares the settled input rows with.
+    rows: String,
+    /// The digests among them that only a live read confirms, each with
+    /// the digest the answer read: refs, mutable tags and image tags. The
+    /// sweep reads them again in its prefetch.
+    digests: Vec<Digest>,
+}
+
+/// One digest a stored answer read: how the prefetch reads it, its key and
+/// what it answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Digest {
+    read: DigestRead,
+    package: String,
+    reference: String,
+    content: String,
+}
+
+/// How the prefetch reads a digest: a git ref through the batched tag
+/// read, which answers branches and commits too and falls back to the ref
+/// read for what it leaves unresolved, or an image tag from its registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum DigestRead {
+    Git,
+    Image,
+}
+
+/// Whether an input of `kind` is a digest, which a live read confirms
+/// rather than the poller.
+fn digest_kind(kind: Option<Kind>) -> bool {
+    matches!(kind, Some(Kind::Ref | Kind::Tag | Kind::Image))
+}
+
+/// Whether the prefetch read every one of `digests` and answered the
+/// digest the stored answer read. A key it did not answer, or answered
+/// with an error, does not stand.
+fn digests_stand(prefetched: &super::lookup::Prefetched, digests: &[Digest]) -> bool {
+    digests.iter().all(|digest| {
+        let key = (digest.package.clone(), digest.reference.clone());
+        let found = match digest.read {
+            DigestRead::Image => prefetched.image_digests.get(&key),
+            DigestRead::Git => prefetched.digests.get(&key),
+        };
+        matches!(found, Some(Ok(content)) if *content == digest.content)
+    })
 }
 
 /// One input as [`fingerprint`] reads it: its kind (`None` for one this
@@ -479,6 +544,10 @@ struct Candidate {
     scope: CredentialScope,
     state: QuietRun,
     report_hash: String,
+    /// The digests its input rows wait on, when every other row stands:
+    /// the prefetch reads them, and the lookup is skipped when each still
+    /// answers what the stored answer read.
+    digests: Option<Vec<Digest>>,
     /// Test builds: the input rows already found it quiet, and the lookup
     /// only checks that verdict.
     #[cfg(feature = "testing")]
@@ -614,7 +683,7 @@ impl Engine {
                 }
                 Probed::Same | Probed::Unprobed => {}
             }
-            let report_hash = match &state.answer {
+            let (report_hash, digests) = match &state.answer {
                 Answer::Unconfigured => {
                     verdict(repo, "quiet");
                     quiet.repositories.insert(repo.clone());
@@ -632,22 +701,20 @@ impl Engine {
                             if state.context == context
                                 && now_ms - state.evaluated_at < REEVALUATE_MS =>
                         {
-                            self.inputs_stand(repo, inputs, now_ms).await?
+                            self.inputs_stand(repo, &inputs.rows, now_ms).await?
                         }
                         _ => false,
                     };
-                    if stands {
-                        verdict(repo, "inputs-stand");
-                        quiet.repositories.insert(repo.clone());
-                        quiet.skipped.insert(repo.clone());
-                        #[cfg(not(feature = "testing"))]
-                        continue;
-                        #[cfg(feature = "testing")]
-                        if skip_mode() == SkipMode::On {
-                            continue;
+                    let digests = match inputs {
+                        Some(inputs) if stands && !inputs.digests.is_empty() => {
+                            Some(inputs.digests.clone())
                         }
+                        _ => None,
+                    };
+                    if stands && digests.is_none() && skip(repo, &mut quiet) {
+                        continue;
                     }
-                    report_hash.clone()
+                    (report_hash.clone(), digests)
                 }
             };
             candidates.push(Candidate {
@@ -657,6 +724,7 @@ impl Engine {
                 scope,
                 state,
                 report_hash,
+                digests,
             });
         }
         if candidates.is_empty() {
@@ -666,7 +734,51 @@ impl Engine {
             repositories: candidates.iter().map(|c| c.repo.clone()).collect(),
             ..Options::default()
         };
-        let discovery = self.discover(&options).await?;
+        let mut discovery = self.discover(&options).await?;
+        // The digests the waiting candidates read are read again in the
+        // prefetch, whose answers their lookup uses: a candidate whose every
+        // digest answers as it did skips, and the rest are looked up with
+        // the same answers. Git refs go to the batched tag read, as a
+        // lookup that serves their tag catalog from the store sends them,
+        // rather than one ref read each.
+        for digest in candidates.iter().flat_map(|c| c.digests.iter().flatten()) {
+            let key = (digest.package.clone(), digest.reference.clone());
+            match digest.read {
+                DigestRead::Git => discovery.hint.tags.insert(key),
+                DigestRead::Image => discovery.hint.images.insert(key),
+            };
+        }
+        let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
+        let mut prefetch = self.prefetch(&discovery, &sent);
+        if candidates.iter().any(|c| c.digests.is_some()) {
+            prefetch.as_mut().await;
+            let prefetched = prefetch
+                .as_mut()
+                .output_mut()
+                .expect("the prefetch was awaited");
+            let mut skipped = BTreeSet::new();
+            for candidate in &mut candidates {
+                let Some(digests) = &candidate.digests else {
+                    continue;
+                };
+                // A moved or unread digest leaves it to the lookup, whose
+                // verdict it gets.
+                if !digests_stand(prefetched, digests) {
+                    continue;
+                }
+                if skip(&candidate.repo, &mut quiet) {
+                    skipped.insert(candidate.repo.clone());
+                }
+                #[cfg(feature = "testing")]
+                {
+                    candidate.shadow = true;
+                }
+            }
+            candidates.retain(|c| !skipped.contains(&c.repo));
+            if candidates.is_empty() {
+                return Ok(quiet);
+            }
+        }
         // The scan stage's answer from state alone: the stored commit's
         // cached config and extraction. A repository missing either is left
         // out of the check and runs in full.
@@ -686,11 +798,10 @@ impl Engine {
         if work.is_empty() {
             return Ok(quiet);
         }
-        let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
         let scanned = Scanned {
             work,
             extraction: 0,
-            prefetch: self.prefetch(&discovery, &sent),
+            prefetch,
         };
         // Recorded on the server: a repository the lookup finds quiet
         // settles what it read.
@@ -769,46 +880,92 @@ impl Engine {
         )
     }
 
-    /// [`fingerprint`] of `work`'s inputs when the sweep may skip its
-    /// lookup on them: on the server, with every input watched (a bound
-    /// above zero) and read (a content), and nothing the row reads live
-    /// ([`reads_live`]). `None` otherwise: refs, mutable tags, image tags,
-    /// mise listings and flake inputs are read by every run, and a failed
-    /// read may answer next time.
-    fn standing_inputs(&self, work: &Work) -> Option<String> {
+    /// What the sweep checks to skip `work`'s lookup: on the server, with
+    /// every input read (a content), every input but a digest watched (a
+    /// bound above zero), and nothing the row reads live ([`reads_live`]).
+    /// `None` otherwise: mise listings and flake inputs are read by every
+    /// run, and a failed read may answer next time.
+    ///
+    /// The digests a rebuild would read live are listed for the sweep's
+    /// prefetch to read again. A ref every dependency asking for it reads
+    /// from a forge's tag catalog is left out: the rebuild resolves it from
+    /// that catalog alone, whose row is one of the inputs.
+    fn standing_inputs(&self, work: &Work) -> Option<Inputs> {
         self.watch?;
         let inputs = work.inputs.as_ref()?;
         // Read on every run: the second pass's live catalogs, image SBOMs
-        // (which no input lists) and the catalogs an earlier re-read found
-        // changed, until a run reads them all fresh.
+        // the digest does not fix (which no input lists) and the catalogs
+        // an earlier re-read found changed, until a run reads them all
+        // fresh.
         let live = work.second_pass
-            || work.dependencies.iter().any(|dep| dep.needs.sboms)
+            || work
+                .dependencies
+                .iter()
+                .any(|dep| dep.needs.sboms && !dep.sboms_fixed)
             || (!work.forced_catalogs.is_empty() && !work.forced_read);
         if live
             || reads_live(&work.report)
-            || inputs
-                .iter()
-                .any(|input| input.max_age_ms <= 0 || input.content.is_none())
+            || inputs.iter().any(|input| {
+                input.content.is_none() || (input.max_age_ms <= 0 && !digest_kind(Some(input.kind)))
+            })
         {
             return None;
         }
-        Some(fingerprint(inputs.iter().map(|input| {
-            (
-                Some(input.kind),
-                input.scope.as_deref(),
-                input.key.as_str(),
-                input.content.as_deref(),
-                input.max_age_ms,
-            )
-        })))
+        let read = |kinds: &[Kind], key: &DigestKey| {
+            let key = crate::inputs::digest_key(key);
+            inputs
+                .iter()
+                .find(|input| kinds.contains(&input.kind) && input.key == key)
+                .and_then(|input| input.content.clone())
+        };
+        let mut digests = Vec::new();
+        for (key, askers) in &work.digest_reads.git {
+            if askers
+                .iter()
+                .all(|asker| asker.catalog == Some(Source::ForgeTags))
+            {
+                continue;
+            }
+            let content = read(&[Kind::Ref, Kind::Tag], key)?;
+            digests.push(Digest {
+                read: DigestRead::Git,
+                package: key.0.clone(),
+                reference: key.1.clone(),
+                content,
+            });
+        }
+        for key in &work.digest_reads.images {
+            let content = read(&[Kind::Image], key)?;
+            digests.push(Digest {
+                read: DigestRead::Image,
+                package: key.0.clone(),
+                reference: key.1.clone(),
+                content,
+            });
+        }
+        Some(Inputs {
+            rows: fingerprint(inputs.iter().map(|input| {
+                (
+                    Some(input.kind),
+                    input.scope.as_deref(),
+                    input.key.as_str(),
+                    input.content.as_deref(),
+                    input.max_age_ms,
+                )
+            })),
+            digests,
+        })
     }
 
     /// Whether `repo`'s settled input rows are the ones its stored answer
-    /// was computed from (`inputs`, its [`fingerprint`]) and each watch
+    /// was computed from (`inputs`, their [`fingerprint`]) and each watch
     /// row still holds the content the run read, confirmed within the
     /// shorter of the row's bound and the run's — the rule by which a
-    /// lookup would serve it from the store. The input rows of a run whose
-    /// claim did not finish, or of none, do not match.
+    /// lookup would serve it from the store. A digest's row is never
+    /// polled, so only its content counts here: one another repository's
+    /// run moved already does not stand, and the rest wait for the
+    /// prefetch's read. The input rows of a run whose claim did not finish,
+    /// or of none, do not match.
     async fn inputs_stand(&self, repo: &str, inputs: &str, now: i64) -> Result<bool> {
         let Some(watch) = self.watch else {
             return Ok(false);
@@ -830,7 +987,7 @@ impl Engine {
             && rows.iter().all(|row| {
                 row.read.is_some()
                     && row.watch.content == row.read
-                    && row.watch.fresh(now, row.max_age_ms)
+                    && (digest_kind(row.kind) || row.watch.fresh(now, row.max_age_ms))
             }))
     }
 

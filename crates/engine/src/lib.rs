@@ -337,6 +337,10 @@ struct Dep {
     /// For a package only a lockfile records, the direct dependencies that
     /// pull it in.
     via: Vec<String>,
+    /// Every SBOM the report read for it is fixed by its image digest: an
+    /// attestation inside the content-addressed index, or an index with no
+    /// manifest for the platform. Set by the report; false until then.
+    sboms_fixed: bool,
 }
 impl Dep {
     fn new(dependency: Dependency) -> Self {
@@ -345,6 +349,7 @@ impl Dep {
             needs: Needs::default(),
             evaluation: Evaluation::default(),
             via: Vec::new(),
+            sboms_fixed: false,
         }
     }
 }

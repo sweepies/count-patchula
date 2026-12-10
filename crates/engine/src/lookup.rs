@@ -32,7 +32,7 @@ pub(super) struct Discovery {
     inputs_hash: String,
     /// The credential scope the hints are scoped by.
     credential_scope: String,
-    hint: LookupHint,
+    pub(super) hint: LookupHint,
     /// Each repository's stored hint as read, so an unchanged one is not
     /// written again.
     known: BTreeMap<String, LookupHint>,
@@ -56,9 +56,9 @@ pub(super) type Digests = BTreeMap<DigestKey, std::result::Result<String, Failur
 /// What the hinted digest prefetch read.
 pub(super) struct Prefetched {
     /// Hinted ref and mutable tag digests.
-    digests: Digests,
+    pub(super) digests: Digests,
     /// Hinted image tag digests.
-    image_digests: Digests,
+    pub(super) image_digests: Digests,
     /// How long the prefetch took, in microseconds.
     micros: u64,
     /// When it ended.
@@ -1086,6 +1086,7 @@ impl Engine {
                     needs,
                     evaluation: Evaluation::default(),
                     via,
+                    sboms_fixed: false,
                 });
             }
         }

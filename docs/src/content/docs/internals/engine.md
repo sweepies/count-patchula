@@ -178,18 +178,39 @@ lookup reads, and the time. The skip proves each one unchanged:
   extraction and config, and each later read (the second pass, promoted
   lockfile packages, digests, SBOM queries) of earlier reads' contents. So
   equal contents give an equal read set.
+- **Digests.** Refs, mutable tags and image tags are never polled: the
+  promise for them is that every sweep reads them again. The row stores
+  each digest the answer read, and the sweep reads them again in the
+  lookup's own hinted prefetch, one batch for the installation's quiet
+  candidates (mutable tags in `FreshTagDigests` documents, other refs as
+  conditional REST reads, image tags as manifest `HEAD`s). A candidate skips only when every
+  digest read answers what the answer read. The rest are looked up from
+  the same prefetch, so the sweep sends no read the rebuild would not. A
+  ref that every dependency asking for it reads from a forge's tag catalog
+  is not read: the rebuild resolves it from that catalog alone, whose row
+  is an input. Its watch row only counts by its content: one another
+  repository's run has already moved does not stand.
+- **Image SBOMs.** An SBOM read is keyed by the image digest. Its answer
+  is fixed by the digest when it is an attestation inside the image index,
+  or when the index has no manifest for the platform: the index is
+  verified against its digest, and the attestation manifest and the SBOM
+  blob are read by digest. A referrer, a cosign tag or a missing SBOM can
+  appear or change under the same digest, so a dependency for which any
+  SBOM the report reads is one of those, or was not read, is not vouched
+  for.
 - **Time.** `next_due` has not passed.
 
 The fingerprint is stored only when every input can be vouched for. It is
-not stored when an input has a bound of 0 (refs, mutable tags, image tags,
-mise listings and flake inputs, which the poller doesn't watch, and OSV
-queries when `advisoryFreshnessSecs` is 0) or failed to read. It is not
-stored when the run's second pass reads a catalog live (a vulnerable
-dependency, so a fix release is seen at the next sweep, or a forge action
-pinned to a commit), when a dependency reads image SBOMs, or when
-changed catalogs are still remembered. A report with an advisory, a fix
-proposal, a committed cooldown or a registry's quota fallback doesn't get
-one either. Such a repository is looked up on every sweep, as before.
+not stored when an input other than a digest has a bound of 0 (mise
+listings and flake inputs, which run tools under the repository's token,
+and OSV queries when `advisoryFreshnessSecs` is 0) or when any input
+failed to read. It is not stored when the run's second pass reads a
+catalog live (a vulnerable dependency, so a fix release is seen at the
+next sweep, or a forge action pinned to a commit), when an image SBOM is
+not fixed by its digest, or when changed catalogs are still remembered. A
+report with an advisory, a fix proposal, a committed cooldown or a
+registry's quota fallback doesn't get one either. Such a repository is
+looked up on every sweep, as before.
 
 A stored view can be newer than its watch row: a read that stored it may
 not have settled yet. The skip then answers from the content the row
