@@ -40,6 +40,9 @@ pub(super) struct Written {
     /// The branches whose pull request the Count merges itself once its
     /// checks pass.
     pub(super) merging: std::collections::BTreeSet<String>,
+    /// Whether the run wrote a pull request body only to put up or change
+    /// a tainted callout, which no `updated` action records.
+    pub(super) marked_tainted: bool,
 }
 
 /// The branches of `plans` whose pull request the Count merges itself once
@@ -225,7 +228,7 @@ impl Write<'_> {
             }
             self.tooling(repo, &config, &snapshot, inventory, &mut plans);
             match self
-                .restore(repo, &config, &mut plans, &controls, inventory)
+                .restore(repo, &config, &mut plans, &controls, inventory, &evidence)
                 .await
             {
                 Ok(RestoreOutcome::Complete) => {
@@ -355,6 +358,7 @@ impl Write<'_> {
                 );
                 if let Some(state) = lifecycle.as_mut() {
                     written.pull_requests.append(&mut state.actions);
+                    written.marked_tainted = state.marked_tainted();
                 }
                 return Ok(written);
             }
@@ -476,6 +480,7 @@ impl Write<'_> {
                 );
             }
             written.pull_requests.append(&mut state.actions);
+            written.marked_tainted = state.marked_tainted();
             written.open = patchula_update::open::written(state, inventory);
         }
         // A `prs.perHour` hold lifts as the PRs its count covered leave
@@ -780,6 +785,7 @@ impl Write<'_> {
         plans: &mut [Plan],
         controls: &Controls,
         inventory: &Inventory,
+        evidence: &Evidence,
     ) -> std::result::Result<RestoreOutcome, StepFailure> {
         patchula_update::restore_inventory(
             &self.engine.cache,
@@ -790,6 +796,7 @@ impl Write<'_> {
             self.engine.recheck,
             self.engine.advertised_server.as_deref(),
             inventory,
+            evidence,
         )
         .await
         .map_err(StepFailure::from)

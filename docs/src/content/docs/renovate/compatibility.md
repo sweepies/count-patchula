@@ -168,6 +168,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `schedule`, `timezone` | cron `windows` with a zone; no natural-language schedules |
 | `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default) |
 | `rebaseWhen` | `rebase`: `conflicts` or `behind` |
+| "Edited/Blocked" notification on a PR whose branch someone else changed | a [tainted callout](/guide/pull-requests/#tainted-branches); the Count also leaves an obsolete PR on such a branch open instead of closing it |
 | rebase/retry checkbox in the PR body | the re-check box; a [rebasing banner](/guide/pull-requests/#the-rebasing-banner) shows while it runs, and while lockfiles are regenerated, much like Dependabot's "Dependabot is rebasing this PR" |
 | `automerge` | `merge`: native auto-merge, or a checked fallback on a later run, with [tooling warnings](/guide/auto-merge/#tooling-warnings) when CI, required checks or delivery are missing |
 | `dependencyDashboard`, dashboard approval | `dashboard`; a held-back update can be created from it |

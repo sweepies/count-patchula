@@ -47,9 +47,9 @@ use an atomic ref lease on the branch, so a concurrent push makes the write
 fail instead of overwriting someone's work. The base is checked when it is
 read, not leased: a base that moves in between leaves the branch behind, and
 the next run treats it like any other moved base, by your `rebase` setting
-below. A branch carrying
-commits that are not the Count's own verified commits is protected: he will not
-rebase it, update it or delete it.
+below. A branch carrying commits that are not the Count's own verified
+commits is [tainted](#tainted-branches): he will not rebase it, update it,
+close its PR or delete it.
 
 `rebase = "conflicts"` (the default) leaves a branch on an older base while it
 still applies cleanly. `"behind"` rebases whenever the base moves. Branches with
@@ -97,6 +97,68 @@ The image comes from this repository on `raw.githubusercontent.com`, pinned to
 the release that wrote the banner, so old PRs keep showing theirs. Where
 GitHub can't load it, such as on GitHub Enterprise Server without access to
 github.com or offline, the alt text "🦷 rebasing…" stands in for it.
+
+### Tainted branches
+
+A branch is tainted when someone else has taken it from the Count:
+
+- it carries commits that are not his own verified commits, such as a push
+  from a person or another bot;
+- its tip was replaced, so it no longer records a base he wrote, or records
+  one that is not a commit in the repository.
+
+He stops updating, rebasing and closing a tainted branch's PR, and never
+deletes the branch. He says so once, in a caution callout at the top of his
+part of the PR description: the branch is tainted, why, and how to hand it
+back. The rest of his part stays as it is on GitHub, since the branch no
+longer holds what he would render, and text outside his part is kept as
+always. The callout records the branch head he found tainted, and a later
+run writes the description again only when the reason or that head
+changes, so repeat runs on a branch that stays tainted write nothing. A
+tainted branch with no open PR gets no callout.
+
+An update that is no longer needed normally has its PR
+[closed](#closing-a-pr). When its branch is tainted, the PR stays open
+instead, with a callout saying the update is no longer needed but he won't
+close it.
+
+The callout ends in a box. To hand the branch back, tick **Take this branch
+back**: his next run rebuilds the branch from scratch as one commit of his
+own on the base, and every commit on it that isn't his is discarded. Under
+[the server](/guide/server/) the tick starts that run straight away. The
+tick counts only for the head the callout names. The ref update is leased
+on that head, so a push after the tick, before the run or during it, makes
+the rewrite fail rather than be lost: the branch keeps the push, and the
+callout goes up again for the new head with its box clear. He also reads
+the description again right before the ref moves, so unticking the box
+until then stops the rewrite. The rewrite
+renders his part of the description afresh, without the callout or its
+box. A ticked box on a branch that is his again does nothing, and his next
+write of the description drops it with the callout.
+
+You can also remove the commits that aren't his yourself; the next run
+treats the branch as his again, and his next write of the description drops
+the callout. Closing the PR yourself works like closing any update PR: the
+update is suppressed until a newer version. Deleting the branch closes its
+PR too.
+
+On an update no longer needed, the box reads **Close this PR anyway**
+instead, and its tick never rebuilds the branch, even if the update is
+wanted again later. Ticking it has him close the PR as he closes any obsolete one,
+leasing on the head the callout names, and leave the branch with its
+commits as they are: no plan wants the branch, so rebuilding it would
+discard someone's work only to close the PR, and he never deletes a branch
+that isn't wholly his. Delete the branch yourself once you no longer need
+those commits. Removing the commits that aren't his also lets him close the
+PR and delete the branch on his own.
+
+A tainted branch is not a failure. The report lists the branch and its PR as
+`tainted` with the reason, the repository's run still completes, and the
+server records no failure, so a [quiet sweep](/guide/server/#quiet-sweeps) can
+skip the repository once the callout is up. A branch he leaves alone for
+another reason, such as another account's PR open on it or a list of the
+repository's pull requests that did not read in full, is `protected` and
+still fails the run.
 
 ## The PR
 
@@ -154,8 +216,10 @@ person's note above it, or a block that a summary or linking tool added or
 rewrote in place, before or after. Whenever he writes the body he keeps that
 text exactly as it is on GitHub at that moment. When nothing he renders has
 changed he doesn't write the body at all, whatever else it holds, so repeated
-runs leave it as it is. The one exception is a [rebasing
-banner](#the-rebasing-banner) still up, which always counts as a change.
+runs leave it as it is. The exceptions are a [rebasing
+banner](#the-rebasing-banner) still up, and a [tainted
+callout](#tainted-branches) once the branch is his again: either always
+counts as a change.
 
 If someone or something edits text *inside* his part, his next rewrite wins for
 that part. Descriptions written before the start marker existed are his from
@@ -183,7 +247,8 @@ recreate one.
 
 When an update is no longer needed (merged elsewhere, dependency removed,
 target superseded), its branch and PR are closed and deleted, with a lease on
-the branch head so nothing unfamiliar is lost. Cleanup waits for the next run
+the branch head so nothing unfamiliar is lost. A PR whose branch is
+[tainted](#tainted-branches) stays open and says why. Cleanup waits for the next run
 if the default branch moved since it was read. A PR, and its branch, stays
 open in a run where something it depends on is uncertain:
 

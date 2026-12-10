@@ -111,7 +111,7 @@ fn a_run_lists_branches_and_pull_requests_per_repository() {
         "schemaVersion": 10,
         "repositories": [broken, repository("acme/web")],
         "actions": {
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "dryRun": true,
             "branches": [
                 {"repository": "acme/web", "branch": "patchula/npm-lodash-4.x", "baseCommit": "abc",
@@ -160,7 +160,7 @@ fn a_stale_repository_warns_with_the_race_and_keeps_the_headline() {
         "schemaVersion": 10,
         "repositories": [raced, repository("acme/web")],
         "actions": {
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "dryRun": false,
             "branches": [
                 {"repository": "acme/api", "branch": "patchula/npm-lodash-4.x", "baseCommit": "abc",

@@ -180,7 +180,7 @@ when this list is not empty.
 
 ```json
 "actions": {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "dryRun": true,
   "branches": [{
     "repository": "owner/repo",
@@ -207,18 +207,29 @@ when this list is not empty.
 ```
 
 A branch's status is one of `planned`, `created`, `updated`, `rebased`,
-`unchanged`, `merged`, `deleted`, `skipped`, `stale`, `protected` and `error`.
-`stale` means the default branch changed or moved after the Count read it, so
-nothing was written; the server runs the repository again. A pull request's
-status is one of `planned`, `created`, `updated`, `unchanged`, `closed`,
-`merged`, `skipped`, `stale`, `protected` and `error`; `stale` means a
-publish race — the PR changed under the run, or its head did not show the
-published commit — so a rerun retries it. A dry run never reports a write
+`unchanged`, `merged`, `deleted`, `skipped`, `stale`, `protected`, `tainted`
+and `error`. `stale` means the default branch changed or moved after the
+Count read it, so nothing was written; the server runs the repository again.
+`tainted` means someone else took the branch: it carries commits that are not
+his, or its tip was replaced (see [tainted
+branches](/guide/pull-requests/#tainted-branches)). `protected` means he left
+it alone for another reason, such as another account's pull request open on
+it. A pull request's status is one of `planned`, `created`, `updated`,
+`unchanged`, `closed`, `merged`, `skipped`, `stale`, `protected`, `tainted`
+and `error`; `stale` means a publish race — the PR changed under the run, or
+its head did not show the published commit — so a rerun retries it, and
+`tainted` marks the PR of a tainted branch, including an obsolete PR left
+open because its branch is tainted. A dry run never reports a write
 (`created`, `updated`, `rebased`, `closed`, `merged` or `deleted`) and has no
 `commit`. A published branch has its `commit` and `verified: true`.
 
-`skipped`, `stale`, `protected` and `error` always carry a `reason`. A `protected` or
-`error` action makes its repository an `error`, and the CLI exits with 1.
+`skipped`, `stale`, `protected`, `tainted` and `error` always carry a
+`reason`. A `protected` or `error` action makes its repository an `error`, and
+the CLI exits with 1. A `tainted` action does not.
+
+The `actions` object's own `schemaVersion` is 4. Version 4 added the `tainted`
+branch and pull request status; version 3 added `stale` pull request actions,
+and version 2 gave branches and pull requests their own statuses.
 
 `blobSha` is the Git blob SHA of the new file, and `diff` is a unified diff
 against the base commit.

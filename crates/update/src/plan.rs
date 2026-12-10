@@ -132,6 +132,16 @@ pub struct Plan {
     /// told. Auto-merge waits on all of them, so half a group never merges
     /// on its own.
     members: Option<crate::Depends>,
+    /// Why the branch is tainted, when the write found it someone else's:
+    /// what the callout on its PR says. Set only with `Tainted`.
+    taint: Option<crate::pr::taint::Taint>,
+    /// The PR whose tainted callout was ticked, and the foreign head it was
+    /// ticked for: the write takes the branch back over exactly that head.
+    take_back: Option<(u64, String)>,
+    /// The taint and reason the write would have left the branch with,
+    /// had the tick not had it rewritten instead: what the plan falls back
+    /// to when the tick does not hold right before the ref moves.
+    taken_back: Option<(crate::pr::taint::Taint, String)>,
 }
 
 /// What a plan's pull request carries, fixed at construction: one update, a
@@ -234,6 +244,9 @@ impl Plan {
             tooling: Vec::new(),
             hold: None,
             members: None,
+            taint: None,
+            take_back: None,
+            taken_back: None,
         }
     }
     /// The lockfile-maintenance plan: the refresh `jobs` its run owes and
@@ -453,6 +466,40 @@ impl Plan {
     pub(crate) fn protect(&mut self, reason: impl Into<String>) {
         self.action.status = BranchStatus::Protected;
         self.set_reason(Some(reason.into()));
+    }
+    /// The branch is tainted: someone else took it, so it is left as it
+    /// is and its PR gets the callout for `taint`.
+    pub(crate) fn taint(&mut self, taint: crate::pr::taint::Taint, reason: impl Into<String>) {
+        self.action.status = BranchStatus::Tainted;
+        self.taint = Some(taint);
+        self.set_reason(Some(reason.into()));
+    }
+    /// PR `number`'s tainted callout was ticked for `head`: a write that
+    /// finds the branch tainted at exactly that head rebuilds it instead.
+    pub(crate) fn request_take_back(&mut self, number: u64, head: String) {
+        self.take_back = Some((number, head));
+    }
+    /// The PR and head a ticked callout asks to take the branch back over.
+    pub(crate) fn take_back(&self) -> Option<(u64, &str)> {
+        self.take_back
+            .as_ref()
+            .map(|(number, head)| (*number, head.as_str()))
+    }
+    /// The write is taking the branch back, over what would otherwise have
+    /// tainted it with `taint` for `reason`.
+    pub(crate) fn taking_back(&mut self, taint: crate::pr::taint::Taint, reason: &str) {
+        self.taken_back = Some((taint, reason.to_owned()));
+    }
+    /// The taint a take-back is overriding, when the write is one.
+    pub(crate) fn taken_back(&self) -> Option<(crate::pr::taint::Taint, &str)> {
+        self.taken_back
+            .as_ref()
+            .map(|(taint, reason)| (*taint, reason.as_str()))
+    }
+    /// Why the branch is tainted, when it is.
+    pub(crate) fn tainted(&self) -> Option<crate::pr::taint::Taint> {
+        self.taint
+            .filter(|_| self.action.status == BranchStatus::Tainted)
     }
     /// The write failed; an errored plan names no commit.
     pub fn error(&mut self, reason: impl Into<String>) {

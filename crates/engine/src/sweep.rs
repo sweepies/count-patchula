@@ -219,10 +219,12 @@ impl Observed {
                 _ => {}
             }
         }
-        let updated = done
-            .pull_requests
-            .iter()
-            .any(|action| action.status == PullRequestStatus::Updated);
+        // A tainted callout is a body write with no `updated` action.
+        let updated = done.marked_tainted
+            || done
+                .pull_requests
+                .iter()
+                .any(|action| action.status == PullRequestStatus::Updated);
         if !wrote.issues.is_empty()
             || updated
             || !wrote.refs.is_empty()

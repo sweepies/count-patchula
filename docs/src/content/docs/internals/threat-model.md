@@ -289,8 +289,16 @@ history GitHub cannot compare leaves the branch alone.
   either way the ref moves only through `updateRefs` leased on the tip he
   decided about (`beforeOid`), so a push after that read, by anyone, makes
   GitHub refuse the update. He then reads the branch again: a new head that
-  is not provably his leaves the branch protected, and one still his ends
+  is not provably his leaves the branch tainted, and one still his ends
   the run stale.
+- **Taking a branch back** is the one rewrite of a branch that is not his.
+  It needs the box in the tainted callout ticked, which anyone who can edit
+  the PR description can do: the repository's own writers, whom this model
+  trusts. The tick names the exact head he found tainted, and the rewrite is
+  leased on that head, so it discards only the commits the person who
+  ticked could see; anything pushed after the tick stays. The PR is read
+  again right before the ref update, so the box must still be ticked for
+  that head when the branch moves.
   - **Full check:** read the branch ref, its tip commit, the compare from
     the recorded base to the tip, and the tree when the plan may already be
     on it.

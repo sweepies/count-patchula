@@ -337,7 +337,11 @@ return `verification.verified = true` before a ref is published (see
 **Existing branches.** Every commit on the branch that is not on the base must
 be authored by the authenticated actor, committed by the bot or GitHub,
 verified, and carry the Count's version and identity trailers. Otherwise the
-branch is left alone. The writer proves this by reading the branch ref, its
+branch is tainted: it is left alone, its plan reports `tainted`, and the
+lifecycle marks its open PR with the [tainted
+callout](/guide/pull-requests/#tainted-branches) once. When that callout's
+box is ticked for exactly the head the writer read, the branch is written
+over instead, as a fresh commit on the base leased on that head. The writer proves this by reading the branch ref, its
 tip commit, a compare from the base the tip records, and the tip's tree when
 the plan may already be on it — unless the run's inventory decoded every
 ref and found the branch at exactly the commit and tree a
@@ -373,7 +377,7 @@ by rulesets that require pull requests. The mutation is atomic, so a
 refused update moves none of its refs. GitHub answers a stale `beforeOid`
 with only its generic GraphQL error, so on that error (or none) the writer
 reads each named branch again. When at least one moved, that move explains
-the refusal: a branch whose new head is not provably his is protected,
+the refusal: a branch whose new head is not provably his is tainted,
 exactly as the full check would leave it; one still his that moved or was
 deleted ends stale, and so do the branches that only waited on the refused
 update. When none moved, or a re-read fails, or GitHub gave a specific

@@ -1,11 +1,12 @@
 use crate::cleanup::{all_ours, recorded_base};
 use crate::error::Error;
+use crate::pr::taint::Taint;
 use crate::{Plan, Snapshot, blob_sha, trailers};
 use futures_util::{FutureExt, StreamExt, stream};
 use patchula_config::Rebase;
 use patchula_github::{
     Client,
-    model::{GitCommit, GitRef, Repository, TreeEntry},
+    model::{GitCommit, GitRef, PullRequest, Repository, TreeEntry},
 };
 use patchula_report::BranchStatus;
 use serde::{Deserialize, Serialize};
@@ -411,6 +412,7 @@ pub async fn apply_all(
         .collect::<Vec<_>>()
         .await;
     if let Ok(base) = &base {
+        patchula_http::site::scope("take-back", confirm_take_backs(client, plans, actor)).await;
         // Bound each atomic mutation to `REFS_PER_UPDATE` branch refs. The
         // default branch is never named: rulesets that require pull requests
         // reject even a no-op update of it.
@@ -463,6 +465,45 @@ pub async fn apply_all(
         }
     }
 }
+/// A take-back discards someone else's commits, and the tick it acts on
+/// was read with the listing, well before the ref moves. So right before
+/// the ref updates, each one's PR is read again: it must still be his,
+/// open, on the branch and at the ticked head, with the take-back box
+/// still ticked for that head. Otherwise, or when the read fails, the
+/// rewrite is dropped and the branch left tainted, as without the tick;
+/// the other refs in the batch go ahead.
+async fn confirm_take_backs(client: &Client, plans: &mut [Plan], actor: &str) {
+    for plan in plans.iter_mut() {
+        let (Some((taint, reason)), Some((number, head))) = (plan.taken_back(), plan.take_back())
+        else {
+            continue;
+        };
+        if plan.action().status != BranchStatus::Updated {
+            continue;
+        }
+        let (reason, head) = (reason.to_owned(), head.to_owned());
+        let repo = plan.action().repository.as_str();
+        let confirmed = match client
+            .get_fresh::<PullRequest>(&format!("repos/{repo}/pulls/{number}"))
+            .await
+        {
+            Ok(fresh) => {
+                fresh.state == "open"
+                    && crate::pull_requests::owned_pr(&fresh, actor, repo)
+                    && crate::pull_requests::branch(&fresh) == plan.action().branch
+                    && fresh.head.sha == head
+                    && crate::pr::taint::take_back(crate::pull_requests::body(&fresh)).as_deref()
+                        == Some(head.as_str())
+            }
+            Err(_) => false,
+        };
+        if !confirmed {
+            plan.unpublished(Some(head));
+            plan.taint(taint, reason);
+        }
+    }
+}
+
 /// GitHub's error for a stale `beforeOid` carries no type, only its
 /// generic message (or none), so that is all a lease refusal can be told
 /// by. A specific message, such as a ruleset's, is another refusal.
@@ -492,7 +533,7 @@ enum Refusal {
 /// A refused `updateRefs` moved none of its refs: the mutation is atomic.
 /// Re-read each branch it named against the head the run leased on. A
 /// branch whose new head is not provably his is someone else's now, and
-/// its plan is protected, as the full check would have left it. A branch
+/// its plan is tainted, as the full check would have left it. A branch
 /// still his but moved, or deleted, moved under the run, and the branches
 /// that waited on the refused update did not move at all: those end stale
 /// for a rerun. Returns `false`, leaving the caller to fail the plans, when
@@ -531,7 +572,8 @@ async fn settle_refused(client: &Client, repo: &str, actor: &str, plans: Vec<&mu
             Refusal::Waited => plan.stale("another branch in the atomic ref update moved; rerun"),
             Refusal::Gone => plan.stale("branch deleted before its rewrite; rerun"),
             Refusal::Moved => plan.stale("branch moved before its rewrite; rerun"),
-            Refusal::NotHis => plan.protect(
+            Refusal::NotHis => plan.taint(
+                Taint::Commits,
                 "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
             ),
         }
@@ -714,10 +756,25 @@ async fn apply_inner(
     Ok(())
 }
 
+/// A branch at `old` that is not provably his: left alone and the plan
+/// tainted, unless its PR's callout was ticked to take it back over
+/// exactly `old`. Then the plan is written over it as a fresh commit on its
+/// base, discarding the commits that are not his; the ref update's lease
+/// on `old` refuses the write if anyone pushed since, so nothing pushed
+/// after the tick is lost.
+fn tainted(plan: &mut Plan, old: &str, taint: Taint, reason: &str) -> Option<Existing> {
+    if plan.take_back().is_some_and(|(_, head)| head == old) {
+        plan.taking_back(taint, reason);
+        return Some(Existing::Rewrite { moved_base: false });
+    }
+    plan.taint(taint, reason);
+    None
+}
+
 /// The full check of an existing branch at `old`: its tip, the history
 /// since its recorded base, and its tree when the plan may already be on
 /// it. `None` when the branch is not provably the Count's and was left
-/// alone (the plan is protected).
+/// alone (the plan is tainted).
 async fn inspect(
     client: &Client,
     plan: &mut Plan,
@@ -733,25 +790,39 @@ async fn inspect(
         .await?;
     let tip_message = existing_tip.message.as_str();
     if trailers::base(tip_message).is_none() {
-        plan.protect("unmarked branch history; left untouched");
-        return Ok(None);
+        return Ok(tainted(
+            plan,
+            old,
+            Taint::Rewritten,
+            "unmarked branch history; left untouched",
+        ));
     }
     let Some(recorded) = recorded_base(tip_message) else {
-        plan.protect("invalid recorded branch base; left untouched");
-        return Ok(None);
+        return Ok(tainted(
+            plan,
+            old,
+            Taint::Rewritten,
+            "invalid recorded branch base; left untouched",
+        ));
     };
     let Some(compare) = crate::cleanup::compare(client, repo, recorded, old).await? else {
-        plan.protect("recorded branch base is not a commit here; left untouched");
-        return Ok(None);
+        return Ok(tainted(
+            plan,
+            old,
+            Taint::Rewritten,
+            "recorded branch base is not a commit here; left untouched",
+        ));
     };
     let commits = &compare.commits;
     let total = compare.total_commits;
     let owned = total == commits.len() as u64 && all_ours(commits, actor);
     if !owned {
-        plan.protect(
+        return Ok(tainted(
+            plan,
+            old,
+            Taint::Commits,
             "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
-        );
-        return Ok(None);
+        ));
     }
     // `all_ours` holds only for a non-empty history.
     if commits.last().is_none_or(|latest| latest.sha != *old) {

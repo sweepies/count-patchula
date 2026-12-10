@@ -482,6 +482,13 @@ sees every branch. One consequence remains: a copy of a Count branch
 under a name outside the prefix has no receipt, so it is invisible to a warm
 run, full writes included, and is deleted by the next run that walks every
 branch instead.
+An open PR of his on a branch no plan wants, whose dependencies are certain,
+also takes the full write path until it shows the [tainted
+callout](/guide/pull-requests/#tainted-branches) for the head it stands at,
+unticked: the full path closes it, or marks it when its branch holds history
+that is not his, and a marked PR no longer holds the receipts path up. A
+ticked take-back box, like a ticked re-check box, sends its plan down the
+full write path too.
 Any mismatch, or unknown or incomplete inventory data, falls back to full
 reconciliation. A full reconciliation that rewrites a branch whose tip is
 still the receipt's commit decides from the receipt instead of reading the

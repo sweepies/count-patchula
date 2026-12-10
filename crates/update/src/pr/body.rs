@@ -806,11 +806,11 @@ pub(crate) enum Closure {
     Batched(u64),
 }
 /// The body a closure leaves behind: what the PR said, less any rebasing
-/// banner, cut to make room, then the closure's marker. For a batched PR, a
-/// note pointing to the batch PR sits at the top of his section so closing
-/// needs no separate comment. The marker keeps the closure from reading as
-/// an ordinary close: a batched closure never suppresses, and an obsolete
-/// one is still his.
+/// banner or tainted callout, cut to make room, then the closure's marker.
+/// For a batched PR, a note pointing to the batch PR sits at the top of his
+/// section so closing needs no separate comment. The marker keeps the
+/// closure from reading as an ordinary close: a batched closure never
+/// suppresses, and an obsolete one is still his.
 pub(crate) fn closure(body: &str, why: Closure) -> String {
     let (marker, note) = match why {
         Closure::Obsolete => (markers::OBSOLETE, None),
@@ -822,6 +822,7 @@ pub(crate) fn closure(body: &str, why: Closure) -> String {
         ),
     };
     let body = crate::pr::banner::without_banner(body);
+    let body = crate::pr::taint::without_callout(&body).into_owned();
     let extra = note
         .as_ref()
         .map_or(0, |n| n.len() + usize::from(insert_top_adds_newline(&body)));

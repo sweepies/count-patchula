@@ -1432,7 +1432,7 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
                 "status":if stale {"stale"} else if errors {"error"} else {"complete"},
                 "reason":if stale {"default branch moved since extraction; stale blob refusal, rerun"} else {"synthetic error"},
                 "packageFiles":[]}],
-            "actions":{"schemaVersion":3, "dryRun":false, "branches":branches,
+            "actions":{"schemaVersion":4, "dryRun":false, "branches":branches,
                 "pullRequests":if errors {vec![json!({"repository":"owner/repo", "branch":"pr-error", "status":"error"})]} else {vec![]}}
         })).unwrap();
         let state = state().await;
@@ -1506,6 +1506,26 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
     }
 }
 
+/// A tainted branch or pull request is no failure, so the batch records
+/// none and the repository's answer can stand; a protected one still fails.
+#[test]
+fn a_tainted_branch_is_no_failure_and_a_protected_one_is() {
+    for (status, failed) in [("tainted", false), ("protected", true)] {
+        let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
+            "repositories":[{"repository":"owner/repo", "status":"complete",
+                "reason":null, "packageFiles":[]}],
+            "actions":{"schemaVersion":4, "dryRun":false, "branches":[{
+                "repository":"owner/repo", "branch":"patchula/x", "baseCommit":"base",
+                "status":status, "reason":"left untouched",
+                "message":"", "lockfilePending":false, "files":[]}],
+                "pullRequests":[{"repository":"owner/repo", "branch":"patchula/x",
+                    "number":1, "status":status, "reason":"left untouched"}]}
+        }))
+        .unwrap();
+        assert_eq!(BatchOutcome::report(&report).failed(), failed, "{status}");
+    }
+}
+
 #[tokio::test]
 async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
     use patchula_cache::queue::{RETRY_MS, retry_delay_ms};
@@ -1513,7 +1533,7 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
         "repositories":[{"repository":"owner/repo", "status":"stale",
             "reason":"default branch moved since extraction; stale blob refusal, rerun",
             "packageFiles":[]}],
-        "actions":{"schemaVersion":3, "dryRun":false, "branches":[{
+        "actions":{"schemaVersion":4, "dryRun":false, "branches":[{
             "repository":"owner/repo", "branch":"stale", "baseCommit":"base",
             "status":"stale",
             "reason":"default branch moved since extraction; stale blob refusal, rerun",
