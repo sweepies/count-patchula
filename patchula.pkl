@@ -2,15 +2,8 @@
 // .github/workflows/patchula.yml run and the App server's sweeps.
 amends "PatchulaConfig.pkl"
 
-// The mise manager's own files, plus defaults.toml: the tools the lockfile jobs
-// install by default, in mise's format. mise never loads defaults.toml as
-// configuration, so the Count reads it only because it is listed here, and the
-// mise.lock beside it, which `test:tools` installs from, moves with it. A
-// `files` entry replaces the manager's built-in list instead of adding to it,
-// so the list repeats this repository's mise configuration and the task files
-// it includes (`task_config.includes` in mise.toml). A new kind of mise file,
-// such as `.config/mise.toml` or `mise.ci.toml`, must be added here too. A tool
-// in more than one of these files moves in all of them on one branch.
+// Adds defaults.toml (the lockfile jobs' default tools) to the mise files.
+// `files` replaces the built-in list, so the usual ones are repeated here.
 files {
   new FileSet {
     manager = "mise"
