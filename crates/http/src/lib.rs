@@ -153,6 +153,7 @@ impl Network {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .https_only(!loopback_http)
+            .dns_resolver(std::sync::Arc::new(resolve::Resolver::default()))
             .build()
             .map(|client| Self {
                 client,
@@ -272,6 +273,7 @@ mod cached;
 pub mod conditional;
 mod credentials;
 mod derive;
+mod resolve;
 pub use cached::{
     Bearer, Cached, Derived, Error as CacheError, NoRules, Options, RegistryRules, Stats,
 };
