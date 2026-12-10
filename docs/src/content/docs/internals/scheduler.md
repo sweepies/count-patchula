@@ -250,7 +250,9 @@ probing until the budget resets.
 
 ## Not yet
 
-- Digests (refs, mutable tags, image tags) are read by every run.
+- Digests (refs, mutable tags, image tags) are read by every run, so a
+  repository that reads one never skips the quiet sweep's rebuild (see [the
+  quiet sweep](/internals/engine/)).
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
   change is acted on at the next sweep, and a no-wait catalog's bound is
   `pollSecs` plus one sweep (see [bounds](#bounds)).

@@ -494,6 +494,12 @@ pub struct Day {
     /// repositories that came out quiet.
     pub replay_ms: u64,
     pub quiet_replay_ms: u64,
+    /// Wall-clock milliseconds quiet checks took: their CPU, which the
+    /// paused clock does not charge.
+    pub replay_wall_ms: u64,
+    /// Repositories the quiet check found quiet from their input rows,
+    /// without a lookup.
+    pub inputs_stood: usize,
     /// Full runs by cause: the claim's priority, and for a sweep claim the
     /// quiet check's verdict.
     pub causes: BTreeMap<String, usize>,
@@ -1483,6 +1489,11 @@ impl Sim {
         day.recheck_changes += changes - since_changes;
         day.replay_ms += (replay.all - since_replay.all) / 1000;
         day.quiet_replay_ms += (replay.quiet - since_replay.quiet) / 1000;
+        day.replay_wall_ms += (replay.wall - since_replay.wall) / 1000;
+        day.inputs_stood += verdicts
+            .values()
+            .filter(|verdict| *verdict == "inputs-stand")
+            .count();
         for (key, count) in github {
             *day.github.entry(key).or_default() += count;
         }
@@ -2430,7 +2441,7 @@ pub fn summary(outcome: &Outcome) -> String {
         }
         out.push('\n');
     }
-    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s");
+    out.push_str("\nday\treplay_s\tquiet_replay_s\tfull_run_s\treplay_wall_ms\tinputs_stood");
     let replay_hosts: BTreeSet<&String> = outcome
         .days
         .iter()
@@ -2442,10 +2453,12 @@ pub fn summary(outcome: &Outcome) -> String {
     out.push('\n');
     for (index, day) in outcome.days.iter().enumerate() {
         out.push_str(&format!(
-            "{index}\t{}\t{}\t{}",
+            "{index}\t{}\t{}\t{}\t{}\t{}",
             day.replay_ms / 1000,
             day.quiet_replay_ms / 1000,
-            (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000
+            (day.worker_ms as u64).saturating_sub(day.replay_ms) / 1000,
+            day.replay_wall_ms,
+            day.inputs_stood
         ));
         for host in &replay_hosts {
             out.push_str(&format!(

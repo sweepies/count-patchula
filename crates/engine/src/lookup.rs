@@ -1119,17 +1119,22 @@ impl Engine {
                 {
                     let key = self.catalog_key(repo, &dep.dependency);
                     repo.dependencies[i].needs.catalog_key = Some(key.clone());
+                    repo.second_pass = true;
                     vulnerable.insert(key);
                     continue;
                 }
                 let Some(key) = &dep.needs.catalog_key else {
                     continue;
                 };
-                if !lookups.evidence.get(key).is_some_and(|e| e.reused) {
-                    continue;
-                }
-                if dep.needs.forge || (dep.needs.versions && advisory_found) {
-                    vulnerable.insert(key.clone());
+                let live = dep.needs.forge || (dep.needs.versions && advisory_found);
+                // Whether this run reused the catalog or not, the next one
+                // may, and then reads it again here.
+                if live {
+                    let key = key.clone();
+                    repo.second_pass = true;
+                    if lookups.evidence.get(&key).is_some_and(|e| e.reused) {
+                        vulnerable.insert(key);
+                    }
                 }
             }
         }

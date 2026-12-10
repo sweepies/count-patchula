@@ -3488,7 +3488,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         let quiet = engine
             .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert!(quiet.is_empty(), "fails={fails}: {quiet:?}");
         if !fails {
             let at = at + chrono::Duration::minutes(2);
@@ -3501,7 +3502,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
             let quiet = engine
                 .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
                 .await
-                .unwrap();
+                .unwrap()
+                .repositories;
             assert_eq!(quiet.len(), 1, "{quiet:?}");
         }
     }
@@ -3579,7 +3581,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     let repositories = vec!["demo/sandbox".to_owned()];
     let quiet = |at| engine.sweep_quiet(&repositories, at);
     let later = now + chrono::Duration::minutes(5);
-    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    assert_eq!(quiet(later).await.unwrap().repositories.len(), 1);
     // A repository-wide re-check rebuilds without a banner; stopped at its
     // PR's fresh read, it leaves the stored answer as it was.
     tick_dashboard(&fake, "recheck");
@@ -3590,7 +3592,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     )
     .await;
     assert!(stopped.is_err(), "the plain run was not stopped");
-    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    assert_eq!(quiet(later).await.unwrap().repositories.len(), 1);
     // A ticked PR: stopped right after its banner went up, the banner
     // stays, and so does nothing the sweep could skip it with.
     {
@@ -3616,7 +3618,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
             .unwrap()
             .contains(REBASING)
     );
-    assert!(quiet(later).await.unwrap().is_empty());
+    assert!(quiet(later).await.unwrap().repositories.is_empty());
     check_transcript();
 }
 

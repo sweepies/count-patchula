@@ -157,6 +157,11 @@ pub(crate) const PRUNE_ORPHANS: &str = "DELETE FROM fleet_watch WHERE orphaned_a
 /// The rows due for a poll at `?1`, oldest first, at most `?2`.
 pub(crate) const DUE: &str = "SELECT id,kind,scope,key,source,max_age_ms,failures FROM fleet_watch \
      WHERE poll_at<=?1 ORDER BY poll_at LIMIT ?2";
+/// A repository's input rows with the watch row each lists, as the quiet
+/// sweep compares them.
+pub(crate) const STANDING: &str = "SELECT w.kind,w.scope,w.key,i.read,i.max_age_ms,w.observed_at,\
+     w.max_age_ms,w.content FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
+     WHERE i.installation=?1 AND i.repo=?2";
 /// One watch row's freshness, as a run reads it.
 pub(crate) const FRESHNESS: &str =
     "SELECT observed_at,max_age_ms,content FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
@@ -504,7 +509,56 @@ impl Freshness {
     }
 }
 
+/// One of a repository's input rows beside the watch row it lists: what
+/// its last settled run read, and what the row holds now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// `None` for a kind this build does not know.
+    pub kind: Option<Kind>,
+    /// The credential scope digest of a scoped row; `None` for a public one.
+    pub scope: Option<String>,
+    pub key: String,
+    /// The content hash the run read; `None` for a failed read.
+    pub read: Option<String>,
+    /// The bound the run promised for it.
+    pub max_age_ms: i64,
+    /// The watch row as it stands.
+    pub watch: Freshness,
+}
+
 impl Cache {
+    /// `repo`'s input rows in `installation` beside the watch rows they
+    /// list, in no particular order; empty for a repository with none.
+    pub async fn standing(&self, installation: u64, repo: String) -> Result<Vec<Standing>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(STANDING)?;
+            let standing = query
+                .query_map(params![installation as i64, repo], |r| {
+                    let scope: String = r.get(1)?;
+                    Ok(Standing {
+                        kind: Kind::from_stored(r.get(0)?),
+                        // A malformed column, or another installation's,
+                        // stays as it is, which no input's digest equals.
+                        scope: (!scope.is_empty()).then(|| match parse_scope(&scope) {
+                            Some((owner, digest)) if owner == installation => digest.to_owned(),
+                            _ => scope.clone(),
+                        }),
+                        key: r.get(2)?,
+                        read: r.get(3)?,
+                        max_age_ms: r.get(4)?,
+                        watch: Freshness {
+                            observed_at: r.get(5)?,
+                            max_age_ms: r.get(6)?,
+                            content: r.get(7)?,
+                        },
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(standing)
+        })
+        .await
+    }
+
     /// Up to `limit` watch rows due for a poll at `now`, oldest due first.
     pub async fn due_watches(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
         self.read(move |store| {
@@ -1296,6 +1350,7 @@ mod tests {
                     DUE,
                     FRESHNESS,
                     SHORTEST_BOUND,
+                    STANDING,
                 ] {
                     let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
                     let count = statement.parameter_count();

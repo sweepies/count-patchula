@@ -15,6 +15,7 @@ pub mod settings;
 mod state_parity;
 mod sweep;
 mod write;
+pub use sweep::Quiet;
 #[cfg(feature = "testing")]
 pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 #[cfg(feature = "testing")]
@@ -146,6 +147,10 @@ pub struct Engine {
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
+    /// A digest of the operator settings a lookup reads beyond the
+    /// registry entries (`http` and `github`), for the quiet sweep's stored
+    /// answer: empty for an engine not built from settings.
+    settings_digest: String,
     /// When the sweep's probe may query again, in Unix milliseconds, after
     /// it found the GraphQL budget under half: runs come first.
     probe_resume: std::sync::atomic::AtomicI64,
@@ -237,6 +242,10 @@ struct Work {
     /// fresh, not from a registry's quota fallback: only then does a
     /// complete run forget them.
     forced_read: bool,
+    /// The second pass reads one of the repository's catalogs live
+    /// whenever the lookup reused it: a vulnerable dependency's, or a
+    /// forge action's whose tags are its pins.
+    second_pass: bool,
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
@@ -296,6 +305,7 @@ impl Work {
             reused: BTreeMap::new(),
             forced_catalogs: BTreeSet::new(),
             forced_read: false,
+            second_pass: false,
             digest_reads: DigestReads::default(),
             observed: None,
         }
@@ -776,6 +786,7 @@ impl Engine {
             progress: Arc::new(()),
             registry_scope,
             watch: None,
+            settings_digest: String::new(),
             probe_resume: std::sync::atomic::AtomicI64::new(0),
         };
         engine.look_up_mise_tools_with_runner();
@@ -875,6 +886,8 @@ impl Engine {
         )?
         .with_recheck(recheck);
         engine.advisories = true;
+        engine.settings_digest =
+            patchula_manager::hash(&serde_json::to_vec(&(&settings.http, &settings.github))?);
         Ok(engine)
     }
     /// The repository `repo`'s mise lookups are made for; none for a local
