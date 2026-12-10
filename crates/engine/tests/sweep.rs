@@ -914,10 +914,17 @@ fn npm(dashboard: bool, wait: u32) -> BTreeMap<String, String> {
     ])
 }
 
-/// npm serving left-pad at 1.0.0 and each release in `releases`, dated;
-/// `latest` is the last that is not a prerelease.
+/// npm, and its mirror at `mirror.example`, serving left-pad at 1.0.0 and
+/// each release in `releases`, dated; `latest` is the last that is not a
+/// prerelease.
 fn registry(hosts: &Hosts, releases: Arc<std::sync::Mutex<Vec<(String, String)>>>) {
-    hosts.script("registry.npmjs.org", move |request, _| {
+    for host in ["registry.npmjs.org", "mirror.example"] {
+        npm_host(hosts, host, releases.clone());
+    }
+}
+
+fn npm_host(hosts: &Hosts, host: &str, releases: Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    hosts.script(host, move |request, _| {
         assert_eq!(request.url().path(), "/left-pad");
         let mut versions = serde_json::Map::new();
         let mut time = serde_json::Map::new();
@@ -980,9 +987,24 @@ impl Server {
     }
 
     fn engine(fake: &Arc<Sandbox>, cache: &Cache, poll_ms: i64) -> Engine {
-        let mut engine = Engine::with_transport("offline-token", cache.clone(), 4, fake.clone())
-            .unwrap()
-            .with_versions_host(false);
+        Self::engine_with(fake, cache, poll_ms, Vec::new())
+    }
+
+    /// A server engine with the operator registry entries `credentials`.
+    fn engine_with(
+        fake: &Arc<Sandbox>,
+        cache: &Cache,
+        poll_ms: i64,
+        credentials: Vec<patchula_http::Credential>,
+    ) -> Engine {
+        let options = patchula_http::Options {
+            credentials,
+            ..Default::default()
+        };
+        let mut engine =
+            Engine::with_http_options("offline-token", cache.clone(), 4, fake.clone(), options)
+                .unwrap()
+                .with_versions_host(false);
         engine.set_watch(Some(patchula_engine::Watch {
             installation: 1,
             poll_ms,
@@ -1479,6 +1501,29 @@ async fn a_settings_or_config_change_stops_the_skip() {
         verdict(&server.sweep("2026-10-15T00:25:00Z").await),
         (false, false)
     );
+    check_transcript();
+}
+
+/// A registry entry that starts mirroring npm sends the same reads
+/// elsewhere without changing its scope: the stored answer is looked up
+/// again before it is skipped with.
+#[tokio::test]
+async fn a_mirror_change_stops_the_skip() {
+    let entry = || {
+        patchula_http::Credential::new("https://mirror.example", patchula_http::Auth::Anonymous)
+            .unwrap()
+    };
+    let mut server = Server::new(npm(false, 0)).await;
+    server.engine = Server::engine_with(&server.fake, &server.cache, POLL_MS, vec![entry()]);
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, true)
+    );
+    let mirror = entry().mirroring("https://registry.npmjs.org").unwrap();
+    assert_eq!(mirror.scope(), entry().scope());
+    server.engine = Server::engine_with(&server.fake, &server.cache, POLL_MS, vec![mirror]);
+    assert!(!verdict(&server.sweep("2026-10-15T00:20:00Z").await).1);
     check_transcript();
 }
 

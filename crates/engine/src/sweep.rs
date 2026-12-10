@@ -861,15 +861,19 @@ impl Engine {
 
     /// The operator context a stored answer is computed in: the Count's
     /// version, the credential scope and operator registry entries its
-    /// scoped inputs are kept under, the `http` and `github` settings, the
+    /// scoped inputs are kept under, where those entries send reads (the
+    /// registries they mirror), the `http` and `github` settings, the
     /// versions-host choice, whether advisories are read and the poll
     /// interval a no-wait catalog's bound comes from. A stored answer from
     /// another context is looked up again before it is skipped with.
     fn quiet_context(&self) -> String {
         patchula_manager::hash(
             serde_json::json!([
+                // Two dev builds of one version share it; releases and
+                // candidates differ, and the daily rebuild bounds the rest.
                 env!("PATCHULA_VERSION"),
                 self.input_scope(),
+                self.registry_routes,
                 self.settings_digest,
                 self.versions_host_override,
                 self.advisories,

@@ -144,6 +144,12 @@ pub struct Engine {
     /// so adding, removing or rotating an entry misses every view read
     /// before, as the HTTP cache misses the responses keyed by the entry.
     registry_scope: String,
+    /// One digest of every operator registry entry as it routes reads: its
+    /// scope, the public registry it mirrors and whether lockfile tools get
+    /// it. The quiet sweep's stored answer is kept under it, since a mirror
+    /// added, moved or dropped sends the same reads elsewhere without
+    /// changing any entry's scope.
+    registry_routes: String,
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
@@ -770,6 +776,13 @@ impl Engine {
             .collect();
         registries.sort_unstable();
         let registry_scope = patchula_manager::hash(&serde_json::to_vec(&registries)?);
+        let mut routes: Vec<(&str, Option<&str>, bool)> = http_options
+            .credentials
+            .iter()
+            .map(|entry| (entry.scope(), entry.mirror_of(), entry.tools()))
+            .collect();
+        routes.sort_unstable();
+        let registry_routes = patchula_manager::hash(&serde_json::to_vec(&routes)?);
         http_options.rules = patchula_datasource::registry_rules(&http_options);
         let http = Cached::with_options(cache.clone(), transport, http_options)
             .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -790,6 +803,7 @@ impl Engine {
             advertised_server: None,
             progress: Arc::new(()),
             registry_scope,
+            registry_routes,
             watch: None,
             settings_digest: String::new(),
             probe_resume: std::sync::atomic::AtomicI64::new(0),
