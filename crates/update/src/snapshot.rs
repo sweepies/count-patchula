@@ -1,5 +1,6 @@
 //! The snapshot an extraction keeps of the files it read, which the
-//! `extract` state stores beside the extraction. Its shape and the texts
+//! `extract` state stores beside the extraction, its planning-only texts
+//! apart in `extract-texts`. Its shape and the texts
 //! [`Snapshot::keep_read_texts`] keeps are part of that stored value, so they
 //! live here, apart from the planner that reads them: the `extract` row in
 //! `tests/state-versions.tsv` hashes this file, not `plan.rs`.
@@ -53,10 +54,29 @@ impl Snapshot {
     /// checks a moved file's blob SHA and mode.
     pub fn keep_read_texts(&mut self, dependencies: &[Dependency]) {
         let declared: BTreeSet<&str> = dependencies.iter().map(|dep| dep.file.as_str()).collect();
+        self.move_texts(|path| declared.contains(path));
+    }
+    /// Moves the texts only planning reads from `files` to `blobs`, as
+    /// [`Snapshot::keep_read_texts`] does with no dependencies, and returns
+    /// them: what stays is what lookup reads. [`Snapshot::restore_texts`]
+    /// puts them back.
+    pub fn split_planning_texts(&mut self) -> BTreeMap<String, contract::BaseFile> {
+        self.move_texts(|_| false)
+    }
+    /// Puts back texts [`Snapshot::split_planning_texts`] split off.
+    pub fn restore_texts(&mut self, texts: BTreeMap<String, contract::BaseFile>) {
+        for (path, file) in texts {
+            self.blobs.remove(&path);
+            self.files.insert(path, file);
+        }
+    }
+    /// Moves every text that neither `keep` nor lookup reads to `blobs`,
+    /// returning the moved files.
+    fn move_texts(&mut self, keep: impl Fn(&str) -> bool) -> BTreeMap<String, contract::BaseFile> {
         let (kept, moved) = std::mem::take(&mut self.files)
             .into_iter()
             .partition::<BTreeMap<_, _>, _>(|(path, file)| {
-                declared.contains(path.as_str())
+                keep(path)
                     || path == contract::ACTIONS_LOCK
                     || patchula_manager::roles::github_workflow(path)
                     || patchula_manager::roles::action_file(path)
@@ -64,15 +84,16 @@ impl Snapshot {
                     || crate::tooling::inputs::declares_delivery(&file.content)
             });
         self.files = kept;
-        self.blobs.extend(moved.into_iter().map(|(path, file)| {
+        self.blobs.extend(moved.iter().map(|(path, file)| {
             (
-                path,
+                path.clone(),
                 Blob {
-                    sha: file.sha,
-                    mode: file.mode,
+                    sha: file.sha.clone(),
+                    mode: file.mode.clone(),
                 },
             )
         }));
+        moved
     }
     /// Whether the extraction read `path`, with or without keeping its
     /// text.

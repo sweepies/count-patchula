@@ -865,11 +865,11 @@ mod tests {
         let plan = merging_plan().build();
         let mut repo = merging_report(vec![], vec![]);
         repo.package_files[0].dependencies[0].updates[0].image =
-            Some(patchula_report::ImageCheck {
+            Some(Box::new(patchula_report::ImageCheck {
                 state: patchula_report::ImageState::Unreadable,
                 detail: Some("OSV.dev failed: 503".into()),
                 ..Default::default()
-            });
+            }));
         assert!(!allows(&repo, &plan));
     }
 

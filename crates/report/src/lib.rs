@@ -492,22 +492,24 @@ pub struct Update {
     /// See [`UpdateKind`].
     pub update_type: UpdateKind,
     pub group: Option<String>,
-    /// Lookup metadata.
+    /// Lookup metadata. Updates under the same effective policy share one
+    /// value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<UpdatePolicy>,
+    pub policy: Option<std::sync::Arc<UpdatePolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_age: Option<ReleaseAge>,
     /// IDs of the current version's advisories that the target no longer has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<String>,
-    /// The comparison of a pinned image's old and new SBOMs.
+    /// The comparison of a pinned image's old and new SBOMs, boxed: few
+    /// updates have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<ImageCheck>,
+    pub image: Option<Box<ImageCheck>>,
     /// The committed Cargo cooldown the target may sit inside: set only on
     /// a security fix the cooldown did not hold, so the lockfile run knows
     /// its Cargo must be told to allow too-new releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cooldown: Option<Cooldown>,
+    pub cooldown: Option<Box<Cooldown>>,
 }
 
 patchula_words::words!(
@@ -1056,7 +1058,7 @@ mod tests {
             hours: 336,
             file: ".cargo/config.toml".into(),
         };
-        assert_eq!(dep.updates[0].cooldown, Some(cooldown.clone()));
+        assert_eq!(dep.updates[0].cooldown, Some(Box::new(cooldown.clone())));
         assert_eq!(
             dep.metadata.as_ref().unwrap().held_back[0].cooldown,
             Some(cooldown)

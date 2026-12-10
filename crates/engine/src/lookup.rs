@@ -379,11 +379,13 @@ impl Engine {
 
     /// Stage: scan — read every repository's config and files; hinted digests
     /// prefetch alongside and may still be in flight when the scan returns.
+    /// `texts` keeps the dependency files' texts a run plans from.
     pub(super) async fn scan_all<'a>(
         &'a self,
         discovery: &'a Discovery,
         options: &Options,
         read_controls: bool,
+        texts: bool,
         sent: &'a Mutex<BTreeSet<Sent>>,
     ) -> Result<Scanned<'a>> {
         self.progress
@@ -446,7 +448,7 @@ impl Engine {
                                         Ok(head) => {
                                             patchula_http::site::scope(
                                                 "scan",
-                                                self.scan_at(&repo, config, head),
+                                                self.scan_at(&repo, config, head, texts),
                                             )
                                             .await
                                         }
@@ -455,8 +457,11 @@ impl Engine {
                                     (scanned, Some((inventory, prefix)))
                                 }
                                 None => (
-                                    patchula_http::site::scope("scan", self.scan(&repo, config))
-                                        .await,
+                                    patchula_http::site::scope(
+                                        "scan",
+                                        self.scan(&repo, config, texts),
+                                    )
+                                    .await,
                                     None,
                                 ),
                             }

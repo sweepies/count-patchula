@@ -1344,10 +1344,10 @@ fn a_batch_keeps_a_security_fixs_cooldown_on_its_job() {
                 release_age: None,
                 fixes: vec!["GHSA-1".into()],
                 image: None,
-                cooldown: Some(patchula_report::Cooldown {
+                cooldown: Some(Box::new(patchula_report::Cooldown {
                     hours: 336,
                     file: ".cargo/config.toml".into(),
-                }),
+                })),
             }],
             metadata: None,
         }],

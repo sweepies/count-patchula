@@ -289,7 +289,7 @@ impl Engine {
                 if check.state != patchula_report::ImageState::Unreadable {
                     check.introduced_details = introduced;
                 }
-                proposal.image = Some(silence(check));
+                proposal.image = Some(Box::new(silence(check)));
             }
             current_image = patchula_lookup::images::image_state(&before).map(silence);
         }
@@ -760,12 +760,14 @@ impl Engine {
 }
 
 /// Give a security fix the configured `label`, once.
-fn security_label(policy: &mut Option<patchula_report::UpdatePolicy>, label: &str) {
+fn security_label(policy: &mut Option<std::sync::Arc<patchula_report::UpdatePolicy>>, label: &str) {
     if let Some(policy) = policy
         && !label.is_empty()
         && !policy.labels.iter().any(|l| l == label)
     {
-        policy.labels.push(label.to_owned());
+        std::sync::Arc::make_mut(policy)
+            .labels
+            .push(label.to_owned());
     }
 }
 

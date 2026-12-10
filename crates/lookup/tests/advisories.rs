@@ -607,7 +607,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
         .unwrap();
     assert_eq!(fix.fixes, ["GHSA-test"]);
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: 336,
             file: ".cargo/config.toml".into(),
@@ -647,7 +647,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
         .find(|u| u.new_version.as_deref() == Some("0.3.23"))
         .unwrap();
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: u32::MAX,
             file: ".cargo/config.toml".into(),
@@ -712,7 +712,7 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
     let fix = transitive_fix(&eval, &dep, &q, &found, Some(&catalog(Some(100))), now).unwrap();
     assert_eq!(fix.new_version.as_deref(), Some("0.3.23"));
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: 336,
             file: ".cargo/config.toml".into(),
@@ -736,7 +736,7 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
     });
     let fix = transitive_fix(&eval, &dep, &q, &found, Some(&catalog(Some(400))), now).unwrap();
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: u32::MAX,
             file: ".cargo/config.toml".into(),

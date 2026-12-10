@@ -3899,11 +3899,11 @@ async fn an_unreadable_image_comparison_keeps_its_security_pr_open() {
             dependency.package = package.into();
             let metadata = dependency.metadata.as_mut().unwrap();
             metadata.source = Source::Docker;
-            dependency.updates[0].image = Some(patchula_report::ImageCheck {
+            dependency.updates[0].image = Some(Box::new(patchula_report::ImageCheck {
                 state: patchula_report::ImageState::Unreadable,
                 detail: Some("OSV.dev failed: 503".into()),
                 ..Default::default()
-            });
+            }));
             repo.package_files.push(PackageFile {
                 path: "Dockerfile".into(),
                 dependencies: vec![dependency],
@@ -5863,7 +5863,7 @@ async fn a_rebuild_that_fixes_advisories_skips_the_empty_note() {
     let (config, repo) = pr_config();
     let (p, snapshot) = make_plan("22.0.0");
     let mut draft = Draft::from(p);
-    draft.changes_mut()[0].image = Some(patchula_report::ImageCheck {
+    draft.changes_mut()[0].image = Some(Box::new(patchula_report::ImageCheck {
         state: patchula_report::ImageState::Checked,
         fixed: vec![patchula_report::ImageAdvisory {
             id: "GHSA-1".into(),
@@ -5873,7 +5873,7 @@ async fn a_rebuild_that_fixes_advisories_skips_the_empty_note() {
             platforms: vec!["linux".into()],
         }],
         ..Default::default()
-    });
+    }));
     draft.changes_mut()[0].advisories = vec![patchula_report::Advisory {
         id: "GHSA-1".into(),
         aliases: vec![],

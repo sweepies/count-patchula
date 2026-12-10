@@ -656,7 +656,7 @@ pub struct Change {
     pub advisories: Vec<patchula_report::Advisory>,
     /// The image SBOM comparison, for a pinned image's new digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<patchula_report::ImageCheck>,
+    pub image: Option<Box<patchula_report::ImageCheck>>,
     /// For a package only a lockfile records, the direct dependencies that
     /// pull it in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
