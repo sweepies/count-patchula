@@ -97,6 +97,7 @@ async fn decisions(
         Recheck::default(),
         None,
         inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -250,7 +251,8 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &Default::default(),
             Recheck::default(),
             None,
-            &full
+            &full,
+            &Default::default()
         )
         .await
         .unwrap(),
@@ -265,10 +267,65 @@ async fn a_copy_of_a_counts_branch_is_obsolete_only_to_the_full_walk() {
             &Default::default(),
             Recheck::default(),
             None,
-            &prefix
+            &prefix,
+            &Default::default()
         )
         .await
         .unwrap(),
+        RestoreOutcome::Complete
+    );
+    check_transcript();
+}
+
+/// An obsolete PR of his on a branch someone else took holds the receipts
+/// path up until it shows the tainted callout, which only the full write
+/// path puts up; once it does, a run may settle without touching it.
+#[tokio::test]
+async fn an_obsolete_pr_on_a_tainted_branch_settles_only_once_marked() {
+    let server = fake();
+    seed_branch(&server, "patchula/taken", "taken", false);
+    let body = |callout: &str| {
+        format!(
+            "<!-- patchula-begin -->\n{callout}| Package |\n<!-- patchula:{} -->\n",
+            json!({"version":1,"identity":"a".repeat(64),"update":"b".repeat(64)})
+        )
+    };
+    let pr = |body: String| {
+        json!({"number":7,"node_id":"pr-7","html_url":"https://github.com/demo/app/pull/7",
+            "state":"open","title":"update","body":body,
+            "head":{"ref":"patchula/taken","sha":"taken","repo":{"full_name":"demo/app"}},
+            "base":{"ref":"main","repo":{"full_name":"demo/app"}},
+            "user":{"login":"patchula[bot]"},"labels":[],"auto_merge":null,
+            "created_at":"2026-12-01T00:00:00Z","merged_at":null,
+            "draft":false,"mergeable":true,"mergeable_state":"clean"})
+    };
+    server.state().repo_mut().prs.insert(7, pr(body("")));
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let github = client(&cache, server.clone());
+    let config = config();
+    let repo = repository();
+    seed_receipts(&cache, "demo/app", &config, "patchula[bot]")
+        .await
+        .unwrap();
+    let unmarked = Inventory::read(&github, &cache, &repo, &config)
+        .await
+        .unwrap();
+    assert_eq!(unmarked.pull_requests("demo/app").len(), 1);
+    assert!(matches!(
+        decisions(&cache, &repo, &config, &unmarked).await.0,
+        RestoreOutcome::Partial(_)
+    ));
+    server.state().repo_mut().prs.insert(
+        7,
+        pr(body(
+            "<!-- patchula-tainted:obsolete -->\n> tainted\n<!-- patchula-tainted-end -->\n\n",
+        )),
+    );
+    let marked = Inventory::read(&github, &cache, &repo, &config)
+        .await
+        .unwrap();
+    assert_eq!(
+        decisions(&cache, &repo, &config, &marked).await.0,
         RestoreOutcome::Complete
     );
     check_transcript();
@@ -332,7 +389,8 @@ async fn a_prefix_flip_back_walks_everything_once() {
             &Default::default(),
             Recheck::default(),
             None,
-            &full
+            &full,
+            &Default::default()
         )
         .await
         .unwrap(),
@@ -412,7 +470,8 @@ async fn a_plan_settles_alike_under_either_walk() {
             &Default::default(),
             Recheck::default(),
             None,
-            &full
+            &full,
+            &Default::default()
         )
         .await
         .unwrap(),
@@ -424,7 +483,8 @@ async fn a_plan_settles_alike_under_either_walk() {
             &Default::default(),
             Recheck::default(),
             None,
-            &prefix
+            &prefix,
+            &Default::default()
         )
         .await
         .unwrap()

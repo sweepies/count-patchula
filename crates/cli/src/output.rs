@@ -292,7 +292,10 @@ fn status_paint(status: BranchStatus) -> Paint {
         | BranchStatus::Rebased
         | BranchStatus::Merged => Paint::Success,
         BranchStatus::Planned => Paint::AccentDim,
-        BranchStatus::Skipped | BranchStatus::Stale | BranchStatus::Protected => Paint::Warning,
+        BranchStatus::Skipped
+        | BranchStatus::Stale
+        | BranchStatus::Protected
+        | BranchStatus::Tainted => Paint::Warning,
         BranchStatus::Error => Paint::Error,
         BranchStatus::Unchanged | BranchStatus::Deleted => Paint::Dim,
     }
@@ -304,9 +307,10 @@ fn pull_request_paint(status: PullRequestStatus) -> Paint {
             Paint::Success
         }
         PullRequestStatus::Planned => Paint::AccentDim,
-        PullRequestStatus::Skipped | PullRequestStatus::Stale | PullRequestStatus::Protected => {
-            Paint::Warning
-        }
+        PullRequestStatus::Skipped
+        | PullRequestStatus::Stale
+        | PullRequestStatus::Protected
+        | PullRequestStatus::Tainted => Paint::Warning,
         PullRequestStatus::Error => Paint::Error,
         PullRequestStatus::Unchanged | PullRequestStatus::Closed => Paint::Dim,
     }

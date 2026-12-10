@@ -1,5 +1,6 @@
 use crate::cleanup::{all_ours, recorded_base};
 use crate::error::Error;
+use crate::pr::taint::Taint;
 use crate::{Plan, Snapshot, blob_sha, trailers};
 use futures_util::{FutureExt, StreamExt, stream};
 use patchula_config::Rebase;
@@ -492,7 +493,7 @@ enum Refusal {
 /// A refused `updateRefs` moved none of its refs: the mutation is atomic.
 /// Re-read each branch it named against the head the run leased on. A
 /// branch whose new head is not provably his is someone else's now, and
-/// its plan is protected, as the full check would have left it. A branch
+/// its plan is tainted, as the full check would have left it. A branch
 /// still his but moved, or deleted, moved under the run, and the branches
 /// that waited on the refused update did not move at all: those end stale
 /// for a rerun. Returns `false`, leaving the caller to fail the plans, when
@@ -531,7 +532,8 @@ async fn settle_refused(client: &Client, repo: &str, actor: &str, plans: Vec<&mu
             Refusal::Waited => plan.stale("another branch in the atomic ref update moved; rerun"),
             Refusal::Gone => plan.stale("branch deleted before its rewrite; rerun"),
             Refusal::Moved => plan.stale("branch moved before its rewrite; rerun"),
-            Refusal::NotHis => plan.protect(
+            Refusal::NotHis => plan.taint(
+                Taint::Commits,
                 "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
             ),
         }
@@ -717,7 +719,7 @@ async fn apply_inner(
 /// The full check of an existing branch at `old`: its tip, the history
 /// since its recorded base, and its tree when the plan may already be on
 /// it. `None` when the branch is not provably the Count's and was left
-/// alone (the plan is protected).
+/// alone (the plan is tainted).
 async fn inspect(
     client: &Client,
     plan: &mut Plan,
@@ -733,22 +735,29 @@ async fn inspect(
         .await?;
     let tip_message = existing_tip.message.as_str();
     if trailers::base(tip_message).is_none() {
-        plan.protect("unmarked branch history; left untouched");
+        plan.taint(Taint::Rewritten, "unmarked branch history; left untouched");
         return Ok(None);
     }
     let Some(recorded) = recorded_base(tip_message) else {
-        plan.protect("invalid recorded branch base; left untouched");
+        plan.taint(
+            Taint::Rewritten,
+            "invalid recorded branch base; left untouched",
+        );
         return Ok(None);
     };
     let Some(compare) = crate::cleanup::compare(client, repo, recorded, old).await? else {
-        plan.protect("recorded branch base is not a commit here; left untouched");
+        plan.taint(
+            Taint::Rewritten,
+            "recorded branch base is not a commit here; left untouched",
+        );
         return Ok(None);
     };
     let commits = &compare.commits;
     let total = compare.total_commits;
     let owned = total == commits.len() as u64 && all_ours(commits, actor);
     if !owned {
-        plan.protect(
+        plan.taint(
+            Taint::Commits,
             "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
         );
         return Ok(None);

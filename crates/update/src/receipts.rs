@@ -1695,6 +1695,7 @@ pub async fn restore_inventory(
     recheck: Recheck,
     server: Option<&str>,
     inventory: &Inventory,
+    evidence: &crate::Evidence,
 ) -> Result<RestoreOutcome, Error> {
     let stored = cache
         .state::<Receipts>(&receipts_scope(&repository.repository, &config.prs.branch))
@@ -1784,6 +1785,23 @@ pub async fn restore_inventory(
                     && (name.starts_with(&config.prs.branch)
                         || crate::trailers::version(&c.message)))
     });
+    // An obsolete PR of his that the full path would act on — closing it,
+    // or, on a branch with history that is not his, marking it tainted —
+    // until it shows that callout. Closure decides on the same evidence,
+    // so a PR whose dependencies are uncertain holds nothing up.
+    let unmarked = inventory
+        .pull_requests(&repository.repository)
+        .iter()
+        .filter(|p| !desired.contains(crate::pull_requests::branch(&p.pr)))
+        .filter(|p| {
+            !crate::markers::ownership_marker(crate::pull_requests::body(&p.pr))
+                .is_some_and(|m| controls.batched.contains(&m.update))
+        })
+        .filter(|p| evidence.certain(&crate::Depends::of_tracked(p)).is_some())
+        .any(|p| {
+            crate::pr::taint::shown(crate::pull_requests::body(&p.pr))
+                != Some(crate::pr::taint::Taint::Obsolete)
+        });
     // The open PRs of his the full write path could not close this run:
     // those on a branch a plan wants. They all count against
     // `prs.concurrent` whatever else the lifecycle does.
@@ -1836,6 +1854,7 @@ pub async fn restore_inventory(
         }
     }
     let complete = !obsolete
+        && !unmarked
         && !bannered
         && gap.is_none()
         && inventory.closed.complete
@@ -1843,7 +1862,7 @@ pub async fn restore_inventory(
             .iter()
             .all(|p| p.action().status != BranchStatus::Planned);
     tracing::debug!(target: "patchula_update::receipts", repo = %repository.repository,
-        restored, complete, obsolete, bannered, unsettled = inventory.unsettled.len(), "write receipts restored");
+        restored, complete, obsolete, unmarked, bannered, unsettled = inventory.unsettled.len(), "write receipts restored");
     Ok(if complete {
         // An unfiltered walk just verified every claim these receipts
         // make against live data. When the walk ran unfiltered because

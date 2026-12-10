@@ -132,6 +132,9 @@ pub struct Plan {
     /// told. Auto-merge waits on all of them, so half a group never merges
     /// on its own.
     members: Option<crate::Depends>,
+    /// Why the branch is tainted, when the write found it someone else's:
+    /// what the callout on its PR says. Set only with `Tainted`.
+    taint: Option<crate::pr::taint::Taint>,
 }
 
 /// What a plan's pull request carries, fixed at construction: one update, a
@@ -234,6 +237,7 @@ impl Plan {
             tooling: Vec::new(),
             hold: None,
             members: None,
+            taint: None,
         }
     }
     /// The lockfile-maintenance plan: the refresh `jobs` its run owes and
@@ -453,6 +457,18 @@ impl Plan {
     pub(crate) fn protect(&mut self, reason: impl Into<String>) {
         self.action.status = BranchStatus::Protected;
         self.set_reason(Some(reason.into()));
+    }
+    /// The branch is tainted: someone else took it, so it is left as it
+    /// is and its PR gets the callout for `taint`.
+    pub(crate) fn taint(&mut self, taint: crate::pr::taint::Taint, reason: impl Into<String>) {
+        self.action.status = BranchStatus::Tainted;
+        self.taint = Some(taint);
+        self.set_reason(Some(reason.into()));
+    }
+    /// Why the branch is tainted, when it is.
+    pub(crate) fn tainted(&self) -> Option<crate::pr::taint::Taint> {
+        self.taint
+            .filter(|_| self.action.status == BranchStatus::Tainted)
     }
     /// The write failed; an errored plan names no commit.
     pub fn error(&mut self, reason: impl Into<String>) {

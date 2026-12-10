@@ -362,6 +362,8 @@ impl BatchOutcome {
                 _ => {}
             }
         }
+        // A tainted branch or pull request is no failure: the Count marked
+        // it and stopped managing it, and retrying changes nothing.
         if let Some(actions) = &report.actions {
             for branch in &actions.branches {
                 let kind = match branch.status {

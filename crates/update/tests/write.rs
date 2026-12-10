@@ -428,7 +428,7 @@ async fn behind_rebases_and_conflicts_keeps_an_identical_manifest_on_old_base() 
     check_transcript();
 }
 #[tokio::test(start_paused = true)]
-async fn human_commit_is_protected_even_with_copied_patchula_markers() {
+async fn human_commit_is_tainted_even_with_copied_patchula_markers() {
     let (mut first, snapshot) = make_plan("22.0.0");
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
@@ -462,7 +462,7 @@ async fn human_commit_is_protected_even_with_copied_patchula_markers() {
     .await;
     assert_eq!(
         next.action().status,
-        BranchStatus::Protected,
+        BranchStatus::Tainted,
         "{:?}",
         next.action()
     );
@@ -471,7 +471,7 @@ async fn human_commit_is_protected_even_with_copied_patchula_markers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_human_below_the_bot_head_and_a_foreign_committer_are_protected() {
+async fn a_human_below_the_bot_head_and_a_foreign_committer_are_tainted() {
     let mut servers = Vec::new();
     for earlier in [false, true] {
         let (mut first, snapshot) = make_plan("22.0.0");
@@ -514,7 +514,7 @@ async fn a_human_below_the_bot_head_and_a_foreign_committer_are_protected() {
         .await;
         assert_eq!(
             next.action().status,
-            BranchStatus::Protected,
+            BranchStatus::Tainted,
             "{:?}",
             next.action()
         );
@@ -1698,6 +1698,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1867,6 +1868,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -2260,6 +2262,7 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -2375,6 +2378,7 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -2648,7 +2652,7 @@ async fn concurrent_and_hourly_limits_include_closed_creates_and_null_is_unlimit
 }
 
 #[tokio::test(start_paused = true)]
-async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected() {
+async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_tainted() {
     let mut servers = Vec::new();
     for case in ["bot", "human", "closed-by-owner"] {
         let human = case == "human";
@@ -2703,13 +2707,49 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
         assert_eq!(
             state.actions[0].status,
             if human {
-                patchula_report::PullRequestStatus::Protected
+                patchula_report::PullRequestStatus::Tainted
             } else if case == "closed-by-owner" {
                 patchula_report::PullRequestStatus::Skipped
             } else {
                 patchula_report::PullRequestStatus::Closed
             }
         );
+        if human {
+            // Marked once: the PR stays open showing the callout, and a
+            // repeat run reads it off the listing and writes nothing.
+            let callouts = || {
+                server.state().repo().prs[&1]["body"]
+                    .as_str()
+                    .unwrap()
+                    .matches("<!-- patchula-tainted:")
+                    .count()
+            };
+            assert_eq!(callouts(), 1);
+            let writes = server.state().writes().len();
+            let again = patchula_update::Lifecycle::prepare_with_controls(
+                &github,
+                &repo,
+                &mut [],
+                &config,
+                chrono::Utc::now(),
+                Default::default(),
+                &Default::default(),
+                &patchula_update::Inventory {
+                    actor: "patchula[bot]".into(),
+                    ..Default::default()
+                },
+                patchula_update::Listing::Rest,
+                &patchula_update::Evidence::of(&repo),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                again.actions[0].status,
+                patchula_report::PullRequestStatus::Tainted
+            );
+            assert_eq!(server.state().writes().len(), writes);
+            assert_eq!(callouts(), 1);
+        }
         let cache = github.cache();
         let inventory = read_inventory(&github, &cache).await;
         let cleanup = patchula_update::cleanup(
@@ -5382,6 +5422,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -5397,7 +5438,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
 /// A branch whose tip records a base GitHub cannot compare is left alone as
 /// someone else's, rather than failing the run.
 #[tokio::test(start_paused = true)]
-async fn an_uncomparable_recorded_base_leaves_the_branch_protected() {
+async fn an_uncomparable_recorded_base_leaves_the_branch_tainted() {
     let (mut first, snapshot) = make_plan("22.0.0");
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
@@ -5437,7 +5478,7 @@ async fn an_uncomparable_recorded_base_leaves_the_branch_protected() {
     .await;
     assert_eq!(
         second.action().status,
-        BranchStatus::Protected,
+        BranchStatus::Tainted,
         "{:?}",
         second.action()
     );
@@ -5548,7 +5589,7 @@ async fn ungenerated_lockfiles_fail_before_any_github_request() {
 /// A branch tip without the Count's base marker, or with one that cannot
 /// name a commit, is left untouched.
 #[tokio::test(start_paused = true)]
-async fn unmarked_and_badly_marked_branch_tips_are_protected() {
+async fn unmarked_and_badly_marked_branch_tips_are_tainted() {
     let mut servers = Vec::new();
     for (message, expected) in [
         (json!("human work"), "unmarked branch history"),
@@ -5599,7 +5640,7 @@ async fn unmarked_and_badly_marked_branch_tips_are_protected() {
         .await;
         assert_eq!(
             next.action().status,
-            BranchStatus::Protected,
+            BranchStatus::Tainted,
             "{expected}: {:?}",
             next.action()
         );
@@ -6040,6 +6081,7 @@ async fn a_marked_ref_outside_the_prefix_counts_as_obsolete_work() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -6090,6 +6132,7 @@ async fn an_incomplete_or_unsettled_inventory_sends_the_write_path_to_the_listin
             Default::default(),
             None,
             inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
