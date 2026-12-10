@@ -185,11 +185,14 @@ prefix apart from initial pagination. The newest item is also kept in
 Sources that date one version per request (Go's `.info`, a Maven POM's
 `Last-Modified`) keep each answer as `release-dates` state, per package and
 per operator registry entry that answered, a mirror standing in included: a
-version's date, or that the registry cannot serve it. A lookup asks only
+version's date, or that the registry cannot serve it. A Maven lookup asks
 about its candidates (the versions policy can read a date of, see
 [sources](/guide/sources/#dates-and-release-age)) with no answer yet, wherever
-they sort; a failed request stores nothing, so the version stays unchecked
-and the next lookup asks again. These requests bypass the HTTP table: the
+they sort. A Go lookup asks about none: it lists every version pending
+(`Version::pending`), and the engine's [settle
+stage](/internals/engine/#reading-a-repository) asks only about the
+candidates evaluation reads. A failed request stores nothing, so the
+version stays unchecked and the next lookup asks again. These requests bypass the HTTP table: the
 answer is kept here, so writing the response there too would only cost a
 writer transaction and budget an npm packument could use. They still take
 the host's permit, honour its cooldown, retry a 429 like a registry read, and

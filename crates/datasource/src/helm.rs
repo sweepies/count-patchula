@@ -1045,7 +1045,7 @@ fn helm_walk(body: &mut dyn Read) -> std::result::Result<Vec<u8>, CacheError> {
         .collect();
     index(charts)
 }
-pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 13, helm);
+pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 14, helm);
 
 /// Where each chart's document sits in an indexed body, as `[start, length]`
 /// past the table.

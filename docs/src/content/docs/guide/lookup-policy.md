@@ -52,8 +52,8 @@ show up, and a day is usually enough for someone else to notice.
 - A release whose date the Count could not read, because the request for it
   failed or the registry has not described it yet, waits until a later
   lookup reads one; the report lists it as a notice. Go, Maven and NuGet
-  date every version, not just the newest, so a new patch release on an
-  older line waits like any other.
+  date releases one by one, not just the newest, so a new patch release on
+  an older line waits like any other.
 - [Reference data](/guide/configuration/#reference-data), such as CA root
   bundles, has no wait by default.
 - Versions you already use, and versions pinned in lockfiles, are never held

@@ -137,6 +137,7 @@ impl SparseRegistry {
                             yanked: false,
                             prerelease: false,
                             unchecked: false,
+                            pending: false,
                         })
                         .collect()
                 })

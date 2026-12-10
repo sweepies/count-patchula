@@ -47,7 +47,7 @@ fn info(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_h
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_INFO: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-info", 4, info);
+    patchula_http::Derived::new("rubygems-info", 5, info);
 
 fn versions(
     body: &mut dyn std::io::Read,
@@ -77,7 +77,7 @@ fn versions(
         .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_VERSIONS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-versions", 8, versions);
+    patchula_http::Derived::new("rubygems-versions", 9, versions);
 
 impl Client {
     pub(crate) async fn rubygems(&self, package: &str) -> Result<Catalog> {

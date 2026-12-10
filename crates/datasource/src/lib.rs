@@ -51,7 +51,7 @@ use patchula_words::{LookupErrorKind, Source};
 pub use rules::{cached, http_options, registry_rules};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 mod versions_host;
 
 #[derive(Debug, thiserror::Error)]
@@ -580,11 +580,51 @@ impl Client {
             latest_version
         };
         sort(&mut versions, Ecosystem::Go);
-        // Each candidate version is dated through `.info`, once: the answer
-        // is kept, so a warm lookup asks only about versions it has not
-        // seen, including a patch release on an older line. The proxy lists
-        // some versions it cannot describe (404); those are not installable
-        // releases and are dropped.
+        // Every version is pending: policy asks for the dates it reads, and
+        // `date_pending` asks `.info` about those alone, newest first per
+        // track. The listing alone makes the catalog, so its hash compares
+        // across runs and the poller whatever was dated.
+        for version in &mut versions {
+            version.pending = true;
+        }
+        let mut catalog = Catalog {
+            versions,
+            dist_tags: BTreeMap::from([("latest".into(), latest_version)]),
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Go);
+        Ok(catalog)
+    }
+    /// Settle the pending versions (`Version::pending`) of `catalog`,
+    /// `id`'s, as a lookup that dated the client's candidates up front
+    /// would have, asking only about the ones in `wanted`: the store's
+    /// answers apply, versions outside the candidates are unchecked, and
+    /// the wanted ones it has no answer for are asked about now. Versions
+    /// the source cannot describe are dropped; a failed request leaves its
+    /// version unchecked, so policy holds it. Returns whether a request
+    /// failed. A catalog of any other source has nothing pending.
+    pub async fn date_pending(
+        &self,
+        id: &PackageId,
+        catalog: &mut Catalog,
+        wanted: &BTreeSet<String>,
+    ) -> Result<bool> {
+        if !catalog.versions.iter().any(|v| v.pending) {
+            return Ok(false);
+        }
+        match id.source {
+            Source::Go => self.date_go(&id.name, catalog, wanted).await,
+            _ => Err(Error::Invalid),
+        }
+    }
+    async fn date_go(
+        &self,
+        package: &str,
+        catalog: &mut Catalog,
+        wanted: &BTreeSet<String>,
+    ) -> Result<bool> {
+        let escaped = escape_go(package)?;
+        let prefix = format!("https://proxy.golang.org/{escaped}/@v");
         let scope = dates::DatesScope {
             source: Source::Go,
             package: package.into(),
@@ -593,7 +633,9 @@ impl Client {
                 .plain_credential(&format!("{prefix}/"))
                 .map(|entry| entry.scope().to_owned()),
         };
-        self.date_versions(&scope, &mut versions, |version| {
+        // The proxy lists some versions it cannot describe (404); those are
+        // not installable releases and are dropped.
+        self.settle_dates(&scope, &mut catalog.versions, wanted, |version| {
             let url = format!("{prefix}/{version}.info");
             async move {
                 #[derive(Deserialize)]
@@ -617,15 +659,7 @@ impl Client {
                 }
             }
         })
-        .await?;
-        // Dating keeps the order; sorting the sorted list again marks it.
-        let mut catalog = Catalog {
-            versions,
-            dist_tags: BTreeMap::from([("latest".into(), latest_version)]),
-            ..Default::default()
-        };
-        catalog.sort(Ecosystem::Go);
-        Ok(catalog)
+        .await
     }
     async fn pypi(&self, package: &str) -> Result<Catalog> {
         let package = registries::normalize_python(package)?;

@@ -587,6 +587,10 @@ impl Engine {
             let prefetched = self
                 .fetch_lookups(&plan, prefetch, &mut work, &mut lookups, now, sent)
                 .await?;
+            {
+                let _phase = PhaseTrace::new("lookup.dates");
+                self.settle_dates(&work, &mut lookups, now).await?;
+            }
             // The prefetch's own time plus the lookup work after both it and
             // the scan ended; the OSV batch may overlap the prefetch.
             let lookup = prefetched.micros
@@ -1169,6 +1173,131 @@ impl Engine {
         Ok(prefetched)
     }
 
+    /// Stage: settle dates — date what evaluation reads of the catalogs
+    /// whose versions are pending (`Version::pending`, Go's). Every
+    /// dependency on such a catalog is evaluated as the evaluate stage and
+    /// the report will evaluate it, and the versions those evaluations
+    /// want are dated; the evaluations are then repeated for the catalogs
+    /// that changed, until none wants more. The evaluate stage then reads
+    /// only settled dates, so its answer is the one dating every version
+    /// up front would give. The dated copies go to `lookups.dated`.
+    pub(super) async fn settle_dates(
+        &self,
+        work: &[Work],
+        lookups: &mut Lookups,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        /// Catalogs dated at once; each fans its own requests out.
+        const DATE_FAN_OUT: usize = 32;
+        let pending = |catalog: &SharedCatalog| {
+            catalog
+                .as_ref()
+                .is_ok_and(|catalog| catalog.versions.iter().any(|v| v.pending))
+        };
+        // What each catalog's lookup would have dated up front.
+        let candidates = catalog_candidates(work);
+        let mut dirty: BTreeSet<LookupKey> = lookups
+            .catalogs
+            .iter()
+            .filter(|(_, catalog)| pending(catalog))
+            .map(|(key, _)| key.clone())
+            .collect();
+        while !dirty.is_empty() {
+            let mut wanted: BTreeMap<LookupKey, BTreeSet<String>> = BTreeMap::new();
+            for repo in work {
+                let Some(eval) = &repo.evaluator else {
+                    continue;
+                };
+                for dep in &repo.dependencies {
+                    let Some(key) = dep
+                        .needs
+                        .catalog_key
+                        .as_ref()
+                        .filter(|k| dirty.contains(*k))
+                    else {
+                        continue;
+                    };
+                    let Some(Ok(catalog)) = lookups.evaluated(key) else {
+                        continue;
+                    };
+                    let query = dep.needs.advisory.as_ref();
+                    let found = query.and_then(|query| {
+                        lookups
+                            .advisories
+                            .get(query)
+                            .map(|found| (query, found.as_slice()))
+                    });
+                    let mut asks = Vec::new();
+                    if !dep.needs.ignored {
+                        let (first, second) = dry_evaluate(
+                            eval,
+                            &dep.dependency,
+                            catalog,
+                            now,
+                            &repo.controls,
+                            found,
+                        );
+                        asks.extend(first.ok().map(|e| e.dates_wanted));
+                        asks.extend(second.and_then(|(e, _)| e.ok()).map(|e| e.dates_wanted));
+                    }
+                    // The report seeks a vulnerable lockfile package's fix.
+                    if let Some(found) = found.filter(|(_, found)| !found.is_empty()) {
+                        asks.extend(
+                            eval.transitive_fix(&dep.dependency, found, Some(catalog), now)
+                                .ok()
+                                .map(|e| e.dates_wanted),
+                        );
+                    }
+                    for ask in asks.into_iter().filter(|ask| !ask.is_empty()) {
+                        wanted.entry(key.clone()).or_default().extend(ask);
+                    }
+                }
+            }
+            let jobs: Vec<_> = wanted
+                .into_iter()
+                .filter_map(|(key, versions)| match lookups.evaluated(&key) {
+                    Some(Ok(catalog)) => {
+                        let described = candidates.get(&key).cloned().unwrap_or_default();
+                        Some((key, versions, catalog.clone(), described))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let settled: Vec<(LookupKey, SharedCatalog, bool, bool)> = stream::iter(jobs)
+                .map(|(key, versions, catalog, described)| async move {
+                    let mut dated = (*catalog).clone();
+                    let sources = self.sources.clone().with_candidates(described);
+                    match sources.date_pending(&key.1, &mut dated, &versions).await {
+                        Ok(failed) => {
+                            // A round that settles nothing would repeat.
+                            let moved = dated.versions.len() != catalog.versions.len()
+                                || dated
+                                    .versions
+                                    .iter()
+                                    .zip(&catalog.versions)
+                                    .any(|(a, b)| a.pending != b.pending);
+                            (key, Ok(Arc::new(dated)), failed, moved)
+                        }
+                        Err(error) => (key, Err(Failure::from(error)), false, false),
+                    }
+                })
+                .buffer_unordered(DATE_FAN_OUT)
+                .collect()
+                .await;
+            dirty.clear();
+            for (key, catalog, failed, moved) in settled {
+                if failed {
+                    lookups.undated.insert(key.clone());
+                }
+                if moved {
+                    dirty.insert(key.clone());
+                }
+                lookups.dated.insert(key, catalog);
+            }
+        }
+        Ok(())
+    }
+
     /// Stage: evaluate — policy proposals per dependency, held targets,
     /// permit pruning, and the digest and image keys to resolve. Returns the
     /// keys and the evaluation loop's CPU time in microseconds.
@@ -1205,16 +1334,18 @@ impl Engine {
                         .needs
                         .catalog_key
                         .as_ref()
-                        .and_then(|key| lookups.catalogs.get(key));
+                        .and_then(|key| lookups.evaluated(key));
                     match catalog {
                         Some(Ok(catalog)) => {
-                            match eval.evaluate_with(
+                            let (first, second) = evaluate_dependency(
+                                eval,
                                 &dep.dependency,
                                 catalog,
                                 now,
-                                &BTreeSet::new(),
+                                &repo.controls,
                                 found,
-                            ) {
+                            );
+                            match first {
                                 Ok(p) => {
                                     if let Some(held) = &mut held {
                                         let dep_key = patchula_update::identity::extracted_key(
@@ -1227,31 +1358,17 @@ impl Engine {
                                                 .map(|(.., t)| t),
                                         );
                                     }
-                                    let (overrides, permits) = age_overrides(
-                                        &repo.controls,
-                                        &dep.dependency,
-                                        &p.held_back,
-                                    );
-                                    if overrides.is_empty() {
-                                        evaluation = p;
-                                    } else {
-                                        match eval.evaluate_with(
-                                            &dep.dependency,
-                                            catalog,
-                                            now,
-                                            &overrides,
-                                            found,
-                                        ) {
-                                            Ok(p) => {
-                                                repo.controls.age_permits.extend(permits);
-                                                evaluation = p;
-                                            }
-                                            Err(e) => {
-                                                held = None;
-                                                repo.report
-                                                    .warnings
-                                                    .push(package_warning(&dep.dependency, e));
-                                            }
+                                    match second {
+                                        None => evaluation = p,
+                                        Some((Ok(p), permits)) => {
+                                            repo.controls.age_permits.extend(permits);
+                                            evaluation = p;
+                                        }
+                                        Some((Err(e), _)) => {
+                                            held = None;
+                                            repo.report
+                                                .warnings
+                                                .push(package_warning(&dep.dependency, e));
                                         }
                                     }
                                 }
@@ -1913,6 +2030,64 @@ fn current_sbom_reads(work: &[Work]) -> BTreeMap<(String, String, String), bool>
 /// Record that a read for `package` carried credentials.
 fn mark_sent(sent: &Mutex<BTreeSet<Sent>>, package: Sent) {
     sent.lock().expect("sent packages").insert(package);
+}
+
+/// A dependency's plain evaluation, and the one with the dashboard's age
+/// overrides and the permits it uses, when there are overrides.
+type Evaluated = (
+    std::result::Result<Evaluation, String>,
+    Option<(std::result::Result<Evaluation, String>, Vec<String>)>,
+);
+/// One dependency's evaluation against `catalog`: plainly, then again with
+/// the dashboard's age overrides, and the permits they use, when it ticks a
+/// release the first held back. The settle stage dry-runs exactly this, so
+/// the stage that keeps it reads only dates already settled. An evaluation
+/// that still wants dates fails closed: it is an error, never a proposal.
+pub(super) fn evaluate_dependency(
+    eval: &Evaluator,
+    dep: &Dependency,
+    catalog: &patchula_datasource::Catalog,
+    now: DateTime<Utc>,
+    controls: &patchula_update::dashboard::Controls,
+    found: Option<patchula_lookup::Advisories<'_>>,
+) -> Evaluated {
+    let (first, second) = dry_evaluate(eval, dep, catalog, now, controls, found);
+    let settled = |evaluation: std::result::Result<Evaluation, String>| {
+        evaluation.and_then(|evaluation| {
+            if evaluation.dates_wanted.is_empty() {
+                Ok(evaluation)
+            } else {
+                Err(UNSETTLED.to_owned())
+            }
+        })
+    };
+    (
+        settled(first),
+        second.map(|(evaluation, permits)| (settled(evaluation), permits)),
+    )
+}
+/// Why an evaluation that still wanted release dates proposed nothing.
+const UNSETTLED: &str = "release dates the policy reads were not all read, so nothing is proposed";
+/// [`evaluate_dependency`] as it ran, wanted dates and all.
+fn dry_evaluate(
+    eval: &Evaluator,
+    dep: &Dependency,
+    catalog: &patchula_datasource::Catalog,
+    now: DateTime<Utc>,
+    controls: &patchula_update::dashboard::Controls,
+    found: Option<patchula_lookup::Advisories<'_>>,
+) -> Evaluated {
+    let first = eval.evaluate_with(dep, catalog, now, &BTreeSet::new(), found);
+    let second = first.as_ref().ok().and_then(|p| {
+        let (overrides, permits) = age_overrides(controls, dep, &p.held_back);
+        (!overrides.is_empty()).then(|| {
+            (
+                eval.evaluate_with(dep, catalog, now, &overrides, found),
+                permits,
+            )
+        })
+    });
+    (first, second)
 }
 
 /// The dashboard overrides `controls` gives `dep`'s `held_back` releases:

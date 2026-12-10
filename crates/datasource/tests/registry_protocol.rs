@@ -610,16 +610,9 @@ async fn go_skips_latest_for_tagged_versions_and_preserves_pseudo_version_fallba
                 ),
             ));
         }
-        // Every listed version is dated through `.info`; @latest's
-        // pseudo-version already carries its time.
-        let mut versions: Vec<_> = list.lines().collect();
-        versions.sort_by(|a, b| b.cmp(a));
-        for version in versions {
-            reads.push_back((
-                format!("https://proxy.golang.org/example.org/mod/@v/{version}.info"),
-                response(200, r#"{"Time":"2026-10-01T00:00:00Z"}"#, &[]),
-            ));
-        }
+        // The lookup asks `.info` about nothing: every version is pending
+        // until policy asks for its date. @latest's pseudo-version already
+        // carries its time.
         let steps = Arc::new(Steps(Mutex::new(reads)));
         let dir = tempfile::tempdir().unwrap();
         for _ in 0..2 {
@@ -632,7 +625,11 @@ async fn go_skips_latest_for_tagged_versions_and_preserves_pseudo_version_fallba
                 .await
                 .unwrap();
             assert_eq!(catalog.dist_tags["latest"], expected);
-            assert!(catalog.versions.iter().all(|v| v.published_at.is_some()));
+            assert!(catalog.versions.iter().all(|v| v.pending));
+            assert_eq!(
+                latest.is_some(),
+                catalog.versions.iter().all(|v| v.published_at.is_some())
+            );
         }
         assert!(steps.0.lock().unwrap().is_empty());
     }

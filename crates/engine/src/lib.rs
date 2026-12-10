@@ -395,6 +395,14 @@ struct Lookups {
     /// The batch's catalogs, keyed by versions-host flag and package; a
     /// write keeps the reused ones it may hash.
     catalogs: lookup::SharedCatalogs,
+    /// The catalogs with pending versions (`Version::pending`) as the
+    /// settle stage dated them for evaluation, or why it could not. Hashes
+    /// and stored views keep the listed form in `catalogs`.
+    dated: lookup::SharedCatalogs,
+    /// The keys a release-date request failed for while settling: their
+    /// input rows carry no content, so a later run evaluates them again
+    /// rather than standing on a listing that never saw the failure.
+    undated: BTreeSet<LookupKey>,
     /// When each catalog was fetched, and whether it was reused.
     evidence: catalogs::Evidence,
     credentialed: BTreeSet<LookupKey>,
@@ -431,6 +439,11 @@ struct Lookups {
     osv_failure: Option<String>,
 }
 impl Lookups {
+    /// The catalog evaluation reads for `key`: as the settle stage dated
+    /// it, else as listed.
+    fn evaluated(&self, key: &LookupKey) -> Option<&lookup::SharedCatalog> {
+        self.dated.get(key).or_else(|| self.catalogs.get(key))
+    }
     /// The commit read for git ref `key`, as a report whose repository asked
     /// for `reads` sees it: nothing for a key it did not ask for, whatever
     /// the batch's prefetch or another repository read. Test builds log the

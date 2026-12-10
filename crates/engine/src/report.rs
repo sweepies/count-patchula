@@ -133,7 +133,7 @@ impl Engine {
             .needs
             .catalog_key
             .as_ref()
-            .and_then(|key| lookups.catalogs.get(key))
+            .and_then(|key| lookups.evaluated(key))
             .and_then(|c| c.as_deref().ok());
         if let Some(eval) = eval
             && dep.needs.image
@@ -616,7 +616,7 @@ impl Engine {
                 .needs
                 .catalog_key
                 .as_ref()
-                .and_then(|key| ctx.lookups.catalogs.get(key))
+                .and_then(|key| ctx.lookups.evaluated(key))
                 .and_then(|c| c.as_ref().ok())
             else {
                 continue;
