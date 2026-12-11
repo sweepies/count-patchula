@@ -225,18 +225,20 @@ fn recorded_lockfiles(file: &str, locks: BTreeSet<String>) -> Vec<String> {
     }
 }
 
+type TemplateKey = (String, String, String);
+type TemplateDefinitions = BTreeMap<String, BTreeMap<String, (BTreeSet<String>, bool)>>;
+
 /// The template tools tasks use, keyed by `(template file, encoded template
 /// name, canonical tool)`, with the lockfiles of every task that uses it.
 fn template_locks(
     files: &Files,
     layout: &resolve::Layout,
 ) -> (
-    BTreeMap<(String, String, String), BTreeSet<String>>,
+    BTreeMap<TemplateKey, BTreeSet<String>>,
     BTreeSet<String>,
-    BTreeSet<(String, String, String)>,
+    BTreeSet<TemplateKey>,
 ) {
-    let mut definitions: BTreeMap<String, BTreeMap<String, (BTreeSet<String>, bool)>> =
-        BTreeMap::new();
+    let mut definitions: TemplateDefinitions = BTreeMap::new();
     for (path, _) in layout.configs() {
         let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
             continue;
@@ -277,18 +279,17 @@ fn template_locks(
     for (task_config, task_root, template, direct, task_file) in task_extends(files, layout) {
         // A nearer configuration's template overrides a parent's. The path
         // order breaks ties inside one directory deterministically.
-        let mut candidates: Vec<(&String, &BTreeMap<String, (BTreeSet<String>, bool)>)> =
-            definitions
-                .iter()
-                .filter(|(path, _)| {
-                    layout.config(path).is_some_and(|config| {
-                        let root = config.root.trim_end_matches('/');
-                        task_root == root
-                            || root.is_empty()
-                            || task_root.starts_with(&format!("{root}/"))
-                    })
+        let mut candidates: Vec<_> = definitions
+            .iter()
+            .filter(|(path, _)| {
+                layout.config(path).is_some_and(|config| {
+                    let root = config.root.trim_end_matches('/');
+                    task_root == root
+                        || root.is_empty()
+                        || task_root.starts_with(&format!("{root}/"))
                 })
-                .collect();
+            })
+            .collect();
         candidates.sort_by_key(|(path, _)| {
             std::cmp::Reverse(layout.config(path).map_or(0, |config| config.root.len()))
         });
