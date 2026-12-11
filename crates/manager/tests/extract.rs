@@ -7838,6 +7838,20 @@ fn mise_follows_the_local_files_a_configuration_includes() {
     );
 }
 
+/// `.miserc.toml` renames configurations and chooses the environment; an
+/// `include` key in it is not one the Count follows.
+#[test]
+fn a_miserc_include_is_not_followed() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let scanner = Scanner::new(&config).unwrap();
+    let read = read_files([(
+        ".miserc.toml".into(),
+        "include = [\"config/tools.toml\"]\n".into(),
+    )]);
+    assert!(scanner.more(&read, ["config/tools.toml"]).is_empty());
+}
+
 /// An included file is part of the configuration that includes it: its
 /// `[env]` and tables fail the tools they would fail written there, in the
 /// including configuration, the included file and the configurations below,

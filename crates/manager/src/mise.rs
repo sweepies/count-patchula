@@ -1020,8 +1020,12 @@ impl<'f> Around<'f> {
     /// The files `config` includes that the Count follows, in the order
     /// written.
     fn included<'a>(&'a self, config: &str) -> impl Iterator<Item = &'a str> {
-        self.layout
-            .config(config)
+        let layout = if paths::miserc(config) {
+            None
+        } else {
+            self.layout.config(config)
+        };
+        layout
             .into_iter()
             .flat_map(|layout| layout.includes.iter())
             .flatten()
@@ -1296,6 +1300,7 @@ impl crate::Ecosystem for Descriptor {
         // configurations are: their `[env]` can move a tool.
         let fragments: BTreeSet<String> = layout
             .configs()
+            .filter(|(path, _)| !paths::miserc(path))
             .flat_map(|(_, layout)| layout.includes.iter().flatten().cloned())
             .collect();
         let exclude = config.exclude.clone();
