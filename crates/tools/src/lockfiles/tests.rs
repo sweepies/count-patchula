@@ -8161,6 +8161,7 @@ async fn mise_lock_follows_task_files_found_by_path_glob_or_directory() {
             "mise.lock",
         ),
         ("mise.toml", "sub/tasks.toml", "sub/tasks.toml", "mise.lock"),
+        ("mise.toml", "tasks/*", "tasks/deep/more.toml", "mise.lock"),
     ] {
         let (p, action) = lock_task_file_tool(config, include, task_file, lock).await;
         assert_eq!(

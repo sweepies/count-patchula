@@ -245,13 +245,20 @@ pub fn included_files(
     else {
         return refuse("a glob the Count does not read".into());
     };
+    // A directory the glob matches is walked, as a named one is.
+    let below = globset::GlobBuilder::new(&format!("{pattern}/**"))
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|glob| glob.compile_matcher());
     (
         tree.paths()
             .into_iter()
             .filter(|path| {
                 path.ends_with(".toml")
                     && tree.kind(path) == EntryKind::File
-                    && matcher.is_match(path)
+                    && (matcher.is_match(path)
+                        || below.as_ref().is_some_and(|below| below.is_match(path)))
                     && !path.split('/').any(|part| part.starts_with('.'))
                     && !paths::walk_config(path)
             })
@@ -868,9 +875,6 @@ impl Layout {
                 });
             }
             for candidate in candidates {
-                for component in candidate.split('/') {
-                    if self.paths.iter().any(|path| path.as_str() == component) {}
-                }
                 // Rebuild the path component by component: every prefix must
                 // be a real directory, never a symlink or file.
                 let mut prefix = String::new();

@@ -228,16 +228,17 @@ fn recorded_lockfiles(file: &str, locks: BTreeSet<String>) -> Vec<String> {
 type TemplateKey = (String, String, String);
 type TemplateDefinitions = BTreeMap<String, BTreeMap<String, (BTreeSet<String>, bool)>>;
 
-/// The template tools tasks use, keyed by `(template file, encoded template
-/// name, canonical tool)`, with the lockfiles of every task that uses it.
-fn template_locks(
-    files: &Files,
-    layout: &resolve::Layout,
-) -> (
+/// The lockfiles of each used template tool, the task files naming a
+/// template nothing defines, and why a template tool cannot be followed.
+type TemplateLocks = (
     BTreeMap<TemplateKey, BTreeSet<String>>,
     BTreeSet<String>,
-    BTreeSet<TemplateKey>,
-) {
+    BTreeMap<TemplateKey, String>,
+);
+
+/// The template tools tasks use, keyed by `(template file, encoded template
+/// name, canonical tool)`, with the lockfiles of every task that uses it.
+fn template_locks(files: &Files, layout: &resolve::Layout) -> TemplateLocks {
     let mut definitions: TemplateDefinitions = BTreeMap::new();
     for (path, _) in layout.configs() {
         let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
@@ -275,7 +276,7 @@ fn template_locks(
     }
     let mut out: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
     let mut missing_files = BTreeSet::new();
-    let mut chained = BTreeSet::new();
+    let mut refused = BTreeMap::new();
     for (task_config, task_root, template, direct, task_file) in task_extends(files, layout) {
         // A nearer configuration's template overrides a parent's. The path
         // order breaks ties inside one directory deterministically.
@@ -293,6 +294,8 @@ fn template_locks(
         candidates.sort_by_key(|(path, _)| {
             std::cmp::Reverse(layout.config(path).map_or(0, |config| config.root.len()))
         });
+        // Definitions are keyed as a dependency's pointer spells the name.
+        let template = pointer_token(&template);
         let Some((file, (tools, chains))) = candidates
             .into_iter()
             .find_map(|(path, templates)| templates.get(&template).map(|tools| (path, tools)))
@@ -303,14 +306,22 @@ fn template_locks(
         for tool in tools.iter().filter(|tool| !direct.contains(*tool)) {
             let key = (file.clone(), template.clone(), tool.clone());
             if *chains {
-                chained.insert(key.clone());
+                refused.insert(
+                    key.clone(),
+                    "the task template extends another template, a chain the Count does not reproduce"
+                        .to_owned(),
+                );
+            } else if let Some(why) = layout.monorepo_refusal(&task_config) {
+                // The template's tools lock where the extending task's do,
+                // which is nowhere the Count can name.
+                refused.insert(key.clone(), why);
             }
             out.entry(key)
                 .or_default()
                 .extend(layout.config_lockfile(&task_config));
         }
     }
-    (out, missing_files, chained)
+    (out, missing_files, refused)
 }
 
 /// The mise layout of `files`.
@@ -1680,7 +1691,7 @@ impl crate::Ecosystem for Descriptor {
                     &configs,
                     resolved.take().expect("the mise finisher runs once"),
                 );
-                let (template_locks, missing_template_files, chained_templates) =
+                let (template_locks, missing_template_files, refused_templates) =
                     template_locks(files, &around.layout);
                 let mut unused_templates = Vec::new();
                 for dep in out
@@ -1701,12 +1712,8 @@ impl crate::Ecosystem for Descriptor {
                         );
                         if let Some(locks) = template_locks.get(&key) {
                             dep.lockfiles = recorded_lockfiles(&dep.file, locks.clone());
-                            if chained_templates.contains(&key) {
-                                dep.registry = origins::Named::Unusable(
-                                    "the task template extends another template, a chain the Count does not reproduce"
-                                        .to_owned(),
-                                )
-                                .registry();
+                            if let Some(why) = refused_templates.get(&key) {
+                                dep.registry = origins::Named::Unusable(why.clone()).registry();
                             }
                         } else {
                             unused_templates.push((dep.file.clone(), dep.location.pointer.clone()));
