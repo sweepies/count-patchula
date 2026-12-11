@@ -430,9 +430,8 @@ fn templated(text: &str) -> bool {
 /// configures. mise renders the entry as a template first. A local entry
 /// must name a file: no glob, no directory.
 ///
-/// The Count follows a literal relative path that stays in the repository.
-/// A `..` after a named folder is refused: resolved by name it may differ
-/// from where a linked folder leads mise.
+/// The Count follows a literal relative path that stays in the repository,
+/// resolving `..` by name as `included_files` does for task includes.
 fn include_target(path: &str, include: &str) -> Result<String, String> {
     // A remote source may hold a login, which never reaches a report.
     let (scheme, rest) = ["git::", "oci::", "zip::"]
@@ -456,17 +455,10 @@ fn include_target(path: &str, include: &str) -> Result<String, String> {
     }
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-    let mut named = false;
     for component in Path::new(include).components() {
         match component {
-            Component::Normal(part) => {
-                named = true;
-                parts.push(part.to_str().unwrap_or_default());
-            }
+            Component::Normal(part) => parts.push(part.to_str().unwrap_or_default()),
             Component::CurDir => {}
-            Component::ParentDir if named => {
-                return refuse("a path the Count does not resolve (`..` after a folder)");
-            }
             Component::ParentDir => {
                 if parts.pop().is_none() {
                     return refuse("a path that leaves the repository");

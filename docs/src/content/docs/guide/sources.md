@@ -241,7 +241,7 @@ one is:
 - a remote source (`git::`, `oci::`, `zip::`) or any URL, which the Count
   does not fetch;
 - an absolute path or one below the home folder (`~`);
-- a path that leaves the repository, or that holds `..` after a folder name;
+- a path that leaves the repository;
 - a templated path;
 - a file the Count cannot read or parse, a missing one or a directory
   included;
