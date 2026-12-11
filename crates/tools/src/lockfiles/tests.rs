@@ -3041,7 +3041,8 @@ async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manife
                 // The run went through the shared tool path, which records
                 // the pinned mise as proven.
                 assert!(
-                    runner.installed(&[(patchula_mise::PACKAGE.into(), default_version("mise"))])
+                    runner
+                        .installed(&[(patchula_mise_run::PACKAGE.into(), default_version("mise"))])
                 );
             } else {
                 assert_eq!(
@@ -5847,7 +5848,7 @@ async fn clearing_unproven_tools_keeps_the_pinned_mise() {
     let runner = Runner::new(temp.path().join("worktrees"), "x").with_executor(recorder.clone());
     runner
         .clear_unproven(&[
-            (patchula_mise::PACKAGE.into(), default_version("mise")),
+            (patchula_mise_run::PACKAGE.into(), default_version("mise")),
             ("node".into(), "20.0.0".into()),
         ])
         .await;
@@ -5861,7 +5862,7 @@ async fn clearing_unproven_tools_keeps_the_pinned_mise() {
     assert!(
         !calls.iter().any(|args| args
             .iter()
-            .any(|arg| arg.starts_with(patchula_mise::PACKAGE))),
+            .any(|arg| arg.starts_with(patchula_mise_run::PACKAGE))),
         "{calls:?}"
     );
 }

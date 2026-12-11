@@ -497,7 +497,7 @@ impl Runner {
         for (tool, version) in tools {
             let spec = format!("{tool}@{version}");
             if tool != "rust"
-                && tool != patchula_mise::PACKAGE
+                && tool != patchula_mise_run::PACKAGE
                 && !usage.contains_key(&spec)
                 && let Err(error) = self.mise(vec!["uninstall".into(), spec]).await
                 && !error.contains("is not installed")

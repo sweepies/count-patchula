@@ -40,7 +40,7 @@ impl Runner {
             program,
             args: Vec::new(),
             cwd: driver.into(),
-            env: patchula_mise::sandbox_env(&home, &self.mise_data),
+            env: patchula_mise_run::sandbox_env(&home, &self.mise_data),
             secrets: Vec::new(),
             timeout: TOOL_TIMEOUT,
             output_limit: OUTPUT_LIMIT,

@@ -1,39 +1,15 @@
-//! The pinned `mise` runner and its registry snapshot, used by catalog
-//! lookup, lockfile updates and the manager. Tool versions come from
-//! `mise ls-remote --json` run in a sandbox; the snapshot only maps tool
-//! names to registry backends and the GitHub repositories the
-//! mise-versions mirror lists.
+//! Tool-string policy and the published registry snapshot: pure mappings and
+//! checks every caller can use without starting mise, resolving a name or
+//! touching the filesystem.
 #![forbid(unsafe_code)]
-mod binary;
-mod lookup;
 mod policy;
 mod registry;
-mod sandbox;
-mod targets;
 
-pub use binary::{Binary, Locate};
-pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
-pub use policy::{bracketed, branch_tool, check, options, split};
+pub use policy::{PLUGIN_BACKENDS, bracketed, branch_tool, check, options, plugin_backend, split};
 pub use registry::{backends, github_sources, listed_github_repository, public_source};
-pub use sandbox::{plugin_backend, sandbox_env};
-
-/// Refuses a tool argument the Count does not hand mise: a name or options
-/// `check` refuses, or options that point mise at a cloud instance-metadata
-/// endpoint. Every tool argument reaches mise through this, whether mise
-/// lists it or locks it.
-pub async fn admit(tool: &str) -> Result<(), Error> {
-    check(tool)?;
-    targets::check(tool).await
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Refused(String),
-    #[error("mise failed: {0}")]
-    Failed(patchula_process::Failure),
-    #[error("mise gave an unreadable listing for {0}")]
-    Unreadable(String),
-    #[error("mise lists no versions of `{0}`")]
-    Empty(String),
 }

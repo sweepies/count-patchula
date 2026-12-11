@@ -217,7 +217,7 @@ async fn committed(
             &driver,
             Invocation {
                 descriptor: &mise::DESCRIPTOR,
-                tools: vec![(patchula_mise::PACKAGE.into(), default_version("mise"))],
+                tools: vec![(patchula_mise_run::PACKAGE.into(), default_version("mise"))],
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: Vec::new(),

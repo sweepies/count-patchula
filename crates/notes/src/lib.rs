@@ -57,8 +57,8 @@ impl From<patchula_cache::Error> for Error {
         Self::Source(error.into())
     }
 }
-impl From<patchula_mise::Error> for Error {
-    fn from(error: patchula_mise::Error) -> Self {
+impl From<patchula_mise_run::Error> for Error {
+    fn from(error: patchula_mise_run::Error) -> Self {
         Self::Source(error.into())
     }
 }
@@ -106,7 +106,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 31;
+    const VERSION: u32 = 32;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }

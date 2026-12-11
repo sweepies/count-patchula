@@ -70,7 +70,7 @@ impl Artifact {
 /// The pinned mise, in the developer's store as the other task tools are:
 /// installed there when it is missing.
 pub(super) fn ensure_mise() -> String {
-    let spec = format!("{}@{}", patchula_mise::PACKAGE, default_version("mise"));
+    let spec = format!("{}@{}", patchula_mise_run::PACKAGE, default_version("mise"));
     let probe = Command::new("mise")
         .args(["--no-config", "exec", &spec, "--", "mise", "--version"])
         .env("MISE_DATA_DIR", mise_store())
@@ -122,7 +122,7 @@ async fn lock(runner: &Runner, driver: &Path, project: &Path) -> String {
             driver,
             Invocation {
                 descriptor: &mise::DESCRIPTOR,
-                tools: vec![(patchula_mise::PACKAGE.into(), default_version("mise"))],
+                tools: vec![(patchula_mise_run::PACKAGE.into(), default_version("mise"))],
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: Vec::new(),

@@ -1086,7 +1086,7 @@ impl Runner {
             Invocation {
                 descriptor: &DESCRIPTOR,
                 tools: vec![(
-                    patchula_mise::PACKAGE.into(),
+                    patchula_mise_run::PACKAGE.into(),
                     default_version("mise")?.into(),
                 )],
                 bin: caches::Bin::Mise,
