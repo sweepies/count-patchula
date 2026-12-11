@@ -8088,3 +8088,33 @@ fn mise_include_declarations_mise_shadows_are_no_dependencies() {
         [("a.toml", "jq"), ("b.toml", "shfmt"), ("mise.toml", "node")]
     );
 }
+
+/// A declaration in a file several configurations include is live while
+/// one of them leaves it to the file.
+#[test]
+fn mise_include_declarations_one_includer_leaves_live_are_dependencies() {
+    let found = mise_included(&[
+        (
+            "mise/conf.d/a.toml",
+            "include = [\"../shared.toml\"]\n[tools]\nnode = \"20.0.0\"\n",
+        ),
+        ("mise/conf.d/b.toml", "include = [\"../shared.toml\"]\n"),
+        (
+            "mise/shared.toml",
+            "_ = { note = \"shared tools\" }\n[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n",
+        ),
+    ]);
+    let mut declared: Vec<(&str, &str, bool)> = found
+        .iter()
+        .map(|(file, name, _, registry)| (file.as_str(), name.as_str(), registry.is_none()))
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [
+            ("mise/conf.d/a.toml", "node", true),
+            ("mise/shared.toml", "jq", true),
+            ("mise/shared.toml", "node", true),
+        ]
+    );
+}

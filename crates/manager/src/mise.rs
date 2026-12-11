@@ -1157,7 +1157,7 @@ const BACKENDS: &[Backend] = &[
 /// Top-level tables of a mise configuration that cannot change where a tool
 /// installs from, apart from `env` and `settings`, which are read below, and
 /// `task_templates`, which is plain only while no template declares tools.
-const PLAIN_TABLES: [&str; 22] = [
+const PLAIN_TABLES: [&str; 23] = [
     "tools",
     // Read apart (`config_includes`): each file it names counts as part of
     // this configuration, with the same checks, and an entry the Count does
@@ -1174,6 +1174,8 @@ const PLAIN_TABLES: [&str; 22] = [
     "wrappers",
     // Files mise links or edits in the home folder: no tool install.
     "dotfiles",
+    // Free-form data mise never reads.
+    "_",
     // Commands the project runs around its own installs, shell and files.
     "hooks",
     "watch_files",
@@ -2187,8 +2189,11 @@ impl crate::Ecosystem for Descriptor {
             for fragment in named.into_iter().rev() {
                 if !loaded_by_name(&fragment) && files.contains_key(&fragment) {
                     let declared = tool_names(files, &fragment);
+                    // A declaration is dead only where every configuration
+                    // that includes the file shadows it.
                     fragments
                         .entry(fragment)
+                        .and_modify(|(_, dead)| dead.retain(|name| shadowed.contains(name)))
                         .or_insert_with(|| (config.to_owned(), shadowed.clone()));
                     shadowed.extend(declared);
                 }
