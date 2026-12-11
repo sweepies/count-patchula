@@ -273,7 +273,7 @@ includes none, every file in mise's default task directories beside it
 paths resolve component by component, as the filesystem does: `dir/../tasks.toml`
 reaches `tasks.toml` only when `dir` is a directory, while `file.toml/../tasks.toml`
 and `file.toml/` match nothing, as they do for mise. A symlink anywhere on the
-path, or a glob combined with `..`, is a form the Count does not reproduce and
+path, or a glob with `..` after a named folder (`tasks/../*.toml`), is a form the Count does not reproduce and
 fails the affected task tools rather than guessing. In a
 TOML task file every top-level table is a task, so a table named `tools` is a
 task, not the tool section. mise reads a task's tool as a version or a table

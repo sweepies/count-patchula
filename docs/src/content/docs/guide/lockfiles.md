@@ -50,7 +50,7 @@ it would. A configuration with an `include` the Count does not follow (see
 [mise lookups](/guide/sources/#mise-lookups)) declares no tool in the copy.
 A task `includes` or `config_roots` path resolves component by component
 rather than lexically. One that would leave the repository, pass through a
-symlink, or combine a glob with `..` is not reproduced: the affected lookup or
+symlink, or put `..` after a named folder in a glob is not reproduced: the affected lookup or
 lock fails closed rather than guessing where mise's cwd-dependent rules would
 put the tool. A missing or file intermediate component matches no task file,
 as it does for mise; a tool installed
