@@ -80,18 +80,23 @@ fn direct_keys(task: &toml_edit::Item) -> BTreeSet<String> {
 }
 
 /// Every `extends` relation extraction can follow, as `(task configuration,
-/// template, direct tool keys)`. Inline tasks and TOML task files carry one
-/// entry per task; file-task `#MISE` headers merge into one task.
+/// task root, template, direct tool keys)`. Inline tasks and TOML task files
+/// carry one entry per task; file-task `#MISE` headers merge into one task.
 fn task_extends(
     files: &Files,
     layout: &resolve::Layout,
-) -> Vec<(String, String, BTreeSet<String>)> {
+) -> Vec<(String, String, String, BTreeSet<String>)> {
     let mut out = Vec::new();
-    let mut task = |config: &str, item: &toml_edit::Item| {
+    let mut task = |config: &str, root: &str, item: &toml_edit::Item| {
         if let Some(template) = item.get("extends").and_then(toml_edit::Item::as_str)
             && !resolve::templated(template)
         {
-            out.push((config.to_owned(), template.to_owned(), direct_keys(item)));
+            out.push((
+                config.to_owned(),
+                root.trim_end_matches('/').to_owned(),
+                template.to_owned(),
+                direct_keys(item),
+            ));
         }
     };
     for (path, config) in layout.configs() {
@@ -103,10 +108,9 @@ fn task_extends(
         };
         if let Some(tasks) = doc.get("tasks").and_then(|item| item.as_table_like()) {
             for (_, item) in tasks.iter() {
-                task(config.root.as_str(), item);
+                task(path, &config.root, item);
             }
         }
-        let _ = config;
     }
     for path in files.keys().map(String::as_str) {
         let configs: Vec<&str> = layout
@@ -123,22 +127,48 @@ fn task_extends(
         let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
             continue;
         };
+        let root = layout
+            .config(config)
+            .map(|config| config.root.as_str())
+            .unwrap_or_default();
         if path.ends_with(".toml") {
             let Ok(doc) = toml_edit::Document::parse(text) else {
                 continue;
             };
             for (_, item) in doc.iter() {
-                task(config, item);
+                task(config, root, item);
             }
         } else {
             for entry in patchula_mise::tasks::task_header_entries(text) {
                 if let Ok(doc) = toml_edit::Document::parse(entry.toml.as_str()) {
-                    task(config, &toml_edit::Item::Table(doc.into_mut().into_table()));
+                    task(
+                        config,
+                        root,
+                        &toml_edit::Item::Table(doc.into_mut().into_table()),
+                    );
                 }
             }
         }
     }
     out
+}
+
+/// `locks` as a dependency records them: empty when the dependency's own
+/// file already implies the only one.
+fn recorded_lockfiles(file: &str, locks: BTreeSet<String>) -> Vec<String> {
+    let own = patchula_mise::paths::lockfile_of(file).or_else(|| {
+        let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+        Some(if dir.is_empty() {
+            "mise.lock".to_owned()
+        } else {
+            format!("{dir}/mise.lock")
+        })
+    });
+    if locks.len() == 1 && own.as_deref() == locks.iter().next().map(String::as_str) {
+        Vec::new()
+    } else {
+        locks.into_iter().collect()
+    }
 }
 
 /// The template tools tasks use, keyed by `(template file, encoded template
@@ -148,7 +178,7 @@ fn template_locks(
     layout: &resolve::Layout,
 ) -> BTreeMap<(String, String, String), BTreeSet<String>> {
     let mut definitions: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    for (path, config) in layout.configs() {
+    for (path, _) in layout.configs() {
         let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
             continue;
         };
@@ -176,18 +206,20 @@ fn template_locks(
             );
         }
         definitions.insert(path.to_owned(), mine);
-        let _ = config;
     }
     let mut out: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
-    for (task_root, template, direct) in task_extends(files, layout) {
+    for (task_config, task_root, template, direct) in task_extends(files, layout) {
         // A nearer configuration's template overrides a parent's. The path
         // order breaks ties inside one directory deterministically.
         let mut candidates: Vec<(&String, &BTreeMap<String, BTreeSet<String>>)> = definitions
             .iter()
             .filter(|(path, _)| {
-                layout
-                    .config(path)
-                    .is_some_and(|config| task_root.starts_with(config.root.trim_end_matches('/')))
+                layout.config(path).is_some_and(|config| {
+                    let root = config.root.trim_end_matches('/');
+                    task_root == root
+                        || root.is_empty()
+                        || task_root.starts_with(&format!("{root}/"))
+                })
             })
             .collect();
         candidates.sort_by_key(|(path, _)| {
@@ -200,14 +232,9 @@ fn template_locks(
             continue;
         };
         for tool in tools.iter().filter(|tool| !direct.contains(*tool)) {
-            let locks = layout
-                .configs()
-                .filter(|(_, config)| config.root.trim_end_matches('/') == task_root)
-                .filter_map(|(path, _)| layout.config_lockfile(path))
-                .collect::<BTreeSet<_>>();
             out.entry((file.clone(), template.clone(), tool.clone()))
                 .or_default()
-                .extend(locks);
+                .extend(layout.config_lockfile(&task_config));
         }
     }
     out
@@ -1544,7 +1571,7 @@ impl crate::Ecosystem for Descriptor {
                             patchula_mise::lock_key(&dep.name),
                         );
                         if let Some(locks) = template_locks.get(&key) {
-                            dep.lockfiles = locks.iter().cloned().collect();
+                            dep.lockfiles = recorded_lockfiles(&dep.file, locks.clone());
                         } else {
                             unused_templates.push((dep.file.clone(), dep.location.pointer.clone()));
                         }
@@ -1554,13 +1581,10 @@ impl crate::Ecosystem for Descriptor {
                             .lockfiles(dep.file.as_str())
                             .into_iter()
                             .collect();
-                        let own = patchula_mise::paths::lockfile_of(&dep.file);
-                        dep.lockfiles =
-                            if locks.len() == 1 && own.as_deref() == Some(locks[0].as_str()) {
-                                Vec::new()
-                            } else {
-                                locks
-                            };
+                        dep.lockfiles = recorded_lockfiles(
+                            &dep.file,
+                            locks.iter().cloned().collect::<BTreeSet<_>>(),
+                        );
                     }
                     // A redirect fails the lookup over whatever the entry
                     // said.

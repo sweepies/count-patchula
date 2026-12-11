@@ -2740,25 +2740,25 @@ fn mise_file_task_headers_name_task_tools() {
     assert_eq!(
         found,
         [
-            ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.toml")),
+            ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.lock")),
             (
                 "mise-tasks/docs/preview",
                 "aube",
                 "2.11.2",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
             (
                 "mise-tasks/docs/preview",
                 "node",
                 "26.14.0",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
-            ("mise-tasks/lint", "hk", "1.2.0", Some("mise.toml")),
+            ("mise-tasks/lint", "hk", "1.2.0", Some("mise.lock")),
             (
                 "mise-tasks/notes",
                 "github:acme/tool",
                 "1.2.3",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
             ("mise.toml", "jq", "1.7.1", None),
         ]
@@ -2994,10 +2994,10 @@ fn mise_task_files_are_found_by_what_includes_them_not_by_their_names() {
                 "scripts/more.toml",
                 "go",
                 "/tasks/tools/go",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
-            ("tasks/ci.toml", "jq", "/tools/tools/jq", Some("mise.toml")),
-            ("tasks/ci.toml", "bun", "/lint/tools/bun", Some("mise.toml")),
+            ("tasks/ci.toml", "jq", "/tools/tools/jq", Some("mise.lock")),
+            ("tasks/ci.toml", "bun", "/lint/tools/bun", Some("mise.lock")),
             ("tasks/deep/own.toml", "node", "/tools/node", None),
         ]
     );
@@ -5711,14 +5711,12 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "python", "npm:@acme/cli"] {
         assert_eq!(lookup(&behaviour, name), None, "{name}");
     }
-    // A task template's tools reach every task that extends it, which the
-    // Count does not follow: they fail every lookup.
-    let template =
-        format!("{tools}\n[task_templates.lint]\nrun = \"x\"\ntools = {{ jq = \"1.8.0\" }}\n");
-    assert_eq!(
-        lookup(&template, "node").as_deref(),
-        Some("[settings in mise.toml may move where mise installs it from]")
+    // A task template's tools reach every task that extends it, and move no
+    // other tool's lookup.
+    let template = format!(
+        "{tools}\n[task_templates.lint]\nrun = \"x\"\ntools = {{ jq = \"1.8.0\" }}\n[tasks.lint]\nextends = \"lint\"\nrun = \"x\"\n"
     );
+    assert_eq!(lookup(&template, "node"), None);
     // A variable moves a tool only when it changes where that tool comes from:
     // python-build's definitions and rustup's mirrors, never mise's own
     // downloads (jq, node, erlang, go), not a mirror a compiled Python's
@@ -7700,8 +7698,8 @@ fn mise_reads_every_configuration_mise_reads() {
             ("mise.toml", "github:acme/root", None),
             ("mise/conf.d/fragment.toml", "github:acme/fragment", None),
             ("mise/config.toml", "github:acme/mise-dir", None),
-            ("ops/tasks.toml", "gh", Some("mise.toml")),
-            ("scripts/release", "uv", Some("mise.toml")),
+            ("ops/tasks.toml", "gh", Some("mise.lock")),
+            ("scripts/release", "uv", Some("mise.lock")),
         ]
     );
     // The configurations alone name the task files they include among the
@@ -7820,16 +7818,11 @@ fn mise_follows_the_local_files_a_configuration_includes() {
             (
                 "config/tools.toml",
                 "github:acme/included",
-                Some("mise.toml"),
+                Some("mise.lock"),
                 false
             ),
             ("mise.toml", "github:acme/root", None, false),
-            (
-                "shared.toml",
-                "github:acme/shared",
-                Some("mise.toml"),
-                false
-            ),
+            ("shared.toml", "github:acme/shared", None, false),
         ]
     );
     let dep = extraction
@@ -8045,41 +8038,49 @@ fn a_mise_include_the_count_does_not_follow_fails_every_tool() {
 }
 
 /// mise locks an included file's tools in the lockfile of each
-/// configuration that includes it. The Count relocks one, so a file
-/// included by configurations with different lockfiles fails its tools,
-/// and one included by configurations that share a lockfile does not.
+/// configuration that includes it, and the Count records every one for its
+/// lockfile jobs.
 #[test]
-fn a_mise_file_included_into_two_lockfiles_fails_its_tools() {
+fn a_mise_file_included_into_two_lockfiles_locks_in_each() {
     let found = |first: &str, second: &str| {
         let include = |config: &str| {
             let up = "../".repeat(config.matches('/').count());
             format!("include = [\"{up}shared.toml\"]\n")
         };
-        mise_included(&[
-            (first, &include(first)),
-            (second, &include(second)),
+        let files = read_files([
+            (first.into(), include(first)),
+            (second.into(), include(second)),
             (
-                "shared.toml",
-                "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n",
+                "shared.toml".into(),
+                "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n".into(),
             ),
-        ])
-        .into_iter()
-        .find(|(_, name, _, _)| name == "github:acme/shared")
-        .unwrap()
+        ]);
+        let mut config = config();
+        config.managers = vec![Manager::Mise];
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        let dep = extraction
+            .dependencies
+            .iter()
+            .find(|dep| dep.name == "github:acme/shared")
+            .unwrap();
+        (
+            dep.lockfiles.clone(),
+            dep.registry
+                .as_ref()
+                .map(|registry| registry.recorded().to_owned()),
+        )
     };
-    // Both names lock in `mise.lock`.
-    let (_, _, lockfiles, shared) = found("mise.toml", ".mise.toml");
-    assert!(lockfiles.is_some());
+    // Both names lock in the shared file's own `mise.lock`, so the field
+    // stays empty; neither inclusion fails the lookup.
+    let (lockfiles, shared) = found("mise.toml", ".mise.toml");
+    assert_eq!(lockfiles, Vec::<String>::new());
     assert_eq!(shared, None);
-    let (_, _, _, split) = found("a/mise.toml", "b/mise.toml");
-    assert!(
-        split
-            .as_deref()
-            .is_some_and(|why| why.contains("a/mise.lock") && why.contains("b/mise.lock")),
-        "{split:?}"
-    );
-    let (_, _, _, env) = found("mise.toml", "mise.ci.toml");
-    assert!(env.is_some_and(|why| why.contains("mise.ci.lock")));
+    let (lockfiles, split) = found("a/mise.toml", "b/mise.toml");
+    assert_eq!(lockfiles, ["a/mise.lock", "b/mise.lock"]);
+    assert_eq!(split, None);
+    let (lockfiles, env) = found("mise.toml", "mise.ci.toml");
+    assert_eq!(lockfiles, ["mise.ci.lock", "mise.lock"]);
+    assert_eq!(env, None);
 }
 
 /// mise keeps the including configuration's own entry for a tool, then a

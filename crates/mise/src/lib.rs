@@ -25,7 +25,7 @@ pub use registry::{backends, github_sources, listed_github_repository, public_so
 /// end.
 pub fn lock_key(tool: &str) -> String {
     let name = split(tool).0;
-    let name = name.strip_prefix("core:").unwrap_or(name);
+    let name = name.trim_start_matches("core:");
     match name {
         "nodejs" => "node",
         "golang" => "go",

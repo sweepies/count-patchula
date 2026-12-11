@@ -8097,7 +8097,17 @@ async fn lock_task_file_tool(
         .find(|d| d.name == "node")
         .unwrap();
     assert_eq!(dep.file, task_file);
-    assert!(dep.lockfiles.iter().any(|lock| lock == config_path));
+    let implied = task_file
+        .rsplit_once('/')
+        .map_or("mise.lock".to_owned(), |(dir, _)| {
+            format!("{dir}/mise.lock")
+        });
+    assert!(
+        dep.lockfiles.iter().any(|lock| lock == lock_path)
+            || (dep.lockfiles.is_empty() && implied == lock_path),
+        "{:?} does not reach {lock_path}",
+        dep.lockfiles
+    );
     let update = Update {
         new_version: Some("24.0.0".into()),
         new_value: Some("24.0.0".into()),

@@ -75,20 +75,20 @@ fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
 }
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 96;
+    const VERSION: u32 = 97;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 99;
+    const VERSION: u32 = 100;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedTexts {
     const NAMESPACE: &'static str = "extract-texts";
-    const VERSION: u32 = 99;
+    const VERSION: u32 = 100;
     const CODE_VERSIONED: bool = true;
     // The text of every file with a dependency, which in a large
     // repository runs to megabytes of JSON.
@@ -97,14 +97,14 @@ impl State for CachedTexts {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 99;
+    const VERSION: u32 = 100;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for EvaluatedConfig {
     const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 96;
+    const VERSION: u32 = 97;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }

@@ -622,10 +622,9 @@ impl Layout {
 
     /// The monorepo root whose shared lockfile `config` writes, when the
     /// nearest root above it enables monorepo lockfiles. With
-    /// `[monorepo] lockfile` unset, mise 2026.12 keeps colocated lockfiles
-    /// unless `config_roots` resolves to at least one root.
-    fn monorepo_root(&self, config: &str) -> Option<&str> {
-        let mut found: Option<(&str, &ConfigLayout)> = None;
+    /// `[monorepo] lockfile` unset, mise 2026.12 keeps colocated lockfiles.
+    fn monorepo_root(&self, config: &str) -> Option<(&str, &str)> {
+        let mut found: Option<(&str, &str, &ConfigLayout)> = None;
         for (path, layout) in &self.configs {
             let leaf = path.rsplit('/').next().unwrap_or(path);
             if paths::local_config(leaf)
@@ -637,13 +636,13 @@ impl Layout {
             let root = layout.root.trim_end_matches('/');
             let inside =
                 root.is_empty() || config == root || config.starts_with(&format!("{root}/"));
-            if inside && found.is_none_or(|(_, old)| layout.root.len() > old.root.len()) {
-                found = Some((root, layout));
+            if inside && found.is_none_or(|(_, _, old)| layout.root.len() > old.root.len()) {
+                found = Some((root, path.as_str(), layout));
             }
         }
-        let (root, layout) = found?;
+        let (root, declaring, layout) = found?;
         match layout.monorepo_lockfile {
-            Some(true) => Some(root),
+            Some(true) => Some((root, declaring)),
             Some(false) => None,
             // mise 2026.12's default is still the legacy colocated
             // lockfile; the default flips only in 2027.6.
@@ -654,13 +653,13 @@ impl Layout {
     /// The directory holding the shared lockfile of monorepo `root`:
     /// `.config` when the root's own base configuration is `.config/mise.toml`,
     /// otherwise the root.
-    fn monorepo_lock_dir(&self, root: &str) -> String {
+    fn monorepo_lock_dir(&self, root: &str, declaring: &str) -> String {
         let direct = if root.is_empty() {
             ".config/mise.toml".to_owned()
         } else {
             format!("{root}/.config/mise.toml")
         };
-        if self.configs.contains_key(&direct) {
+        if declaring == direct {
             if root.is_empty() {
                 ".config".into()
             } else {
@@ -675,9 +674,11 @@ impl Layout {
     /// monorepo root that applies or beside itself as mise places it.
     pub fn config_lockfile(&self, path: &str) -> Option<String> {
         let ordinary = paths::lockfile_of(path)?;
+        let Some((root, declaring)) = self.monorepo_root(path) else {
+            return Some(ordinary);
+        };
         let leaf = ordinary.rsplit('/').next().unwrap_or(&ordinary);
-        let root = self.monorepo_root(path)?;
-        let dir = self.monorepo_lock_dir(root);
+        let dir = self.monorepo_lock_dir(root, declaring);
         Some(if dir.is_empty() {
             leaf.to_owned()
         } else {
@@ -699,7 +700,7 @@ impl Layout {
     /// sibling projects, otherwise the deepest root of its writers.
     pub fn lockfile_run_directory(&self, lockfile: &str) -> Option<String> {
         let writers = self.writers(lockfile);
-        if let Some(root) = writers.iter().find_map(|config| self.monorepo_root(config)) {
+        if let Some((root, _)) = writers.iter().find_map(|config| self.monorepo_root(config)) {
             return Some(root.trim_end_matches('/').to_owned());
         }
         writers
@@ -713,14 +714,11 @@ impl Layout {
     /// The lockfiles of the configurations that include `path`, plus
     /// `path`'s own when mise reads tools from it by name.
     pub fn lockfiles(&self, path: &str) -> BTreeSet<String> {
-        let configs = self
-            .memberships(path)
-            .iter()
-            .filter_map(|member| match member {
-                Membership::Fragment { config, .. } | Membership::TaskFile { config } => {
-                    Some(config.as_str())
-                }
-            });
+        let configs = self.memberships(path).iter().map(|member| match member {
+            Membership::Fragment { config, .. } | Membership::TaskFile { config } => {
+                config.as_str()
+            }
+        });
         configs
             .chain([path])
             .filter(|config| paths::tools_file(config))

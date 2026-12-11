@@ -346,23 +346,29 @@ fn config(
             );
         }
         let mut table = toml_edit::Table::new();
-        // The first declaration of a name is the one mise keeps, whether or
-        // not the tree writes it.
+        // The first configuration layer that declares a canonical name is
+        // the one mise keeps, whether or not the tree writes it. Two
+        // spellings in one layer both stay: mise reads them together, and
+        // the lock reader refuses their ambiguity rather than guessing.
         let mut declared = BTreeSet::new();
         for tools in parts
             .iter()
             .filter_map(|part| part.get("tools").and_then(toml_edit::Item::as_table_like))
         {
+            let mut layer = BTreeSet::new();
             for (name, spec) in tools.iter() {
-                if !declared.insert(patchula_mise::lock_key(name)) {
+                let key = patchula_mise::lock_key(name);
+                if declared.contains(&key) {
                     continue;
                 }
+                layer.insert(key);
                 let Some(value) = decoded(spec) else { continue };
                 let spec = toml_edit::Item::Value(value);
                 if !templated(name) && keep(name, &spec) {
                     table.insert(name, spec);
                 }
             }
+            declared.extend(layer);
         }
         if !table.is_empty() {
             tools_out = Some(table);
