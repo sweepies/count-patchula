@@ -38,7 +38,7 @@ pub(super) fn maven(
         source: Source::Maven,
         scheme: Scheme::Maven,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }
@@ -263,7 +263,7 @@ fn wrapper(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }]

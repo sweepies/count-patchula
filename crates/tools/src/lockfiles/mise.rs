@@ -120,24 +120,6 @@ fn changed(before: &Value, after: &Value) -> Vec<String> {
 /// Environment variables for a run, by name.
 type Variables = Vec<(String, String)>;
 
-/// The key mise records a tool under in `mise.lock`: its `BackendArg` short
-/// name, which drops the bracketed options and any leading `core:`, and
-/// unaliases `nodejs`, `golang` and `dotnet-core` (`BackendArg::from`,
-/// `strip_opts` and `unalias_backend` in mise's source). Registry shorthands
-/// stay as written: `gh` is recorded as `gh`. Only meaningful for a name
-/// `patchula_mise::check` admits, whose brackets close at its end.
-fn lock_key(tool: &str) -> String {
-    let name = patchula_mise::split(tool).0;
-    let name = name.trim_start_matches("core:");
-    match name {
-        "nodejs" => "node",
-        "golang" => "go",
-        "dotnet-core" => "dotnet",
-        name => name,
-    }
-    .to_owned()
-}
-
 /// A parsed lockfile without its `tools` table.
 fn without_tools(lock: &Value) -> Value {
     let mut lock = lock.clone();
@@ -591,6 +573,22 @@ impl patchula_mise::resolve::Tree for BaselineTree<'_> {
     fn text(&self, path: &str) -> Option<&str> {
         self.0.get(path).map(|file| file.content.as_ref())
     }
+    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
+        use patchula_mise::resolve::EntryKind;
+        match self.0.get(path) {
+            Some(file) if file.mode == "120000" => EntryKind::Link,
+            Some(_) => EntryKind::File,
+            None if path.is_empty()
+                || self
+                    .0
+                    .keys()
+                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
+            {
+                EntryKind::Dir
+            }
+            None => EntryKind::Missing,
+        }
+    }
 }
 
 /// mise's lockfile name for a directory's base configurations.
@@ -624,8 +622,7 @@ fn tools_files(
     }
     let tree = BaselineTree(baseline);
     let layout = patchula_mise::resolve::resolve(&tree);
-    let mut included = BTreeSet::new();
-    let all: Vec<&str> = baseline.keys().map(String::as_str).collect();
+    let mut included: BTreeSet<String> = BTreeSet::new();
     let loaded = baseline
         .keys()
         .filter(|path| path.ends_with(".toml") && patchula_mise::paths::loaded_by_name(path));
@@ -646,15 +643,12 @@ fn tools_files(
                 .iter()
                 .flatten()
                 .filter(|fragment| baseline.contains_key(*fragment))
-                .map(String::as_str),
+                .cloned(),
         );
         if let Some(named) = &config.task_includes {
             let named: Vec<&str> = named.iter().map(String::as_str).collect();
-            included.extend(patchula_mise::resolve::task_files_of(
-                &config.root,
-                Some(&named),
-                &all,
-            ));
+            included
+                .extend(patchula_mise::resolve::task_files_of(&tree, &config.root, Some(&named)).0);
         }
     }
     Ok(candidates
@@ -831,7 +825,7 @@ impl Runner {
             old_tools.keys().cloned().collect()
         } else {
             jobs.iter()
-                .filter_map(|job| job.package().map(lock_key))
+                .filter_map(|job| job.package().map(patchula_mise::lock_key))
                 .collect()
         };
         // A tool whose lookup failed closed may install from a source the
@@ -839,7 +833,7 @@ impl Runner {
         // `mise lock` would resolve it elsewhere. Maintenance leaves it as
         // locked; a job that names it fails.
         for name in jobs.iter().flat_map(|job| &job.redirected) {
-            let key = lock_key(name);
+            let key = patchula_mise::lock_key(name);
             if maintenance {
                 selected.remove(&key);
             } else if selected.contains(&key) {
@@ -850,15 +844,29 @@ impl Runner {
             }
         }
         // The configurations mise writes to this lockfile, by their names.
-        let writes_here: Vec<&String> = baseline
-            .keys()
+        let layout = patchula_mise::resolve::resolve(&BaselineTree(baseline));
+        let writes_here: Vec<&str> = layout
+            .writers(&lock_path)
+            .into_iter()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
                 !patchula_mise::paths::local_config(leaf)
-                    && patchula_mise::paths::lockfile_of(path).as_deref()
-                        == Some(lock_path.as_str())
             })
             .collect();
+        if let Some(why) = writes_here
+            .iter()
+            .find_map(|path| layout.monorepo_lock_refusal(path))
+        {
+            return Err(format!("{lock_path} is not regenerated: {why}").into());
+        }
+        if let Some(why) = writes_here.iter().find_map(|path| {
+            layout
+                .task_includers()
+                .find(|(candidate, _)| candidate == path)
+                .and_then(|(_, includer)| includer.include_refusals.first())
+        }) {
+            return Err(format!("{lock_path} is not regenerated: {why}").into());
+        }
         // A file the repository gives the mise manager that mise reads
         // neither by its name nor as a task file is a tool list only, and a
         // mise.lock beside it records that list alone, as mise would for a
@@ -872,13 +880,9 @@ impl Runner {
         // rooted, as `mise lock` is run for them; beside a tool list, in its
         // directory.
         let at = if lists.is_empty() {
-            writes_here
-                .iter()
-                .filter_map(|path| patchula_mise::paths::config_root(path))
-                .map(|root| root.trim_end_matches('/'))
-                .max_by_key(|root| root.len())
-                .unwrap_or(directory)
-                .to_owned()
+            layout
+                .lockfile_run_directory(&lock_path)
+                .unwrap_or_else(|| directory.to_owned())
         } else {
             directory.to_owned()
         };
@@ -930,7 +934,7 @@ impl Runner {
         } else {
             if let Some(beside) = writes_here
                 .iter()
-                .find(|path| super::directory(path.as_str()) == directory)
+                .find(|path| super::directory(path) == directory)
             {
                 return Err(format!(
                     "{lock_path} sits beside the configuration {beside} and the tool list {}; the Count cannot tell which it locks",
@@ -948,7 +952,7 @@ impl Runner {
         // requests or none, when another declaration replaces it.
         let mut each: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
         for declaration in &tree.written {
-            let key = lock_key(&declaration.name);
+            let key = patchula_mise::lock_key(&declaration.name);
             if !selected.contains(&key) {
                 continue;
             }
@@ -1206,7 +1210,7 @@ impl Runner {
             }
             for job in jobs
                 .iter()
-                .filter(|job| job.package().map(lock_key).as_ref() == Some(key))
+                .filter(|job| job.package().map(patchula_mise::lock_key).as_ref() == Some(key))
             {
                 if let Some(target) = job.target()
                     && !entries.iter().any(|entry| {
@@ -1404,7 +1408,7 @@ mod tests {
                 "github:github/gh-actions-lock",
             ),
         ] {
-            assert_eq!(lock_key(tool), key, "{tool}");
+            assert_eq!(patchula_mise::lock_key(tool), key, "{tool}");
         }
     }
 

@@ -35,7 +35,7 @@ pub fn maintenance(
             job.redirected = dependencies
                 .iter()
                 .filter(|dep| dep.registry.is_some())
-                .filter(|dep| patchula_lockfiles::mise_lock(dep) == Some(job.mise_lock()))
+                .filter(|dep| patchula_lockfiles::mise_locks(dep).contains(&job.mise_lock()))
                 .map(|dep| dep.name.clone())
                 .collect();
         }

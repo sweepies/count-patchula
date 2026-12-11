@@ -269,7 +269,12 @@ config's task files are the ones it includes with `task_config.includes`, by
 file, glob (`tasks/*.toml`) or directory (its files at any depth), or, when it
 includes none, every file in mise's default task directories beside it
 (`mise-tasks`, `.mise-tasks`, `.mise/tasks`, `.config/mise/tasks`,
-`mise/tasks`); names starting with `.` are skipped, as mise skips them. In a
+`mise/tasks`); names starting with `.` are skipped, as mise skips them. Include
+paths resolve component by component, as the filesystem does: `dir/../tasks.toml`
+reaches `tasks.toml` only when `dir` is a directory, while `file.toml/../tasks.toml`
+and `file.toml/` match nothing, as they do for mise. A symlink anywhere on the
+path, or a glob with `..` after a named folder (`tasks/../*.toml`), is a form the Count does not reproduce and
+fails the affected task tools rather than guessing. In a
 TOML task file every top-level table is a task, so a table named `tools` is a
 task, not the tool section. mise reads a task's tool as a version or a table
 with one of `version`, `path`, `prefix` or `ref`; anything else, such as a
@@ -308,6 +313,25 @@ and `bootstrap`) and refuses the configuration over any other, such as
 `[settings]`, tasks or a further `include`. When an `include` cannot be
 followed, every tool the configuration governs fails its lookup, naming the
 include (see [mise lookups](/guide/sources/#mise-lookups)).
+
+`monorepo_root = true` (or the deprecated `experimental_monorepo_root`)
+makes one configuration the monorepo root, and `[monorepo] lockfile = true`
+locks listed project configurations in the root lockfile. The Count follows
+`config_roots` literal paths and `*` globs component by component, never
+through a symlink; an entry with `**`, `?` or `[` fails the affected lookups
+closed. This reproduction does not depend on the
+directory mise happens to run from: where mise's cwd-dependent union would
+put a project's tools in doubt, as for a project no `config_roots` entry
+covers, the affected tools fail their lookups rather than locking in the
+wrong file. A missing root, a path that leaves the repository, a symlink on
+the way, nested monorepo roots, and competing monorepo declarations fail
+closed for the same reason.
+
+Task templates are followed one level: the tools of a template a task names
+in `extends` lock where that task's tools lock. mise's chaining of one
+template to another, a template a task file itself defines, and a task's
+reference to a template nothing defines are not reproduced; their tools fail
+closed rather than taking a colocated `mise.lock` by default.
 
 The Count asks mise
 itself for each tool's versions (`mise ls-remote --json`), so a tool is found

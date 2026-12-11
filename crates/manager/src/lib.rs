@@ -296,9 +296,11 @@ pub struct Dependency {
     pub source: Source,
     pub scheme: Scheme,
     pub extract: Option<String>,
-    /// The mise config that includes this file, as a task file or by
-    /// naming it in `include`: its tools lock where that config's do.
-    pub included_by: Option<String>,
+    /// The repository lockfiles that record this dependency, when the
+    /// manager knows them at extraction. Empty where the lockfile follows
+    /// from the dependency's own file, and for every manager that does not
+    /// know one.
+    pub lockfiles: Vec<String>,
     /// The directory inside the package's repository the dependency names:
     /// an action at `owner/repo/actions/deploy` records `actions/deploy`,
     /// whose own releases may be tagged `deploy/v1.2.3`.
@@ -1144,7 +1146,7 @@ pub mod testing {
             source,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
             cooldown: None,
@@ -1680,6 +1682,8 @@ pub(crate) fn read_text<'a>(files: &'a Files, path: &str) -> &'a str {
 pub enum Unread {
     /// The read failed.
     Failed,
+    /// The path is a symbolic link, which is never read through.
+    Link,
     /// The include chain reached it after the read rounds ran out.
     TooDeep,
 }
@@ -1688,6 +1692,7 @@ impl Unread {
     pub fn why(self) -> &'static str {
         match self {
             Self::Failed => "the Count could not read it",
+            Self::Link => "it is a symbolic link, which the Count does not follow",
             Self::TooDeep => "the include chain was too deep to reach it",
         }
     }
@@ -1696,6 +1701,7 @@ impl Unread {
     pub fn reason(self, path: &str) -> String {
         match self {
             Self::Failed => format!("{path}, which the Count cannot read"),
+            Self::Link => format!("{path}, a symbolic link the Count does not follow"),
             Self::TooDeep => format!(
                 "include chain deeper than {MORE_ROUNDS} rounds starting at {path}; the remaining files were not read"
             ),

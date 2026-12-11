@@ -41,7 +41,7 @@ fn package(
         source: Source::Nuget,
         scheme: Scheme::Nuget,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }
@@ -303,7 +303,7 @@ fn sdk(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
         source,
         scheme: Scheme::Loose,
         extract,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }])

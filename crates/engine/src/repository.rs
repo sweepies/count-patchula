@@ -138,7 +138,11 @@ pub async fn view<S: Source>(
         .filter_map(linked_settings)
         .filter(|settings| scanner.needs(settings))
         .collect();
-    let mut files = Files::new();
+    let mut files: Files = entries
+        .iter()
+        .filter(|entry| entry.mode == SYMLINK_MODE)
+        .map(|entry| (entry.path.clone(), Text::Unread(Unread::Link)))
+        .collect();
     let mut blobs = BTreeMap::new();
     let mut wanted = Vec::new();
     // Whether each wanted entry has a shared name, asked once per entry.
@@ -159,7 +163,7 @@ pub async fn view<S: Source>(
         if entry.mode == SYMLINK_MODE && roles::cargo_config(&entry.path) {
             links.push(entry.clone());
         } else if entry.mode == SYMLINK_MODE {
-            files.insert(entry.path.clone(), Text::Unread(Unread::Failed));
+            files.insert(entry.path.clone(), Text::Unread(Unread::Link));
         } else {
             wanted.push(entry.clone());
             shared.push(shared_name);

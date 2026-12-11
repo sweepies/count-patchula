@@ -568,7 +568,7 @@ fn cargo_dependency(file: &str) -> patchula_manager::Dependency {
         source: Source::Crates,
         scheme: patchula_words::Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
         cooldown: None,

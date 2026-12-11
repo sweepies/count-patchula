@@ -175,7 +175,7 @@ impl Scan<'_, '_> {
             source: Source::ForgeTags,
             scheme: Scheme::Loose,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });
@@ -227,7 +227,7 @@ impl Scan<'_, '_> {
             source: Source::ForgeTags,
             scheme: Scheme::Loose,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });

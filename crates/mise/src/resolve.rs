@@ -16,6 +16,31 @@ pub trait Tree {
     fn paths(&self) -> Vec<&str>;
     /// The text already read at `path`, if any.
     fn text(&self, path: &str) -> Option<&str>;
+    /// What `path` is in the tree. Directories are the prefixes of the
+    /// tree's paths rather than entries of their own.
+    fn kind(&self, path: &str) -> EntryKind {
+        if self.paths().contains(&path) {
+            EntryKind::File
+        } else if path.is_empty()
+            || self
+                .paths()
+                .iter()
+                .any(|candidate| candidate.starts_with(&format!("{path}/")))
+        {
+            EntryKind::Dir
+        } else {
+            EntryKind::Missing
+        }
+    }
+}
+
+/// What a path in a repository tree is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    Link,
+    Missing,
 }
 
 impl Tree for BTreeMap<String, String> {
@@ -45,81 +70,239 @@ pub fn join_lexical(directory: &str, include: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The TOML files in `paths` that `include` names for a config in `directory`.
-/// mise accepts a file, a glob such as `tasks/*.toml`, or a directory, whose
-/// TOML files at any depth are task files, and `.` is the repository root. A
-/// directory walk skips hidden files and what mise reads as configuration
-/// (`walk_config`). A path that leaves the repository names nothing.
-pub fn included_files<'a>(
-    directory: &str,
-    include: &str,
-    paths: impl Iterator<Item = &'a str>,
-) -> Vec<&'a str> {
-    let Some(pattern) = join_lexical(directory, include) else {
-        return Vec::new();
-    };
-    let below = if pattern.is_empty() {
-        "**".to_owned()
-    } else {
-        format!("{pattern}/**")
-    };
-    let matcher = |glob: &str| {
-        globset::GlobBuilder::new(glob)
-            .literal_separator(true)
-            .build()
-            .ok()
-            .map(|glob| glob.compile_matcher())
-    };
-    let (Some(file), Some(directory)) = (matcher(&pattern), matcher(&below)) else {
-        return Vec::new();
-    };
-    // mise's walk prunes hidden directories as well as hidden files.
-    let configuration = |path: &str| {
-        let below = path
-            .strip_prefix(pattern.as_str())
-            .map_or(path, |below| below.trim_start_matches('/'));
-        below.split('/').any(|part| part.starts_with('.')) || paths::walk_config(below)
-    };
-    paths
-        .filter(|path| {
-            path.ends_with(".toml")
-                && (*path == pattern
-                    || ((file.is_match(path) || directory.is_match(path)) && !configuration(path)))
-        })
-        .collect()
+/// What kind of path one include entry must end at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Final {
+    File,
+    FileOrDir,
 }
 
-/// The task files a configuration rooted at `directory` reads from `paths`:
-/// with `includes`, the TOML files `included_files` finds and every other
-/// file below an included directory; without, every
-/// file below mise's default task directories. A TOML file there is a TOML
-/// task file, any other a file task, whose `#MISE` header
-/// (`task_header_entries`) can name tools.
-pub fn task_files_of<'a>(
+/// Join `include` onto `directory` the way the filesystem does, as far as a
+/// Git tree can tell: every intermediate component must be a directory, a
+/// symlink anywhere on the path refuses, and the end must be the kind mise
+/// requires. `..` is lexical only after the components before it exist as
+/// directories, which is what makes `file.toml/../x` impossible though the
+/// lexical answer exists.
+fn join_tree(
+    tree: &impl Tree,
+    directory: &str,
+    include: &str,
+    final_kind: Final,
+) -> Result<String, String> {
+    if include.starts_with(['/', '~']) || include.contains('\\') {
+        return Err("a path outside the repository".into());
+    }
+    let trailing = include.len() > 1 && include.ends_with('/');
+    let components: Vec<Component<'_>> = Path::new(include).components().collect();
+    let mut current = directory.trim_end_matches('/').to_owned();
+    let normal_count = components
+        .iter()
+        .filter(|component| matches!(component, Component::Normal(_)))
+        .count();
+    let mut seen_normal = 0;
+    for (index, component) in components.iter().enumerate() {
+        match component {
+            Component::Normal(part) => {
+                seen_normal += 1;
+                let part = part.to_str().unwrap_or_default();
+                current = if current.is_empty() {
+                    part.to_owned()
+                } else {
+                    format!("{current}/{part}")
+                };
+                let intermediate = index + 1 < components.len() || trailing;
+                if intermediate || seen_normal < normal_count {
+                    match tree.kind(&current) {
+                        EntryKind::Dir => {}
+                        EntryKind::Link => {
+                            return Err(format!("a symlink at {current}"));
+                        }
+                        EntryKind::File => {
+                            return Err(format!("{current}, which is a file, not a directory"));
+                        }
+                        EntryKind::Missing => {
+                            return Err(format!("{current}, which is missing"));
+                        }
+                    }
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if current.is_empty() {
+                    return Err("a path that leaves the repository".into());
+                }
+                current = current
+                    .rsplit_once('/')
+                    .map_or("", |(parent, _)| parent)
+                    .to_owned();
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("a path outside the repository".into());
+            }
+        }
+    }
+    match (tree.kind(&current), final_kind, trailing) {
+        (EntryKind::Link, _, _) => Err(format!("a symlink at {current}")),
+        (EntryKind::File, Final::File, false) => Ok(current),
+        (EntryKind::File, Final::FileOrDir, false) => Ok(current),
+        (EntryKind::Dir, Final::FileOrDir, _) => Ok(current),
+        (EntryKind::Dir, Final::File, false) => Err(format!("{current}, which is a directory")),
+        (_, Final::File, true) => Err(format!("{current}, which is no file")),
+        (EntryKind::Missing, _, _) => Err(format!("{current}, which is missing")),
+        (kind, _, _) => Err(format!("{current}, which is {kind:?}")),
+    }
+}
+
+fn globbed(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+/// The TOML files in `tree` that `include` names for a config in
+/// `directory`, and why an entry cannot be followed faithfully. A literal
+/// file or directory must exist with the filesystem's own component-wise
+/// resolution. A glob is reproduced only when every `..` leads it.
+pub fn included_files(
+    tree: &impl Tree,
+    directory: &str,
+    include: &str,
+) -> (Vec<String>, Option<String>) {
+    let refuse = |why: String| (Vec::new(), Some(format!("{include}: {why}")));
+    if templated(include) || include.contains("://") || include.contains("::") {
+        return refuse("not a literal local path".into());
+    }
+    let has_glob = globbed(include);
+    // A leading `..` climbs from the configuration's own directory, whose
+    // components a Git tree holds as directories; one after a named
+    // component depends on what that component is.
+    let climbs_back = Path::new(include)
+        .components()
+        .skip_while(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        .any(|component| matches!(component, Component::ParentDir));
+    if has_glob && climbs_back {
+        return refuse("a glob with `..` after a named folder".into());
+    }
+    if !has_glob {
+        return match join_tree(tree, directory, include, Final::FileOrDir) {
+            Ok(root) => {
+                let mut out = Vec::new();
+                if tree.kind(&root) == EntryKind::File {
+                    if root.ends_with(".toml") {
+                        out.push(root);
+                    }
+                } else {
+                    out.extend(
+                        tree.paths()
+                            .into_iter()
+                            .filter(|path| {
+                                path.ends_with(".toml")
+                                    && paths::walked(&root, path).is_some()
+                                    && (root.split('/').any(|part| part.starts_with('.'))
+                                        || !path.split('/').any(|part| part.starts_with('.')))
+                                    && !paths::walk_config(path)
+                            })
+                            .map(str::to_owned),
+                    );
+                    out.sort_by_key(|path| (path.matches('/').count(), path.clone()));
+                }
+                (out, None)
+            }
+            Err(why) if why.contains("symlink") || why.contains("leaves the repository") => {
+                refuse(why)
+            }
+            // mise's include glob simply matches nothing when a component is
+            // missing or a file where a directory would be; the inline tasks
+            // of the configuration still load.
+            Err(_) => (Vec::new(), None),
+        };
+    }
+    let Some(pattern) = join_lexical(directory, include) else {
+        return refuse("a path that leaves the repository".into());
+    };
+    // Every literal component before the first glob must exist as a
+    // directory. After that the glob matches tree entries directly.
+    // The component holding the glob is matched, not checked.
+    let literal = pattern.split(['*', '?', '[']).next().unwrap_or("");
+    let prefix = literal.rsplit_once('/').map_or("", |(prefix, _)| prefix);
+    if !prefix.is_empty() {
+        let mut check = String::new();
+        for part in prefix.split('/') {
+            check = if check.is_empty() {
+                part.to_owned()
+            } else {
+                format!("{check}/{part}")
+            };
+            match tree.kind(&check) {
+                EntryKind::Dir => {}
+                EntryKind::Link => return refuse(format!("a symlink at {check}")),
+                _ => return refuse(format!("{check}, which is no directory")),
+            }
+        }
+    }
+    let Some(matcher) = globset::GlobBuilder::new(&pattern)
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|glob| glob.compile_matcher())
+    else {
+        return refuse("a glob the Count does not read".into());
+    };
+    // A directory the glob matches is walked, as a named one is.
+    let below = globset::GlobBuilder::new(&format!("{pattern}/**"))
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|glob| glob.compile_matcher());
+    (
+        tree.paths()
+            .into_iter()
+            .filter(|path| {
+                path.ends_with(".toml")
+                    && tree.kind(path) == EntryKind::File
+                    && (matcher.is_match(path)
+                        || below.as_ref().is_some_and(|below| below.is_match(path)))
+                    && !path.split('/').any(|part| part.starts_with('.'))
+                    && !paths::walk_config(path)
+            })
+            .map(str::to_owned)
+            .collect(),
+        None,
+    )
+}
+
+/// The task files a configuration rooted at `directory` reads from `tree`,
+/// and why one of its explicit includes cannot be followed faithfully.
+pub fn task_files_of(
+    tree: &impl Tree,
     directory: &str,
     includes: Option<&[&str]>,
-    paths: &[&'a str],
-) -> Vec<&'a str> {
-    // Every file a walk of `root` loads; TOML ones only when `tomls`.
-    let below = |root: &str, tomls: bool| -> Vec<&'a str> {
-        paths
-            .iter()
+) -> (Vec<String>, Vec<String>) {
+    let below = |root: &str, tomls: bool| -> Vec<String> {
+        tree.paths()
+            .into_iter()
             .filter(|path| {
-                (tomls || !path.ends_with(".toml")) && paths::walked(root, path).is_some()
+                (tomls || !path.ends_with(".toml"))
+                    && tree.kind(path) == EntryKind::File
+                    && paths::walked(root, path).is_some()
             })
-            .copied()
+            .map(str::to_owned)
             .collect()
     };
     let mut out = BTreeSet::new();
+    let mut refusals = Vec::new();
     match includes {
         Some(includes) => {
             for include in includes {
-                // mise reads file tasks from an included directory only; an
-                // include that names a script names nothing.
-                if let Some(root) = join_lexical(directory, include) {
+                if !globbed(include)
+                    && let Ok(root) = join_tree(tree, directory, include, Final::FileOrDir)
+                    && tree.kind(&root) == EntryKind::Dir
+                {
                     out.extend(below(&root, false));
                 }
-                out.extend(included_files(directory, include, paths.iter().copied()));
+                let (tomls, refusal) = included_files(tree, directory, include);
+                out.extend(tomls);
+                if let Some(refusal) = refusal {
+                    refusals.push(format!("{directory} includes {refusal}"));
+                }
             }
         }
         None => {
@@ -130,7 +313,7 @@ pub fn task_files_of<'a>(
             }
         }
     }
-    out.into_iter().collect()
+    (out.into_iter().collect(), refusals)
 }
 
 /// Whether mise would render `text` as a template.
@@ -151,7 +334,7 @@ pub fn templated(text: &str) -> bool {
 ///
 /// The Count follows a literal relative path that stays in the repository,
 /// resolving `..` by name as `included_files` does for task includes.
-pub fn include_target(path: &str, include: &str) -> Result<String, String> {
+pub fn include_target(tree: &impl Tree, path: &str, include: &str) -> Result<String, String> {
     // A remote source may hold a login, which never reaches a report.
     let (scheme, rest) = ["git::", "oci::", "zip::"]
         .iter()
@@ -173,9 +356,9 @@ pub fn include_target(path: &str, include: &str) -> Result<String, String> {
         return refuse("a path outside the repository");
     }
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    match join_lexical(folder, include) {
-        Some(target) => Ok(target),
-        None => refuse("a path that leaves the repository"),
+    match join_tree(tree, folder, include, Final::File) {
+        Ok(target) => Ok(target),
+        Err(why) => refuse(&why),
     }
 }
 
@@ -183,19 +366,27 @@ pub fn include_target(path: &str, include: &str) -> Result<String, String> {
 /// in the order written: the repository path of a file the Count follows,
 /// or why he does not (`include_target`). mise takes one string or a list
 /// of strings (`deserialize_arr`); anything else it refuses.
-pub fn config_includes(path: &str, doc: &toml_edit::Table) -> Vec<Result<String, String>> {
-    let Some(include) = doc.get("include") else {
-        return Vec::new();
-    };
-    let entries: Option<Vec<&str>> = match include.as_value() {
+fn include_values(doc: &toml_edit::Table) -> Option<Option<Vec<&str>>> {
+    let include = doc.get("include")?;
+    Some(match include.as_value() {
         Some(Value::String(one)) => Some(vec![one.value().as_str()]),
         Some(Value::Array(many)) => many.iter().map(Value::as_str).collect(),
         _ => None,
+    })
+}
+
+pub fn config_includes(
+    tree: &impl Tree,
+    path: &str,
+    doc: &toml_edit::Table,
+) -> Vec<Result<String, String>> {
+    let Some(entries) = include_values(doc) else {
+        return Vec::new();
     };
     match entries {
         Some(entries) => entries
             .into_iter()
-            .map(|entry| include_target(path, entry))
+            .map(|entry| include_target(tree, path, entry))
             .collect(),
         None => vec![Err(format!(
             "{path} sets `include` to something other than a list of paths"
@@ -329,16 +520,6 @@ pub fn local_paths(
     Some(toml_edit::value(out))
 }
 
-/// The include path resolution a caller asks for. Extraction resolves task
-/// includes from the folder a configuration configures; checkout also takes
-/// a `conf.d` folder's own root, so every file either reading may need is
-/// present.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Base {
-    Config,
-    ConfigAndOwner,
-}
-
 /// The paths a partial tree's readable configurations name for a later
 /// fetch round.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -351,9 +532,8 @@ pub struct Wanted {
 
 /// The paths later fetch rounds must read, from the configurations whose
 /// text `tree` already has.
-pub fn wanted(tree: &impl Tree, base: Base) -> Wanted {
+pub fn wanted(tree: &impl Tree) -> Wanted {
     let layout = resolve(tree);
-    let paths = tree.paths();
     let mut out = Wanted::default();
     for (path, config) in &layout.configs {
         if !paths::tools_file(path) {
@@ -365,18 +545,12 @@ pub fn wanted(tree: &impl Tree, base: Base) -> Wanted {
             continue;
         };
         let includes: Vec<&str> = includes.iter().map(String::as_str).collect();
-        let mut roots = vec![config.root.as_str()];
-        if base == Base::ConfigAndOwner {
-            roots.push(config.owner_root.as_str());
-        }
+        let mut roots = vec![config.root.as_str(), config.owner_root.as_str()];
         roots.sort_unstable();
         roots.dedup();
         for root in roots {
-            out.task_files.extend(
-                task_files_of(root, Some(&includes), &paths)
-                    .into_iter()
-                    .map(str::to_owned),
-            );
+            out.task_files
+                .extend(task_files_of(tree, root, Some(&includes)).0);
         }
     }
     out
@@ -394,12 +568,17 @@ pub struct ConfigLayout {
     pub root: String,
     /// The root mise keeps its tool requests under.
     pub owner_root: String,
+    /// Its top-level include entries as written.
+    pub include_entries: Vec<String>,
     /// Its top-level includes, in the order written.
     pub includes: Vec<Result<String, String>>,
     /// Its `[task_config] includes`, when the key is an array.
     pub task_includes: Option<Vec<String>>,
     /// The TOML parse error, when the file has text but does not parse.
     pub parse_error: Option<String>,
+    monorepo_root: Option<bool>,
+    monorepo_lockfile: Option<bool>,
+    monorepo_config_roots: Option<Vec<String>>,
 }
 
 /// A TOML file that may include task files.
@@ -412,6 +591,8 @@ pub struct TaskIncluder {
     pub files: Vec<String>,
     /// Whether the file is unreadable or does not parse.
     pub broken: bool,
+    /// Why its explicit task includes cannot be followed faithfully.
+    pub include_refusals: Vec<String>,
     /// The TOML parse error, when the file has text but does not parse.
     pub parse_error: Option<String>,
 }
@@ -438,27 +619,10 @@ pub struct FragmentRole {
     pub shadowed: BTreeSet<String>,
 }
 
-/// How a file sits in the mise layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
-    /// A configuration mise loads by name.
-    NamedConfig,
-    /// A file a configuration names in top-level `include`.
-    Fragment,
-    /// A TOML task file a configuration includes.
-    TomlTaskFile,
-    /// A file task a configuration includes.
-    FileTask,
-    /// A TOML tool list no configuration reads as a task file, or a
-    /// `.tool-versions` list.
-    ToolList,
-    /// Not part of the mise layout.
-    Other,
-}
-
 /// The resolved layout of a tree.
 pub struct Layout {
     paths: BTreeSet<String>,
+    links: BTreeSet<String>,
     documents: BTreeMap<String, DocumentLayout>,
     /// Every configuration-shaped file, including local and `.miserc.toml`
     /// files. Which of them a consumer follows is its own decision.
@@ -498,34 +662,6 @@ impl Layout {
         self.memberships.get(path).map_or(&[], Vec::as_slice)
     }
 
-    /// How `path` sits in the layout.
-    pub fn classify(&self, path: &str) -> Class {
-        if paths::config_file(path) {
-            return Class::NamedConfig;
-        }
-        let memberships = self.memberships(path);
-        if memberships
-            .iter()
-            .any(|member| matches!(member, Membership::Fragment { .. }))
-        {
-            return Class::Fragment;
-        }
-        if memberships
-            .iter()
-            .any(|member| matches!(member, Membership::TaskFile { .. }))
-        {
-            return if path.ends_with(".toml") {
-                Class::TomlTaskFile
-            } else {
-                Class::FileTask
-            };
-        }
-        if path.ends_with(".toml") || path.rsplit('/').next() == Some(".tool-versions") {
-            return Class::ToolList;
-        }
-        Class::Other
-    }
-
     /// The task file mapping mise's extraction uses, among the includers
     /// `include` admits. The first includer in path order wins, and an
     /// includer that is itself a task file includes nothing.
@@ -559,10 +695,20 @@ impl Layout {
             }
             let named: Vec<&String> = layout.includes.iter().flatten().collect();
             // The configuration's own entries win, then later includes'.
-            let mut shadowed = self.declarations(config).cloned().unwrap_or_default();
+            let mut shadowed: BTreeSet<String> = self
+                .declarations(config)
+                .into_iter()
+                .flatten()
+                .map(|name| crate::lock_key(name))
+                .collect();
             for fragment in named.into_iter().rev() {
                 if !paths::loaded_by_name(fragment) && self.paths.contains(fragment) {
-                    let declared = self.declarations(fragment).cloned().unwrap_or_default();
+                    let declared: BTreeSet<String> = self
+                        .declarations(fragment)
+                        .into_iter()
+                        .flatten()
+                        .map(|name| crate::lock_key(name))
+                        .collect();
                     // A declaration is dead only where every configuration
                     // that includes the file shadows it.
                     fragments
@@ -608,20 +754,345 @@ impl Layout {
         })
     }
 
+    /// The monorepo root whose shared lockfile `config` writes, when the
+    /// nearest root above it enables monorepo lockfiles. With
+    /// `[monorepo] lockfile` unset, mise 2026.12 keeps colocated lockfiles.
+    fn monorepo_root(&self, config: &str) -> Option<(&str, &str)> {
+        let mut found: Option<(&str, &str, &ConfigLayout)> = None;
+        for (path, layout) in &self.configs {
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            if paths::local_config(leaf)
+                || paths::miserc(path)
+                || layout.monorepo_root != Some(true)
+            {
+                continue;
+            }
+            let root = layout.root.trim_end_matches('/');
+            let inside =
+                root.is_empty() || config == root || config.starts_with(&format!("{root}/"));
+            if inside && found.is_none_or(|(_, _, old)| layout.root.len() > old.root.len()) {
+                found = Some((root, path.as_str(), layout));
+            }
+        }
+        let (root, declaring, layout) = found?;
+        match layout.monorepo_lockfile {
+            Some(true) => Some((root, declaring)),
+            Some(false) => None,
+            // mise 2026.12's default is still the legacy colocated
+            // lockfile; the default flips only in 2027.6.
+            None => None,
+        }
+    }
+
+    /// The directory holding the shared lockfile of monorepo `root`:
+    /// `.config` when the root's own base configuration is `.config/mise.toml`,
+    /// otherwise the root.
+    fn monorepo_lock_dir(&self, root: &str, declaring: &str) -> String {
+        let direct = if root.is_empty() {
+            ".config/mise.toml".to_owned()
+        } else {
+            format!("{root}/.config/mise.toml")
+        };
+        if declaring == direct {
+            if root.is_empty() {
+                ".config".into()
+            } else {
+                format!("{root}/.config")
+            }
+        } else {
+            root.trim_end_matches('/').to_owned()
+        }
+    }
+
+    /// Every directory `patterns` names below `root`, when every one is a
+    /// form mise 2026.12 accepts and the Count can reproduce: relative,
+    /// without `..` or recursive globs, with `*` as the only wildcard, and
+    /// no symlink or missing directory on the path. A glob match counts as a
+    /// root only when it holds a mise configuration or one of mise's task
+    /// directories, as mise's expansion requires.
+    fn monorepo_roots(&self, root: &str, patterns: &[String]) -> Result<BTreeSet<String>, String> {
+        let mut out = BTreeSet::new();
+        let root = root.trim_end_matches('/');
+        for pattern in patterns {
+            if templated(pattern)
+                || pattern.starts_with(['/', '~'])
+                || pattern.contains('\\')
+                || Path::new(pattern).components().any(|component| {
+                    matches!(
+                        component,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+            {
+                return Err(format!(
+                    "config_roots entry {pattern} leaves the monorepo root"
+                ));
+            }
+            if pattern.contains("**") || pattern.contains(['?', '[']) {
+                return Err(format!(
+                    "config_roots entry {pattern} is a glob form the Count does not reproduce"
+                ));
+            }
+            let mut candidates = BTreeSet::new();
+            if pattern.contains('*') {
+                let full = if root.is_empty() {
+                    pattern.clone()
+                } else {
+                    format!("{root}/{pattern}")
+                };
+                let matcher = globset::GlobBuilder::new(&full)
+                    .literal_separator(true)
+                    .build()
+                    .map_err(|_| {
+                        format!("config_roots entry {pattern} is no glob the Count reads")
+                    })?
+                    .compile_matcher();
+                for path in &self.paths {
+                    let mut parent = path
+                        .rsplit_once('/')
+                        .map_or("", |(parent, _)| parent)
+                        .to_owned();
+                    loop {
+                        if matcher.is_match(&parent) {
+                            candidates.insert(parent.clone());
+                        }
+                        if parent.is_empty() {
+                            break;
+                        }
+                        parent = parent
+                            .rsplit_once('/')
+                            .map_or("", |(parent, _)| parent)
+                            .to_owned();
+                    }
+                }
+            } else {
+                // `.` and `./x` name the root and `x`, as mise reads them.
+                let trimmed = pattern.trim_end_matches('/');
+                let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
+                let trimmed = if trimmed == "." { "" } else { trimmed };
+                candidates.insert(if root.is_empty() {
+                    trimmed.to_owned()
+                } else if trimmed.is_empty() {
+                    root.to_owned()
+                } else {
+                    format!("{root}/{trimmed}")
+                });
+            }
+            for candidate in candidates {
+                // Rebuild the path component by component: every prefix must
+                // be a real directory, never a symlink or file.
+                let mut prefix = String::new();
+                let mut bad = None;
+                for part in candidate.split('/').filter(|part| !part.is_empty()) {
+                    prefix = if prefix.is_empty() {
+                        part.to_owned()
+                    } else {
+                        format!("{prefix}/{part}")
+                    };
+                    let exact = self.paths.iter().any(|path| path == &prefix);
+                    let below = self
+                        .paths
+                        .iter()
+                        .any(|path| path.starts_with(&format!("{prefix}/")));
+                    if self.links.contains(&prefix) {
+                        bad = Some(format!(
+                            "config root {candidate} passes through symlink {prefix}, which the Count does not follow"
+                        ));
+                        break;
+                    }
+                    if exact {
+                        bad = Some(format!(
+                            "config root {candidate} passes through file {prefix}"
+                        ));
+                        break;
+                    }
+                    if !below {
+                        bad = Some(format!("config root {candidate} is missing"));
+                        break;
+                    }
+                }
+                if let Some(bad) = bad {
+                    return Err(bad);
+                }
+                let has_config = self.configs.keys().any(|path| {
+                    paths::config_root(path).map(|root| root.trim_end_matches('/'))
+                        == Some(candidate.as_str())
+                });
+                let has_tasks = self.paths.iter().any(|path| {
+                    [".mise/tasks", "mise-tasks"]
+                        .iter()
+                        .any(|tasks| path.starts_with(&format!("{candidate}/{tasks}/")))
+                });
+                if has_config || has_tasks {
+                    out.insert(candidate);
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err("[monorepo].config_roots did not match any config roots".into());
+        }
+        Ok(out)
+    }
+
+    /// Why the monorepo layout around `config` cannot be reproduced for a
+    /// lock lookup or maintenance run. mise routes every descendant to the
+    /// root lock once `[monorepo] lockfile = true`, but which descendants'
+    /// declarations that lock contains depends on the cwd-dependent union;
+    /// the Count runs at the root, so only the root and its listed config
+    /// roots may write it here.
+    pub fn monorepo_refusal(&self, config: &str) -> Option<String> {
+        self.monorepo_place(config).err().map(|(why, _)| why)
+    }
+
+    /// Why the shared lockfile the configuration at `config` would write
+    /// cannot be regenerated from the monorepo root. A configuration no
+    /// `config_roots` entry covers is none: mise run at the root does not
+    /// read it, so the lock holds the root's and the listed projects' tools
+    /// whatever it declares.
+    pub fn monorepo_lock_refusal(&self, config: &str) -> Option<String> {
+        match self.monorepo_place(config) {
+            Err((why, false)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// `Err` with the reason the layout around `config` is not reproduced,
+    /// and whether that is only that no `config_roots` entry covers it.
+    fn monorepo_place(&self, config: &str) -> Result<(), (String, bool)> {
+        let refuse = |why: String| Err((why, false));
+        let mut applicable = Vec::new();
+        for (path, layout) in &self.configs {
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            if paths::local_config(leaf)
+                || paths::miserc(path)
+                || layout.monorepo_root != Some(true)
+            {
+                continue;
+            }
+            let root = layout.root.trim_end_matches('/');
+            if root.is_empty() || config == root || config.starts_with(&format!("{root}/")) {
+                applicable.push((root, path.as_str(), layout));
+            }
+        }
+        applicable.sort_by_key(|(root, _, _)| root.len());
+        let [(root, declaring, layout)] = applicable.as_slice() else {
+            return if applicable.len() > 1 {
+                refuse(format!(
+                    "{config} sits below nested monorepo roots, whose union the Count does not reproduce"
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        if layout.monorepo_lockfile != Some(true) {
+            return Ok(());
+        }
+        let leaf = declaring.rsplit('/').next().unwrap_or(declaring);
+        if paths::lockfile_of(declaring)
+            .and_then(|lock| {
+                paths::LockName::parse(lock.rsplit('/').next().unwrap_or(&lock))
+                    .map(|name| name.env().is_some())
+            })
+            .unwrap_or(false)
+            || paths::local_config(leaf)
+        {
+            return refuse(format!(
+                "{declaring} declares a monorepo root in a local or environment configuration, whose overlay the Count does not reproduce"
+            ));
+        }
+        let monorepo_elsewhere = self.configs.iter().any(|(path, other)| {
+            path.as_str() != *declaring
+                && other.root.trim_end_matches('/') == *root
+                && (other.monorepo_root.is_some()
+                    || other.monorepo_lockfile.is_some()
+                    || other.monorepo_config_roots.is_some())
+        });
+        if monorepo_elsewhere {
+            return refuse(format!(
+                "monorepo settings at {root} are layered across configurations, which the Count does not reproduce"
+            ));
+        }
+        let Some(patterns) = &layout.monorepo_config_roots else {
+            return refuse(format!(
+                "{declaring} enables a monorepo lockfile without [monorepo].config_roots"
+            ));
+        };
+        if patterns.is_empty() {
+            return refuse(format!("{declaring} has an empty [monorepo].config_roots"));
+        }
+        let roots = match self.monorepo_roots(root, patterns) {
+            Ok(roots) => roots,
+            Err(why) => return refuse(format!("{declaring}: {why}")),
+        };
+        let owned = paths::config_root(config)
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        // mise run at the root reads a listed project's own configuration
+        // and none in a folder below it.
+        if owned != *root && !roots.iter().any(|listed| owned == listed) {
+            return Err((
+                format!(
+                    "{config} is below monorepo root {root} but outside its config_roots; whether mise locks it there depends on the directory mise ran from"
+                ),
+                true,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Where the configuration at `path` locks its tools, through the
+    /// monorepo root that applies or beside itself as mise places it.
+    pub fn config_lockfile(&self, path: &str) -> Option<String> {
+        let ordinary = paths::lockfile_of(path)?;
+        let Some((root, declaring)) = self.monorepo_root(path) else {
+            return Some(ordinary);
+        };
+        let leaf = ordinary.rsplit('/').next().unwrap_or(&ordinary);
+        let dir = self.monorepo_lock_dir(root, declaring);
+        Some(if dir.is_empty() {
+            leaf.to_owned()
+        } else {
+            format!("{dir}/{leaf}")
+        })
+    }
+
+    /// The configurations whose tools `lockfile` records.
+    pub fn writers<'a>(&'a self, lockfile: &str) -> Vec<&'a str> {
+        self.configs
+            .keys()
+            .filter(|path| self.config_lockfile(path).as_deref() == Some(lockfile))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Where `mise lock` runs for `lockfile`: the monorepo root for a
+    /// shared monorepo lockfile, so mise's own union loads the configured
+    /// sibling projects, otherwise the deepest root of its writers.
+    pub fn lockfile_run_directory(&self, lockfile: &str) -> Option<String> {
+        let writers = self.writers(lockfile);
+        if let Some((root, _)) = writers.iter().find_map(|config| self.monorepo_root(config)) {
+            return Some(root.trim_end_matches('/').to_owned());
+        }
+        writers
+            .iter()
+            .filter_map(|path| paths::config_root(path))
+            .map(|root| root.trim_end_matches('/'))
+            .max_by_key(|root| root.len())
+            .map(str::to_owned)
+    }
+
     /// The lockfiles of the configurations that include `path`, plus
     /// `path`'s own when mise reads tools from it by name.
     pub fn lockfiles(&self, path: &str) -> BTreeSet<String> {
-        let configs = self
-            .memberships(path)
-            .iter()
-            .filter_map(|member| match member {
-                Membership::Fragment { config, .. } => Some(config.as_str()),
-                Membership::TaskFile { .. } => None,
-            });
+        let configs = self.memberships(path).iter().map(|member| match member {
+            Membership::Fragment { config, .. } | Membership::TaskFile { config } => {
+                config.as_str()
+            }
+        });
         configs
             .chain([path])
             .filter(|config| paths::tools_file(config))
-            .filter_map(paths::lockfile_of)
+            .filter_map(|config| self.config_lockfile(config))
             .collect()
     }
 }
@@ -630,6 +1101,16 @@ impl Layout {
 pub fn resolve(tree: &impl Tree) -> Layout {
     let all = tree.paths();
     let paths: BTreeSet<String> = all.iter().map(|path| (*path).to_owned()).collect();
+    let links: BTreeSet<String> = all
+        .iter()
+        .filter(|path| tree.kind(path) == EntryKind::Link)
+        .map(|path| (*path).to_owned())
+        .collect();
+    let text_of = |path: &str| {
+        (tree.kind(path) != EntryKind::Link)
+            .then(|| tree.text(path))
+            .flatten()
+    };
     let mut documents = BTreeMap::new();
     let mut configs = BTreeMap::new();
     let mut includers = BTreeMap::new();
@@ -640,23 +1121,47 @@ pub fn resolve(tree: &impl Tree) -> Layout {
         if !paths::config_file(path) {
             continue;
         }
-        let text = tree.text(path);
+        let text = text_of(path);
         let parsed = text.and_then(|text| Document::parse(text).ok());
         let parse_error = text.and_then(|text| Document::parse(text).err().map(|e| e.to_string()));
         let includes = parsed
             .as_ref()
-            .map(|doc| config_includes(path, doc.as_table()))
+            .map(|doc| config_includes(tree, path, doc.as_table()))
             .unwrap_or_default();
+        let include_entries = parsed
+            .as_ref()
+            .and_then(|doc| include_values(doc.as_table()).and_then(|entries| entries))
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         configs.insert(
             (*path).to_owned(),
             ConfigLayout {
                 root: paths::config_root(path).unwrap_or_default().to_owned(),
                 owner_root: paths::owner_root(path).unwrap_or_default().to_owned(),
+                include_entries,
                 includes,
                 task_includes: parsed
                     .as_ref()
                     .and_then(|doc| task_includes(doc.as_table())),
                 parse_error,
+                monorepo_root: parsed.as_ref().and_then(|doc| {
+                    doc.get("monorepo_root")
+                        .or_else(|| doc.get("experimental_monorepo_root"))?
+                        .as_bool()
+                }),
+                monorepo_lockfile: parsed
+                    .as_ref()
+                    .and_then(|doc| doc.get("monorepo")?.get("lockfile")?.as_bool()),
+                monorepo_config_roots: parsed.as_ref().and_then(|doc| {
+                    doc.get("monorepo")?
+                        .get("config_roots")?
+                        .as_array()?
+                        .iter()
+                        .map(|value| value.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                }),
             },
         );
     }
@@ -671,7 +1176,7 @@ pub fn resolve(tree: &impl Tree) -> Layout {
         if !path.ends_with(".toml") && !fragments.contains(*path) {
             continue;
         }
-        let text = tree.text(path);
+        let text = text_of(path);
         let parsed = text.and_then(|text| Document::parse(text).ok());
         let parse_error = text.and_then(|text| Document::parse(text).err().map(|e| e.to_string()));
         if let Some(doc) = &parsed {
@@ -706,8 +1211,8 @@ pub fn resolve(tree: &impl Tree) -> Layout {
             let directory = paths::config_root(path)
                 .unwrap_or_else(|| path.rsplit_once('/').map_or("", |(directory, _)| directory))
                 .to_owned();
-            let files = if broken || !reads {
-                Vec::new()
+            let (files, include_refusals) = if broken || !reads {
+                (Vec::new(), Vec::new())
             } else {
                 let include_refs: Vec<&str> = includes
                     .as_deref()
@@ -716,10 +1221,7 @@ pub fn resolve(tree: &impl Tree) -> Layout {
                     .map(String::as_str)
                     .collect();
                 let include_slice = includes.as_ref().map(|_| include_refs.as_slice());
-                task_files_of(&directory, include_slice, &all)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
+                task_files_of(tree, &directory, include_slice)
             };
             includers.insert(
                 (*path).to_owned(),
@@ -728,6 +1230,7 @@ pub fn resolve(tree: &impl Tree) -> Layout {
                     includes,
                     files,
                     broken,
+                    include_refusals,
                     parse_error: parse_error.clone(),
                 },
             );
@@ -740,18 +1243,18 @@ pub fn resolve(tree: &impl Tree) -> Layout {
     // intersection extraction uses.
     for (config, layout) in &configs {
         let named: Vec<&String> = layout.includes.iter().flatten().collect();
-        let mut shadowed = documents
+        let mut shadowed: BTreeSet<String> = documents
             .get(config)
-            .map(|doc| doc.tools.clone())
+            .map(|doc| doc.tools.iter().map(|name| crate::lock_key(name)).collect())
             .unwrap_or_default();
         let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for fragment in named.into_iter().rev() {
             if !paths.contains(fragment) {
                 continue;
             }
-            let declared = documents
+            let declared: BTreeSet<String> = documents
                 .get(fragment)
-                .map(|doc| doc.tools.clone())
+                .map(|doc| doc.tools.iter().map(|name| crate::lock_key(name)).collect())
                 .unwrap_or_default();
             seen.entry(fragment.clone())
                 .and_modify(|dead| dead.retain(|name| shadowed.contains(name)))
@@ -770,6 +1273,7 @@ pub fn resolve(tree: &impl Tree) -> Layout {
     }
     let mut layout = Layout {
         paths,
+        links,
         documents,
         configs,
         includers,
@@ -804,7 +1308,11 @@ mod tests {
             "other/nested/b.toml",
         ];
         let found = |directory: &str, include: &str| {
-            included_files(directory, include, paths.iter().copied())
+            let tree: BTreeMap<_, _> = paths
+                .iter()
+                .map(|path| (path.to_string(), String::new()))
+                .collect();
+            included_files(&tree, directory, include).0
         };
         assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
         assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
@@ -838,7 +1346,11 @@ mod tests {
             "README.md",
         ];
         let found = |directory: &str, include: &str| {
-            included_files(directory, include, paths.iter().copied())
+            let tree: BTreeMap<_, _> = paths
+                .iter()
+                .map(|path| (path.to_string(), String::new()))
+                .collect();
+            included_files(&tree, directory, include).0
         };
         let everything = ["tasks.toml", "sub/deep/more.toml"];
         assert_eq!(found("", "."), everything);
@@ -868,13 +1380,145 @@ mod tests {
             "tasks/.hidden/x.toml",
         ];
         assert_eq!(
-            included_files("", "tasks", paths.into_iter()),
+            {
+                let tree: BTreeMap<_, _> = paths
+                    .iter()
+                    .map(|path| (path.to_string(), String::new()))
+                    .collect();
+                included_files(&tree, "", "tasks").0
+            },
             [
                 "tasks/build.toml",
                 "tasks/mise.prod.toml",
                 "tasks/mise/tools.toml",
                 "tasks/sub/mise/config.toml",
             ]
+        );
+    }
+
+    struct KindTree {
+        files: BTreeMap<String, String>,
+        links: BTreeSet<String>,
+    }
+    impl Tree for KindTree {
+        fn paths(&self) -> Vec<&str> {
+            self.files
+                .keys()
+                .chain(self.links.iter())
+                .map(String::as_str)
+                .collect()
+        }
+        fn text(&self, path: &str) -> Option<&str> {
+            self.files.get(path).map(String::as_str)
+        }
+        fn kind(&self, path: &str) -> EntryKind {
+            if self.links.contains(path) {
+                EntryKind::Link
+            } else if self.files.contains_key(path) {
+                EntryKind::File
+            } else if path.is_empty()
+                || self
+                    .paths()
+                    .iter()
+                    .any(|candidate| candidate.starts_with(&format!("{path}/")))
+            {
+                EntryKind::Dir
+            } else {
+                EntryKind::Missing
+            }
+        }
+    }
+
+    /// Includes resolve like the filesystem: a file cannot be an
+    /// intermediate directory, a trailing slash cannot make it one, and a
+    /// symlink on the path refuses rather than resolving lexically.
+    #[test]
+    fn includes_follow_tree_entry_kinds_not_lexical_paths() {
+        let tree = KindTree {
+            files: ["file.toml", "x.toml", "dir/x.toml"]
+                .into_iter()
+                .map(|path| (path.to_owned(), String::new()))
+                .collect(),
+            links: ["link"].into_iter().map(str::to_owned).collect(),
+        };
+        let found = |include| included_files(&tree, "", include);
+        assert_eq!(found("dir/x.toml").0, ["dir/x.toml"]);
+        assert_eq!(found("dir/").0, ["dir/x.toml"]);
+        assert_eq!(found("file.toml/../x.toml"), (Vec::new(), None));
+        assert_eq!(found("file.toml/"), (Vec::new(), None));
+        assert!(found("link/../x.toml").1.is_some());
+        assert!(found("dir/../x.toml").1.is_none());
+        assert_eq!(found("dir/../x.toml").0, ["x.toml"]);
+        assert!(found("*/../x.toml").1.is_some());
+    }
+
+    /// A reproducible monorepo lock covers the root and its listed config
+    /// roots; a package outside them fails closed because real mise's union
+    /// depends on the directory it ran from.
+    #[test]
+    fn monorepo_locks_fail_closed_outside_reproducible_config_roots() {
+        let root =
+            "monorepo_root = true\n[monorepo]\nconfig_roots = [\"packages/*\"]\nlockfile = true\n";
+        let tree: BTreeMap<_, _> = [
+            ("mise.toml", root),
+            ("packages/api/mise.toml", "[tools]\n"),
+            ("packages/web/mise.toml", "[tools]\n"),
+            ("other/mise.toml", "[tools]\n"),
+        ]
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text.to_owned()))
+        .collect();
+        let layout = resolve(&tree);
+        assert_eq!(layout.monorepo_refusal("mise.toml"), None);
+        assert_eq!(layout.monorepo_refusal("packages/api/mise.toml"), None);
+        assert!(
+            layout
+                .monorepo_refusal("other/mise.toml")
+                .is_some_and(|why| why.contains("outside its config_roots"))
+        );
+    }
+
+    /// Missing, escaping and symlinked config roots are not guessed at.
+    #[test]
+    fn monorepo_config_roots_fail_closed_when_not_reproducible() {
+        for roots in [
+            "[]",
+            "[\"packages/missing\"]",
+            "[\"../packages\"]",
+            "[\"packages/**\"]",
+        ] {
+            let text = format!(
+                "monorepo_root = true\n[monorepo]\nconfig_roots = {roots}\nlockfile = true\n"
+            );
+            let tree: BTreeMap<_, _> = [
+                ("mise.toml", text.as_str()),
+                ("packages/api/mise.toml", "[tools]\n"),
+            ]
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .collect();
+            assert!(
+                resolve(&tree).monorepo_refusal("mise.toml").is_some(),
+                "{roots}"
+            );
+        }
+        let tree = KindTree {
+            files: [
+                (
+                    "mise.toml",
+                    "monorepo_root = true\n[monorepo]\nconfig_roots = [\"packages\"]\nlockfile = true\n",
+                ),
+                ("mise.lock", ""),
+            ]
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .collect(),
+            links: ["packages"].into_iter().map(str::to_owned).collect(),
+        };
+        assert!(
+            resolve(&tree)
+                .monorepo_refusal("mise.toml")
+                .is_some_and(|why| why.contains("symlink"))
         );
     }
 }

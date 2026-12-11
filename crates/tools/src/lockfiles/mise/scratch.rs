@@ -46,6 +46,22 @@ impl patchula_mise::resolve::Tree for LayoutTree<'_> {
         });
         Some(text.as_str())
     }
+    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
+        use patchula_mise::resolve::EntryKind;
+        match self.baseline.get(path) {
+            Some(file) if file.mode == "120000" => EntryKind::Link,
+            Some(_) => EntryKind::File,
+            None if path.is_empty()
+                || self
+                    .paths
+                    .iter()
+                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
+            {
+                EntryKind::Dir
+            }
+            None => EntryKind::Missing,
+        }
+    }
 }
 
 /// The scratch tree for one lockfile.
@@ -259,11 +275,17 @@ fn config(
     let mut monorepo_out = None;
     let mut task_config_out = None;
     let mut tasks_out = None;
+    let mut templates_out = None;
     for (key, item) in doc.iter() {
         match patchula_mise::keys::class(key) {
             patchula_mise::keys::Key::Tools | patchula_mise::keys::Key::Include => {}
             patchula_mise::keys::Key::Monorepo => {
-                if key == "monorepo_root" {
+                // mise still reads the deprecated spelling as the flag.
+                // The current spelling wins over the deprecated one, as
+                // the layout resolver reads them.
+                if key == "monorepo_root"
+                    || (key == "experimental_monorepo_root" && doc.get("monorepo_root").is_none())
+                {
                     monorepo_root = item.as_bool();
                 } else if key == "monorepo" {
                     monorepo_out = item.as_table_like().and_then(|monorepo| {
@@ -293,19 +315,42 @@ fn config(
                     let mut written = toml_edit::Table::new();
                     written.set_implicit(true);
                     for (task, item) in tasks.iter().filter(|(task, _)| !templated(task)) {
-                        if let Some(tools) =
-                            item.get("tools").and_then(|tools| task_tools(tools, keep))
-                        {
+                        let tools = item.get("tools").and_then(|tools| task_tools(tools, keep));
+                        let extends = item.get("extends").and_then(toml_edit::Item::as_str);
+                        if tools.is_some() || extends.is_some_and(|name| !templated(name)) {
                             let mut table = toml_edit::Table::new();
-                            table.insert("tools", tools);
+                            if let Some(extends) = extends.filter(|name| !templated(name)) {
+                                table.insert("extends", toml_edit::value(extends));
+                            }
+                            if let Some(tools) = tools {
+                                table.insert("tools", tools);
+                            }
                             written.insert(task, toml_edit::Item::Table(table));
                         }
                     }
                     written
                 });
             }
-            patchula_mise::keys::Key::TaskTemplates
-            | patchula_mise::keys::Key::Env
+            patchula_mise::keys::Key::TaskTemplates => {
+                templates_out = item.as_table_like().map(|templates| {
+                    let mut written = toml_edit::Table::new();
+                    written.set_implicit(true);
+                    for (template, item) in templates
+                        .iter()
+                        .filter(|(template, _)| !templated(template))
+                    {
+                        let mut table = toml_edit::Table::new();
+                        if let Some(tools) =
+                            item.get("tools").and_then(|tools| task_tools(tools, keep))
+                        {
+                            table.insert("tools", tools);
+                        }
+                        written.insert(template, toml_edit::Item::Table(table));
+                    }
+                    written
+                });
+            }
+            patchula_mise::keys::Key::Env
             | patchula_mise::keys::Key::Settings
             | patchula_mise::keys::Key::Inert
             | patchula_mise::keys::Key::Unknown => {}
@@ -322,23 +367,29 @@ fn config(
             );
         }
         let mut table = toml_edit::Table::new();
-        // The first declaration of a name is the one mise keeps, whether or
-        // not the tree writes it.
+        // The first configuration layer that declares a canonical name is
+        // the one mise keeps, whether or not the tree writes it. Two
+        // spellings in one layer both stay: mise reads them together, and
+        // the lock reader refuses their ambiguity rather than guessing.
         let mut declared = BTreeSet::new();
         for tools in parts
             .iter()
             .filter_map(|part| part.get("tools").and_then(toml_edit::Item::as_table_like))
         {
+            let mut layer = BTreeSet::new();
             for (name, spec) in tools.iter() {
-                if !declared.insert(name.to_owned()) {
+                let key = patchula_mise::lock_key(name);
+                if declared.contains(&key) {
                     continue;
                 }
+                layer.insert(key);
                 let Some(value) = decoded(spec) else { continue };
                 let spec = toml_edit::Item::Value(value);
                 if !templated(name) && keep(name, &spec) {
                     table.insert(name, spec);
                 }
             }
+            declared.extend(layer);
         }
         if !table.is_empty() {
             tools_out = Some(table);
@@ -358,6 +409,9 @@ fn config(
         table.insert("includes", includes);
         out["task_config"] = toml_edit::Item::Table(table);
     }
+    if let Some(written) = templates_out {
+        out["task_templates"] = toml_edit::Item::Table(written);
+    }
     if let Some(written) = tasks_out {
         out["tasks"] = toml_edit::Item::Table(written);
     }
@@ -371,9 +425,16 @@ fn task_file(text: &str, keep: &mut Keep<'_>) -> Result<String, String> {
         .into_mut();
     let mut out = toml_edit::DocumentMut::new();
     for (task, item) in doc.iter().filter(|(task, _)| !templated(task)) {
-        if let Some(tools) = item.get("tools").and_then(|tools| task_tools(tools, keep)) {
+        let tools = item.get("tools").and_then(|tools| task_tools(tools, keep));
+        let extends = item.get("extends").and_then(toml_edit::Item::as_str);
+        if tools.is_some() || extends.is_some_and(|name| !templated(name)) {
             let mut table = toml_edit::Table::new();
-            table.insert("tools", tools);
+            if let Some(extends) = extends.filter(|name| !templated(name)) {
+                table.insert("extends", toml_edit::value(extends));
+            }
+            if let Some(tools) = tools {
+                table.insert("tools", tools);
+            }
             out.insert(task, toml_edit::Item::Table(table));
         }
     }
@@ -383,7 +444,8 @@ fn task_file(text: &str, keep: &mut Keep<'_>) -> Result<String, String> {
 /// A file task as the scratch tree writes it: a `#MISE tools` header line
 /// with the tools its header entries make together, and no body. An entry
 /// that does not parse makes mise refuse every task, so the header keeps
-/// one that does not parse either. `None` for a file without tools.
+/// one that does not parse either. The template it extends stays named.
+/// `None` for a file with neither.
 fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
     let entries = patchula_mise::tasks::task_header_entries(text);
     if entries.is_empty() {
@@ -423,10 +485,33 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
             }
         }
     }
-    let tools = task_tools(&toml_edit::Item::Table(tools), keep)?;
-    let line = tools.to_string();
-    // A value that spans lines would leave the header.
-    (!line.contains('\n')).then(|| format!("#!/bin/sh\n#MISE tools = {}\n", line.trim()))
+    // The template the task extends gives it tools too, a later entry's
+    // over an earlier one's.
+    let extends = headers
+        .iter()
+        .rev()
+        .find_map(|header| header.get("extends").and_then(toml_edit::Item::as_str))
+        .filter(|name| !templated(name));
+    let tools = task_tools(&toml_edit::Item::Table(tools), keep);
+    if tools.is_none() && extends.is_none() {
+        return None;
+    }
+    let mut out = String::from("#!/bin/sh\n");
+    for (key, value) in [
+        ("tools", tools.map(|tools| tools.to_string())),
+        (
+            "extends",
+            extends.map(|extends| toml_edit::value(extends).to_string()),
+        ),
+    ] {
+        let Some(value) = value else { continue };
+        // A value that spans lines would leave the header.
+        if value.contains('\n') {
+            return None;
+        }
+        out.push_str(&format!("#MISE {key} = {}\n", value.trim()));
+    }
+    Some(out)
 }
 
 /// The text of each file the configuration at `path` names in `include`,
@@ -442,7 +527,12 @@ fn fragments(
     text_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
     let doc = toml_edit::Document::parse(text).ok()?;
-    patchula_mise::resolve::config_includes(path, doc.as_table())
+    let probe = BTreeMap::from([
+        ("config/tools.toml".to_owned(), "[tools]\n".to_owned()),
+        ("config/settings.toml".to_owned(), "[settings]\n".to_owned()),
+        ("config/broken.toml".to_owned(), "[tools\n".to_owned()),
+    ]);
+    patchula_mise::resolve::config_includes(&probe, path, doc.as_table())
         .into_iter()
         .map(|named| {
             let text = text_of(&named.ok()?)?;
@@ -709,7 +799,7 @@ pub(in crate::lockfiles) async fn tree(
     let mut found: Vec<(String, toml_edit::Item)> = Vec::new();
     {
         let mut collect = |name: &str, spec: &toml_edit::Item| {
-            if selected.contains(&lock_key(name)) {
+            if selected.contains(&patchula_mise::lock_key(name)) {
                 found.push((name.to_owned(), spec.clone()));
             }
             false
@@ -860,7 +950,7 @@ pub(super) async fn list_tree(
             .unwrap_or_else(|_| baseline[path].content.to_string());
         for (name, pin) in pins(path, &text)? {
             if let Pin::Spec(spec) = pin
-                && selected.contains(&lock_key(&name))
+                && selected.contains(&patchula_mise::lock_key(&name))
             {
                 admitted(&name, &spec).await?;
                 let spec = toml_edit::Item::Value(decoded(&spec).ok_or("unreadable declaration")?);

@@ -124,12 +124,14 @@ On top of that, each tool keeps the rule like this:
   rebuilt from what its TOML decodes to, so mise reads exactly the strings the
   Count checked: none holds a template, a key included, and none is a `path:`
   version or `path` selector, and each tool argument is admitted. Every
-  include and `config_roots` path must resolve, lexically, inside the
-  repository from each directory mise may resolve it from (the configured
-  directory, a `conf.d` folder's own folder and the configuration's folder)
-  and stay out of mise's sidecar directory: no template, URL, remote source,
-  absolute or `~` path, brace alternative, `..` above the repository or after
-  a glob, so one that would leave the copy names nothing. A committed entry
+  include and `config_roots` path resolves component by component through the
+  tree entries the Count knows, never through a symlink, inside the repository
+  from each directory mise may resolve it from (the configured directory, a
+  `conf.d` folder's own folder and the configuration's folder) and stays out
+  of mise's sidecar directory: no template, URL, remote source, absolute or
+  `~` path, brace alternative, `..` above the repository or after a glob. A
+  path that does not meet those rules names nothing or fails the affected
+  lookup rather than being approximated. A committed entry
   handed to mise must record a backend its name picks, with no options in
   brackets, and no URL with a login, which mise would download as recorded to
   check a weak checksum where it trusts the lockfile, which safe mode keeps it

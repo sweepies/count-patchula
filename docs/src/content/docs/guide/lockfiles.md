@@ -48,9 +48,12 @@ configuration that includes it, below the configuration's own and below those
 of a file included after it, as mise merges them, and mise locks them where
 it would. A configuration with an `include` the Count does not follow (see
 [mise lookups](/guide/sources/#mise-lookups)) declares no tool in the copy.
-A task `includes` or `config_roots` path that would leave the repository, such as one
-climbing out with `..`, names nothing there, as it names no task file to the
-mise manager, and so does one into mise's sidecar directory; a tool installed
+A task `includes` or `config_roots` path resolves component by component
+rather than lexically. One that would leave the repository, pass through a
+symlink, or put `..` after a named folder in a glob is not reproduced: the affected lookup or
+lock fails closed rather than guessing where mise's cwd-dependent rules would
+put the tool. A missing or file intermediate component matches no task file,
+as it does for mise; a tool installed
 from a `path:` version, or declaring an option safe mode refuses
 (`install_env`, an `http:` tool's `version_expr`, `version_date_expr`,
 `version_date_next_expr` or `checksum_expr`, or a `file://` URL), fails the

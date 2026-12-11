@@ -25,6 +25,7 @@ pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 struct CheckoutTree<'a> {
     paths: Vec<&'a str>,
     texts: BTreeMap<&'a str, String>,
+    links: BTreeSet<&'a str>,
 }
 
 impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
@@ -33,6 +34,23 @@ impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
     }
     fn text(&self, path: &str) -> Option<&str> {
         self.texts.get(path).map(String::as_str)
+    }
+    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
+        use patchula_mise::resolve::EntryKind;
+        if self.links.contains(path) {
+            EntryKind::Link
+        } else if self.paths.contains(&path) {
+            EntryKind::File
+        } else if path.is_empty()
+            || self
+                .paths
+                .iter()
+                .any(|candidate| candidate.starts_with(&format!("{path}/")))
+        {
+            EntryKind::Dir
+        } else {
+            EntryKind::Missing
+        }
     }
 }
 
@@ -353,9 +371,12 @@ impl Runner {
             let tree = CheckoutTree {
                 paths: listed.keys().copied().collect(),
                 texts,
+                links: listed
+                    .iter()
+                    .filter_map(|(path, (mode, _, _))| (*mode == SYMLINK_MODE).then_some(*path))
+                    .collect(),
             };
-            let wanted =
-                patchula_mise::resolve::wanted(&tree, patchula_mise::resolve::Base::ConfigAndOwner);
+            let wanted = patchula_mise::resolve::wanted(&tree);
             let mut included = BTreeMap::new();
             for path in wanted.fragments.iter().chain(&wanted.task_files) {
                 if !listed.contains_key(path.as_str())

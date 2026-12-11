@@ -143,7 +143,7 @@ impl Scan<'_, '_> {
                 source: Source::Pypi,
                 scheme: Scheme::Pep440,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
                 subpath: None,
                 registry: None,
             });
@@ -202,7 +202,7 @@ impl Scan<'_, '_> {
                 source: Source::Pypi,
                 scheme: Scheme::Poetry,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
                 subpath: None,
                 registry: None,
             });
@@ -350,7 +350,7 @@ fn python_version(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }]

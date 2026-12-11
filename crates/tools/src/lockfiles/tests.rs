@@ -20,7 +20,9 @@ fn job(
     update: &Update,
     snapshot: &Snapshot,
 ) -> Result<Option<Job>, String> {
-    contract::job(dep, update, &snapshot.paths)
+    Ok(contract::job(dep, update, &snapshot.paths)?
+        .into_iter()
+        .next())
 }
 
 /// `validate_targets` for a plan's work, as callers held it; it reads no
@@ -8093,9 +8095,19 @@ async fn lock_task_file_tool(
         .dependencies
         .into_iter()
         .find(|d| d.name == "node")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{config_path} includes {include}: no tool read"));
     assert_eq!(dep.file, task_file);
-    assert_eq!(dep.included_by.as_deref(), Some(config_path));
+    let implied = task_file
+        .rsplit_once('/')
+        .map_or("mise.lock".to_owned(), |(dir, _)| {
+            format!("{dir}/mise.lock")
+        });
+    assert!(
+        dep.lockfiles.iter().any(|lock| lock == lock_path)
+            || (dep.lockfiles.is_empty() && implied == lock_path),
+        "{:?} does not reach {lock_path}",
+        dep.lockfiles
+    );
     let update = Update {
         new_version: Some("24.0.0".into()),
         new_value: Some("24.0.0".into()),
@@ -8149,6 +8161,13 @@ async fn mise_lock_follows_task_files_found_by_path_glob_or_directory() {
             "mise.lock",
         ),
         ("mise.toml", "sub/tasks.toml", "sub/tasks.toml", "mise.lock"),
+        ("mise.toml", "tasks/*", "tasks/deep/more.toml", "mise.lock"),
+        (
+            "mise.toml",
+            "tasks/build-*.toml",
+            "tasks/build-app.toml",
+            "mise.lock",
+        ),
     ] {
         let (p, action) = lock_task_file_tool(config, include, task_file, lock).await;
         assert_eq!(

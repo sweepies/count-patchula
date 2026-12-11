@@ -44,7 +44,7 @@ pub(super) fn dependency(
         source: Source::Docker,
         scheme: Scheme::Docker,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     })

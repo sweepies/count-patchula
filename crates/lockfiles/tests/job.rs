@@ -1,7 +1,7 @@
 //! `job()`'s dispatch names a manager on every arm and guard; these cases
 //! pin each one's answer — the work it yields, the formats it refuses, and
 //! the declarations no lockfile records.
-use patchula_lockfiles::{Ecosystem, Job, Scope, job};
+use patchula_lockfiles::{Ecosystem, Job, Scope, job as jobs};
 use patchula_manager::Dependency;
 use patchula_report::Update;
 use patchula_words::{DependencyKind, Manager, Source, Update as UpdateKind};
@@ -33,6 +33,12 @@ fn update() -> Update {
 
 fn paths(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|p| (*p).to_owned()).collect()
+}
+
+/// The first job, as this suite's one-lockfile cases expect; plural mise
+/// jobs are pinned in the tools crate.
+fn job(dep: &Dependency, update: &Update, paths: &BTreeSet<String>) -> Result<Option<Job>, String> {
+    Ok(jobs(dep, update, paths)?.into_iter().next())
 }
 
 #[test]

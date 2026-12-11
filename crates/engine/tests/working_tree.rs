@@ -123,7 +123,12 @@ async fn a_tracked_file_below_a_symlinked_directory_is_not_read() {
     std::os::unix::fs::symlink(&outside, root.join("app")).unwrap();
     let (config, scanner) = scanner("amends \"PatchulaConfig.pkl\"\n");
     let view = view(&root, &config, &scanner).await;
-    assert!(view.files.is_empty(), "{:?}", view.files);
+    assert!(
+        view.files.values().all(|text| text.read().is_err()),
+        "{:?}",
+        view.files
+    );
+    assert!(!view.files.contains_key("app/package.json"));
     assert!(!view.paths.contains("app/package.json"));
 }
 
@@ -234,15 +239,13 @@ async fn a_symlinked_manifest_is_unreadable() {
     assert_eq!(
         view.files.get("package.json"),
         Some(&patchula_manager::Text::Unread(
-            patchula_manager::Unread::Failed
+            patchula_manager::Unread::Link
         ))
     );
     let extraction = scanner.extract(&view.files).unwrap();
     assert!(
-        extraction
-            .warnings
-            .iter()
-            .any(|w| w.message == "package.json: skipped: the Count could not read it"),
+        extraction.warnings.iter().any(|w| w.message
+            == "package.json: skipped: it is a symbolic link, which the Count does not follow"),
         "{:?}",
         extraction.warnings
     );

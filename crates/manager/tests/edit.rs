@@ -759,7 +759,7 @@ fn dep(
         source: patchula_words::Source::Npm,
         scheme: patchula_words::Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
         cooldown: None,
