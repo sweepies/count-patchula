@@ -309,7 +309,7 @@ fn proposal_text(
     }
     jobs.push(
         match patchula_lockfiles::job(dep, update, paths).as_deref() {
-            Ok(jobs) if jobs.is_empty() => "-".into(),
+            Ok([]) => "-".into(),
             Ok(jobs) => jobs
                 .iter()
                 .map(
