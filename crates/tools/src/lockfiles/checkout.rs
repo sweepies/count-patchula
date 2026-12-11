@@ -20,6 +20,22 @@ const SYMLINK_MODE: &str = "120000";
 /// be used.
 pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 
+/// The repository tree and already checked-out configuration texts the
+/// mise layout resolver reads during checkout.
+struct CheckoutTree<'a> {
+    paths: Vec<&'a str>,
+    texts: BTreeMap<&'a str, String>,
+}
+
+impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
+    fn paths<'a>(&'a self) -> Vec<&'a str> {
+        self.paths.clone()
+    }
+    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+        self.texts.get(path).map(String::as_str)
+    }
+}
+
 /// A work's base tree as the checkout left it.
 pub(super) struct Checkout {
     /// The files checked out, as the base commit holds them.
@@ -325,73 +341,34 @@ impl Runner {
         // files they name in `include`: those the first checkout left out
         // follow it.
         if mise {
-            let tree: Vec<&str> = listed.keys().copied().collect();
-            let mut included = BTreeMap::new();
+            let mut texts = BTreeMap::new();
             for path in entries
                 .keys()
-                .filter(|path| path.ends_with(".toml") && patchula_manager::mise_tools_file(path))
+                .filter(|path| path.ends_with(".toml") && patchula_mise::paths::tools_file(path))
             {
-                let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-                    continue;
-                };
-                let Ok(doc) = toml_edit::Document::parse(text) else {
-                    continue;
-                };
-                // A file the configuration names in `include` is part of
-                // it: the scratch tree writes its tools into the
-                // configuration.
-                for fragment in patchula_manager::mise_config_includes(path, doc.as_table())
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some((fragment, (mode, kind, oid))) =
-                        listed.get_key_value(fragment.as_str())
-                    else {
-                        continue;
-                    };
-                    if entries.contains_key(*fragment) || !safe_path(fragment) {
-                        continue;
-                    }
-                    if matches!(*mode, "100644" | "100755") && *kind == "blob" {
-                        included.insert(
-                            (*fragment).to_owned(),
-                            ((*oid).to_owned(), (*mode).to_owned()),
-                        );
-                    } else {
-                        linked.insert((*fragment).to_owned(), (*mode).to_owned());
-                    }
+                if let Ok(text) = std::fs::read_to_string(root.join(path)) {
+                    texts.insert(path.as_str(), text);
                 }
-                let Some(named) = doc
-                    .get("task_config")
-                    .and_then(|config| config.get("includes"))
-                    .and_then(toml_edit::Item::as_array)
-                else {
-                    continue;
-                };
-                let named: Vec<&str> = named.iter().filter_map(toml_edit::Value::as_str).collect();
-                // mise resolves includes from the folder a configuration
-                // configures, and a `conf.d` folder's own from that folder:
-                // both are taken, as a file mise does not read is harmless.
-                let roots: BTreeSet<&str> = [
-                    patchula_manager::mise_config_root(path),
-                    patchula_manager::mise_owner_root(path),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                for task_file in roots
-                    .into_iter()
-                    .flat_map(|root| patchula_manager::mise_task_files(root, Some(&named), &tree))
+            }
+            let tree = CheckoutTree {
+                paths: listed.keys().copied().collect(),
+                texts,
+            };
+            let wanted =
+                patchula_mise::resolve::wanted(&tree, patchula_mise::resolve::Base::ConfigAndOwner);
+            let mut included = BTreeMap::new();
+            for path in wanted.fragments.iter().chain(&wanted.task_files) {
+                if !listed.contains_key(path.as_str())
+                    || entries.contains_key(path)
+                    || !safe_path(path)
                 {
-                    if entries.contains_key(task_file) || !safe_path(task_file) {
-                        continue;
-                    }
-                    let (mode, kind, oid) = listed[task_file];
-                    if matches!(mode, "100644" | "100755") && kind == "blob" {
-                        included.insert(task_file.to_owned(), (oid.to_owned(), mode.to_owned()));
-                    } else {
-                        linked.insert(task_file.to_owned(), mode.to_owned());
-                    }
+                    continue;
+                }
+                let (mode, kind, oid) = listed[path.as_str()];
+                if matches!(mode, "100644" | "100755") && kind == "blob" {
+                    included.insert(path.clone(), (oid.to_owned(), mode.to_owned()));
+                } else {
+                    linked.insert(path.clone(), mode.to_owned());
                 }
             }
             self.checkout_paths(driver, &clone, base, root, included.keys())

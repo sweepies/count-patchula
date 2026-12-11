@@ -215,7 +215,7 @@ fn hosted(host: &str, rest: &str) -> (Option<Registry>, String) {
     let registry = if plain {
         format!("https://{host}")
     } else {
-        crate::redacted(&host)
+        patchula_mise::redacted(&host)
     };
     (Some(Registry::Named(registry)), rest.to_owned())
 }

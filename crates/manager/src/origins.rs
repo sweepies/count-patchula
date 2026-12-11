@@ -61,7 +61,7 @@ impl Named {
         }
         match crate::registry_url(raw) {
             Some(url) => Self::Url(url),
-            None => Self::Unusable(crate::redacted(raw)),
+            None => Self::Unusable(patchula_mise::redacted(raw)),
         }
     }
     /// The registry a dependency records: none for the public one.

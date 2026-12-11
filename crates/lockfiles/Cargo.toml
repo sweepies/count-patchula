@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 patchula-config = { path = "../config" }
 patchula-manager = { path = "../manager" }
+patchula-mise = { path = "../mise" }
 patchula-report = { path = "../report" }
 patchula-words = { path = "../words" }
 patchula-process = { path = "../process" }

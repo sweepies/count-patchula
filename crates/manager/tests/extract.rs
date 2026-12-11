@@ -3017,7 +3017,7 @@ fn mise_includes_resolve_from_the_including_directory_inside_the_repository() {
         "other/nested/b.toml",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
+        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
     };
     assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
     assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
@@ -3074,7 +3074,7 @@ fn mise_includes_of_the_repository_root_reach_every_task_file_below_it() {
         "README.md",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
+        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
     };
     let everything = ["tasks.toml", "sub/deep/more.toml"];
     assert_eq!(found("", "."), everything);

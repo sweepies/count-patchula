@@ -78,7 +78,7 @@ pub(super) fn extract(
                             Ok(raw) if source == Source::Npm => npm::extracted_registry(&raw),
                             Ok(raw) if source == Source::Pypi => pypi::named(&raw).registry(),
                             Ok(raw) => Some(Registry::Named(
-                                registry_url(&raw).unwrap_or_else(|| crate::redacted(&raw)),
+                                registry_url(&raw).unwrap_or_else(|| patchula_mise::redacted(&raw)),
                             )),
                             Err(error) if error.starts_with("unmatched template capture") => None,
                             Err(error) => return Err(error),

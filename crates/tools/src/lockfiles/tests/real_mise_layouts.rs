@@ -591,7 +591,7 @@ fn real_mise_layouts_folder_environment_and_included_files() {
 #[test]
 fn real_mise_layouts_local_configurations() {
     check_layout("local configurations", &config(), |file| {
-        patchula_manager::mise_local_config(file.rsplit('/').next().unwrap_or(file))
+        patchula_mise::paths::local_config(file.rsplit('/').next().unwrap_or(file))
     });
 }
 

@@ -691,9 +691,12 @@ fn lock(lock: &str) -> Option<Lock> {
                     Some(serde_json::Value::String(url)) if PACKAGIST.is_public(url) => {
                         Origin::Index(Named::Public)
                     }
-                    Some(serde_json::Value::String(url)) => Origin::Index(Named::Unusable(
-                        format!("the Composer repository of {}", crate::redacted(url)),
-                    )),
+                    Some(serde_json::Value::String(url)) => {
+                        Origin::Index(Named::Unusable(format!(
+                            "the Composer repository of {}",
+                            patchula_mise::redacted(url)
+                        )))
+                    }
                     Some(_) => return None,
                 }
             };

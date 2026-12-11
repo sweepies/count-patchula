@@ -149,8 +149,9 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     let mut roles = EcoRoles::default();
     // A mise dependency sidecar is mise's to write, whatever its name says
     // to other ecosystems. A file mise does not write there has no role.
-    if crate::mise::sidecar(path) {
-        roles.writable = manager == Manager::Mise && named(crate::mise::SIDECAR_FILES, path);
+    if patchula_mise::paths::sidecar(path) {
+        roles.writable =
+            manager == Manager::Mise && named(patchula_mise::paths::SIDECAR_FILES, path);
         return roles;
     }
     match manager {
@@ -249,10 +250,11 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
         }
         Manager::Mise => {
             // A package backend mise runs in the project reads its settings.
-            roles.registry = crate::mise::config_file(path) || crate::mise::backend_settings(path);
-            roles.settings = crate::mise::config_file(path);
-            roles.read = crate::mise::tools_file(path);
-            roles.writable = crate::mise::lockfile(path);
+            roles.registry =
+                patchula_mise::paths::config_file(path) || crate::mise::backend_settings(path);
+            roles.settings = patchula_mise::paths::config_file(path);
+            roles.read = patchula_mise::paths::tools_file(path);
+            roles.writable = patchula_mise::paths::lockfile(path);
         }
         Manager::Nix => {
             roles.writable = named(lock_names(Manager::Nix).supported, path);

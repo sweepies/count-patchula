@@ -469,7 +469,7 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected file {path}").into());
             }
-            if patchula_manager::mise_lockfile(&path)
+            if patchula_mise::paths::lockfile(&path)
                 && !work
                     .jobs
                     .iter()
@@ -477,7 +477,7 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected mise lockfile {path}").into());
             }
-            if patchula_manager::mise_sidecar(&path) && !sidecars.contains(&path) {
+            if patchula_mise::paths::sidecar(&path) && !sidecars.contains(&path) {
                 return Err(format!("tool modified unexpected mise sidecar {path}").into());
             }
             files.insert(

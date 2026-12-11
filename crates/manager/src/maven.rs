@@ -485,7 +485,7 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
                 Named::parse(url, &crate::gradle::MAVEN_PUBLIC) == Named::Public
             });
             if !public {
-                let reason = match url.as_deref().map(crate::redacted) {
+                let reason = match url.as_deref().map(patchula_mise::redacted) {
                     Some(url) => format!("a {name} in {path} at {url}"),
                     None => format!("a {name} in {path}"),
                 };

@@ -239,7 +239,7 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
 }
 
 /// mise's lockfile name for a directory's base configurations.
-const MISE_LOCK: &str = "mise.lock";
+const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 
 /// The lockfile that records `dep`, when it is a mise tool a lockfile
 /// records: the one mise writes its configuration's tools to
@@ -255,7 +255,7 @@ pub fn mise_lock(dep: &Dependency) -> Option<String> {
     }
     let config = dep.included_by.as_deref().unwrap_or(&dep.file);
     Some(
-        patchula_manager::mise_lockfile_of(config)
+        patchula_mise::paths::lockfile_of(config)
             .unwrap_or_else(|| join(directory(config), MISE_LOCK)),
     )
 }
@@ -619,7 +619,7 @@ impl Refresh {
                     .any(|m| lock_names(*m).supported.contains(&leaf))
                     && enabled(managers)
             }
-            Self::MiseLocks => patchula_manager::mise_lockfile(leaf) && enabled(&[Manager::Mise]),
+            Self::MiseLocks => patchula_mise::paths::lockfile(leaf) && enabled(&[Manager::Mise]),
             Self::LocksBesideManifest(managers) => {
                 managers
                     .iter()

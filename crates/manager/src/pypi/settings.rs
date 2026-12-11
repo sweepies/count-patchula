@@ -488,7 +488,7 @@ fn unreadable(what: impl std::fmt::Display) -> Named {
 }
 
 fn find_links(url: &str) -> Named {
-    Named::Unusable(format!("--find-links {}", crate::redacted(url)))
+    Named::Unusable(format!("--find-links {}", patchula_mise::redacted(url)))
 }
 
 /// Where the packages of one `pyproject.toml` come from, and the lockfile
