@@ -1166,54 +1166,58 @@ fn build(
         // One without its entry in the plan reaches `edits`, which refuses
         // it.
         let rides = rides_its_root(dep, items.iter().map(|item| item.dep));
-        let job = if rides {
-            Ok(None)
+        let jobs = if rides {
+            Ok(Vec::new())
         } else {
             contract::job(dep, update, &snapshot.paths)
         };
-        match job {
-            Ok(Some(mut job)) => {
-                // A Cargo job's wait for unnamed crates is the effective
-                // wait the dependency's rules give the update's own kind,
-                // and a fix's comes from `security.apply`, so Cargo does not
-                // hold a fresh fix that lookup proposed. Lookup recorded
-                // the same wait in the update's policy, but a batch's
-                // rebuilt update records none, so it is always derived
-                // here. A rule error holds the plan: Cargo never runs with
-                // a wait the rules did not give.
-                if job.ecosystem == contract::Ecosystem::Cargo {
-                    let wait = if update.fixes.is_empty() {
-                        evaluator.routine_wait_hours(dep, update.update_type)
+        match jobs {
+            Ok(jobs) => {
+                let no_lock_job = jobs.is_empty();
+                for mut job in jobs {
+                    // A Cargo job's wait for unnamed crates is the effective
+                    // wait the dependency's rules give the update's own kind,
+                    // and a fix's comes from `security.apply`, so Cargo does not
+                    // hold a fresh fix that lookup proposed. Lookup recorded
+                    // the same wait in the update's policy, but a batch's
+                    // rebuilt update records none, so it is always derived
+                    // here. A rule error holds the plan: Cargo never runs with
+                    // a wait the rules did not give.
+                    if job.ecosystem == contract::Ecosystem::Cargo {
+                        let wait = if update.fixes.is_empty() {
+                            evaluator.routine_wait_hours(dep, update.update_type)
+                        } else {
+                            evaluator.security_wait_hours(dep, update.update_type)
+                        };
+                        match wait {
+                            Ok(wait) => {
+                                job.wait_hours = wait;
+                                lock_jobs.insert(job);
+                            }
+                            Err(error) => {
+                                keep(&mut hold, Hold::Blocked(format!("{}: {error}", dep.name)));
+                            }
+                        }
                     } else {
-                        evaluator.security_wait_hours(dep, update.update_type)
-                    };
-                    match wait {
-                        Ok(wait) => {
-                            job.wait_hours = wait;
+                        lock_jobs.insert(job);
+                    }
+                }
+                // An in-repository action file is in actions.lock only through
+                // a listed workflow that calls it with `$/`; when that cannot
+                // be told, the update is held rather than publishing a lock
+                // the runner would reject.
+                if !rides && no_lock_job {
+                    match contract::actions_composite_job(dep, &snapshot.paths, &read) {
+                        Ok(Some(job)) => {
                             lock_jobs.insert(job);
                         }
-                        Err(error) => {
-                            keep(&mut hold, Hold::Blocked(format!("{}: {error}", dep.name)));
+                        Ok(None) => {}
+                        Err(reason) => {
+                            keep(&mut hold, Hold::Blocked(reason));
                         }
                     }
-                } else {
-                    lock_jobs.insert(job);
                 }
             }
-            // An in-repository action file is in actions.lock only through
-            // a listed workflow that calls it with `$/`; when that cannot
-            // be told, the update is held rather than publishing a lock
-            // the runner would reject.
-            Ok(None) if rides => {}
-            Ok(None) => match contract::actions_composite_job(dep, &snapshot.paths, &read) {
-                Ok(Some(job)) => {
-                    lock_jobs.insert(job);
-                }
-                Ok(None) => {}
-                Err(reason) => {
-                    keep(&mut hold, Hold::Blocked(reason));
-                }
-            },
             Err(error) => {
                 if !pending.contains(&error) {
                     pending.push(error);
@@ -2084,7 +2088,7 @@ mod frozen_bytes {
             source: Source::Npm,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: registry.map(Registry::from_recorded),
         }
@@ -2477,7 +2481,7 @@ mod tests {
             source: Source::Npm,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         }

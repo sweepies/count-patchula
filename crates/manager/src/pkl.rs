@@ -395,7 +395,7 @@ fn dependency(path: &str, location: Location, found: &Read, digest: Option<Strin
         source: Source::Pkl,
         scheme: Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }

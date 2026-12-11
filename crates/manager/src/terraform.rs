@@ -185,7 +185,7 @@ fn add<'a>(
         source: Source::Terraform,
         scheme: Scheme::Hashicorp,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     });

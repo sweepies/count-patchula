@@ -249,15 +249,17 @@ const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 /// the `mise.lock` beside it. mise folds no `.tool-versions` into a
 /// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
 /// have none.
-pub fn mise_lock(dep: &Dependency) -> Option<String> {
+pub fn mise_locks(dep: &Dependency) -> BTreeSet<String> {
     if dep.manager != Manager::Mise || leaf(&dep.file) == ".tool-versions" {
-        return None;
+        return BTreeSet::new();
     }
-    let config = dep.included_by.as_deref().unwrap_or(&dep.file);
-    Some(
-        patchula_mise::paths::lockfile_of(config)
-            .unwrap_or_else(|| join(directory(config), MISE_LOCK)),
-    )
+    if !dep.lockfiles.is_empty() {
+        return dep.lockfiles.iter().cloned().collect();
+    }
+    [patchula_mise::paths::lockfile_of(&dep.file)
+        .unwrap_or_else(|| join(directory(&dep.file), MISE_LOCK))]
+    .into_iter()
+    .collect()
 }
 
 /// Why a `Pipfile.lock` beside a project holds its updates. `pipenv lock`
@@ -275,32 +277,42 @@ pub fn job(
     dep: &Dependency,
     update: &Update,
     paths: &BTreeSet<String>,
+) -> Result<Vec<Job>, String> {
+    if dep.manager != Manager::Mise {
+        return single_job(dep, update, paths).map(|job| job.into_iter().collect());
+    }
+    let mut out = Vec::new();
+    for lock in mise_locks(dep)
+        .into_iter()
+        .filter(|lock| paths.contains(lock))
+    {
+        let mut job = Job::new(
+            Ecosystem::Mise,
+            directory(&lock),
+            Scope::Package {
+                package: dep.name.clone(),
+                current: Some(dep.current.clone()),
+                target: update.new_version.clone().or(update.new_value.clone()),
+            },
+        );
+        job.lockfile = Some(leaf(&lock))
+            .filter(|name| *name != MISE_LOCK)
+            .map(str::to_owned);
+        if dep.registry.is_some() {
+            job.redirected.insert(dep.name.clone());
+        }
+        out.push(job);
+    }
+    Ok(out)
+}
+
+fn single_job(
+    dep: &Dependency,
+    update: &Update,
+    paths: &BTreeSet<String>,
 ) -> Result<Option<Job>, String> {
     let root = match dep.manager {
-        Manager::Mise => {
-            let Some(lock) = mise_lock(dep).filter(|lock| paths.contains(lock)) else {
-                return Ok(None);
-            };
-            let mut job = Job::new(
-                Ecosystem::Mise,
-                directory(&lock),
-                Scope::Package {
-                    package: dep.name.clone(),
-                    current: Some(dep.current.clone()),
-                    target: update.new_version.clone().or(update.new_value.clone()),
-                },
-            );
-            job.lockfile = Some(leaf(&lock))
-                .filter(|name| *name != MISE_LOCK)
-                .map(str::to_owned);
-            // A lookup that failed closed records why as the registry: the
-            // run must not resolve the tool without the configuration that
-            // moves it.
-            if dep.registry.is_some() {
-                job.redirected.insert(dep.name.clone());
-            }
-            return Ok(Some(job));
-        }
+        Manager::Mise => unreachable!("mise jobs are built for each recording lockfile"),
         // Node version files pin the runtime, which no lockfile records.
         Manager::Npm | Manager::Bun if matches!(leaf(&dep.file), ".nvmrc" | ".node-version") => {
             return Ok(None);

@@ -20,7 +20,9 @@ fn job(
     update: &Update,
     snapshot: &Snapshot,
 ) -> Result<Option<Job>, String> {
-    contract::job(dep, update, &snapshot.paths)
+    Ok(contract::job(dep, update, &snapshot.paths)?
+        .into_iter()
+        .next())
 }
 
 /// `validate_targets` for a plan's work, as callers held it; it reads no
@@ -8095,7 +8097,7 @@ async fn lock_task_file_tool(
         .find(|d| d.name == "node")
         .unwrap();
     assert_eq!(dep.file, task_file);
-    assert_eq!(dep.included_by.as_deref(), Some(config_path));
+    assert!(dep.lockfiles.iter().any(|lock| lock == config_path));
     let update = Update {
         new_version: Some("24.0.0".into()),
         new_value: Some("24.0.0".into()),

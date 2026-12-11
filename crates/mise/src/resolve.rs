@@ -400,6 +400,8 @@ pub struct ConfigLayout {
     pub task_includes: Option<Vec<String>>,
     /// The TOML parse error, when the file has text but does not parse.
     pub parse_error: Option<String>,
+    monorepo_root: Option<bool>,
+    monorepo_lockfile: Option<bool>,
 }
 
 /// A TOML file that may include task files.
@@ -559,10 +561,20 @@ impl Layout {
             }
             let named: Vec<&String> = layout.includes.iter().flatten().collect();
             // The configuration's own entries win, then later includes'.
-            let mut shadowed = self.declarations(config).cloned().unwrap_or_default();
+            let mut shadowed: BTreeSet<String> = self
+                .declarations(config)
+                .into_iter()
+                .flatten()
+                .map(|name| crate::lock_key(name))
+                .collect();
             for fragment in named.into_iter().rev() {
                 if !paths::loaded_by_name(fragment) && self.paths.contains(fragment) {
-                    let declared = self.declarations(fragment).cloned().unwrap_or_default();
+                    let declared: BTreeSet<String> = self
+                        .declarations(fragment)
+                        .into_iter()
+                        .flatten()
+                        .map(|name| crate::lock_key(name))
+                        .collect();
                     // A declaration is dead only where every configuration
                     // that includes the file shadows it.
                     fragments
@@ -608,6 +620,96 @@ impl Layout {
         })
     }
 
+    /// The monorepo root whose shared lockfile `config` writes, when the
+    /// nearest root above it enables monorepo lockfiles. With
+    /// `[monorepo] lockfile` unset, mise 2026.12 keeps colocated lockfiles
+    /// unless `config_roots` resolves to at least one root.
+    fn monorepo_root(&self, config: &str) -> Option<&str> {
+        let mut found: Option<(&str, &ConfigLayout)> = None;
+        for (path, layout) in &self.configs {
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            if paths::local_config(leaf)
+                || paths::miserc(path)
+                || layout.monorepo_root != Some(true)
+            {
+                continue;
+            }
+            let root = layout.root.trim_end_matches('/');
+            let inside =
+                root.is_empty() || config == root || config.starts_with(&format!("{root}/"));
+            if inside && found.is_none_or(|(_, old)| layout.root.len() > old.root.len()) {
+                found = Some((root, layout));
+            }
+        }
+        let (root, layout) = found?;
+        match layout.monorepo_lockfile {
+            Some(true) => Some(root),
+            Some(false) => None,
+            // mise 2026.12's default is still the legacy colocated
+            // lockfile; the default flips only in 2027.6.
+            None => None,
+        }
+    }
+
+    /// The directory holding the shared lockfile of monorepo `root`:
+    /// `.config` when the root's own base configuration is `.config/mise.toml`,
+    /// otherwise the root.
+    fn monorepo_lock_dir(&self, root: &str) -> String {
+        let direct = if root.is_empty() {
+            ".config/mise.toml".to_owned()
+        } else {
+            format!("{root}/.config/mise.toml")
+        };
+        if self.configs.contains_key(&direct) {
+            if root.is_empty() {
+                ".config".into()
+            } else {
+                format!("{root}/.config")
+            }
+        } else {
+            root.trim_end_matches('/').to_owned()
+        }
+    }
+
+    /// Where the configuration at `path` locks its tools, through the
+    /// monorepo root that applies or beside itself as mise places it.
+    pub fn config_lockfile(&self, path: &str) -> Option<String> {
+        let ordinary = paths::lockfile_of(path)?;
+        let leaf = ordinary.rsplit('/').next().unwrap_or(&ordinary);
+        let root = self.monorepo_root(path)?;
+        let dir = self.monorepo_lock_dir(root);
+        Some(if dir.is_empty() {
+            leaf.to_owned()
+        } else {
+            format!("{dir}/{leaf}")
+        })
+    }
+
+    /// The configurations whose tools `lockfile` records.
+    pub fn writers<'a>(&'a self, lockfile: &str) -> Vec<&'a str> {
+        self.configs
+            .keys()
+            .filter(|path| self.config_lockfile(path).as_deref() == Some(lockfile))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Where `mise lock` runs for `lockfile`: the monorepo root for a
+    /// shared monorepo lockfile, so mise's own union loads the configured
+    /// sibling projects, otherwise the deepest root of its writers.
+    pub fn lockfile_run_directory(&self, lockfile: &str) -> Option<String> {
+        let writers = self.writers(lockfile);
+        if let Some(root) = writers.iter().find_map(|config| self.monorepo_root(config)) {
+            return Some(root.trim_end_matches('/').to_owned());
+        }
+        writers
+            .iter()
+            .filter_map(|path| paths::config_root(path))
+            .map(|root| root.trim_end_matches('/'))
+            .max_by_key(|root| root.len())
+            .map(str::to_owned)
+    }
+
     /// The lockfiles of the configurations that include `path`, plus
     /// `path`'s own when mise reads tools from it by name.
     pub fn lockfiles(&self, path: &str) -> BTreeSet<String> {
@@ -615,13 +717,14 @@ impl Layout {
             .memberships(path)
             .iter()
             .filter_map(|member| match member {
-                Membership::Fragment { config, .. } => Some(config.as_str()),
-                Membership::TaskFile { .. } => None,
+                Membership::Fragment { config, .. } | Membership::TaskFile { config } => {
+                    Some(config.as_str())
+                }
             });
         configs
             .chain([path])
             .filter(|config| paths::tools_file(config))
-            .filter_map(paths::lockfile_of)
+            .filter_map(|config| self.config_lockfile(config))
             .collect()
     }
 }
@@ -657,6 +760,14 @@ pub fn resolve(tree: &impl Tree) -> Layout {
                     .as_ref()
                     .and_then(|doc| task_includes(doc.as_table())),
                 parse_error,
+                monorepo_root: parsed.as_ref().and_then(|doc| {
+                    doc.get("monorepo_root")
+                        .or_else(|| doc.get("experimental_monorepo_root"))?
+                        .as_bool()
+                }),
+                monorepo_lockfile: parsed
+                    .as_ref()
+                    .and_then(|doc| doc.get("monorepo")?.get("lockfile")?.as_bool()),
             },
         );
     }
@@ -740,18 +851,18 @@ pub fn resolve(tree: &impl Tree) -> Layout {
     // intersection extraction uses.
     for (config, layout) in &configs {
         let named: Vec<&String> = layout.includes.iter().flatten().collect();
-        let mut shadowed = documents
+        let mut shadowed: BTreeSet<String> = documents
             .get(config)
-            .map(|doc| doc.tools.clone())
+            .map(|doc| doc.tools.iter().map(|name| crate::lock_key(name)).collect())
             .unwrap_or_default();
         let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for fragment in named.into_iter().rev() {
             if !paths.contains(fragment) {
                 continue;
             }
-            let declared = documents
+            let declared: BTreeSet<String> = documents
                 .get(fragment)
-                .map(|doc| doc.tools.clone())
+                .map(|doc| doc.tools.iter().map(|name| crate::lock_key(name)).collect())
                 .unwrap_or_default();
             seen.entry(fragment.clone())
                 .and_modify(|dead| dead.retain(|name| shadowed.contains(name)))

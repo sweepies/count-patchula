@@ -296,9 +296,11 @@ pub struct Dependency {
     pub source: Source,
     pub scheme: Scheme,
     pub extract: Option<String>,
-    /// The mise config that includes this file, as a task file or by
-    /// naming it in `include`: its tools lock where that config's do.
-    pub included_by: Option<String>,
+    /// The repository lockfiles that record this dependency, when the
+    /// manager knows them at extraction. Empty where the lockfile follows
+    /// from the dependency's own file, and for every manager that does not
+    /// know one.
+    pub lockfiles: Vec<String>,
     /// The directory inside the package's repository the dependency names:
     /// an action at `owner/repo/actions/deploy` records `actions/deploy`,
     /// whose own releases may be tagged `deploy/v1.2.3`.
@@ -1144,7 +1146,7 @@ pub mod testing {
             source,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
             cooldown: None,

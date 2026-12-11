@@ -27,7 +27,7 @@ fn pin(
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }

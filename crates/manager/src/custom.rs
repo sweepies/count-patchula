@@ -63,7 +63,7 @@ pub(super) fn extract(
                     source,
                     scheme,
                     extract: extractor.extract.as_ref().map(|r| r.as_str().to_owned()),
-                    included_by: None,
+                    lockfiles: Vec::new(),
                     subpath: None,
                     // An optional capture that did not take part, or is empty,
                     // means the source's public registry — an explicit public

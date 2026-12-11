@@ -800,6 +800,25 @@ fn placements() -> Vec<Placement> {
         ],
         env: None,
     });
+    // A package below a monorepo root whose shared lockfile is enabled
+    // locks in the root `mise.lock`, not beside the package.
+    out.push(Placement {
+        name: "a monorepo package",
+        files: vec![
+            (
+                "mise.toml".into(),
+                format!(
+                    "monorepo_root = true\n\n[monorepo]\nconfig_roots = [\"packages/*\"]\nlockfile = true\n\n[tools]\n{}\n",
+                    http_tool("mise.toml")
+                ),
+            ),
+            (
+                "packages/api/mise.toml".into(),
+                format!("[tools]\n{}\n", http_tool("packages/api/mise.toml")),
+            ),
+        ],
+        env: None,
+    });
     out
 }
 
@@ -886,7 +905,10 @@ async fn check_placement(name: &str) {
         .map(|dep| {
             (
                 dep.name.trim_start_matches("github:acme/").to_owned(),
-                patchula_lockfiles::mise_lock(dep).unwrap(),
+                patchula_lockfiles::mise_locks(dep)
+                    .into_iter()
+                    .next()
+                    .unwrap(),
             )
         })
         .collect();
@@ -912,6 +934,102 @@ async fn real_mise_layouts_lock_task_tools_with_their_configuration() {
 #[tokio::test]
 async fn real_mise_layouts_lock_included_tools_with_the_including_configuration() {
     check_placement("an included file's tool").await;
+}
+
+/// The pinned mise locks a monorepo package's tools in the root lockfile
+/// when the root enables `[monorepo] lockfile`; the Count's extraction
+/// addresses that lockfile too.
+#[tokio::test]
+async fn real_mise_layouts_lock_monorepo_packages_at_the_root() {
+    check_placement("a monorepo package").await;
+}
+
+/// Include shadowing compares mise's canonical tool keys, not the strings
+/// as written: `core:` is dropped, `nodejs` and `golang` alias `node` and
+/// `go`, and the winning declaration replaces the whole shadowed one.
+#[test]
+fn real_mise_layouts_include_shadowing_uses_canonical_tool_names() {
+    let files = BTreeMap::from([
+        (
+            "mise.toml".to_owned(),
+            "include = [\"shared.toml\"]\n[tools]\n\"core:node\" = \"22.0.0\"\ngo = \"1.23.0\"\n"
+                .to_owned(),
+        ),
+        (
+            "shared.toml".to_owned(),
+            "[tools]\nnodejs = \"20.0.0\"\ngolang = \"1.22.0\"\n".to_owned(),
+        ),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("repo");
+    write_layout(
+        &dir,
+        &files
+            .iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let dir = dir.canonicalize().unwrap();
+    let real: BTreeSet<(String, String)> = real_tools(&dir, &temp.path().join("scratch"), &[])
+        .into_iter()
+        .map(|(_, name, version)| (patchula_mise::lock_key(&name), version))
+        .collect();
+    let count: BTreeSet<(String, String)> = count_dependencies(&files, &config())
+        .into_iter()
+        .map(|dep| (patchula_mise::lock_key(&dep.name), dep.current))
+        .collect();
+    assert_eq!(
+        count,
+        real,
+        "canonical shadowing:\nonly the Count: {:?}\nonly real mise: {:?}",
+        count.difference(&real),
+        real.difference(&count)
+    );
+    assert!(real.contains(&("node".into(), "22.0.0".into())));
+    assert!(real.contains(&("go".into(), "1.23.0".into())));
+}
+
+/// A task extending a template gets the template's tools merged under its
+/// own; a template no task extends is not a tool mise installs or locks.
+#[test]
+fn real_mise_layouts_task_template_tools_follow_the_tasks_extending_them() {
+    let files = BTreeMap::from([(
+        "mise.toml".to_owned(),
+        concat!(
+            "[task_templates.base]\n",
+            "tools = { \"github:acme/template\" = \"1.0.0\" }\n\n",
+            "[task_templates.unused]\n",
+            "tools = { \"github:acme/unused\" = \"1.0.0\" }\n\n",
+            "[tasks.build]\n",
+            "extends = \"base\"\n",
+            "run = \"true\"\n",
+            "tools = { \"github:acme/own\" = \"1.0.0\" }\n",
+        )
+        .to_owned(),
+    )]);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("repo");
+    write_layout(
+        &dir,
+        &files
+            .iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let dir = dir.canonicalize().unwrap();
+    let real = real_tools(&dir, &temp.path().join("scratch"), &[]);
+    let count = count_tools(&files, &config());
+    assert_eq!(
+        count,
+        real,
+        "task templates:\n{}",
+        difference(&count, &real)
+    );
+    assert!(
+        real.iter()
+            .any(|(_, name, _)| name == "github:acme/template")
+    );
+    assert!(!real.iter().any(|(_, name, _)| name == "github:acme/unused"));
 }
 
 /// A configuration that includes a local file: the pinned mise, trusting

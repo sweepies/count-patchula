@@ -488,7 +488,7 @@ impl Workflow<'_, '_> {
             source,
             scheme: if image { Scheme::Docker } else { Scheme::Loose },
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath,
             registry: None,
         });
@@ -630,7 +630,7 @@ impl Workflow<'_, '_> {
             source: Source::GithubRunners,
             scheme: Scheme::Loose,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });

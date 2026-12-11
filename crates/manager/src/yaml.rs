@@ -270,7 +270,7 @@ impl Scan<'_, '_> {
             source,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });
@@ -375,7 +375,7 @@ pub(super) fn extract(
             source: Source::GithubReleases,
             scheme: Scheme::Loose,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });

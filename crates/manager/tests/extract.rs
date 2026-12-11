@@ -2732,7 +2732,7 @@ fn mise_file_task_headers_name_task_tools() {
                 d.file.as_str(),
                 d.name.as_str(),
                 d.current.as_str(),
-                d.included_by.as_deref(),
+                d.lockfiles.first().map(String::as_str),
             )
         })
         .collect();
@@ -2983,7 +2983,7 @@ fn mise_task_files_are_found_by_what_includes_them_not_by_their_names() {
                 d.file.as_str(),
                 d.name.as_str(),
                 d.location.pointer.as_str(),
-                d.included_by.as_deref(),
+                d.lockfiles.first().map(String::as_str),
             )
         })
         .collect();
@@ -7676,7 +7676,13 @@ fn mise_reads_every_configuration_mise_reads() {
     let mut found: Vec<_> = extraction
         .dependencies
         .iter()
-        .map(|d| (d.file.as_str(), d.name.as_str(), d.included_by.as_deref()))
+        .map(|d| {
+            (
+                d.file.as_str(),
+                d.name.as_str(),
+                d.lockfiles.first().map(String::as_str),
+            )
+        })
         .collect();
     found.sort_unstable();
     assert_eq!(
@@ -7747,7 +7753,7 @@ fn mise_included(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>,
             (
                 d.file,
                 d.name,
-                d.included_by,
+                d.lockfiles.first().cloned(),
                 d.registry.map(|r| r.recorded().to_owned()),
             )
         })
@@ -7802,7 +7808,7 @@ fn mise_follows_the_local_files_a_configuration_includes() {
             (
                 d.file.as_str(),
                 d.name.as_str(),
-                d.included_by.as_deref(),
+                d.lockfiles.first().map(String::as_str),
                 d.registry.is_some(),
             )
         })
@@ -8062,8 +8068,8 @@ fn a_mise_file_included_into_two_lockfiles_fails_its_tools() {
         .unwrap()
     };
     // Both names lock in `mise.lock`.
-    let (_, _, included_by, shared) = found("mise.toml", ".mise.toml");
-    assert!(included_by.is_some());
+    let (_, _, lockfiles, shared) = found("mise.toml", ".mise.toml");
+    assert!(lockfiles.is_some());
     assert_eq!(shared, None);
     let (_, _, _, split) = found("a/mise.toml", "b/mise.toml");
     assert!(

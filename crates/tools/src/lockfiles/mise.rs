@@ -120,24 +120,6 @@ fn changed(before: &Value, after: &Value) -> Vec<String> {
 /// Environment variables for a run, by name.
 type Variables = Vec<(String, String)>;
 
-/// The key mise records a tool under in `mise.lock`: its `BackendArg` short
-/// name, which drops the bracketed options and any leading `core:`, and
-/// unaliases `nodejs`, `golang` and `dotnet-core` (`BackendArg::from`,
-/// `strip_opts` and `unalias_backend` in mise's source). Registry shorthands
-/// stay as written: `gh` is recorded as `gh`. Only meaningful for a name
-/// `patchula_mise::check` admits, whose brackets close at its end.
-fn lock_key(tool: &str) -> String {
-    let name = patchula_mise::split(tool).0;
-    let name = name.trim_start_matches("core:");
-    match name {
-        "nodejs" => "node",
-        "golang" => "go",
-        "dotnet-core" => "dotnet",
-        name => name,
-    }
-    .to_owned()
-}
-
 /// A parsed lockfile without its `tools` table.
 fn without_tools(lock: &Value) -> Value {
     let mut lock = lock.clone();
@@ -831,7 +813,7 @@ impl Runner {
             old_tools.keys().cloned().collect()
         } else {
             jobs.iter()
-                .filter_map(|job| job.package().map(lock_key))
+                .filter_map(|job| job.package().map(patchula_mise::lock_key))
                 .collect()
         };
         // A tool whose lookup failed closed may install from a source the
@@ -839,7 +821,7 @@ impl Runner {
         // `mise lock` would resolve it elsewhere. Maintenance leaves it as
         // locked; a job that names it fails.
         for name in jobs.iter().flat_map(|job| &job.redirected) {
-            let key = lock_key(name);
+            let key = patchula_mise::lock_key(name);
             if maintenance {
                 selected.remove(&key);
             } else if selected.contains(&key) {
@@ -850,13 +832,13 @@ impl Runner {
             }
         }
         // The configurations mise writes to this lockfile, by their names.
-        let writes_here: Vec<&String> = baseline
-            .keys()
+        let layout = patchula_mise::resolve::resolve(&BaselineTree(baseline));
+        let writes_here: Vec<&str> = layout
+            .writers(&lock_path)
+            .into_iter()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
                 !patchula_mise::paths::local_config(leaf)
-                    && patchula_mise::paths::lockfile_of(path).as_deref()
-                        == Some(lock_path.as_str())
             })
             .collect();
         // A file the repository gives the mise manager that mise reads
@@ -872,13 +854,9 @@ impl Runner {
         // rooted, as `mise lock` is run for them; beside a tool list, in its
         // directory.
         let at = if lists.is_empty() {
-            writes_here
-                .iter()
-                .filter_map(|path| patchula_mise::paths::config_root(path))
-                .map(|root| root.trim_end_matches('/'))
-                .max_by_key(|root| root.len())
-                .unwrap_or(directory)
-                .to_owned()
+            layout
+                .lockfile_run_directory(&lock_path)
+                .unwrap_or_else(|| directory.to_owned())
         } else {
             directory.to_owned()
         };
@@ -930,7 +908,7 @@ impl Runner {
         } else {
             if let Some(beside) = writes_here
                 .iter()
-                .find(|path| super::directory(path.as_str()) == directory)
+                .find(|path| super::directory(path) == directory)
             {
                 return Err(format!(
                     "{lock_path} sits beside the configuration {beside} and the tool list {}; the Count cannot tell which it locks",
@@ -948,7 +926,7 @@ impl Runner {
         // requests or none, when another declaration replaces it.
         let mut each: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
         for declaration in &tree.written {
-            let key = lock_key(&declaration.name);
+            let key = patchula_mise::lock_key(&declaration.name);
             if !selected.contains(&key) {
                 continue;
             }
@@ -1206,7 +1184,7 @@ impl Runner {
             }
             for job in jobs
                 .iter()
-                .filter(|job| job.package().map(lock_key).as_ref() == Some(key))
+                .filter(|job| job.package().map(patchula_mise::lock_key).as_ref() == Some(key))
             {
                 if let Some(target) = job.target()
                     && !entries.iter().any(|entry| {
@@ -1404,7 +1382,7 @@ mod tests {
                 "github:github/gh-actions-lock",
             ),
         ] {
-            assert_eq!(lock_key(tool), key, "{tool}");
+            assert_eq!(patchula_mise::lock_key(tool), key, "{tool}");
         }
     }
 

@@ -307,43 +307,49 @@ fn proposal_text(
     if eval.needs_digest(dep, update) {
         text.push_str("[needs-digest]");
     }
-    jobs.push(match patchula_lockfiles::job(dep, update, paths) {
-        Ok(None) => "-".into(),
-        Ok(Some(Job {
-            ecosystem,
-            directory,
-            scope,
-            exact_version,
-            publish_age_allow: _,
-            wait_hours: _,
-            redirected: _,
-            lockfile,
-        })) => {
-            let scope = match &scope {
-                Scope::Directory => "directory".into(),
-                Scope::Package {
-                    package,
-                    current,
-                    target,
-                } => format!(
-                    "{}:{}→{}",
-                    package,
-                    current.as_deref().unwrap_or("-"),
-                    target.as_deref().unwrap_or("-")
-                ),
-            };
-            // A mise environment's lockfile is named beside its directory.
-            let directory = match lockfile {
-                Some(lockfile) => format!("{directory}[{lockfile}]"),
-                None => directory,
-            };
-            format!(
-                "{ecosystem:?}:{directory}:{scope}{}",
-                if exact_version { "=lock" } else { "" }
-            )
-        }
-        Err(error) => format!("err:{error}"),
-    });
+    jobs.push(
+        match patchula_lockfiles::job(dep, update, paths).as_deref() {
+            Ok([]) => "-".into(),
+            Ok(
+                [
+                    Job {
+                        ecosystem,
+                        directory,
+                        scope,
+                        exact_version,
+                        publish_age_allow: _,
+                        wait_hours: _,
+                        redirected: _,
+                        lockfile,
+                    },
+                ],
+            ) => {
+                let scope = match &scope {
+                    Scope::Directory => "directory".into(),
+                    Scope::Package {
+                        package,
+                        current,
+                        target,
+                    } => format!(
+                        "{}:{}→{}",
+                        package,
+                        current.as_deref().unwrap_or("-"),
+                        target.as_deref().unwrap_or("-")
+                    ),
+                };
+                // A mise environment's lockfile is named beside its directory.
+                let directory = match lockfile {
+                    Some(lockfile) => format!("{directory}[{lockfile}]"),
+                    None => directory,
+                };
+                format!(
+                    "{ecosystem:?}:{directory}:{scope}{}",
+                    if exact_version { "=lock" } else { "" }
+                )
+            }
+            Err(error) => format!("err:{error}"),
+        },
+    );
     text
 }
 

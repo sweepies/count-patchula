@@ -28,7 +28,7 @@ fn manager_dep() -> ManagerDependency {
         source: Source::Npm,
         scheme: Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: Some("https://npm.corp.example.com".into()),
         cooldown: None,

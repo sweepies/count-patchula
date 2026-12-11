@@ -33,7 +33,7 @@ fn ruby(path: &str, text: &Lines<'_>, start: usize, version: &str, pointer: &str
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }
@@ -160,7 +160,7 @@ pub(super) fn extract(
             source: Source::Rubygems,
             scheme: Scheme::Rubygems,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
             subpath: None,
             registry: None,
         });

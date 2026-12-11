@@ -387,7 +387,7 @@ fn walk(
                     source: Source::Crates,
                     scheme: Scheme::Semver,
                     extract: None,
-                    included_by: None,
+                    lockfiles: Vec::new(),
                     subpath: None,
                     registry: None,
                 });

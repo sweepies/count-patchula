@@ -10,8 +10,13 @@ use patchula_lockfiles::{self as contract, Ecosystem, Job, Scope};
 use patchula_words::Manager;
 
 /// `job()` over a snapshot's path set, as callers hold it.
-fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<Job>, String> {
+fn jobs(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Vec<Job>, String> {
     contract::job(dep, update, &snapshot.paths)
+}
+
+/// The first job, for the managers and layouts these tests give one.
+fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<Job>, String> {
+    Ok(jobs(dep, update, snapshot)?.into_iter().next())
 }
 
 fn config() -> Config {
@@ -1983,7 +1988,7 @@ fn mkdep(manager: Manager, file: &str, kind: patchula_words::DependencyKind) -> 
         source: Source::Npm,
         scheme: patchula_words::Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
         subpath: None,
         registry: None,
     }

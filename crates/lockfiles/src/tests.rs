@@ -93,10 +93,10 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
 /// it; a `.tool-versions` by none.
 #[test]
 fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
-    let lock = |file: &str, included_by: Option<&str>| {
+    let lock = |file: &str, lockfiles: Vec<String>| {
         let dep = patchula_manager::Dependency {
             file: file.into(),
-            included_by: included_by.map(str::to_owned),
+            lockfiles,
             subpath: None,
             ..patchula_manager::testing::dependency(
                 Manager::Mise,
@@ -104,7 +104,7 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
                 Source::Mise,
             )
         };
-        mise_lock(&dep).unwrap()
+        mise_locks(&dep).into_iter().next().unwrap()
     };
     for (file, expected) in [
         ("mise.toml", "mise.lock"),
@@ -130,14 +130,14 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
         ),
         ("crates/x/defaults.toml", "crates/x/mise.lock"),
     ] {
-        assert_eq!(lock(file, None), expected, "{file}");
+        assert_eq!(lock(file, Vec::new()), expected, "{file}");
     }
     assert_eq!(
-        lock("mise-tasks/build", Some("mise.ci.toml")),
+        lock("mise-tasks/build", vec!["mise.ci.lock".to_owned()]),
         "mise.ci.lock"
     );
     assert_eq!(
-        lock("tasks.toml", Some(".config/mise.toml")),
+        lock("tasks.toml", vec![".config/mise.lock".to_owned()]),
         ".config/mise.lock"
     );
     // mise folds no `.tool-versions` into a lockfile.
@@ -150,7 +150,7 @@ fn mise_tools_are_recorded_where_mise_locks_their_configuration() {
                 Source::Mise,
             )
         };
-        assert_eq!(mise_lock(&dep), None, "{file}");
+        assert_eq!(mise_locks(&dep).into_iter().next(), None, "{file}");
     }
 }
 
