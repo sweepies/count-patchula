@@ -160,8 +160,7 @@ fn globbed(pattern: &str) -> bool {
 /// The TOML files in `tree` that `include` names for a config in
 /// `directory`, and why an entry cannot be followed faithfully. A literal
 /// file or directory must exist with the filesystem's own component-wise
-/// resolution. A glob is reproduced only when it has no `..`; that form
-/// cannot climb out of the literal prefix it names.
+/// resolution. A glob is reproduced only when every `..` leads it.
 pub fn included_files(
     tree: &impl Tree,
     directory: &str,
@@ -172,11 +171,15 @@ pub fn included_files(
         return refuse("not a literal local path".into());
     }
     let has_glob = globbed(include);
-    let has_parent = Path::new(include)
+    // A leading `..` climbs from the configuration's own directory, whose
+    // components a Git tree holds as directories; one after a named
+    // component depends on what that component is.
+    let climbs_back = Path::new(include)
         .components()
+        .skip_while(|component| matches!(component, Component::ParentDir | Component::CurDir))
         .any(|component| matches!(component, Component::ParentDir));
-    if has_glob && has_parent {
-        return refuse("a glob combined with `..`".into());
+    if has_glob && climbs_back {
+        return refuse("a glob with `..` after a named folder".into());
     }
     if !has_glob {
         return match join_tree(tree, directory, include, Final::FileOrDir) {

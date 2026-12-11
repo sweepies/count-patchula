@@ -8095,7 +8095,7 @@ async fn lock_task_file_tool(
         .dependencies
         .into_iter()
         .find(|d| d.name == "node")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{config_path} includes {include}: no tool read"));
     assert_eq!(dep.file, task_file);
     let implied = task_file
         .rsplit_once('/')

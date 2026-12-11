@@ -49,9 +49,8 @@ async fn a_symlinked_manifest_is_unreadable_on_github() {
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     assert!(
-        repo.warnings
-            .iter()
-            .any(|w| w.message == "package.json: skipped: the Count could not read it"),
+        repo.warnings.iter().any(|w| w.message
+            == "package.json: skipped: it is a symbolic link, which the Count does not follow"),
         "{:?}",
         repo.warnings
     );

@@ -386,10 +386,15 @@ fn write_layout(dir: &Path, files: &[(String, String)]) {
     }
 }
 
-/// `path` relative to `dir`, which mise reports absolute.
+/// `path` relative to `dir`, which mise reports absolute and as the
+/// configuration spelled it (`dir/../tasks.toml`): the file the filesystem
+/// resolves that spelling to, where it exists.
 fn relative(dir: &Path, path: &str) -> String {
-    Path::new(path)
-        .strip_prefix(dir)
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    resolved
+        .strip_prefix(&dir)
+        .or_else(|_| Path::new(path).strip_prefix(&dir))
         .unwrap_or_else(|_| panic!("{path} is outside {}", dir.display()))
         .to_string_lossy()
         .into_owned()
