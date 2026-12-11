@@ -131,7 +131,9 @@ On top of that, each tool keeps the rule like this:
   of mise's sidecar directory: no template, URL, remote source, absolute or
   `~` path, brace alternative, `..` above the repository or after a glob. A
   path that does not meet those rules names nothing or fails the affected
-  lookup rather than being approximated. A committed entry
+  lookup rather than being approximated, and the failure names the entry
+  with any login, password, query or fragment removed, since a remote task
+  or configuration include may carry a credential. A committed entry
   handed to mise must record a backend its name picks, with no options in
   brackets, and no URL with a login, which mise would download as recorded to
   check a weak checksum where it trusts the lockfile, which safe mode keeps it

@@ -42,7 +42,7 @@ fn slug(path: &str) -> String {
 
 /// A tool named after `path`, which no other file declares.
 fn tool_for(path: &str) -> String {
-    format!("github:acme/{}", slug(path))
+    tool_for_name(&slug(path))
 }
 
 /// A file task at `path` whose header names one tool in `form`, the
@@ -334,13 +334,25 @@ fn real_mise(
     online: bool,
     args: &[&str],
 ) -> String {
+    real_mise_at(dir, dir, scratch, env, online, args)
+}
+
+/// `real_mise` for the repository at `dir`, run in `cd` inside it.
+fn real_mise_at(
+    dir: &Path,
+    cd: &Path,
+    scratch: &Path,
+    env: &[(&str, &str)],
+    online: bool,
+    args: &[&str],
+) -> String {
     std::fs::create_dir_all(scratch).unwrap();
     let mut command = Command::new(pinned_mise());
     command
         .arg("--cd")
-        .arg(dir)
+        .arg(cd)
         .args(args)
-        .current_dir(dir)
+        .current_dir(cd)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", scratch.join("home"))
@@ -366,7 +378,7 @@ fn real_mise(
     assert!(
         output.status.success(),
         "mise {args:?} in {}: {}",
-        dir.display(),
+        cd.display(),
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
@@ -756,14 +768,44 @@ struct Placement {
     name: &'static str,
     files: Vec<(String, String)>,
     env: Option<&'static str>,
+    /// The folders real mise locks in, each a project of its own.
+    at: &'static [&'static str],
+}
+
+/// An `http:` tool named `name` at `version`, with its URL.
+fn http_tool_at(name: &str, version: &str) -> String {
+    format!("\"http:{name}\" = {{ version = \"{version}\", url = \"{{url}}\" }}")
+}
+
+/// `text` with each `http:` tool of `http_tool_at` replaced by a tool of
+/// the same name and version the Count looks up.
+fn looked_up(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\"http:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 6..];
+        let name_end = after.find('"').unwrap();
+        let name = &after[..name_end];
+        let spec = &after[name_end..];
+        let version_at = spec.find("version = \"").unwrap() + 11;
+        let version = &spec[version_at..version_at + spec[version_at..].find('"').unwrap()];
+        let end = spec.find("\"{url}\" }").unwrap() + "\"{url}\" }".len();
+        out.push_str(&format!("\"{}\" = \"{version}\"", tool_for_name(name)));
+        rest = &spec[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The tool the Count looks up in place of the `http:` tool `name`.
+fn tool_for_name(name: &str) -> String {
+    format!("github:acme/{name}")
 }
 
 /// An `http:` tool named after `path`, with its URL.
 fn http_tool(path: &str) -> String {
-    format!(
-        "\"http:{}\" = {{ version = \"1.0.0\", url = \"{{url}}\" }}",
-        slug(path)
-    )
+    http_tool_at(&slug(path), "1.0.0")
 }
 
 fn placements() -> Vec<Placement> {
@@ -774,6 +816,7 @@ fn placements() -> Vec<Placement> {
             name: path,
             files: vec![config(path)],
             env: None,
+            at: &[""],
         })
         .collect();
     out.push(Placement {
@@ -785,6 +828,7 @@ fn placements() -> Vec<Placement> {
             config("mise/config.ci.toml"),
         ],
         env: Some("ci"),
+        at: &[""],
     });
     out.push(Placement {
         name: "a file task's tool",
@@ -799,6 +843,7 @@ fn placements() -> Vec<Placement> {
             ),
         ],
         env: None,
+        at: &[""],
     });
     out.push(Placement {
         name: "an included TOML task file's tool",
@@ -819,6 +864,7 @@ fn placements() -> Vec<Placement> {
             ),
         ],
         env: None,
+        at: &[""],
     });
     // mise merges a file a configuration names in `include` into that
     // configuration, wherever the file is, and locks its tools with the
@@ -843,6 +889,7 @@ fn placements() -> Vec<Placement> {
             ),
         ],
         env: None,
+        at: &[""],
     });
     // A package below a monorepo root whose shared lockfile is enabled
     // locks in the root `mise.lock`, not beside the package.
@@ -862,7 +909,123 @@ fn placements() -> Vec<Placement> {
             ),
         ],
         env: None,
+        at: &[""],
     });
+    // Two projects read one TOML task file: mise run in either locks the
+    // file's task tools, and the tools those tasks inherit from a template,
+    // in that project's lockfile.
+    let include = "[task_config]\nincludes = [\"../tasks.toml\"]\n";
+    out.push(Placement {
+        name: "a TOML task file two projects include",
+        files: vec![
+            (
+                "mise.toml".into(),
+                format!(
+                    "[task_templates.base]\ntools = {{ {}, {} }}\n",
+                    http_tool_at("template", "1.0.0"),
+                    http_tool_at("overridden", "1.0.0"),
+                ),
+            ),
+            ("a/mise.toml".into(), include.into()),
+            ("b/mise.toml".into(), include.into()),
+            (
+                "tasks.toml".into(),
+                format!(
+                    "[build]\nextends = \"base\"\nrun = \"true\"\ntools = {{ {}, {} }}\n",
+                    http_tool_at("task", "1.0.0"),
+                    http_tool_at("overridden", "2.0.0"),
+                ),
+            ),
+        ],
+        env: None,
+        at: &["a", "b"],
+    });
+    // Two projects include one file, and one overrides its tool: that
+    // project locks its own declaration, the other the file's.
+    out.push(Placement {
+        name: "a file two projects include, one overriding its tool",
+        files: vec![
+            (
+                "a/mise.toml".into(),
+                format!(
+                    "include = [\"../shared.toml\"]\n[tools]\n{}\n",
+                    http_tool_at("shared", "2.0.0")
+                ),
+            ),
+            (
+                "b/mise.toml".into(),
+                "include = [\"../shared.toml\"]\n".into(),
+            ),
+            (
+                "shared.toml".into(),
+                format!(
+                    "[tools]\n{}\n{}\n",
+                    http_tool_at("shared", "1.0.0"),
+                    http_tool_at("both", "1.0.0")
+                ),
+            ),
+        ],
+        env: None,
+        at: &["a", "b"],
+    });
+    // A file task's header entries merge before mise reads them: the last
+    // `extends` names the template, and a later entry's tool replaces an
+    // earlier one's and the template's.
+    out.push(Placement {
+        name: "a file task whose header entries merge",
+        files: vec![
+            (
+                "mise.toml".into(),
+                format!(
+                    "[task_templates.base]\ntools = {{ {}, {} }}\n[task_templates.other]\ntools = {{ {} }}\n",
+                    http_tool_at("template", "1.0.0"),
+                    http_tool_at("overridden", "1.0.0"),
+                    http_tool_at("unused", "1.0.0"),
+                ),
+            ),
+            (
+                "mise-tasks/build".into(),
+                format!(
+                    "#!/bin/sh\n#MISE extends = \"other\"\n#MISE extends = \"base\"\n#MISE tools = {{ {} }}\n#MISE tools = {{ {} }}\n#MISE tools = {{ {} }}\ntrue\n",
+                    http_tool_at("overridden", "2.0.0"),
+                    http_tool_at("replaced", "1.0.0"),
+                    http_tool_at("replaced", "2.0.0"),
+                ),
+            ),
+        ],
+        env: None,
+        at: &[""],
+    });
+    out
+}
+
+/// Every lockfile below `dir` by its path, with each tool it records and
+/// the version of each of its entries.
+fn lock_versions_below(dir: &Path) -> BTreeSet<(String, String, String)> {
+    let mut out = BTreeSet::new();
+    for (lock, _) in locks_below(dir) {
+        let text = std::fs::read_to_string(dir.join(&lock)).unwrap();
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let Some(tools) = doc.get("tools").and_then(toml_edit::Item::as_table_like) else {
+            continue;
+        };
+        for (tool, item) in tools.iter() {
+            let entries: Vec<&dyn toml_edit::TableLike> = match item.as_array_of_tables() {
+                Some(entries) => entries
+                    .iter()
+                    .map(|t| t as &dyn toml_edit::TableLike)
+                    .collect(),
+                None => item.as_table_like().into_iter().collect(),
+            };
+            for entry in entries {
+                let version = entry
+                    .get("version")
+                    .and_then(toml_edit::Item::as_str)
+                    .unwrap();
+                out.insert((tool.to_owned(), version.to_owned(), lock.clone()));
+            }
+        }
+    }
     out
 }
 
@@ -911,52 +1074,46 @@ async fn check_placement(name: &str) {
     write_layout(&dir, &files);
     let dir = dir.canonicalize().unwrap();
     let env: Vec<(&str, &str)> = layout.env.iter().map(|env| ("MISE_ENV", *env)).collect();
-    real_mise(
-        &dir,
-        &temp.path().join("scratch"),
-        &env,
-        true,
-        &["lock", "--platform", "linux-x64"],
-    );
-    // Each declaring file, by its slug, with the lockfile that records
-    // its tool.
-    let real: BTreeSet<(String, String)> = locks_below(&dir)
+    for at in layout.at {
+        real_mise_at(
+            &dir,
+            &dir.join(at),
+            &temp.path().join("scratch"),
+            &env,
+            true,
+            &["lock", "--platform", "linux-x64"],
+        );
+    }
+    // Each tool, by its name, with the version of each entry and the
+    // lockfile that records it.
+    let real: BTreeSet<(String, String, String)> = lock_versions_below(&dir)
         .into_iter()
-        .flat_map(|(lock, tools)| {
-            tools
-                .into_iter()
-                .map(move |tool| (tool.trim_start_matches("http:").to_owned(), lock.clone()))
-        })
+        .map(|(tool, version, lock)| (tool.trim_start_matches("http:").to_owned(), version, lock))
         .collect();
     // The Count skips an `http:` tool it cannot list versions of, so it
     // reads the same files with a tool it looks up in its place.
     let tree: BTreeMap<String, String> = layout
         .files
         .iter()
-        .map(|(path, text)| {
-            let mut text = text.clone();
-            for (other, _) in &layout.files {
-                text = text.replace(
-                    &http_tool(other),
-                    &format!("\"{}\" = \"1.0.0\"", tool_for(other)),
-                );
-            }
-            (path.clone(), text)
-        })
+        .map(|(path, text)| (path.clone(), looked_up(text)))
         .collect();
-    let count: BTreeSet<(String, String)> = count_dependencies(&tree, &config())
+    // Every lockfile each tool's lockfile jobs address, not only the first.
+    let count: BTreeSet<(String, String, String)> = count_dependencies(&tree, &config())
         .iter()
-        .map(|dep| {
-            (
-                dep.name.trim_start_matches("github:acme/").to_owned(),
-                patchula_lockfiles::mise_locks(dep)
-                    .into_iter()
-                    .next()
-                    .unwrap(),
-            )
+        .flat_map(|dep| {
+            let name = dep.name.trim_start_matches("github:acme/").to_owned();
+            patchula_lockfiles::mise_locks(dep)
+                .into_iter()
+                .map(move |lock| (name.clone(), dep.current.clone(), lock))
         })
         .collect();
-    assert_eq!(count, real, "{name}");
+    assert_eq!(
+        count,
+        real,
+        "{name}:\nonly the Count: {:?}\nonly real mise: {:?}",
+        count.difference(&real).collect::<Vec<_>>(),
+        real.difference(&count).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -986,6 +1143,28 @@ async fn real_mise_layouts_lock_included_tools_with_the_including_configuration(
 #[tokio::test]
 async fn real_mise_layouts_lock_monorepo_packages_at_the_root() {
     check_placement("a monorepo package").await;
+}
+
+/// mise run in each project that includes one TOML task file locks the
+/// file's task tools and the template tools they inherit in that project's
+/// lockfile, and the Count's lockfile jobs address every one.
+#[tokio::test]
+async fn real_mise_layouts_lock_a_shared_task_file_in_each_project() {
+    check_placement("a TOML task file two projects include").await;
+}
+
+/// mise locks an included file's tool only for the projects that leave it
+/// live, and the Count's lockfile jobs address those alone.
+#[tokio::test]
+async fn real_mise_layouts_lock_an_included_tool_where_it_is_live() {
+    check_placement("a file two projects include, one overriding its tool").await;
+}
+
+/// mise merges a file task's header entries before it reads its tools and
+/// template, and the Count finds the tools that merge leaves.
+#[tokio::test]
+async fn real_mise_layouts_merge_file_task_headers_like_mise() {
+    check_placement("a file task whose header entries merge").await;
 }
 
 /// Include shadowing compares mise's canonical tool keys, not the strings

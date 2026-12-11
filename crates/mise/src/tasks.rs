@@ -193,13 +193,14 @@ pub fn task_tools_refusal(tools: &toml_edit::Item) -> Option<String> {
     })
 }
 
-/// Why mise drops a file task's `tools`, from its header's entries: mise
-/// merges every entry into one table before it reads them, tables key by
-/// key and any other value over the one before (`merge_header_value` in
-/// `src/task/mod.rs`), so two entries can make a tool mise refuses.
-pub fn task_header_refusal<'a>(
+/// A file task's header entries merged into the one table mise reads:
+/// tables key by key, recursively, and any other value over the one
+/// before (`merge_header_value` in `src/task/mod.rs`). A later `extends`
+/// replaces an earlier one, and a later entry for a tool replaces or
+/// extends an earlier one's table.
+pub fn merged_header<'a>(
     entries: impl IntoIterator<Item = &'a toml_edit::Table>,
-) -> Option<String> {
+) -> toml_edit::Table {
     fn merge(into: &mut toml_edit::Table, from: &dyn toml_edit::TableLike) {
         for (key, item) in from.iter() {
             if let (Some(new), Some(old)) = (
@@ -219,7 +220,42 @@ pub fn task_header_refusal<'a>(
     for entry in entries {
         merge(&mut header, entry);
     }
-    task_tools_refusal(header.get("tools")?)
+    header
+}
+
+/// Whether one of `later`, the header entries after one that names the
+/// task tool `name`, replaces that entry's version of it in the merged
+/// header (`merged_header`): a `tools` that is no table, a value for the
+/// tool where either side is no table, or a `version` of its own.
+pub fn header_tool_replaced(
+    later: &[&toml_edit::Table],
+    earlier: &toml_edit::Item,
+    name: &str,
+) -> bool {
+    later.iter().any(|entry| {
+        let Some(tools) = entry.get("tools") else {
+            return false;
+        };
+        let Some(tools) = tools.as_table_like() else {
+            return true;
+        };
+        let Some(tool) = tools.get(name) else {
+            return false;
+        };
+        match (earlier.as_table_like(), tool.as_table_like()) {
+            (Some(_), Some(tool)) => tool.contains_key("version"),
+            _ => true,
+        }
+    })
+}
+
+/// Why mise drops a file task's `tools`, from its header's entries: mise
+/// merges every entry into one table before it reads them
+/// (`merged_header`), so two entries can make a tool mise refuses.
+pub fn task_header_refusal<'a>(
+    entries: impl IntoIterator<Item = &'a toml_edit::Table>,
+) -> Option<String> {
+    task_tools_refusal(merged_header(entries).get("tools")?)
 }
 
 #[cfg(test)]
@@ -240,5 +276,53 @@ mod tests {
         assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.uv = \"0.13.1\""]).is_none());
         assert!(entries(&["tools = { gh = \"2.0.0\" }", "tools.uv = [\"0.13.1\"]"]).is_some());
         assert!(entries(&["description = \"x\""]).is_none());
+    }
+
+    /// A later header entry that sets a tool's version, or replaces its
+    /// table with a version, replaces an earlier entry's; one that only
+    /// adds an option to its table does not, and the last `extends` wins.
+    #[test]
+    fn later_header_entries_replace_what_mise_merges_over() {
+        let docs = |lines: &[&str]| -> Vec<toml_edit::DocumentMut> {
+            lines.iter().map(|line| line.parse().unwrap()).collect()
+        };
+        let replaced = |lines: &[&str]| {
+            let docs = docs(lines);
+            let tables: Vec<&toml_edit::Table> = docs.iter().map(|doc| doc.as_table()).collect();
+            let earlier = &tables[0]["tools"]["jq"];
+            header_tool_replaced(&tables[1..], earlier, "jq")
+        };
+        assert!(replaced(&["tools.jq = \"1.7.0\"", "tools.jq = \"1.7.1\""]));
+        assert!(replaced(&[
+            "tools = { jq = \"1.7.0\" }",
+            "tools.jq.version = \"1.7.1\""
+        ]));
+        assert!(replaced(&[
+            "tools.jq.version = \"1.7.0\"",
+            "tools.jq = \"1.7.1\""
+        ]));
+        assert!(replaced(&[
+            "tools.jq.version = \"1.7.0\"",
+            "tools.jq.version = \"1.7.1\""
+        ]));
+        assert!(!replaced(&[
+            "tools.jq.version = \"1.7.0\"",
+            "tools.jq.os = [\"linux\"]"
+        ]));
+        assert!(!replaced(&[
+            "tools.jq = \"1.7.0\"",
+            "tools.uv = \"0.13.1\""
+        ]));
+        assert!(!replaced(&["tools.jq = \"1.7.0\"", "extends = \"base\""]));
+        let docs = docs(&[
+            "extends = \"first\"",
+            "tools.jq.version = \"1.7.0\"",
+            "tools.jq.os = [\"linux\"]",
+            "extends = \"last\"",
+        ]);
+        let merged = merged_header(docs.iter().map(|doc| doc.as_table()));
+        assert_eq!(merged["extends"].as_str(), Some("last"));
+        assert_eq!(merged["tools"]["jq"]["version"].as_str(), Some("1.7.0"));
+        assert!(merged["tools"]["jq"].get("os").is_some());
     }
 }

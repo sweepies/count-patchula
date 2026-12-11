@@ -282,7 +282,13 @@ list of versions, makes mise drop a file task's whole `tools` and refuse a
 TOML task file or a config whole; a file task's header entry that does not
 parse as TOML, such as `#MISE depends=[` cut short by a line of code, makes
 mise refuse every task. The Count reads none of their tools
-either.
+either. mise merges a file task's header entries into one table before it
+reads them, and so does the Count: a later entry's tool replaces an earlier
+one's (`#MISE tools.jq = "1.8.0"` after `#MISE tools.jq = "1.7.1"` leaves only
+1.8.0), a tool table split over entries keeps every key, and the last
+`extends` names the template. A task file several configurations include is
+read by mise run beside each of them as that configuration's, so its task
+tools lock in the lockfile of every one.
 
 The Count reads every configuration mise reads tools from, under every name
 mise reads one by (see [mise lookups](/guide/sources/#mise-lookups)):
@@ -307,7 +313,12 @@ Count follows each local one: a literal path relative to the folder that
 holds the configuration, to a file in the repository. The tools of an
 included file are tools of the configuration that includes it. An update
 edits them in the included file, and mise locks them in that configuration's
-lockfile, where the Count relocks them. mise takes only some keys in an
+lockfile, where the Count relocks them. When several configurations include
+one file, a tool there belongs only to those that leave its declaration live:
+a configuration that declares the tool itself, under any spelling (`nodejs`
+for `node`), or includes a later file that does, keeps its own, so the
+included declaration is neither relocked in its lockfile nor checked against
+its settings. mise takes only some keys in an
 included file (`tools`, `env`, `vars`, `hooks`, aliases, `plugins`, `wrappers`
 and `bootstrap`) and refuses the configuration over any other, such as
 `[settings]`, tasks or a further `include`. When an `include` cannot be
@@ -328,7 +339,10 @@ the way, nested monorepo roots, and competing monorepo declarations fail
 closed for the same reason.
 
 Task templates are followed one level: the tools of a template a task names
-in `extends` lock where that task's tools lock. mise's chaining of one
+in `extends` lock where that task's tools lock, and are checked as that
+task's own tools are, in the configuration that owns each task extending it:
+options on the tool in that configuration's `[tools]` hierarchy, or a task
+include there the Count does not follow, fail the template tool's lookup. mise's chaining of one
 template to another, a template a task file itself defines, and a task's
 reference to a template nothing defines are not reproduced; their tools fail
 closed rather than taking a colocated `mise.lock` by default.
