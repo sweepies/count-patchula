@@ -297,6 +297,18 @@ adds the files it lists to these, such as a tool list mise never loads (see
 [mise lookups](/guide/sources/#mise-lookups)); every configuration and task
 file above is still read. `exclude` leaves out any of them.
 
+A configuration's top-level `include` names files mise merges into it. The
+Count follows each local one: a literal path relative to the folder that
+holds the configuration, to a file in the repository. The tools of an
+included file are tools of the configuration that includes it. An update
+edits them in the included file, and mise locks them in that configuration's
+lockfile, where the Count relocks them. mise takes only some keys in an
+included file (`tools`, `env`, `vars`, `hooks`, aliases, `plugins`, `wrappers`
+and `bootstrap`) and refuses the configuration over any other, such as
+`[settings]`, tasks or a further `include`. When an `include` cannot be
+followed, every tool the configuration governs fails its lookup, naming the
+include (see [mise lookups](/guide/sources/#mise-lookups)).
+
 The Count asks mise
 itself for each tool's versions (`mise ls-remote --json`), so a tool is found
 wherever mise finds it: a short registry name such as `jq`, or an identifier for

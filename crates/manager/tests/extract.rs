@@ -7726,3 +7726,338 @@ fn mise_reads_every_configuration_mise_reads() {
         ["ops/tasks.toml", "scripts/release"]
     );
 }
+
+/// The mise tools of `files`, read by the default selection: each one's
+/// file, name, the configuration that includes its file, and why its
+/// lookup fails, if it does.
+fn mise_included(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>, Option<String>)> {
+    let files: Files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .map(|d| {
+            (
+                d.file,
+                d.name,
+                d.included_by,
+                d.registry.map(|r| r.recorded().to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// A file a configuration names in `include` is fetched, its tools are
+/// extracted where they are written, as tools of that configuration, and an
+/// update edits the included file.
+#[test]
+fn mise_follows_the_local_files_a_configuration_includes() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let scanner = Scanner::new(&config).unwrap();
+    let root = "include = [\"./config/tools.toml\", \"shared.toml\"]\n[tools]\n\"github:acme/root\" = \"1.0.0\"\n";
+    let included = "[tools]\n\"github:acme/included\" = \"1.0.0\" # pinned\n";
+    let tree = [
+        "mise.toml",
+        "config/tools.toml",
+        "shared.toml",
+        "config/other.toml",
+        "app/mise.toml",
+        "app/tools.toml",
+    ];
+    let read = read_files([
+        ("mise.toml".into(), root.into()),
+        // An include is relative to the folder that holds the file.
+        ("app/mise.toml".into(), "include = \"tools.toml\"\n".into()),
+    ]);
+    assert_eq!(
+        scanner.more(&read, tree),
+        ["config/tools.toml", "shared.toml", "app/tools.toml"]
+    );
+    let files = read_files([
+        ("mise.toml".into(), root.into()),
+        ("config/tools.toml".into(), included.into()),
+        (
+            "shared.toml".into(),
+            "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n".into(),
+        ),
+        // A file no configuration includes is not read.
+        (
+            "config/other.toml".into(),
+            "[tools]\n\"github:acme/other\" = \"1.0.0\"\n".into(),
+        ),
+    ]);
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                d.name.as_str(),
+                d.included_by.as_deref(),
+                d.registry.is_some(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (
+                "config/tools.toml",
+                "github:acme/included",
+                Some("mise.toml"),
+                false
+            ),
+            ("mise.toml", "github:acme/root", None, false),
+            (
+                "shared.toml",
+                "github:acme/shared",
+                Some("mise.toml"),
+                false
+            ),
+        ]
+    );
+    let dep = extraction
+        .dependencies
+        .iter()
+        .find(|d| d.name == "github:acme/included")
+        .unwrap();
+    let edits = patchula_manager::edits(dep, included, "2.0.0", None).unwrap();
+    assert_eq!(
+        patchula_manager::apply(included, edits).unwrap(),
+        included.replace("1.0.0", "2.0.0")
+    );
+}
+
+/// An included file is part of the configuration that includes it: its
+/// `[env]` and tables fail the tools they would fail written there, in the
+/// including configuration, the included file and the configurations below,
+/// and a key mise refuses in an included file fails them all.
+#[test]
+fn a_mise_included_files_settings_count_as_the_including_configurations() {
+    let failed = |included: &str| -> Vec<(String, bool)> {
+        let mut found: Vec<_> = mise_included(&[
+            (
+                "app/mise.toml",
+                "include = [\"../shared/tools.toml\"]\n[tools]\n\"npm:prettier\" = \"3.3.0\"\n\"github:acme/own\" = \"1.0.0\"\n",
+            ),
+            ("shared/tools.toml", included),
+            (
+                "app/sub/mise.toml",
+                "[tools]\n\"npm:eslint\" = \"9.0.0\"\n",
+            ),
+            (
+                "other/mise.toml",
+                "[tools]\n\"npm:tsx\" = \"4.0.0\"\n",
+            ),
+        ])
+        .into_iter()
+        .map(|(_, name, _, registry)| {
+            if let Some(reason) = &registry {
+                assert!(reason.contains("shared/tools.toml"), "{name}: {reason}");
+            }
+            (name, registry.is_some())
+        })
+        .collect();
+        found.sort_unstable();
+        found
+    };
+    let expect = |npm: bool, others: bool| {
+        vec![
+            ("github:acme/included".to_owned(), others),
+            ("github:acme/own".to_owned(), others),
+            ("npm:eslint".to_owned(), npm),
+            ("npm:prettier".to_owned(), npm),
+            // A configuration beside the including one is not governed.
+            ("npm:tsx".to_owned(), false),
+        ]
+    };
+    let tools = "[tools]\n\"github:acme/included\" = \"1.0.0\"\n";
+    assert_eq!(failed(tools), expect(false, false));
+    // A registry variable moves the npm tools alone.
+    assert_eq!(
+        failed(&format!(
+            "{tools}[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n"
+        )),
+        expect(true, false)
+    );
+    // A variable no backend reads moves nothing.
+    assert_eq!(
+        failed(&format!("{tools}[env]\nEDITOR = \"vi\"\n")),
+        expect(false, false)
+    );
+    // A table that can move any tool fails every tool.
+    assert_eq!(
+        failed(&format!(
+            "{tools}[tool_alias]\nnode = \"github:acme/node\"\n"
+        )),
+        expect(true, true)
+    );
+    // mise refuses `[settings]`, tasks and a further `include` in an
+    // included file, and the including configuration with it.
+    for refused in [
+        format!("{tools}[settings.npm]\nregistry = \"https://npm.acme.dev\"\n"),
+        format!("{tools}[settings]\nexperimental = true\n"),
+        format!("{tools}[tasks.build]\nrun = \"true\"\n"),
+        format!("include = [\"more.toml\"]\n{tools}"),
+    ] {
+        assert_eq!(failed(&refused), expect(true, true), "{refused}");
+    }
+}
+
+/// The settings of the including configuration govern an included file's
+/// tools, and those of a configuration beside the included file do not.
+#[test]
+fn a_mise_included_tool_is_governed_as_a_tool_of_the_including_configuration() {
+    let found = |app: &str, shared: &str| -> Option<String> {
+        mise_included(&[
+            (
+                "app/mise.toml",
+                &format!("include = [\"../shared/tools.toml\"]\n{app}"),
+            ),
+            (
+                "shared/tools.toml",
+                "[tools]\n\"npm:prettier\" = \"3.3.0\"\n",
+            ),
+            ("shared/mise.toml", shared),
+        ])
+        .into_iter()
+        .find(|(_, name, _, _)| name == "npm:prettier")
+        .unwrap()
+        .3
+    };
+    let moved = "[settings.npm]\nregistry = \"https://npm.acme.dev\"\n";
+    assert_eq!(found("", ""), None);
+    assert_eq!(found("", moved), None);
+    assert!(found(moved, "").is_some_and(|why| why.contains("app/mise.toml")));
+}
+
+/// An include the Count does not follow fails every tool the including
+/// configuration governs, naming the include: a remote source, a URL, an
+/// absolute or home path, one that leaves the repository, a template, and
+/// a file he cannot read or parse.
+#[test]
+fn a_mise_include_the_count_does_not_follow_fails_every_tool() {
+    for (include, named) in [
+        (
+            "git::https://user:secret@example.com/acme/tools.git//mise.toml?ref=main",
+            "git::",
+        ),
+        ("oci::ghcr.io/acme/tools:1", "oci::ghcr.io/acme/tools:1"),
+        (
+            "zip::https://example.com/tools.zip",
+            "zip::https://example.com/tools.zip",
+        ),
+        (
+            "https://example.com/tools.toml",
+            "https://example.com/tools.toml",
+        ),
+        ("/etc/mise/tools.toml", "/etc/mise/tools.toml"),
+        ("~/tools.toml", "~/tools.toml"),
+        ("../../tools.toml", "../../tools.toml"),
+        ("config/../../../tools.toml", "config/../../../tools.toml"),
+        ("{{ env.TOOLS }}/tools.toml", "{{ env.TOOLS }}/tools.toml"),
+        ("missing.toml", "app/missing.toml"),
+        ("broken.toml", "app/broken.toml"),
+        ("unread.toml", "app/unread.toml"),
+        ("config", "app/config"),
+    ] {
+        let found = mise_included(&[
+            (
+                "app/mise.toml",
+                &format!(
+                    "include = [\"tools.toml\", \"{include}\"]\n[tools]\n\"github:acme/own\" = \"1.0.0\"\n"
+                ),
+            ),
+            (
+                "app/tools.toml",
+                "[tools]\n\"github:acme/included\" = \"1.0.0\"\n",
+            ),
+            ("app/broken.toml", "[tools\n"),
+            ("app/unread.toml", UNREAD),
+            ("app/config/tools.toml", "[tools]\n"),
+            (
+                "app/sub/mise.toml",
+                "[tools]\n\"github:acme/below\" = \"1.0.0\"\n",
+            ),
+            (
+                "other/mise.toml",
+                "[tools]\n\"github:acme/beside\" = \"1.0.0\"\n",
+            ),
+        ]);
+        let mut names = Vec::new();
+        for (_, name, _, registry) in found {
+            if name == "github:acme/beside" {
+                assert_eq!(registry, None, "{include}");
+                continue;
+            }
+            let reason = registry.unwrap_or_else(|| panic!("{include}: {name} is looked up"));
+            assert!(reason.contains(named), "{include}: {reason}");
+            assert!(!reason.contains("secret"), "{reason}");
+            names.push(name);
+        }
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "github:acme/below",
+                "github:acme/included",
+                "github:acme/own"
+            ],
+            "{include}"
+        );
+    }
+    // Anything but a path or a list of paths is no include mise takes.
+    let found = mise_included(&[(
+        "mise.toml",
+        "include = [1]\n[tools]\n\"github:acme/own\" = \"1.0.0\"\n",
+    )]);
+    assert!(found[0].3.is_some(), "{found:?}");
+}
+
+/// mise locks an included file's tools in the lockfile of each
+/// configuration that includes it. The Count relocks one, so a file
+/// included by configurations with different lockfiles fails its tools,
+/// and one included by configurations that share a lockfile does not.
+#[test]
+fn a_mise_file_included_into_two_lockfiles_fails_its_tools() {
+    let found = |first: &str, second: &str| {
+        let include = |config: &str| {
+            let up = "../".repeat(config.matches('/').count());
+            format!("include = [\"{up}shared.toml\"]\n")
+        };
+        mise_included(&[
+            (first, &include(first)),
+            (second, &include(second)),
+            (
+                "shared.toml",
+                "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n",
+            ),
+        ])
+        .into_iter()
+        .find(|(_, name, _, _)| name == "github:acme/shared")
+        .unwrap()
+    };
+    // Both names lock in `mise.lock`.
+    let (_, _, included_by, shared) = found("mise.toml", ".mise.toml");
+    assert!(included_by.is_some());
+    assert_eq!(shared, None);
+    let (_, _, _, split) = found("a/mise.toml", "b/mise.toml");
+    assert!(
+        split
+            .as_deref()
+            .is_some_and(|why| why.contains("a/mise.lock") && why.contains("b/mise.lock")),
+        "{split:?}"
+    );
+    let (_, _, _, env) = found("mise.toml", "mise.ci.toml");
+    assert!(env.is_some_and(|why| why.contains("mise.ci.lock")));
+}

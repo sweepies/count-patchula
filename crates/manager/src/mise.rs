@@ -387,6 +387,155 @@ pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
     out
 }
 
+/// The top-level keys mise takes in a file a configuration includes
+/// (`ALLOWED` in `parse_remote_fragment`, mise 2026.12.5's
+/// `src/config/config_file/mise_toml.rs`). Any other key, `include` and
+/// `settings` among them, makes mise refuse the including configuration.
+const FRAGMENT_KEYS: [&str; 13] = [
+    "_",
+    "min_version",
+    "tools",
+    "tool_alias",
+    "alias",
+    "shell_alias",
+    "plugins",
+    "wrappers",
+    "hooks",
+    "env",
+    "env_path",
+    "vars",
+    "bootstrap",
+];
+
+/// The first key of an included file that mise refuses there.
+pub fn fragment_refusal(doc: &toml_edit::Table) -> Option<&str> {
+    doc.iter()
+        .map(|(key, _)| key)
+        .find(|key| !FRAGMENT_KEYS.contains(key))
+}
+
+/// Whether mise would render `text` as a template.
+fn templated(text: &str) -> bool {
+    text.contains("{{") || text.contains("{%") || text.contains("{#")
+}
+
+/// The file one `include` entry of the configuration at `path` names, as a
+/// repository path, or why the Count does not follow it, naming the entry.
+///
+/// mise 2026.12.5 (`src/config/remote_include.rs`) merges each included
+/// file into the configuration that includes it, below its own entries. An
+/// entry is a `git::`, `oci::` or `zip::` source, which mise fetches, or a
+/// local path: absolute, below the home folder (`~`), or relative to the
+/// folder that holds the including file, whatever directory that file
+/// configures. mise renders the entry as a template first. A local entry
+/// must name a file: no glob, no directory.
+///
+/// The Count follows a literal relative path that stays in the repository.
+/// A `..` after a named folder is refused: resolved by name it may differ
+/// from where a linked folder leads mise.
+fn include_target(path: &str, include: &str) -> Result<String, String> {
+    // A remote source may hold a login, which never reaches a report.
+    let (scheme, rest) = ["git::", "oci::", "zip::"]
+        .iter()
+        .find_map(|prefix| Some((*prefix, include.strip_prefix(prefix)?)))
+        .unwrap_or(("", include));
+    let refuse = |why: &str| {
+        Err(format!(
+            "{path} includes {scheme}{}, {why}",
+            crate::redacted(rest)
+        ))
+    };
+    if !scheme.is_empty() || include.contains("://") {
+        return refuse("a remote source, which the Count does not fetch");
+    }
+    if templated(include) {
+        return refuse("a templated path, which the Count does not render");
+    }
+    if include.starts_with(['/', '~']) || include.contains('\\') {
+        return refuse("a path outside the repository");
+    }
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    let mut named = false;
+    for component in Path::new(include).components() {
+        match component {
+            Component::Normal(part) => {
+                named = true;
+                parts.push(part.to_str().unwrap_or_default());
+            }
+            Component::CurDir => {}
+            Component::ParentDir if named => {
+                return refuse("a path the Count does not resolve (`..` after a folder)");
+            }
+            Component::ParentDir => {
+                if parts.pop().is_none() {
+                    return refuse("a path that leaves the repository");
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return refuse("a path outside the repository");
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// What the `include` of the configuration at `path` names, entry by entry
+/// in the order written: the repository path of a file the Count follows,
+/// or why he does not (`include_target`). mise takes one string or a list
+/// of strings (`deserialize_arr`); anything else it refuses.
+pub fn config_includes(path: &str, doc: &toml_edit::Table) -> Vec<Result<String, String>> {
+    let Some(include) = doc.get("include") else {
+        return Vec::new();
+    };
+    let entries: Option<Vec<&str>> = match include.as_value() {
+        Some(Value::String(one)) => Some(vec![one.value().as_str()]),
+        Some(Value::Array(many)) => many.iter().map(Value::as_str).collect(),
+        _ => None,
+    };
+    match entries {
+        Some(entries) => entries
+            .into_iter()
+            .map(|entry| include_target(path, entry))
+            .collect(),
+        None => vec![Err(format!(
+            "{path} sets `include` to something other than a list of paths"
+        ))],
+    }
+}
+
+/// Whether the Count follows the `include` of the file at `path`: a mise
+/// configuration other than a `.miserc.toml`, which holds settings only.
+fn includes_followed(path: &str) -> bool {
+    config_file(path) && !miserc(path)
+}
+
+/// Every configuration's `include` among `files`, by the configuration's
+/// path (`config_includes`). One the Count cannot read or parse has no
+/// entry: it already fails every tool it may govern.
+fn includes(files: &Files) -> BTreeMap<&str, Vec<Result<String, String>>> {
+    files
+        .iter()
+        .filter(|(path, _)| includes_followed(path))
+        .filter_map(|(path, text)| {
+            let doc = Document::parse(text.read().ok()?).ok()?;
+            let named = config_includes(path, doc.as_table());
+            (!named.is_empty()).then_some((path.as_str(), named))
+        })
+        .collect()
+}
+
+/// How mise reads a file the mise manager extracts.
+#[derive(Clone, Copy)]
+pub(super) enum Role<'a> {
+    /// By its name, or because the repository's `files` give it.
+    Named,
+    /// As a TOML task file or file task of the configuration given.
+    TaskFile(&'a str),
+    /// As part of the configuration given, which names it in `include`.
+    Fragment(&'a str),
+}
+
 /// The TOML task files configs include, each with the config that includes it,
 /// and the warning for a config the Count cannot read or parse. mise reads a
 /// task file as tasks only: a top-level `[tools]` there is a task named
@@ -553,13 +702,17 @@ struct Reader<'a, 'b> {
     skipped: &'a mut Vec<Skipped>,
 }
 
-/// `included_by` is the config that includes this file as a task file.
+/// `role` is how mise reads the file (`Role`).
 pub(super) fn extract(
     path: &str,
     text: &Lines<'_>,
-    included_by: Option<&str>,
+    role: Role<'_>,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<Dependency>, String> {
+    let included_by = match role {
+        Role::Named => None,
+        Role::TaskFile(config) | Role::Fragment(config) => Some(config),
+    };
     let mut reader = Reader {
         path,
         text,
@@ -568,7 +721,14 @@ pub(super) fn extract(
         out: Vec::new(),
         skipped,
     };
-    if path.ends_with(".tool-versions") {
+    if let Role::Fragment(_) = role {
+        // mise merges an included file's `[tools]` into the configuration
+        // that includes it; the file holds no tasks.
+        let doc = Document::parse(text).map_err(|e| e.to_string())?;
+        if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
+            reader.tools_in(tools, "");
+        }
+    } else if path.ends_with(".tool-versions") {
         let mut offset = 0;
         for line in text.split_inclusive('\n') {
             let code = line.split('#').next().unwrap_or("");
@@ -976,8 +1136,13 @@ const BACKENDS: &[Backend] = &[
 /// Top-level tables of a mise configuration that cannot change where a tool
 /// installs from, apart from `env` and `settings`, which are read below, and
 /// `task_templates`, which is plain only while no template declares tools.
-const PLAIN_TABLES: [&str; 21] = [
+const PLAIN_TABLES: [&str; 22] = [
     "tools",
+    // Read apart (`config_includes`): each file it names counts as part of
+    // this configuration, with the same checks, and an entry the Count does
+    // not follow fails every tool the configuration governs
+    // (`Around::include_refusal`). Plain only through that path.
+    "include",
     "tasks",
     "task_config",
     "vars",
@@ -1605,7 +1770,13 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
 pub(crate) struct Around<'f> {
     files: &'f Files,
     feeds: &'f crate::nuget::Feeds,
+    /// Each mise configuration and each file one includes, parsed when
+    /// first asked for.
     configs: BTreeMap<&'f str, std::cell::OnceCell<Option<Document<&'f str>>>>,
+    /// What each configuration's `include` names (`includes`).
+    includes: BTreeMap<&'f str, Vec<Result<String, String>>>,
+    /// Each included file, with the configurations that include it.
+    fragments: BTreeMap<&'f str, Vec<&'f str>>,
 }
 
 impl<'f> Around<'f> {
@@ -1614,7 +1785,60 @@ impl<'f> Around<'f> {
             files,
             feeds,
             configs: BTreeMap::new(),
+            includes: BTreeMap::new(),
+            fragments: BTreeMap::new(),
         }
+    }
+    /// `Around` over the mise configurations among `files` and the files
+    /// they include.
+    fn of_configs(files: &'f Files, feeds: &'f crate::nuget::Feeds, configs: &[&'f str]) -> Self {
+        let mut around = Self::new(files, feeds);
+        around.includes = includes(files);
+        for (config, named) in &around.includes {
+            for fragment in named.iter().flatten() {
+                if let Some((fragment, _)) = files.get_key_value(fragment) {
+                    around
+                        .fragments
+                        .entry(fragment.as_str())
+                        .or_default()
+                        .push(*config);
+                }
+            }
+        }
+        around.configs = configs
+            .iter()
+            .copied()
+            .chain(around.fragments.keys().copied())
+            .map(|path| (path, std::cell::OnceCell::new()))
+            .collect();
+        around
+    }
+    /// The files `config` includes that the Count follows, in the order
+    /// written.
+    fn included(&self, config: &str) -> impl Iterator<Item = &str> {
+        self.includes
+            .get(config)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(String::as_str)
+    }
+    /// Why `config`'s `include` fails every tool it governs: an entry the
+    /// Count does not follow, or a file he cannot read or parse, or that
+    /// mise refuses to include, in which case it refuses `config` too.
+    fn include_refusal(&self, config: &str) -> Option<String> {
+        self.includes.get(config)?.iter().find_map(|named| {
+            let fragment = match named {
+                Ok(fragment) => fragment,
+                Err(why) => return Some(why.clone()),
+            };
+            let refuse = |why: &str| Some(format!("{config} includes {fragment}, {why}"));
+            let Some(doc) = self.config(fragment) else {
+                return refuse("which the Count cannot read");
+            };
+            fragment_refusal(doc.as_table())
+                .and_then(|key| refuse(&format!("whose `{key}` mise refuses in an included file")))
+        })
     }
     /// The mise configuration at `path` as a document, when the Count read
     /// and parsed it.
@@ -1668,18 +1892,40 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
             "{config}, which the Count cannot read and which may include this configuration"
         ));
     }
-    let dirs = tool_dirs(dep);
+    // A tool in an included file is a tool of each configuration that
+    // includes it, and mise locks it in each one's lockfile; the Count
+    // relocks one (`Dependency::included_by`).
+    let fragment = around.fragments.contains_key(dep.file.as_str());
+    if let Some(including) = around.fragments.get(dep.file.as_str()) {
+        let locks: BTreeSet<String> = including
+            .iter()
+            .copied()
+            .chain([dep.file.as_str()])
+            .filter(|config| tools_file(config))
+            .filter_map(lockfile_of)
+            .collect();
+        if locks.len() > 1 {
+            return Some(format!(
+                "{} is part of configurations mise locks in different lockfiles ({}), and the Count relocks one",
+                dep.file,
+                locks.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    let dirs = tool_dirs(dep, around);
     let tool = patchula_mise::split(&dep.package).0;
     let mut kinds = backends(tool);
     kinds.push(format!("tool:{}", core_name(tool)));
     // A file mise never loads as configuration is in the mise manager's
     // hands only because a FileSet gives it there: no `mise install` reads
     // its tools with the repository's configuration, so no config's
-    // settings or variables, and no project registry, move them. A
+    // settings or variables, and no project registry, move them. One a
+    // configuration names in `include` is part of that configuration. A
     // `.miserc.toml` that may govern its folder can rename the configuration
     // files mise reads, so the file keeps every check there.
     if !loaded_by_name(&dep.file)
         && dep.included_by.is_none()
+        && !fragment
         && !configs
             .iter()
             .any(|config| miserc(config) && governs(&dirs, config))
@@ -1700,14 +1946,25 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
         }
         related.push(*config);
         let text = files.get(*config)?;
-        let Some(redirected) = text
-            .read()
-            .ok()
-            .and_then(|_| redirected_backends(config, around.config(config)))
-        else {
-            return Some(Unread::Failed.reason(config));
-        };
-        if redirected.contains("*")
+        if let Some(why) = around.include_refusal(config) {
+            return Some(why);
+        }
+        // An included file is part of the configuration: its tables and
+        // `[env]` count exactly as the configuration's own.
+        let parts = std::iter::once((*config, (*config).to_owned())).chain(
+            around
+                .included(config)
+                .map(|fragment| (fragment, format!("{fragment}, which {config} includes"))),
+        );
+        for (part, label) in parts {
+            let Some(redirected) = text
+                .read()
+                .ok()
+                .and_then(|_| redirected_backends(part, around.config(part)))
+            else {
+                return Some(Unread::Failed.reason(part));
+            };
+            if redirected.contains("*")
             || kinds.iter().any(|kind| redirected.contains(kind))
             // mise installs with the first backend its registry lists; the
             // rest are fallbacks. Where an entry routes some versions to a
@@ -1720,20 +1977,25 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
                 && redirected.contains(NPM_ENV)
                 && kinds.iter().any(|kind| kind == "npm"))
             || (redirected.contains(NPM_REGISTRY) && kinds.iter().any(|kind| kind == "npm"))
-        {
-            return Some(format!(
-                "settings in {config} may move where mise installs it from"
-            ));
+            {
+                return Some(format!(
+                    "settings in {label} may move where mise installs it from"
+                ));
+            }
         }
     }
     // mise layers onto a task's tool the [tools] entries of the task's own
-    // configuration hierarchy: its folder and those above it.
-    let task = dep.included_by.is_some() || dep.location.pointer.starts_with("/tasks/");
+    // configuration hierarchy: its folder and those above it, with the
+    // files they include.
+    let task =
+        !fragment && (dep.included_by.is_some() || dep.location.pointer.starts_with("/tasks/"));
     let task_dir = *dirs.last().expect("the file's own folder");
     if task
         && related.iter().any(|config| {
             task_dir.starts_with(config_root(config).unwrap_or_default())
-                && tools_options(around.config(config), tool)
+                && std::iter::once(*config)
+                    .chain(around.included(config))
+                    .any(|part| tools_options(around.config(part), tool))
         })
     {
         return Some(TASK_OPTIONS.into());
@@ -1746,9 +2008,24 @@ fn redirected(dep: &Dependency, configs: &[&str], around: &Around<'_>) -> Option
 }
 
 /// The folders a mise tool is installed from: its file's, and for a task
-/// file's tool the folder of the configuration that includes it.
-fn tool_dirs(dep: &Dependency) -> Vec<&str> {
-    let mut dirs = vec![&dep.file[..dep.file.rfind('/').map_or(0, |i| i + 1)]];
+/// file's tool the folder of the configuration that includes it. A tool in
+/// a file configurations name in `include` is installed from the folders
+/// those configure, and from the file's own only when mise also reads it
+/// there by its name.
+fn tool_dirs<'a>(dep: &'a Dependency, around: &'a Around<'_>) -> Vec<&'a str> {
+    let own = &dep.file[..dep.file.rfind('/').map_or(0, |i| i + 1)];
+    if let Some(including) = around.fragments.get(dep.file.as_str()) {
+        return loaded_by_name(&dep.file)
+            .then_some(own)
+            .into_iter()
+            .chain(
+                including
+                    .iter()
+                    .map(|config| config_root(config).unwrap_or_default()),
+            )
+            .collect();
+    }
+    let mut dirs = vec![own];
     if let Some(including) = &dep.included_by {
         dirs.push(config_root(including).unwrap_or_default());
     }
@@ -1805,7 +2082,8 @@ impl crate::Ecosystem for Descriptor {
     }
     /// The task files the configurations read so far include from outside
     /// the default task directories, which the default selection does not
-    /// name. One `exclude` leaves out is not read: no manager extracts it.
+    /// name, and the files they name in `include`. A task file `exclude`
+    /// leaves out is not read: no manager extracts it.
     fn more<'a>(&self, config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
         let includes: Vec<(&'a str, Vec<String>)> = files
             .iter()
@@ -1822,14 +2100,23 @@ impl crate::Ecosystem for Descriptor {
                 Some((config_root(path)?, named))
             })
             .collect();
+        // The files configurations name in `include` are part of them, so
+        // they are read whatever `exclude` leaves out, as the
+        // configurations are: their `[env]` can move a tool.
+        let fragments: BTreeSet<String> = self::includes(files)
+            .into_values()
+            .flatten()
+            .flatten()
+            .collect();
         let exclude = config.exclude.clone();
-        (!includes.is_empty()).then(move || {
+        (!includes.is_empty() || !fragments.is_empty()).then(move || {
             Box::new(move |path: &str| {
-                (exclude.is_empty() || !exclude.matches(path))
-                    && includes.iter().any(|(root, named)| {
-                        let named: Vec<&str> = named.iter().map(String::as_str).collect();
-                        !task_files_of(root, Some(&named), &[path]).is_empty()
-                    })
+                fragments.contains(path)
+                    || (exclude.is_empty() || !exclude.matches(path))
+                        && includes.iter().any(|(root, named)| {
+                            let named: Vec<&str> = named.iter().map(String::as_str).collect();
+                            !task_files_of(root, Some(&named), &[path]).is_empty()
+                        })
             }) as PathPredicate<'a>
         })
     }
@@ -1865,18 +2152,35 @@ impl crate::Ecosystem for Descriptor {
             files,
         );
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
-        // The task files the selected configurations include are read
-        // wherever they are.
-        let included: BTreeSet<String> = task_files.keys().cloned().collect();
+        // The tools of a file a selected configuration names in `include`
+        // are that configuration's, the first when several include it. A
+        // file mise also reads by its own name stays a configuration.
+        let mut fragments: BTreeMap<String, String> = BTreeMap::new();
+        for (config, named) in includes(files) {
+            if !tools_file(config) || !scanner.selected(Manager::Mise, config) {
+                continue;
+            }
+            for fragment in named.into_iter().flatten() {
+                if !loaded_by_name(&fragment) && files.contains_key(&fragment) {
+                    fragments
+                        .entry(fragment)
+                        .or_insert_with(|| config.to_owned());
+                }
+            }
+        }
+        // The task files and included files of the selected configurations
+        // are read wherever they are.
+        let included: BTreeSet<String> =
+            task_files.keys().chain(fragments.keys()).cloned().collect();
         Ok(Prepared {
             also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
-                let result = extract(
-                    path,
-                    text,
-                    task_files.get(path).map(String::as_str),
-                    &mut out.skipped,
-                );
+                let role = match (fragments.get(path), task_files.get(path)) {
+                    (Some(config), _) => Role::Fragment(config),
+                    (None, Some(config)) => Role::TaskFile(config),
+                    (None, None) => Role::Named,
+                };
+                let result = extract(path, text, role, &mut out.skipped);
                 file_result(out, path, result);
                 Ok(())
             })),
@@ -1887,11 +2191,7 @@ impl crate::Ecosystem for Descriptor {
                     .filter(|path| config_file(path))
                     .map(String::as_str)
                     .collect();
-                let mut around = Around::new(files, feeds);
-                around.configs = configs
-                    .iter()
-                    .map(|config| (*config, std::cell::OnceCell::new()))
-                    .collect();
+                let around = Around::of_configs(files, feeds, &configs);
                 for dep in out
                     .dependencies
                     .iter_mut()

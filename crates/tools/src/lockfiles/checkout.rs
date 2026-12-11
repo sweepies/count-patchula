@@ -321,8 +321,9 @@ impl Runner {
         self.checkout_paths(driver, &clone, base, root, entries.keys())
             .await?;
         // A mise run reads the task files its configurations include from
-        // anywhere, which only their `task_config.includes` name: those the
-        // first checkout left out follow it.
+        // anywhere, which only their `task_config.includes` name, and the
+        // files they name in `include`: those the first checkout left out
+        // follow it.
         if mise {
             let tree: Vec<&str> = listed.keys().copied().collect();
             let mut included = BTreeMap::new();
@@ -336,6 +337,30 @@ impl Runner {
                 let Ok(doc) = toml_edit::Document::parse(text) else {
                     continue;
                 };
+                // A file the configuration names in `include` is part of
+                // it: the scratch tree writes its tools into the
+                // configuration.
+                for fragment in patchula_manager::mise_config_includes(path, doc.as_table())
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some((fragment, (mode, kind, oid))) =
+                        listed.get_key_value(fragment.as_str())
+                    else {
+                        continue;
+                    };
+                    if entries.contains_key(*fragment) || !safe_path(fragment) {
+                        continue;
+                    }
+                    if matches!(*mode, "100644" | "100755") && *kind == "blob" {
+                        included.insert(
+                            (*fragment).to_owned(),
+                            ((*oid).to_owned(), (*mode).to_owned()),
+                        );
+                    } else {
+                        linked.insert((*fragment).to_owned(), (*mode).to_owned());
+                    }
+                }
                 let Some(named) = doc
                     .get("task_config")
                     .and_then(|config| config.get("includes"))
