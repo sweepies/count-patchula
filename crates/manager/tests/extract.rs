@@ -8163,3 +8163,245 @@ fn mise_include_declarations_one_includer_leaves_live_are_dependencies() {
         ]
     );
 }
+
+/// A mise tool's file, name, version, lockfiles and lookup failure.
+type Locked = (String, String, String, Vec<String>, Option<String>);
+/// `Locked` as a test writes it.
+type LockedRow<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], Option<&'a str>);
+
+/// Every mise tool of `files` under the default selection: its file, name,
+/// version, every lockfile its lockfile jobs address (the file's own when
+/// the dependency records none), and why its lookup fails, if it does.
+fn mise_locked(files: &[(&str, &str)]) -> Vec<Locked> {
+    let files: Files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let mut found: Vec<_> = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .map(|d| {
+            let lockfiles = if d.lockfiles.is_empty() {
+                vec![
+                    patchula_mise::paths::lockfile_of(&d.file).unwrap_or_else(|| {
+                        match d.file.rsplit_once('/') {
+                            Some((dir, _)) => format!("{dir}/mise.lock"),
+                            None => "mise.lock".to_owned(),
+                        }
+                    }),
+                ]
+            } else {
+                d.lockfiles
+            };
+            (
+                d.file,
+                d.name,
+                d.current,
+                lockfiles,
+                d.registry.map(|r| r.recorded().to_owned()),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn owned(rows: &[LockedRow<'_>]) -> Vec<Locked> {
+    rows.iter()
+        .map(|(file, name, version, locks, registry)| {
+            (
+                (*file).to_owned(),
+                (*name).to_owned(),
+                (*version).to_owned(),
+                locks.iter().map(|lock| (*lock).to_owned()).collect(),
+                registry.map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// A TOML task file two configurations include is read by mise run beside
+/// either one as that configuration's: its tasks' tools, and the template
+/// tools those tasks inherit, lock in both lockfiles.
+#[test]
+fn a_mise_task_file_two_configurations_include_locks_in_each() {
+    let include = "[task_config]\nincludes = [\"../tasks.toml\"]\n";
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            "[task_templates.base]\ntools = { jq = \"1.7.1\", shfmt = \"3.8.0\" }\n",
+        ),
+        ("a/mise.toml", include),
+        ("b/mise.toml", include),
+        (
+            "tasks.toml",
+            "[build]\nextends = \"base\"\nrun = \"x\"\ntools = { uv = \"0.13.1\", shfmt = \"3.9.0\" }\n",
+        ),
+    ]);
+    let both: &[&str] = &["a/mise.lock", "b/mise.lock"];
+    assert_eq!(
+        found,
+        owned(&[
+            ("mise.toml", "jq", "1.7.1", both, None),
+            ("tasks.toml", "shfmt", "3.9.0", both, None),
+            ("tasks.toml", "uv", "0.13.1", both, None),
+        ])
+    );
+}
+
+/// A file two configurations include holds a tool for each that leaves its
+/// declaration live: one that overrides it, under any spelling, neither
+/// locks it nor moves where mise installs it from.
+#[test]
+fn a_mise_included_tool_locks_only_where_it_is_live() {
+    let found = mise_locked(&[
+        (
+            "a/mise.toml",
+            "include = [\"../shared.toml\"]\n[tools]\nnodejs = \"20.0.0\"\n[settings.node]\nmirror_url = \"https://example.com/node\"\n",
+        ),
+        ("b/mise.toml", "include = [\"../shared.toml\"]\n"),
+        (
+            "shared.toml",
+            "[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n",
+        ),
+    ]);
+    let moved = "[settings in a/mise.toml may move where mise installs it from]";
+    assert_eq!(
+        found,
+        owned(&[
+            (
+                "a/mise.toml",
+                "nodejs",
+                "20.0.0",
+                &["a/mise.lock"],
+                Some(moved)
+            ),
+            (
+                "shared.toml",
+                "jq",
+                "1.7.1",
+                &["a/mise.lock", "b/mise.lock"],
+                None
+            ),
+            ("shared.toml", "node", "22.0.0", &["b/mise.lock"], None),
+        ])
+    );
+}
+
+/// A template's tool is a tool of each task extending it: mise layers the
+/// [tools] options of that task's configuration hierarchy under it, and a
+/// task include the Count does not follow there fails it, as for the
+/// task's own tools. The refusal names the include without its login.
+#[test]
+fn mise_template_tools_answer_to_the_tasks_extending_them() {
+    let task = Some(
+        "[mise layers the options of a task's tool over those of its [tools] entry in a way the \
+         Count does not reproduce, so a task's tool is looked up only when neither has options in \
+         a table]",
+    );
+    let template = "[task_templates.base]\ntools = { jq = \"1.7.1\", uv = \"0.13.1\" }\n";
+    let found = mise_locked(&[
+        ("mise.toml", template),
+        (
+            "app/mise.toml",
+            "[tools]\nuv = { version = \"0.13.1\", foo = \"app\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n",
+        ),
+    ]);
+    let names: Vec<_> = found
+        .iter()
+        .map(|(file, name, _, locks, registry)| {
+            (
+                file.as_str(),
+                name.as_str(),
+                locks.clone(),
+                registry.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (
+                "app/mise.toml",
+                "uv",
+                vec!["app/mise.lock".to_owned()],
+                None
+            ),
+            ("mise.toml", "jq", vec!["app/mise.lock".to_owned()], None),
+            ("mise.toml", "uv", vec!["app/mise.lock".to_owned()], task),
+        ]
+    );
+    // The template's own configuration layers its options the same way.
+    let own = "[tools]\njq = { version = \"1.7.1\", foo = \"base\" }\n[task_templates.base]\ntools = { jq = \"1.7.1\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n";
+    let found = mise_locked(&[("mise.toml", own)]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|(_, _, _, _, registry)| registry.as_deref())
+            .collect::<Vec<_>>(),
+        [None, task]
+    );
+    const SECRET: &str = "hunter2-not-a-real-secret";
+    let remote = format!(
+        "[task_config]\nincludes = [\"git::https://user:{SECRET}@example.com/r.git//tasks.toml?ref=v1\"]\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n"
+    );
+    let found = mise_locked(&[("mise.toml", template), ("app/mise.toml", &remote)]);
+    for (_, name, _, _, registry) in &found {
+        let why = registry
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: {found:?}"));
+        assert!(!why.contains(SECRET), "{why}");
+        assert!(
+            why.contains("git::https://example.com/r.git//tasks.toml (credentials removed)"),
+            "{why}"
+        );
+    }
+}
+
+/// mise merges a file task's header entries before it reads them: a later
+/// entry's tool replaces an earlier one's and the template's, the last
+/// `extends` names the template, and a tool table split over entries
+/// carries every option.
+#[test]
+fn mise_file_task_headers_merge_as_mise_merges_them() {
+    let task = Some(
+        "[mise layers the options of a task's tool over those of its [tools] entry in a way the \
+         Count does not reproduce, so a task's tool is looked up only when neither has options in \
+         a table]",
+    );
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            "[task_templates.base]\ntools = { jq = \"1.7.1\", uv = \"0.13.1\" }\n[task_templates.other]\ntools = { yq = \"4.0.0\" }\n",
+        ),
+        (
+            "mise-tasks/build",
+            "#!/bin/sh\n#MISE extends = \"other\"\n#MISE extends = \"base\"\n#MISE tools.jq = \"1.8.0\"\n#MISE tools.shfmt = \"3.7.0\"\n#MISE tools.shfmt = \"3.8.0\"\n#MISE tools.node.version = \"22.0.0\"\n#MISE tools.node.os = [\"linux\"]\ntrue\n",
+        ),
+    ]);
+    let names: Vec<_> = found
+        .iter()
+        .map(|(file, name, version, _, registry)| {
+            (
+                file.as_str(),
+                name.as_str(),
+                version.as_str(),
+                registry.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("mise-tasks/build", "jq", "1.8.0", None),
+            ("mise-tasks/build", "node", "22.0.0", task),
+            ("mise-tasks/build", "shfmt", "3.8.0", None),
+            ("mise.toml", "uv", "0.13.1", None),
+        ]
+    );
+}

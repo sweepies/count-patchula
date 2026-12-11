@@ -458,41 +458,22 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
             Err(_) => return Some("#!/bin/sh\n#MISE unparsed = [\n".into()),
         }
     }
-    if patchula_mise::tasks::task_header_refusal(headers.iter().map(|doc| doc.as_table())).is_some()
-    {
-        return None;
-    }
-    // mise merges the entries table by table, a later one over an earlier.
-    let mut tools = toml_edit::Table::new();
-    for header in &headers {
-        if let Some(declared) = header.get("tools").and_then(toml_edit::Item::as_table_like) {
-            for (name, spec) in declared.iter() {
-                match (
-                    spec.as_table_like(),
-                    tools
-                        .get_mut(name)
-                        .and_then(toml_edit::Item::as_table_like_mut),
-                ) {
-                    (Some(new), Some(old)) => {
-                        for (key, value) in new.iter() {
-                            old.insert(key, value.clone());
-                        }
-                    }
-                    _ => {
-                        tools.insert(name, spec.clone());
-                    }
-                }
-            }
-        }
-    }
-    // The template the task extends gives it tools too, a later entry's
-    // over an earlier one's.
-    let extends = headers
-        .iter()
-        .rev()
-        .find_map(|header| header.get("extends").and_then(toml_edit::Item::as_str))
+    // mise merges the entries into one table, a later one over an earlier,
+    // so the last `extends` names the template. A `tools` it refuses is
+    // dropped whole, and the template still applies.
+    let tables = || headers.iter().map(|doc| doc.as_table());
+    let header = patchula_mise::tasks::merged_header(tables());
+    let extends = header
+        .get("extends")
+        .and_then(toml_edit::Item::as_str)
         .filter(|name| !templated(name));
-    let tools = task_tools(&toml_edit::Item::Table(tools), keep);
+    let tools = if patchula_mise::tasks::task_header_refusal(tables()).is_some() {
+        None
+    } else {
+        header
+            .get("tools")
+            .and_then(|tools| task_tools(tools, keep))
+    };
     if tools.is_none() && extends.is_none() {
         return None;
     }
@@ -1114,6 +1095,22 @@ mod tests {
         // An entry that does not parse keeps mise refusing.
         let out = file_task("#MISE tools = { jq = \n", &mut all).unwrap();
         assert!(out.contains("#MISE unparsed = ["), "{out}");
+    }
+
+    /// The header's last `extends` names the template, and a `tools` mise
+    /// drops still leaves the template applying, as mise merges the header.
+    #[test]
+    fn a_file_task_keeps_the_template_its_merged_header_extends() {
+        let text = "#!/bin/sh\n#MISE extends = 'first'\n#MISE tools.jq = '1.7.1'\n#MISE extends = 'last'\n";
+        assert_eq!(
+            file_task(text, &mut all).unwrap(),
+            "#!/bin/sh\n#MISE tools = { jq = \"1.7.1\" }\n#MISE extends = \"last\"\n"
+        );
+        let refused = "#!/bin/sh\n#MISE extends = 'base'\n#MISE tools.jq = ['1', '2']\n";
+        assert_eq!(
+            file_task(refused, &mut all).unwrap(),
+            "#!/bin/sh\n#MISE extends = \"base\"\n"
+        );
     }
 
     #[test]
