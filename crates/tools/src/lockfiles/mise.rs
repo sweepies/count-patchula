@@ -621,7 +621,11 @@ fn tools_files(
             .into_iter()
             .flatten()
         {
-            included.extend(baseline.get_key_value(&fragment).map(|(path, _)| path.as_str()));
+            included.extend(
+                baseline
+                    .get_key_value(&fragment)
+                    .map(|(path, _)| path.as_str()),
+            );
         }
         for include in doc
             .get("task_config")
