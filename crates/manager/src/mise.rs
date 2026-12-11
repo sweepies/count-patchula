@@ -229,17 +229,20 @@ type TemplateKey = (String, String, String);
 type TemplateDefinitions = BTreeMap<String, BTreeMap<String, (BTreeSet<String>, bool)>>;
 
 /// The lockfiles of each used template tool, the task files naming a
-/// template nothing defines, and why a template tool cannot be followed.
+/// template nothing defines, why a template tool cannot be followed, and
+/// the encoded names of the templates another template extends.
 type TemplateLocks = (
     BTreeMap<TemplateKey, BTreeSet<String>>,
     BTreeSet<String>,
     BTreeMap<TemplateKey, String>,
+    BTreeSet<String>,
 );
 
 /// The template tools tasks use, keyed by `(template file, encoded template
 /// name, canonical tool)`, with the lockfiles of every task that uses it.
 fn template_locks(files: &Files, layout: &resolve::Layout) -> TemplateLocks {
     let mut definitions: TemplateDefinitions = BTreeMap::new();
+    let mut chain_targets = BTreeSet::new();
     for (path, _) in layout.configs() {
         let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
             continue;
@@ -258,6 +261,9 @@ fn template_locks(files: &Files, layout: &resolve::Layout) -> TemplateLocks {
             .iter()
             .filter(|(name, _)| !resolve::templated(name))
         {
+            if let Some(target) = item.get("extends").and_then(toml_edit::Item::as_str) {
+                chain_targets.insert(pointer_token(target));
+            }
             mine.insert(
                 pointer_token(name),
                 (
@@ -321,7 +327,7 @@ fn template_locks(files: &Files, layout: &resolve::Layout) -> TemplateLocks {
                 .extend(layout.config_lockfile(&task_config));
         }
     }
-    (out, missing_files, refused)
+    (out, missing_files, refused, chain_targets)
 }
 
 /// The mise layout of `files`.
@@ -1691,7 +1697,7 @@ impl crate::Ecosystem for Descriptor {
                     &configs,
                     resolved.take().expect("the mise finisher runs once"),
                 );
-                let (template_locks, missing_template_files, refused_templates) =
+                let (template_locks, missing_template_files, refused_templates, chain_targets) =
                     template_locks(files, &around.layout);
                 let mut unused_templates = Vec::new();
                 for dep in out
@@ -1715,6 +1721,14 @@ impl crate::Ecosystem for Descriptor {
                             if let Some(why) = refused_templates.get(&key) {
                                 dep.registry = origins::Named::Unusable(why.clone()).registry();
                             }
+                        } else if chain_targets.contains(template) {
+                            // A task may reach these tools through the
+                            // template that extends this one.
+                            dep.registry = origins::Named::Unusable(
+                                "another task template extends this one, a chain the Count does not reproduce"
+                                    .to_owned(),
+                            )
+                            .registry();
                         } else {
                             unused_templates.push((dep.file.clone(), dep.location.pointer.clone()));
                         }

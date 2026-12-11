@@ -866,7 +866,10 @@ impl Layout {
                     }
                 }
             } else {
+                // `.` and `./x` name the root and `x`, as mise reads them.
                 let trimmed = pattern.trim_end_matches('/');
+                let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
+                let trimmed = if trimmed == "." { "" } else { trimmed };
                 candidates.insert(if root.is_empty() {
                     trimmed.to_owned()
                 } else if trimmed.is_empty() {
