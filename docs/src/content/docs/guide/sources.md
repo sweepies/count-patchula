@@ -218,10 +218,10 @@ files without their `[env]` and settings, and would resolve it elsewhere
 
 Every tool fails its lookup where a mise configuration there holds
 anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
-`min_version`, `redactions`, `wrappers` and `dotfiles`, sets a `MISE_*`
+`min_version`, `redactions`, `wrappers`, `dotfiles`, `hooks` and `skills`, sets a `MISE_*`
 variable or loads variables from files (`_.file`, `_.source`), or sets
 anything but a few plain settings such as `experimental`, `lockfile`,
-`dotfiles` and `minimum_release_age`; where a
+`dotfiles`, `skills` and `minimum_release_age`; where a
 `.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists; or
 where the Count cannot read the configuration. Options on the tool's own
 entry do not fail it: they go to mise with the lookup.

@@ -5697,9 +5697,9 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     let lookup = |text: &str, name: &str| {
         registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
     };
-    // Dotfiles and release-age filters move nothing.
+    // Dotfiles, release-age filters, hooks and agent skills move nothing.
     let plain = format!(
-        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
+        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[settings.skills]\nauto_sync = true\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n\n[hooks]\npostinstall = \"hk install --mise\"\n\n[skills.tdd]\nsource = \"github:mattpocock/skills\"\npath = \"skills/engineering/tdd\"\n"
     );
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");

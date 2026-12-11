@@ -975,7 +975,7 @@ const BACKENDS: &[Backend] = &[
 
 /// Top-level tables of a mise configuration that cannot change where a tool
 /// installs from, apart from `env` and `settings`, which are read below.
-const PLAIN_TABLES: [&str; 10] = [
+const PLAIN_TABLES: [&str; 12] = [
     "tools",
     "tasks",
     "task_config",
@@ -987,6 +987,10 @@ const PLAIN_TABLES: [&str; 10] = [
     "wrappers",
     // Files mise links or edits in the home folder: no tool install.
     "dotfiles",
+    // Commands the project runs around its own installs and shell.
+    "hooks",
+    // Agent skills mise fetches from GitHub and links: no tool install.
+    "skills",
 ];
 
 /// Core tools, whose `[settings]` tables move only themselves.
@@ -1037,7 +1041,7 @@ fn core_name(tool: &str) -> &str {
 }
 
 /// `[settings]` keys that cannot change where a tool installs from.
-const PLAIN_SETTINGS: [&str; 21] = [
+const PLAIN_SETTINGS: [&str; 22] = [
     "experimental",
     "lockfile",
     "idiomatic_version_file",
@@ -1058,6 +1062,8 @@ const PLAIN_SETTINGS: [&str; 21] = [
     "task_timings",
     // The `[dotfiles]` feature's own settings.
     "dotfiles",
+    // Whether and where mise fetches and links agent skills.
+    "skills",
     // Which versions mise picks, by age; the Count applies its own release
     // age, and the versions still come from the same place.
     "minimum_release_age",
