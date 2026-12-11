@@ -39,8 +39,16 @@ writes: every configuration, TOML task file and file task at its own path,
 each reduced to the sections that decide what mise locks (`[tools]`,
 `monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
 `[task_config]`'s `includes`, each task's `tools`, a file task's
-`#MISE tools` header) and declaring only the tools the update moves. An
-include or `config_roots` path that would leave the repository, such as one
+`#MISE tools` header) and declaring only the tools the update moves. mise
+merges the tools of a file a configuration names in its top-level `include`
+into that configuration and locks them in its lockfile, but reads no
+`include` in safe mode. So the copy holds no `include` and no included file:
+the Count writes each included file's tools into the `[tools]` of the
+configuration that includes it, below the configuration's own and below those
+of a file included after it, as mise merges them, and mise locks them where
+it would. A configuration with an `include` the Count does not follow (see
+[mise lookups](/guide/sources/#mise-lookups)) declares no tool in the copy.
+A task `includes` or `config_roots` path that would leave the repository, such as one
 climbing out with `..`, names nothing there, as it names no task file to the
 mise manager, and so does one into mise's sidecar directory; a tool installed
 from a `path:` version, or declaring an option safe mode refuses

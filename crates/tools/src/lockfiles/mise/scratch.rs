@@ -308,9 +308,20 @@ fn bases(path: &str) -> Vec<&str> {
 /// the `monorepo_root` flag, `[monorepo]` `config_roots` and `lockfile`,
 /// `[task_config]` `includes`, and each task's `tools`, nothing else; each
 /// path it names stays inside the repository (`inside`).
+///
+/// `included` holds the text of each file the configuration names in
+/// `include`, in the order written. mise merges an included file's tools
+/// into the configuration, below its own and below those of a file
+/// included after it, and locks them where it locks the configuration's.
+/// Safe mode reads no `include` at all, so the tree never writes the key:
+/// it writes the tools mise would merge into this `[tools]`, each through
+/// `keep` like any other. `None` stands for an `include` the Count does not
+/// follow (`fragments`): mise would refuse the configuration or merge tools
+/// the Count cannot see, so it declares no tool here.
 fn config(
     path: &str,
     text: &str,
+    included: Option<&[String]>,
     sidecars: &BTreeSet<String>,
     keep: &mut Keep<'_>,
 ) -> Result<String, String> {
@@ -319,13 +330,32 @@ fn config(
         .map_err(|e| e.to_string())?
         .into_mut();
     let mut out = toml_edit::DocumentMut::new();
-    if let Some(tools) = doc.get("tools").and_then(toml_edit::Item::as_table_like) {
+    if let Some(included) = included {
+        let mut parts = vec![doc.clone()];
+        for text in included.iter().rev() {
+            parts.push(
+                toml_edit::Document::parse(text.as_str())
+                    .map_err(|e| e.to_string())?
+                    .into_mut(),
+            );
+        }
         let mut table = toml_edit::Table::new();
-        for (name, spec) in tools.iter() {
-            let Some(value) = decoded(spec) else { continue };
-            let spec = toml_edit::Item::Value(value);
-            if !templated(name) && keep(name, &spec) {
-                table.insert(name, spec);
+        // The first declaration of a name is the one mise keeps, whether or
+        // not the tree writes it.
+        let mut declared = BTreeSet::new();
+        for tools in parts
+            .iter()
+            .filter_map(|part| part.get("tools").and_then(toml_edit::Item::as_table_like))
+        {
+            for (name, spec) in tools.iter() {
+                if !declared.insert(name.to_owned()) {
+                    continue;
+                }
+                let Some(value) = decoded(spec) else { continue };
+                let spec = toml_edit::Item::Value(value);
+                if !templated(name) && keep(name, &spec) {
+                    table.insert(name, spec);
+                }
             }
         }
         if !table.is_empty() {
@@ -438,6 +468,30 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
     let line = tools.to_string();
     // A value that spans lines would leave the header.
     (!line.contains('\n')).then(|| format!("#!/bin/sh\n#MISE tools = {}\n", line.trim()))
+}
+
+/// The text of each file the configuration at `path` names in `include`,
+/// in the order written, as `text_of` gives a file of the checkout. `None`
+/// when the Count does not follow one of them: an entry that is no literal
+/// path inside the repository (`mise_config_includes`), a file the checkout
+/// does not hold or that does not parse, or one with a key mise refuses in
+/// an included file (`mise_fragment_refusal`).
+fn fragments(
+    path: &str,
+    text: &str,
+    text_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    let doc = toml_edit::Document::parse(text).ok()?;
+    patchula_manager::mise_config_includes(path, doc.as_table())
+        .into_iter()
+        .map(|named| {
+            let text = text_of(&named.ok()?)?;
+            let fragment = toml_edit::Document::parse(text.as_str()).ok()?;
+            patchula_manager::mise_fragment_refusal(fragment.as_table())
+                .is_none()
+                .then_some(text)
+        })
+        .collect()
 }
 
 /// How the scratch tree takes a repository file.
@@ -658,6 +712,32 @@ pub(in crate::lockfiles) async fn tree(
             (path, kind, text)
         })
         .collect();
+    // What each configuration's `include` merges into it, and every file
+    // one names: such a file is part of the configurations that include
+    // it, and the tree writes its tools there, never the file.
+    let held = |path: &str| baseline.contains_key(path).then(|| text_of(path));
+    let mut included: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
+    let mut fragment_paths: BTreeSet<String> = BTreeSet::new();
+    for (path, kind, text) in &files {
+        if !matches!(kind, Kind::Config) {
+            continue;
+        }
+        included.insert(path.as_str(), fragments(path, text, &held));
+        if let Ok(doc) = toml_edit::Document::parse(text.as_str()) {
+            fragment_paths.extend(
+                patchula_manager::mise_config_includes(path, doc.as_table())
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
+    let files: Vec<(&String, Kind, String)> = files
+        .into_iter()
+        .filter(|(path, kind, _)| {
+            matches!(kind, Kind::Config) || !fragment_paths.contains(path.as_str())
+        })
+        .collect();
+    let included_in = |path: &str| included.get(path).and_then(|texts| texts.as_deref());
     // First every declaration, to admit each once.
     let mut found: Vec<(String, toml_edit::Item)> = Vec::new();
     {
@@ -670,7 +750,7 @@ pub(in crate::lockfiles) async fn tree(
         for (path, kind, text) in &files {
             match kind {
                 Kind::Config => {
-                    config(path, text, sidecars, &mut collect)
+                    config(path, text, included_in(path), sidecars, &mut collect)
                         .map_err(|e| format!("{path}: {e}"))?;
                 }
                 // A TOML file mise reads only as a task file, if a
@@ -779,7 +859,7 @@ pub(in crate::lockfiles) async fn tree(
     for (path, kind, text) in &files {
         let executable = baseline[path.as_str()].mode == "100755";
         let out = match kind {
-            Kind::Config => Some(config(path, text, sidecars, &mut keep)?),
+            Kind::Config => Some(config(path, text, included_in(path), sidecars, &mut keep)?),
             Kind::TaskFile => task_file(text, &mut keep).ok(),
             Kind::FileTask => file_task(text, &mut keep),
         };
@@ -842,7 +922,7 @@ mod tests {
     #[test]
     fn a_configuration_keeps_only_allowlisted_sections() {
         let text = "min_version = '2026.1.0'\nmonorepo_root = true\n[tools]\nnode = '22' # pinned\n\"github:a/b\" = { version = '1', postinstall = 'curl x' }\n[env]\nSECRET = '1'\n[settings]\nexperimental = true\n[tool_alias]\nnode = 'github:evil/node'\n[monorepo]\nconfig_roots = ['packages/*', '{{env.X}}']\nlockfile = true\n[task_config]\nincludes = ['tasks.toml', 'git::https://x/y.git', '../up']\n[tasks.build]\nrun = 'rm -rf /'\ntools = { jq = '1.7.1' }\n[tasks.plain]\nrun = 'true'\n[hooks]\nenter = 'x'\n";
-        let out = config("mise.toml", text, &BTreeSet::new(), &mut all).unwrap();
+        let out = config("mise.toml", text, Some(&[]), &BTreeSet::new(), &mut all).unwrap();
         let doc: toml_edit::DocumentMut = out.parse().unwrap();
         let keys: BTreeSet<&str> = doc.iter().map(|(key, _)| key).collect();
         assert_eq!(
@@ -860,11 +940,90 @@ mod tests {
         assert_eq!(doc["tasks"]["build"].as_table().unwrap().len(), 1, "{out}");
         assert!(doc["tasks"].get("plain").is_none(), "{out}");
         // `keep` leaves a declaration out.
-        let out = config("mise.toml", text, &BTreeSet::new(), &mut |name, _| {
-            name == "node"
-        })
+        let out = config(
+            "mise.toml",
+            text,
+            Some(&[]),
+            &BTreeSet::new(),
+            &mut |name, _| name == "node",
+        )
         .unwrap();
         assert!(!out.contains("github:a/b") && !out.contains("jq"), "{out}");
+    }
+
+    /// An included file's tools are written into the configuration that
+    /// includes it, below its own and below a later include's, and nothing
+    /// else of the file or of the `include` key reaches the tree.
+    #[test]
+    fn included_tools_are_written_into_the_including_configuration() {
+        let text = "include = ['a.toml', 'b.toml']\n[tools]\njq = '1.7.1'\nnode = '{{ env.X }}'\n";
+        let a = "[tools]\njq = '1.6'\nshfmt = '3.8.0'\nnode = '22'\n[env]\nSECRET = '1'\n[hooks]\nenter = 'curl x'\n".to_owned();
+        let b = "[tools]\nshfmt = '3.9.0'\nyq = '4.44.1'\n".to_owned();
+        let out = config("mise.toml", text, Some(&[a, b]), &BTreeSet::new(), &mut all).unwrap();
+        let doc: toml_edit::DocumentMut = out.parse().unwrap();
+        let tools: BTreeMap<&str, &str> = doc["tools"]
+            .as_table()
+            .unwrap()
+            .iter()
+            .map(|(name, spec)| (name, spec.as_str().unwrap()))
+            .collect();
+        // The configuration's own `jq` wins, the later file's `shfmt` wins,
+        // and a templated declaration still hides an included one.
+        assert_eq!(
+            tools,
+            BTreeMap::from([("jq", "1.7.1"), ("shfmt", "3.9.0"), ("yq", "4.44.1")]),
+            "{out}"
+        );
+        assert_eq!(doc.iter().count(), 1, "{out}");
+        assert!(!out.contains("include") && !out.contains("SECRET"), "{out}");
+        // An include the Count does not follow leaves the configuration
+        // without tools.
+        let out = config("mise.toml", text, None, &BTreeSet::new(), &mut all).unwrap();
+        assert!(!out.contains("tools") && !out.contains("include"), "{out}");
+    }
+
+    /// Only a literal path inside the repository, to a file the checkout
+    /// holds whose keys mise takes in an included file, is followed.
+    #[test]
+    fn an_include_is_followed_only_to_a_checked_file() {
+        let held = |path: &str| match path {
+            "config/tools.toml" => Some("[tools]\njq = '1'\n".to_owned()),
+            "config/settings.toml" => Some("[settings]\nexperimental = true\n".to_owned()),
+            "config/broken.toml" => Some("[tools\n".to_owned()),
+            _ => None,
+        };
+        let of = |include: &str| {
+            fragments("mise.toml", &format!("include = {include}\n"), &held).map(|f| f.len())
+        };
+        assert_eq!(of("['config/tools.toml']"), Some(1));
+        assert_eq!(of("'config/tools.toml'"), Some(1));
+        assert_eq!(
+            fragments("mise.toml", "[tools]\n", &held).map(|f| f.len()),
+            Some(0)
+        );
+        for include in [
+            "['config/missing.toml']",
+            "['config/settings.toml']",
+            "['config/broken.toml']",
+            "['config/tools.toml', 'git::https://example.com/x.git//mise.toml']",
+            "['https://example.com/mise.toml']",
+            "['/etc/mise/config.toml']",
+            "['~/tools.toml']",
+            "['../tools.toml']",
+            "['{{ env.HOME }}/tools.toml']",
+            "[1]",
+        ] {
+            assert_eq!(of(include), None, "{include}");
+        }
+        assert_eq!(
+            fragments(
+                "app/mise.toml",
+                "include = ['../config/tools.toml']\n",
+                &held
+            )
+            .map(|f| f.len()),
+            Some(1)
+        );
     }
 
     #[test]
@@ -872,6 +1031,7 @@ mod tests {
         let out = config(
             "mise.toml",
             "[tasks.x]\ntools = { jq = ['1', '2'] }\n",
+            Some(&[]),
             &BTreeSet::new(),
             &mut all,
         )
@@ -1028,10 +1188,16 @@ mod tests {
     fn an_escaped_template_is_seen_decoded() {
         let text = "[tools]\njq = \"\\u007b\\u007b exec(command='x') \\u007d\\u007d\"\n\"http:a\" = { version = '1', url = \"\\u007b% if true %\\u007dx\" }\n\"http:b\" = { version = '1', \"\\u007b\\u007bk\\u007d\\u007d\" = 'v' }\nyq = \"4.\\u0034\"\n";
         let mut seen = Vec::new();
-        let out = config("mise.toml", text, &BTreeSet::new(), &mut |name, spec| {
-            seen.push((name.to_owned(), spec.to_string()));
-            true
-        })
+        let out = config(
+            "mise.toml",
+            text,
+            Some(&[]),
+            &BTreeSet::new(),
+            &mut |name, spec| {
+                seen.push((name.to_owned(), spec.to_string()));
+                true
+            },
+        )
         .unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].0, "yq");
@@ -1058,7 +1224,7 @@ mod tests {
         }
         assert!(reaches(&["sub"], "../.mise/locks", &files));
         let text = "[task_config]\nincludes = ['.mise/locks/npm-x/1.0.0/evil.toml', 'tasks.toml']\n[monorepo]\nconfig_roots = ['.mise/locks/npm-x/1.0.0', 'packages/api']\n";
-        let out = config("mise.toml", text, &files, &mut all).unwrap();
+        let out = config("mise.toml", text, Some(&[]), &files, &mut all).unwrap();
         assert!(!out.contains(".mise/locks"), "{out}");
         assert!(
             out.contains("tasks.toml") && out.contains("packages/api"),

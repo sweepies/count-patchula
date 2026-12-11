@@ -776,6 +776,30 @@ fn placements() -> Vec<Placement> {
         ],
         env: None,
     });
+    // mise merges a file a configuration names in `include` into that
+    // configuration, wherever the file is, and locks its tools with the
+    // configuration's.
+    out.push(Placement {
+        name: "an included file's tool",
+        files: vec![
+            (
+                "mise.toml".into(),
+                format!(
+                    "include = [\"shared/tools.toml\", \"./more.toml\"]\n[tools]\n{}\n",
+                    http_tool("mise.toml")
+                ),
+            ),
+            (
+                "shared/tools.toml".into(),
+                format!("[tools]\n{}\n", http_tool("shared/tools.toml")),
+            ),
+            (
+                "more.toml".into(),
+                format!("[tools]\n{}\n", http_tool("more.toml")),
+            ),
+        ],
+        env: None,
+    });
     out
 }
 
@@ -880,6 +904,97 @@ async fn real_mise_layouts_lock_each_configuration_location_beside_it() {
 async fn real_mise_layouts_lock_task_tools_with_their_configuration() {
     check_placement("a file task's tool").await;
     check_placement("an included TOML task file's tool").await;
+}
+
+/// mise locks the tools of a file a configuration names in `include` in
+/// that configuration's lockfile, and the Count's lockfile job for a tool
+/// there addresses it.
+#[tokio::test]
+async fn real_mise_layouts_lock_included_tools_with_the_including_configuration() {
+    check_placement("an included file's tool").await;
+}
+
+/// A configuration that includes a local file: the pinned mise, trusting
+/// the project, merges the file's tools into the configuration and locks
+/// them in its `mise.lock`. Lockfile maintenance relocks that lockfile in
+/// safe mode, where mise reads no `include`, from a tree that declares the
+/// included tools in the including configuration, and writes the same
+/// lockfile: the included tool's entry, and the configuration's own
+/// declaration over an included one of the same tool.
+#[tokio::test]
+async fn real_mise_layouts_maintain_a_lock_with_an_included_files_tools() {
+    ensure_mise();
+    let server = Artifact::start();
+    let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
+    let tool = |name: &str, version: &str| {
+        format!("\"http:{name}\" = {{ version = \"{version}\", url = \"{url}\" }}\n")
+    };
+    let root = format!(
+        "include = [\"config/tools.toml\"]\n[tools]\n{}{}\n[hooks]\nenter = \"true\"\n",
+        tool("own", "1.0.0"),
+        tool("both", "1.0.0"),
+    );
+    let included = format!(
+        "[tools]\n{}{}\n[env]\nINCLUDED = \"1\"\n",
+        tool("included", "1.0.0"),
+        tool("both", "2.0.0"),
+    );
+    let layout = [
+        ("mise.toml".to_string(), root),
+        ("config/tools.toml".to_string(), included),
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    // What `mise lock` writes where it follows the include.
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &layout);
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let expected = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    assert!(
+        locks_below(&sandbox)["mise.lock"].contains(&"http:included".to_owned()),
+        "{expected}"
+    );
+    // The committed lock lacks the included tool's platform entry, which
+    // maintenance fills in.
+    let header = "[tools.\"http:included\".\"platforms.linux-x64\"]";
+    let start = expected
+        .find(header)
+        .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
+    let end = expected[start + header.len()..]
+        .find("\n[")
+        .map_or(expected.len(), |at| start + header.len() + at + 1);
+    let stale = format!("{}{}", &expected[..start], &expected[end..]);
+    assert_ne!(stale, expected);
+    let mut files: BTreeMap<String, String> = layout.into_iter().collect();
+    files.insert("mise.lock".into(), stale);
+    let config = config();
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(files.clone(), false, false)),
+    }));
+    let mut snapshot = snapshot(&files);
+    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        .unwrap()
+        .unwrap();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(
+        plan.contents().keys().collect::<Vec<_>>(),
+        ["mise.lock"],
+        "{:?}",
+        plan.action()
+    );
+    assert_eq!(plan.contents()["mise.lock"], expected);
 }
 
 /// mise writes an environment configuration's tools to `mise.<env>.lock`

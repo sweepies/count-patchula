@@ -216,15 +216,44 @@ this way as it is locked: `mise lock` runs on a copy of the project's mise
 files without their `[env]` and settings, and would resolve it elsewhere
 (see [lockfiles](/guide/lockfiles/)).
 
-Every tool fails its lookup where a mise configuration there holds
-anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
-`min_version`, `redactions`, `wrappers` and `dotfiles`, sets a `MISE_*`
-variable or loads variables from files (`_.file`, `_.source`), or sets
-anything but a few plain settings such as `experimental`, `lockfile`,
-`dotfiles` and `minimum_release_age`; where a
-`.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists; or
+Every tool fails its lookup where a mise configuration there holds any table
+but those below, such as `[plugins]`, `[tool_alias]` or `[secrets]`, or a
+task template that declares tools; sets a `MISE_*`
+variable or loads variables from files (`_.file`, `_.source`); or sets any
+setting but those below, such as one that changes which configuration or
+registry mise reads:
+`env`, `override_config_filenames`, `disable_backends` or `use_versions_host`.
+Tables and settings that only steer mise's own behaviour are fine: `include`
+of local files (below), hooks,
+watched files, shell aliases, agent skills, dotfiles, monorepo roots,
+`[tool_config]`, `[deps]`, `[doctor]`, and settings for output, lockfiles,
+tasks, timeouts, provenance checks and release age. A tool also fails where a
+`.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists, or
 where the Count cannot read the configuration. Options on the tool's own
 entry do not fail it: they go to mise with the lookup.
+
+A file a configuration names in its top-level `include` is part of that
+configuration: its `[env]` and tables fail the tools they would fail written
+in the configuration itself, in the folder the configuration governs. Every
+tool the configuration governs fails its lookup, naming the include, where
+one is:
+
+- a remote source (`git::`, `oci::`, `zip::`) or any URL, which the Count
+  does not fetch;
+- an absolute path or one below the home folder (`~`);
+- a path that leaves the repository;
+- a templated path;
+- a file the Count cannot read or parse, a missing one or a directory
+  included;
+- a file with a key mise refuses in an included file, such as `[settings]`,
+  tasks or a further `include`: mise refuses the configuration with it.
+
+mise locks an included file's tools in the lockfile of each configuration
+that includes it, and the Count relocks one lockfile for a tool. The tools of
+a file included by configurations that lock in different lockfiles, such as
+`mise.toml` and `mise.ci.toml`, or two projects' `mise.toml`, fail their
+lookups; those of a file included by configurations sharing one lockfile do
+not.
 
 A mise configuration is a file under a name mise reads one by, and no
 other: `mise.toml`, `.mise.toml` and `.config/mise.toml`; `config.toml` in a

@@ -12,8 +12,9 @@ pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
 pub use mise::{
-    config_root as mise_config_root, in_task_directory as mise_task_directory, included_files,
-    loaded_by_name as mise_loaded_by_name, local_config as mise_local_config,
+    config_includes as mise_config_includes, config_root as mise_config_root,
+    fragment_refusal as mise_fragment_refusal, in_task_directory as mise_task_directory,
+    included_files, loaded_by_name as mise_loaded_by_name, local_config as mise_local_config,
     lockfile as mise_lockfile, lockfile_of as mise_lockfile_of, owner_root as mise_owner_root,
     sidecar as mise_sidecar, task_files_of as mise_task_files,
     task_header_entries as mise_task_header_entries,
@@ -305,7 +306,8 @@ pub struct Dependency {
     pub source: Source,
     pub scheme: Scheme,
     pub extract: Option<String>,
-    /// The mise config that includes this file as a TOML task file.
+    /// The mise config that includes this file, as a task file or by
+    /// naming it in `include`: its tools lock where that config's do.
     pub included_by: Option<String>,
     /// The directory inside the package's repository the dependency names:
     /// an action at `owner/repo/actions/deploy` records `actions/deploy`,

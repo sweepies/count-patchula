@@ -592,9 +592,9 @@ pub(super) fn listed(scanner: &patchula_manager::Scanner, path: &str) -> bool {
 }
 
 /// The files in `directory` itself that the repository's mise file
-/// selection takes and that mise reads neither by name nor as a task file
-/// any configuration includes: tool lists only a mise.lock beside them
-/// records.
+/// selection takes and that mise reads neither by name, nor as a task file
+/// any configuration includes, nor as part of a configuration that names
+/// them in `include`: tool lists only a mise.lock beside them records.
 fn tools_files(
     config: &Config,
     baseline: &BTreeMap<String, BaseFile>,
@@ -616,6 +616,17 @@ fn tools_files(
         .filter(|(path, _)| path.ends_with(".toml") && patchula_manager::mise_loaded_by_name(path))
     {
         let doc = toml_edit::Document::parse(file.content.as_ref()).map_err(|e| e.to_string())?;
+        // A file a configuration names in `include` is part of it.
+        for fragment in patchula_manager::mise_config_includes(path, doc.as_table())
+            .into_iter()
+            .flatten()
+        {
+            included.extend(
+                baseline
+                    .get_key_value(&fragment)
+                    .map(|(path, _)| path.as_str()),
+            );
+        }
         for include in doc
             .get("task_config")
             .and_then(|section| section.get("includes"))

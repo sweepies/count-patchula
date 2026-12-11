@@ -108,7 +108,14 @@ On top of that, each tool keeps the rule like this:
   `monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
   `[task_config]`'s `includes` and each task's `tools`, a TOML task file keeps
   each task's `tools`, a file task keeps a `#MISE tools` header and no body,
-  and local configurations, `.miserc.toml` and `.tool-versions` are left out;
+  and local configurations, `.miserc.toml` and `.tool-versions` are left out.
+  A configuration's top-level `include` is never written, and neither is a
+  file one names: safe mode reads no `include`, so the Count writes the
+  `[tools]` of each local file it follows into the configuration that
+  includes it, as mise would merge them, and a configuration with an include
+  he does not follow (a remote source, a URL, a template, a path outside the
+  repository, a file he cannot read or that mise would refuse) declares no
+  tool. The copy also holds
   the committed lockfile's entries for the updated tools alone, with its
   metadata and package pins and without its `tool-stubs`; and those tools'
   sidecar directories, which may hold mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
