@@ -19,7 +19,7 @@ pub trait Tree {
     /// What `path` is in the tree. Directories are the prefixes of the
     /// tree's paths rather than entries of their own.
     fn kind(&self, path: &str) -> EntryKind {
-        if self.paths().iter().any(|candidate| *candidate == path) {
+        if self.paths().contains(&path) {
             EntryKind::File
         } else if path.is_empty()
             || self
@@ -355,7 +355,7 @@ pub fn include_target(tree: &impl Tree, path: &str, include: &str) -> Result<Str
 /// in the order written: the repository path of a file the Count follows,
 /// or why he does not (`include_target`). mise takes one string or a list
 /// of strings (`deserialize_arr`); anything else it refuses.
-fn include_values<'a>(doc: &'a toml_edit::Table) -> Option<Option<Vec<&'a str>>> {
+fn include_values(doc: &toml_edit::Table) -> Option<Option<Vec<&str>>> {
     let include = doc.get("include")?;
     Some(match include.as_value() {
         Some(Value::String(one)) => Some(vec![one.value().as_str()]),
@@ -539,7 +539,7 @@ pub fn wanted(tree: &impl Tree) -> Wanted {
         roots.dedup();
         for root in roots {
             out.task_files
-                .extend(task_files_of(tree, root, Some(&includes)).0.into_iter());
+                .extend(task_files_of(tree, root, Some(&includes)).0);
         }
     }
     out
@@ -1120,14 +1120,12 @@ pub fn resolve(tree: &impl Tree) -> Layout {
                     .as_ref()
                     .and_then(|doc| doc.get("monorepo")?.get("lockfile")?.as_bool()),
                 monorepo_config_roots: parsed.as_ref().and_then(|doc| {
-                    Some(
-                        doc.get("monorepo")?
-                            .get("config_roots")?
-                            .as_array()?
-                            .iter()
-                            .map(|value| value.as_str().map(str::to_owned))
-                            .collect::<Option<Vec<_>>>()?,
-                    )
+                    doc.get("monorepo")?
+                        .get("config_roots")?
+                        .as_array()?
+                        .iter()
+                        .map(|value| value.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
                 }),
             },
         );
