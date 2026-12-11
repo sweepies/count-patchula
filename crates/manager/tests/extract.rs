@@ -8061,3 +8061,30 @@ fn a_mise_file_included_into_two_lockfiles_fails_its_tools() {
     let (_, _, _, env) = found("mise.toml", "mise.ci.toml");
     assert!(env.is_some_and(|why| why.contains("mise.ci.lock")));
 }
+
+/// mise keeps the including configuration's own entry for a tool, then a
+/// later include's: an included file's declaration of a tool either one
+/// declares is dead, and is no dependency.
+#[test]
+fn mise_include_declarations_mise_shadows_are_no_dependencies() {
+    let found = mise_included(&[
+        (
+            "mise.toml",
+            "include = [\"a.toml\", \"b.toml\"]\n[tools]\nnode = \"22.0.0\"\n",
+        ),
+        (
+            "a.toml",
+            "[tools]\nnode = \"20.0.0\"\nshfmt = \"3.7.0\"\njq = \"1.7.1\"\n",
+        ),
+        ("b.toml", "[tools]\nshfmt = \"3.8.0\"\n"),
+    ]);
+    let mut declared: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(file, name, _, _)| (file.as_str(), name.as_str()))
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [("a.toml", "jq"), ("b.toml", "shfmt"), ("mise.toml", "node")]
+    );
+}

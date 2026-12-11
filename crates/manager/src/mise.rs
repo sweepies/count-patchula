@@ -517,6 +517,23 @@ fn includes(files: &Files) -> BTreeMap<&str, Vec<Result<String, String>>> {
         .collect()
 }
 
+/// The names the `[tools]` of the file at `path` declares.
+fn tool_names(files: &Files, path: &str) -> BTreeSet<String> {
+    files
+        .get(path)
+        .and_then(|text| Document::parse(text.read().ok()?).ok())
+        .and_then(|doc| {
+            Some(
+                doc.get("tools")?
+                    .as_table_like()?
+                    .iter()
+                    .map(|(name, _)| name.to_owned())
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// How mise reads a file the mise manager extracts.
 #[derive(Clone, Copy)]
 pub(super) enum Role<'a> {
@@ -524,8 +541,10 @@ pub(super) enum Role<'a> {
     Named,
     /// As a TOML task file or file task of the configuration given.
     TaskFile(&'a str),
-    /// As part of the configuration given, which names it in `include`.
-    Fragment(&'a str),
+    /// As part of the configuration given, which names it in `include`,
+    /// with the tools that configuration or a later include declares: mise
+    /// keeps those, so the file's own declarations of them are dead.
+    Fragment(&'a str, &'a BTreeSet<String>),
 }
 
 /// The TOML task files configs include, each with the config that includes it,
@@ -703,7 +722,7 @@ pub(super) fn extract(
 ) -> Result<Vec<Dependency>, String> {
     let included_by = match role {
         Role::Named => None,
-        Role::TaskFile(config) | Role::Fragment(config) => Some(config),
+        Role::TaskFile(config) | Role::Fragment(config, _) => Some(config),
     };
     let mut reader = Reader {
         path,
@@ -713,12 +732,13 @@ pub(super) fn extract(
         out: Vec::new(),
         skipped,
     };
-    if let Role::Fragment(_) = role {
+    if let Role::Fragment(_, shadowed) = role {
         // mise merges an included file's `[tools]` into the configuration
-        // that includes it; the file holds no tasks.
+        // that includes it, below its own and later includes' entries; the
+        // file holds no tasks.
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
-            reader.tools_in(tools, "");
+            reader.tools_where(tools, "", |name| !shadowed.contains(name));
         }
     } else if path.ends_with(".tool-versions") {
         let mut offset = 0;
@@ -813,7 +833,16 @@ impl Reader<'_, '_> {
         }
     }
     fn tools_in(&mut self, tools: &dyn toml_edit::TableLike, prefix: &str) {
-        for (name, item) in tools.iter() {
+        self.tools_where(tools, prefix, |_| true);
+    }
+    /// The entries of `tools` whose names `wanted` accepts.
+    fn tools_where(
+        &mut self,
+        tools: &dyn toml_edit::TableLike,
+        prefix: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) {
+        for (name, item) in tools.iter().filter(|(name, _)| wanted(name)) {
             if let Some(value) = item.as_value() {
                 self.collect(prefix, name, value, None);
             } else if let Some(table) = item.as_table_like()
@@ -2147,16 +2176,21 @@ impl crate::Ecosystem for Descriptor {
         // The tools of a file a selected configuration names in `include`
         // are that configuration's, the first when several include it. A
         // file mise also reads by its own name stays a configuration.
-        let mut fragments: BTreeMap<String, String> = BTreeMap::new();
+        let mut fragments: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
         for (config, named) in includes(files) {
             if !tools_file(config) || !scanner.selected(Manager::Mise, config) {
                 continue;
             }
-            for fragment in named.into_iter().flatten() {
+            let named: Vec<String> = named.into_iter().flatten().collect();
+            // The configuration's own entries win, then later includes'.
+            let mut shadowed = tool_names(files, config);
+            for fragment in named.into_iter().rev() {
                 if !loaded_by_name(&fragment) && files.contains_key(&fragment) {
+                    let declared = tool_names(files, &fragment);
                     fragments
                         .entry(fragment)
-                        .or_insert_with(|| config.to_owned());
+                        .or_insert_with(|| (config.to_owned(), shadowed.clone()));
+                    shadowed.extend(declared);
                 }
             }
         }
@@ -2168,7 +2202,7 @@ impl crate::Ecosystem for Descriptor {
             also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
                 let role = match (fragments.get(path), task_files.get(path)) {
-                    (Some(config), _) => Role::Fragment(config),
+                    (Some((config, shadowed)), _) => Role::Fragment(config, shadowed),
                     (None, Some(config)) => Role::TaskFile(config),
                     (None, None) => Role::Named,
                 };
