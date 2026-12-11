@@ -280,8 +280,9 @@ fn config(
         match patchula_mise::keys::class(key) {
             patchula_mise::keys::Key::Tools | patchula_mise::keys::Key::Include => {}
             patchula_mise::keys::Key::Monorepo => {
-                if key == "monorepo_root" {
-                    monorepo_root = item.as_bool();
+                // mise still reads the deprecated spelling as the flag.
+                if key == "monorepo_root" || key == "experimental_monorepo_root" {
+                    monorepo_root = monorepo_root.filter(|flag| *flag).or(item.as_bool());
                 } else if key == "monorepo" {
                     monorepo_out = item.as_table_like().and_then(|monorepo| {
                         let mut table = toml_edit::Table::new();

@@ -317,8 +317,9 @@ include (see [mise lookups](/guide/sources/#mise-lookups)).
 `monorepo_root = true` (or the deprecated `experimental_monorepo_root`)
 makes one configuration the monorepo root, and `[monorepo] lockfile = true`
 locks listed project configurations in the root lockfile. The Count follows
-`config_roots` literal paths and simple `*` and `**` globs component by
-component, never through a symlink. This reproduction does not depend on the
+`config_roots` literal paths and `*` globs component by component, never
+through a symlink; an entry with `**`, `?` or `[` fails the affected lookups
+closed. This reproduction does not depend on the
 directory mise happens to run from: where mise's cwd-dependent union would
 put a project's tools in doubt, as for a project no `config_roots` entry
 covers, the affected tools fail their lookups rather than locking in the
