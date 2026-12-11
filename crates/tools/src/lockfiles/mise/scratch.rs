@@ -603,7 +603,7 @@ async fn admitted(name: &str, spec: &toml_edit::Item) -> Result<(), String> {
         return Err(format!("mise.lock is not regenerated: {name} {why}"));
     }
     for tool in arguments(name, spec)? {
-        patchula_mise::admit(&tool)
+        patchula_mise_run::admit(&tool)
             .await
             .map_err(|e| format!("mise.lock is not regenerated: {e}"))?;
     }

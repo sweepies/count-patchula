@@ -1,6 +1,6 @@
 //! Lookups through a replayed mise: the commands the Count runs and what it
 //! makes of the recorded answers. Nothing here starts mise.
-use patchula_mise::{Binary, Error, Lookup, Query};
+use patchula_mise_run::{Binary, Error, Lookup, Query};
 use patchula_testkit::MiseReplay;
 use std::{path::Path, sync::Arc};
 
@@ -289,7 +289,10 @@ fn an_at_sign_opens_an_npm_scope_and_never_selects_a_version() {
         "cargo:https://user@example.invalid/repo",
     ] {
         let error = patchula_mise::check(tool).unwrap_err();
-        assert!(matches!(error, Error::Refused(_)), "{tool}: {error}");
+        assert!(
+            matches!(error, patchula_mise::Error::Refused(_)),
+            "{tool}: {error}"
+        );
         assert!(error.to_string().contains("selector"), "{tool}: {error}");
     }
 }
@@ -402,14 +405,14 @@ async fn a_tools_backend_comes_from_mise() {
 fn bootstrap_reads_back_only_the_argv_the_count_builds() {
     let args = |argv: &[&str]| argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert!(matches!(
-        patchula_mise::bootstrap(&args(&[
+        patchula_mise_run::bootstrap(&args(&[
             "--no-config",
             "install",
             "aqua:jdx/mise@2026.12.0"
         ])),
-        patchula_mise::Bootstrap::Install
+        patchula_mise_run::Bootstrap::Install
     ));
-    match patchula_mise::bootstrap(&args(&[
+    match patchula_mise_run::bootstrap(&args(&[
         "--no-config",
         "exec",
         "aqua:jdx/mise@2026.12.0",
@@ -418,7 +421,7 @@ fn bootstrap_reads_back_only_the_argv_the_count_builds() {
         "ls-remote",
         "--json",
     ])) {
-        patchula_mise::Bootstrap::Exec(rest) => {
+        patchula_mise_run::Bootstrap::Exec(rest) => {
             assert_eq!(rest, &["ls-remote".to_owned(), "--json".to_owned()]);
         }
         _ => panic!("the exec argv is not read back"),
@@ -435,8 +438,8 @@ fn bootstrap_reads_back_only_the_argv_the_count_builds() {
     ] {
         assert!(
             matches!(
-                patchula_mise::bootstrap(&args(argv)),
-                patchula_mise::Bootstrap::Other
+                patchula_mise_run::bootstrap(&args(argv)),
+                patchula_mise_run::Bootstrap::Other
             ),
             "{argv:?}"
         );

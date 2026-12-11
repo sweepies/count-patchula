@@ -2193,6 +2193,7 @@ dependencies = [
  "patchula-github",
  "patchula-http",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "patchula-testkit",
  "patchula-versioning",
@@ -2369,6 +2370,16 @@ dependencies = [
 name = "patchula-mise"
 version = "0.14.0"
 dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml_edit",
+]
+
+[[package]]
+name = "patchula-mise-run"
+version = "0.14.0"
+dependencies = [
+ "patchula-mise",
  "patchula-process",
  "patchula-testkit",
  "serde",
@@ -2393,6 +2404,7 @@ dependencies = [
  "patchula-github",
  "patchula-http",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-testkit",
  "patchula-versioning",
  "patchula-words",
@@ -2474,7 +2486,7 @@ dependencies = [
  "graphql-parser",
  "patchula-cache",
  "patchula-http",
- "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "percent-encoding",
  "proc-macro2",
@@ -2506,6 +2518,7 @@ dependencies = [
  "patchula-lookup",
  "patchula-manager",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "patchula-report",
  "patchula-testkit",

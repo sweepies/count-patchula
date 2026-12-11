@@ -1,6 +1,6 @@
 //! Tool versions as the pinned `mise ls-remote --json` lists them.
 use super::*;
-use patchula_mise::{Lookup, Query, Release};
+use patchula_mise_run::{Lookup, Query, Release};
 use std::sync::Arc;
 
 /// Who a mise listing is made for, which decides the GitHub token mise is
@@ -226,7 +226,7 @@ impl Client {
     /// One tool's listing, from the store while fresh and from mise otherwise.
     /// A manual retry skips the stored listing.
     pub async fn mise_releases(&self, tool: &str, prefix: Option<&str>) -> Result<Vec<Release>> {
-        patchula_mise::check(tool)?;
+        patchula_mise::check(tool).map_err(patchula_mise_run::Error::from)?;
         let lookup = self.mise_lookup()?;
         let access = self.tool_access(tool)?;
         let scope = self.mise_scope(lookup, tool, prefix, &access).await?;

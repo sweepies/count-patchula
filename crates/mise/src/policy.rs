@@ -4,7 +4,14 @@ use toml_edit::{TableLike, Value};
 
 /// Backends that clone a plugin and run its scripts: refused as tool
 /// names here and disabled inside mise itself.
-pub(crate) const PLUGIN_BACKENDS: &[&str] = &["asdf", "vfox"];
+pub const PLUGIN_BACKENDS: &[&str] = &["asdf", "vfox"];
+
+/// Whether `full`, a backend as mise records it beside a tool's installs
+/// (`vfox:jdx/vfox-yarn`), is a plugin backend no mise of the Count runs.
+pub fn plugin_backend(full: &str) -> bool {
+    full.split_once(':')
+        .is_some_and(|(backend, _)| PLUGIN_BACKENDS.contains(&backend))
+}
 
 /// The longest options the Count passes in brackets.
 const OPTIONS_LIMIT: usize = 1024;

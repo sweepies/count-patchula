@@ -59,9 +59,9 @@ notes-gitea-releases	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde
 notes-forge-tags	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
 notes-forge-files	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
 notes-forge-changelog	6	crates/notes/src/forge.rs,crates/notes/src/changelog.rs,crates/notes/src/markdown.rs,crates/http/src/derive.rs	regex,serde,serde_json	f76d283107e8e022d8fce262b69a86b6dc5fee9817891dcfac87939f3dbf8281
-notes-source-npm	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	cec443ebdc26ae9a6c696d738070761d169eb0cd0722e218819fd3136ddeee05
-notes-source-crates	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	cec443ebdc26ae9a6c696d738070761d169eb0cd0722e218819fd3136ddeee05
-notes-source-pypi	7	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	cec443ebdc26ae9a6c696d738070761d169eb0cd0722e218819fd3136ddeee05
+notes-source-npm	8	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	bbb9d32bc24607837998735a93057dfa2a890b5624f08969d1facc9f86bc348e
+notes-source-crates	8	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	bbb9d32bc24607837998735a93057dfa2a890b5624f08969d1facc9f86bc348e
+notes-source-pypi	8	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	bbb9d32bc24607837998735a93057dfa2a890b5624f08969d1facc9f86bc348e
 git-tree	1	crates/github/src/compact_tree.rs,crates/http/src/derive.rs	serde,serde_json	b6d9f69a7dd7d0310907addd60039a59df31f71ec13035578f2116a47d7f90b0
 oci-version-tags	7	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	953333d8354985745752be8462644fae60616f5eda4aa30f8210896c5bd4033a
 pkl-metadata	1	crates/datasource/src/pkl_metadata.rs,crates/http/src/derive.rs	serde,serde_json,sha2	3a121046e9ec31be27687ed5be6c9cc4edff829cde7326b60c2d1a38964bc6a0

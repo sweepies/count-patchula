@@ -4,7 +4,7 @@
 use patchula_cache::Cache;
 use patchula_datasource::{Client, Error, MiseAccess, MiseRepository, mise_scope_rule};
 use patchula_http::{Exchange, Response, Transport};
-use patchula_mise::{Binary, Lookup};
+use patchula_mise_run::{Binary, Lookup};
 use patchula_testkit::{MiseReplay, Outcome, Run};
 use patchula_words::Source;
 use std::{path::Path, sync::Arc};

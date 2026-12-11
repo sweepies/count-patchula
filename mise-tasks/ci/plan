@@ -46,7 +46,7 @@ const FIXTURE_READERS = {
   datasource: [patchula-datasource]
   engine: [patchula-engine patchula-lookup]
   github: [patchula-github patchula-update]
-  mise: [patchula-mise patchula-datasource patchula-notes patchula-engine patchula-tools]
+  mise: [patchula-mise-run patchula-datasource patchula-notes patchula-engine patchula-tools]
   notes: [patchula-notes]
   testkit: [patchula-testkit]
   tools: [patchula-tools]
@@ -86,7 +86,7 @@ const GRAPHQL_READERS = [patchula-github patchula-datasource patchula-engine pat
 # (checkout.rs); the mise lock job (mise.rs) and the manager's mise rules it
 # reads configurations, task files and lockfile names through
 # (crates/manager/src/mise.rs); the job contract (crates/lockfiles); the
-# mise crate; the task; and the contract itself.
+# mise crates; the task; and the contract itself.
 # No other ecosystem's lockfile code is on that path.
 const MISE_RELOCK_FILES = [
   crates/tools/src/lockfiles.rs
@@ -105,7 +105,7 @@ const MISE_RELOCK_FILES = [
   crates/manager/src/mise.rs
   mise-tasks/test/tools
 ]
-const MISE_RELOCK_PREFIXES = ["crates/mise/"]
+const MISE_RELOCK_PREFIXES = ["crates/mise/" "crates/mise-run/"]
 
 def main [
   --event: string = "pull_request"

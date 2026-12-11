@@ -65,7 +65,7 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Mise(#[from] patchula_mise::Error),
+    Mise(#[from] patchula_mise_run::Error),
     #[error("mise lookups need the Count's tool store, which this cache does not have")]
     NoMise,
     #[error("flake input lookups need the Count's tool store, which this cache does not have")]
@@ -114,11 +114,11 @@ impl Error {
             Error::Http(CacheError::Document)
             | Error::Github(GithubError::Json | GithubError::Decode { .. })
             | Error::Json(_)
-            | Error::Mise(patchula_mise::Error::Unreadable(_)) => LookupErrorKind::Parse,
+            | Error::Mise(patchula_mise_run::Error::Unreadable(_)) => LookupErrorKind::Parse,
             Error::Github(GithubError::RateLimit)
             | Error::Http(CacheError::Throttled(_))
             | Error::RateLimit(_) => LookupErrorKind::RateLimit,
-            Error::Mise(patchula_mise::Error::Empty(_))
+            Error::Mise(patchula_mise_run::Error::Empty(_))
             | Error::NoReleases { .. }
             | Error::RefNotFound(_) => LookupErrorKind::NotFound,
             Error::Http(
@@ -141,7 +141,9 @@ impl Error {
                 | GithubError::MissingBody,
             )
             | Error::Cache(_)
-            | Error::Mise(patchula_mise::Error::Refused(_) | patchula_mise::Error::Failed(_))
+            | Error::Mise(
+                patchula_mise_run::Error::Refused(_) | patchula_mise_run::Error::Failed(_),
+            )
             | Error::NoMise
             | Error::NoNix
             | Error::Nix(_)
@@ -325,7 +327,7 @@ pub struct Client {
     pub cache: Cache,
     tokens: docker::Tokens,
     use_versions_host: bool,
-    mise: Option<std::sync::Arc<patchula_mise::Lookup>>,
+    mise: Option<std::sync::Arc<patchula_mise_run::Lookup>>,
     /// The repository mise lookups are made for.
     mise_repository: Option<MiseRepository>,
     /// A batch key's access, which the lookup's own must match.
@@ -748,7 +750,7 @@ mod tests {
             LookupErrorKind::NotFound
         );
         assert_eq!(
-            Error::Mise(patchula_mise::Error::Empty("t".into())).kind(),
+            Error::Mise(patchula_mise_run::Error::Empty("t".into())).kind(),
             LookupErrorKind::NotFound
         );
         assert_eq!(Error::Invalid.kind(), LookupErrorKind::Other);
