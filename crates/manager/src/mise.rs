@@ -974,8 +974,9 @@ const BACKENDS: &[Backend] = &[
 ];
 
 /// Top-level tables of a mise configuration that cannot change where a tool
-/// installs from, apart from `env` and `settings`, which are read below.
-const PLAIN_TABLES: [&str; 12] = [
+/// installs from, apart from `env` and `settings`, which are read below, and
+/// `task_templates`, which is plain only while no template declares tools.
+const PLAIN_TABLES: [&str; 21] = [
     "tools",
     "tasks",
     "task_config",
@@ -987,10 +988,24 @@ const PLAIN_TABLES: [&str; 12] = [
     "wrappers",
     // Files mise links or edits in the home folder: no tool install.
     "dotfiles",
-    // Commands the project runs around its own installs and shell.
+    // Commands the project runs around its own installs, shell and files.
     "hooks",
+    "watch_files",
+    "shell_alias",
     // Agent skills mise fetches from GitHub and links: no tool install.
     "skills",
+    // Strict lockfile mode (`locked`): tools install from their lockfile.
+    "tool_config",
+    // Task addressing across a monorepo's config roots.
+    "monorepo_root",
+    "experimental_monorepo_root",
+    "monorepo",
+    // Checks `mise doctor project` runs.
+    "doctor",
+    // The project's own dependency installs (`npm install` and the like).
+    "deps",
+    // Checked below: templates may declare tools.
+    "task_templates",
 ];
 
 /// Core tools, whose `[settings]` tables move only themselves.
@@ -1041,9 +1056,16 @@ fn core_name(tool: &str) -> &str {
 }
 
 /// `[settings]` keys that cannot change where a tool installs from.
-const PLAIN_SETTINGS: [&str; 22] = [
+const PLAIN_SETTINGS: [&str; 43] = [
     "experimental",
     "lockfile",
+    "lockfile_mode",
+    "lockfile_auto_prune",
+    "locked",
+    "locked_scopes",
+    "locked_verify_provenance",
+    "pin",
+    "prune",
     "idiomatic_version_file",
     "idiomatic_version_file_enable_tools",
     "idiomatic_version_file_disable_tools",
@@ -1055,19 +1077,35 @@ const PLAIN_SETTINGS: [&str; 22] = [
     "jobs",
     "yes",
     "quiet",
+    "silent",
     "verbose",
     "color",
+    "color_theme",
+    "disable_hints",
+    "disable_update_warning",
+    "terminal_progress",
+    "truncate",
     "status",
+    "task",
     "task_output",
     "task_timings",
+    // How long and how often mise waits on a download.
+    "http_timeout",
+    "http_retries",
+    "fetch_remote_versions_timeout",
+    // Checks on what mise downloads; they refuse, never redirect.
+    "github_attestations",
+    "slsa",
+    "provenance_api_failures_fatal",
     // The `[dotfiles]` feature's own settings.
     "dotfiles",
     // Whether and where mise fetches and links agent skills.
     "skills",
-    // Which versions mise picks, by age; the Count applies its own release
-    // age, and the versions still come from the same place.
+    // Which versions mise picks, by age or prerelease; the Count applies its
+    // own policy, and the versions still come from the same place.
     "minimum_release_age",
     "minimum_release_age_excludes",
+    "prereleases",
 ];
 
 /// The folders mise reads configuration from inside a directory, beside
@@ -1490,8 +1528,14 @@ fn redirected_backends(path: &str, doc: Option<&Document<&str>>) -> Option<BTree
         return Some(out);
     }
     let doc = doc?;
-    for (key, _) in doc.iter() {
-        if !PLAIN_TABLES.contains(&key) {
+    for (key, value) in doc.iter() {
+        // A template's tools layer onto every task that extends it, which
+        // the Count does not follow.
+        let template_tools = key == "task_templates"
+            && value
+                .as_table_like()
+                .is_none_or(|templates| templates.iter().any(|(_, t)| t.get("tools").is_some()));
+        if !PLAIN_TABLES.contains(&key) || template_tools {
             out.insert("*".to_owned());
         }
     }

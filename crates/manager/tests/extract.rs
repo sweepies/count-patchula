@@ -5704,6 +5704,21 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
+    // Nor do the tables and settings that steer mise's own behaviour.
+    let behaviour = format!(
+        "monorepo_root = true\n{tools}\n[settings]\nlockfile_mode = \"strict\"\nlocked = true\nprereleases = false\nhttp_timeout = \"60s\"\ncolor_theme = \"base16\"\n\n[settings.task]\nquiet = true\n\n[tool_config]\nlocked = true\n\n[monorepo]\nconfig_roots = [\"apps/*\"]\n\n[shell_alias]\nll = \"ls -la\"\n\n[[watch_files]]\npatterns = [\"src/**/*.rs\"]\nrun = \"cargo fmt\"\n\n[deps.npm]\nauto = true\n\n[doctor]\n\n[task_templates.lint]\nrun = \"cargo clippy\"\n"
+    );
+    for name in ["jq", "node", "python", "npm:@acme/cli"] {
+        assert_eq!(lookup(&behaviour, name), None, "{name}");
+    }
+    // A task template's tools reach every task that extends it, which the
+    // Count does not follow: they fail every lookup.
+    let template =
+        format!("{tools}\n[task_templates.lint]\nrun = \"x\"\ntools = {{ jq = \"1.8.0\" }}\n");
+    assert_eq!(
+        lookup(&template, "node").as_deref(),
+        Some("[settings in mise.toml may move where mise installs it from]")
+    );
     // A variable moves a tool only when it changes where that tool comes from:
     // python-build's definitions and rustup's mirrors, never mise's own
     // downloads (jq, node, erlang, go), not a mirror a compiled Python's

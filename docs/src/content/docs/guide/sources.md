@@ -216,13 +216,18 @@ this way as it is locked: `mise lock` runs on a copy of the project's mise
 files without their `[env]` and settings, and would resolve it elsewhere
 (see [lockfiles](/guide/lockfiles/)).
 
-Every tool fails its lookup where a mise configuration there holds
-anything but `tools`, `tasks`, `task_config`, `vars`, `env`, `settings`,
-`min_version`, `redactions`, `wrappers`, `dotfiles`, `hooks` and `skills`, sets a `MISE_*`
-variable or loads variables from files (`_.file`, `_.source`), or sets
-anything but a few plain settings such as `experimental`, `lockfile`,
-`dotfiles`, `skills` and `minimum_release_age`; where a
-`.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists; or
+Every tool fails its lookup where a mise configuration there holds any table
+but those below, such as `[plugins]`, `[tool_alias]` or `[secrets]`, or a
+task template that declares tools; sets a `MISE_*`
+variable or loads variables from files (`_.file`, `_.source`); or sets any
+setting but those below, such as one that changes which configuration or
+registry mise reads:
+`env`, `override_config_filenames`, `disable_backends` or `use_versions_host`.
+Tables and settings that only steer mise's own behaviour are fine: hooks,
+watched files, shell aliases, agent skills, dotfiles, monorepo roots,
+`[tool_config]`, `[deps]`, `[doctor]`, and settings for output, lockfiles,
+tasks, timeouts, provenance checks and release age. A tool also fails where a
+`.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists, or
 where the Count cannot read the configuration. Options on the tool's own
 entry do not fail it: they go to mise with the lookup.
 
