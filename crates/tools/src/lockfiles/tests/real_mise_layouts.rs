@@ -262,6 +262,39 @@ fn layouts() -> Vec<Layout> {
         ],
         envs: &[],
     });
+    out.push(Layout {
+        name: "a task include through a file",
+        files: vec![
+            (
+                "mise.toml".into(),
+                "[tasks.inline]\nrun = \"true\"\ntools = { \"github:acme/inline\" = \"1.0.0\" }\n\n[task_config]\nincludes = [\"file.toml/../tasks.toml\"]\n"
+                    .into(),
+            ),
+            ("file.toml".into(), "[not-a-directory]\n".into()),
+            (
+                "tasks.toml".into(),
+                "[build]\nrun = \"true\"\ntools = { \"github:acme/included\" = \"1.0.0\" }\n"
+                    .into(),
+            ),
+        ],
+        envs: &[],
+    });
+    out.push(Layout {
+        name: "a task include climbing through a directory",
+        files: vec![
+            (
+                "mise.toml".into(),
+                "[task_config]\nincludes = [\"dir/../tasks.toml\"]\n".into(),
+            ),
+            ("dir/keep".into(), "true\n".into()),
+            (
+                "tasks.toml".into(),
+                "[build]\nrun = \"true\"\ntools = { \"github:acme/included\" = \"1.0.0\" }\n"
+                    .into(),
+            ),
+        ],
+        envs: &[],
+    });
     out
 }
 
@@ -553,6 +586,12 @@ fn real_mise_layouts_task_header_forms() {
 #[test]
 fn real_mise_layouts_toml_task_files_and_subfolders_in_a_task_directory() {
     by_default("TOML task files and subfolders in a default task directory");
+}
+
+#[test]
+fn real_mise_layouts_task_include_entry_kinds() {
+    by_default("a task include through a file");
+    by_default("a task include climbing through a directory");
 }
 
 #[test]

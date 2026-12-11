@@ -1682,6 +1682,8 @@ pub(crate) fn read_text<'a>(files: &'a Files, path: &str) -> &'a str {
 pub enum Unread {
     /// The read failed.
     Failed,
+    /// The path is a symbolic link, which is never read through.
+    Link,
     /// The include chain reached it after the read rounds ran out.
     TooDeep,
 }
@@ -1690,6 +1692,7 @@ impl Unread {
     pub fn why(self) -> &'static str {
         match self {
             Self::Failed => "the Count could not read it",
+            Self::Link => "it is a symbolic link, which the Count does not follow",
             Self::TooDeep => "the include chain was too deep to reach it",
         }
     }
@@ -1698,6 +1701,7 @@ impl Unread {
     pub fn reason(self, path: &str) -> String {
         match self {
             Self::Failed => format!("{path}, which the Count cannot read"),
+            Self::Link => format!("{path}, a symbolic link the Count does not follow"),
             Self::TooDeep => format!(
                 "include chain deeper than {MORE_ROUNDS} rounds starting at {path}; the remaining files were not read"
             ),

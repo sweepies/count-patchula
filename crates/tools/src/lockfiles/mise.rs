@@ -573,6 +573,22 @@ impl patchula_mise::resolve::Tree for BaselineTree<'_> {
     fn text(&self, path: &str) -> Option<&str> {
         self.0.get(path).map(|file| file.content.as_ref())
     }
+    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
+        use patchula_mise::resolve::EntryKind;
+        match self.0.get(path) {
+            Some(file) if file.mode == "120000" => EntryKind::Link,
+            Some(_) => EntryKind::File,
+            None if path.is_empty()
+                || self
+                    .0
+                    .keys()
+                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
+            {
+                EntryKind::Dir
+            }
+            None => EntryKind::Missing,
+        }
+    }
 }
 
 /// mise's lockfile name for a directory's base configurations.
@@ -606,8 +622,7 @@ fn tools_files(
     }
     let tree = BaselineTree(baseline);
     let layout = patchula_mise::resolve::resolve(&tree);
-    let mut included = BTreeSet::new();
-    let all: Vec<&str> = baseline.keys().map(String::as_str).collect();
+    let mut included: BTreeSet<String> = BTreeSet::new();
     let loaded = baseline
         .keys()
         .filter(|path| path.ends_with(".toml") && patchula_mise::paths::loaded_by_name(path));
@@ -628,15 +643,12 @@ fn tools_files(
                 .iter()
                 .flatten()
                 .filter(|fragment| baseline.contains_key(*fragment))
-                .map(String::as_str),
+                .cloned(),
         );
         if let Some(named) = &config.task_includes {
             let named: Vec<&str> = named.iter().map(String::as_str).collect();
-            included.extend(patchula_mise::resolve::task_files_of(
-                &config.root,
-                Some(&named),
-                &all,
-            ));
+            included
+                .extend(patchula_mise::resolve::task_files_of(&tree, &config.root, Some(&named)).0);
         }
     }
     Ok(candidates
@@ -841,6 +853,20 @@ impl Runner {
                 !patchula_mise::paths::local_config(leaf)
             })
             .collect();
+        if let Some(why) = writes_here
+            .iter()
+            .find_map(|path| layout.monorepo_refusal(path))
+        {
+            return Err(format!("{lock_path} is not regenerated: {why}").into());
+        }
+        if let Some(why) = writes_here.iter().find_map(|path| {
+            layout
+                .task_includers()
+                .find(|(candidate, _)| candidate == path)
+                .and_then(|(_, includer)| includer.include_refusals.first())
+        }) {
+            return Err(format!("{lock_path} is not regenerated: {why}").into());
+        }
         // A file the repository gives the mise manager that mise reads
         // neither by its name nor as a task file is a tool list only, and a
         // mise.lock beside it records that list alone, as mise would for a

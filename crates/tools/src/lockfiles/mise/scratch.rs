@@ -46,6 +46,22 @@ impl patchula_mise::resolve::Tree for LayoutTree<'_> {
         });
         Some(text.as_str())
     }
+    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
+        use patchula_mise::resolve::EntryKind;
+        match self.baseline.get(path) {
+            Some(file) if file.mode == "120000" => EntryKind::Link,
+            Some(_) => EntryKind::File,
+            None if path.is_empty()
+                || self
+                    .paths
+                    .iter()
+                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
+            {
+                EntryKind::Dir
+            }
+            None => EntryKind::Missing,
+        }
+    }
 }
 
 /// The scratch tree for one lockfile.
@@ -482,7 +498,12 @@ fn fragments(
     text_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
     let doc = toml_edit::Document::parse(text).ok()?;
-    patchula_mise::resolve::config_includes(path, doc.as_table())
+    let probe = BTreeMap::from([
+        ("config/tools.toml".to_owned(), "[tools]\n".to_owned()),
+        ("config/settings.toml".to_owned(), "[settings]\n".to_owned()),
+        ("config/broken.toml".to_owned(), "[tools\n".to_owned()),
+    ]);
+    patchula_mise::resolve::config_includes(&probe, path, doc.as_table())
         .into_iter()
         .map(|named| {
             let text = text_of(&named.ok()?)?;

@@ -3017,7 +3017,11 @@ fn mise_includes_resolve_from_the_including_directory_inside_the_repository() {
         "other/nested/b.toml",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
+        let tree: std::collections::BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| (path.to_string(), String::new()))
+            .collect();
+        patchula_mise::resolve::included_files(&tree, directory, include).0
     };
     assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
     assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
@@ -3074,7 +3078,11 @@ fn mise_includes_of_the_repository_root_reach_every_task_file_below_it() {
         "README.md",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
+        let tree: std::collections::BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| (path.to_string(), String::new()))
+            .collect();
+        patchula_mise::resolve::included_files(&tree, directory, include).0
     };
     let everything = ["tasks.toml", "sub/deep/more.toml"];
     assert_eq!(found("", "."), everything);
@@ -5859,6 +5867,22 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     // A backend the Count does not know may read any variable.
     let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
     assert!(fails(lookup(spinel, "spinel:acme/tool")));
+}
+
+/// Recursive template chains and templates a task names but no configuration
+/// defines fail closed rather than locking a partial task environment.
+#[test]
+fn mise_unreproduced_task_template_chains_fail_closed() {
+    let chained = "[task_templates.base]\nextends = \"parent\"\ntools = { jq = \"1.8.0\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n";
+    assert!(
+        registry_of(Manager::Mise, &[("mise.toml", chained)], "mise.toml", "jq")
+            .is_some_and(|why| why.contains("extends another template"))
+    );
+    let missing = "[tasks.lint]\nextends = \"missing\"\nrun = \"x\"\ntools = { jq = \"1.8.0\" }\n";
+    assert!(
+        registry_of(Manager::Mise, &[("mise.toml", missing)], "mise.toml", "jq")
+            .is_some_and(|why| why.contains("template that is not defined"))
+    );
 }
 
 /// A file mise never loads as configuration, which a FileSet gives the mise
