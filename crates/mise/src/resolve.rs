@@ -13,16 +13,16 @@ use toml_edit::{Document, Value};
 /// the layout, never implicitly empty.
 pub trait Tree {
     /// Every path in the tree.
-    fn paths<'a>(&'a self) -> Vec<&'a str>;
+    fn paths(&self) -> Vec<&str>;
     /// The text already read at `path`, if any.
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str>;
+    fn text(&self, path: &str) -> Option<&str>;
 }
 
 impl Tree for BTreeMap<String, String> {
-    fn paths<'a>(&'a self) -> Vec<&'a str> {
+    fn paths(&self) -> Vec<&str> {
         self.keys().map(String::as_str).collect()
     }
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+    fn text(&self, path: &str) -> Option<&str> {
         self.get(path).map(String::as_str)
     }
 }

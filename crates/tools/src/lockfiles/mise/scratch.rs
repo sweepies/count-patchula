@@ -35,10 +35,10 @@ impl<'a> LayoutTree<'a> {
 }
 
 impl patchula_mise::resolve::Tree for LayoutTree<'_> {
-    fn paths<'a>(&'a self) -> Vec<&'a str> {
+    fn paths(&self) -> Vec<&str> {
         self.paths.clone()
     }
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+    fn text(&self, path: &str) -> Option<&str> {
         let cell = self.texts.get(path)?;
         let text = cell.get_or_init(|| {
             std::fs::read_to_string(self.root.join(path))

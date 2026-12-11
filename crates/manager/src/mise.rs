@@ -62,10 +62,10 @@ const TASK_OPTIONS: &str = "mise layers the options of a task's tool over those 
 struct FilesTree<'a>(&'a Files);
 
 impl resolve::Tree for FilesTree<'_> {
-    fn paths<'a>(&'a self) -> Vec<&'a str> {
+    fn paths(&self) -> Vec<&str> {
         self.0.keys().map(String::as_str).collect()
     }
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+    fn text(&self, path: &str) -> Option<&str> {
         self.0.get(path).and_then(|text| text.read().ok())
     }
 }

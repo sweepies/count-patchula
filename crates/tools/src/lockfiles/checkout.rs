@@ -28,10 +28,10 @@ struct CheckoutTree<'a> {
 }
 
 impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
-    fn paths<'a>(&'a self) -> Vec<&'a str> {
+    fn paths(&self) -> Vec<&str> {
         self.paths.clone()
     }
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+    fn text(&self, path: &str) -> Option<&str> {
         self.texts.get(path).map(String::as_str)
     }
 }

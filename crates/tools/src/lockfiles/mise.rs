@@ -585,10 +585,10 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
 struct BaselineTree<'a>(&'a BTreeMap<String, BaseFile>);
 
 impl patchula_mise::resolve::Tree for BaselineTree<'_> {
-    fn paths<'a>(&'a self) -> Vec<&'a str> {
+    fn paths(&self) -> Vec<&str> {
         self.0.keys().map(String::as_str).collect()
     }
-    fn text<'a>(&'a self, path: &str) -> Option<&'a str> {
+    fn text(&self, path: &str) -> Option<&str> {
         self.0.get(path).map(|file| file.content.as_ref())
     }
 }
