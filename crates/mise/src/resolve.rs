@@ -220,8 +220,9 @@ pub fn included_files(
     };
     // Every literal component before the first glob must exist as a
     // directory. After that the glob matches tree entries directly.
+    // The component holding the glob is matched, not checked.
     let literal = pattern.split(['*', '?', '[']).next().unwrap_or("");
-    let prefix = literal.trim_end_matches('/');
+    let prefix = literal.rsplit_once('/').map_or("", |(prefix, _)| prefix);
     if !prefix.is_empty() {
         let mut check = String::new();
         for part in prefix.split('/') {
@@ -1023,11 +1024,9 @@ impl Layout {
         let owned = paths::config_root(config)
             .unwrap_or_default()
             .trim_end_matches('/');
-        if owned != *root
-            && !roots
-                .iter()
-                .any(|listed| owned == listed || owned.starts_with(&format!("{listed}/")))
-        {
+        // mise run at the root reads a listed project's own configuration
+        // and none in a folder below it.
+        if owned != *root && !roots.iter().any(|listed| owned == listed) {
             return Err((
                 format!(
                     "{config} is below monorepo root {root} but outside its config_roots; whether mise locks it there depends on the directory mise ran from"

@@ -281,8 +281,12 @@ fn config(
             patchula_mise::keys::Key::Tools | patchula_mise::keys::Key::Include => {}
             patchula_mise::keys::Key::Monorepo => {
                 // mise still reads the deprecated spelling as the flag.
-                if key == "monorepo_root" || key == "experimental_monorepo_root" {
-                    monorepo_root = monorepo_root.filter(|flag| *flag).or(item.as_bool());
+                // The current spelling wins over the deprecated one, as
+                // the layout resolver reads them.
+                if key == "monorepo_root"
+                    || (key == "experimental_monorepo_root" && doc.get("monorepo_root").is_none())
+                {
+                    monorepo_root = item.as_bool();
                 } else if key == "monorepo" {
                     monorepo_out = item.as_table_like().and_then(|monorepo| {
                         let mut table = toml_edit::Table::new();
@@ -486,7 +490,8 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
     let extends = headers
         .iter()
         .rev()
-        .find_map(|header| header.get("extends").and_then(toml_edit::Item::as_str));
+        .find_map(|header| header.get("extends").and_then(toml_edit::Item::as_str))
+        .filter(|name| !templated(name));
     let tools = task_tools(&toml_edit::Item::Table(tools), keep);
     if tools.is_none() && extends.is_none() {
         return None;
