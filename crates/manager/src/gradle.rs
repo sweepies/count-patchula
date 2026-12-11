@@ -1188,7 +1188,10 @@ fn repo_url(code: &str, strings: &[(usize, String)], end: usize) -> Option<Strin
 /// lookups: the address it names where the Count reads one, redacted.
 fn repository_reason(code: &str, strings: &[(usize, String)], end: usize, path: &str) -> String {
     match repo_url(code, strings, end) {
-        Some(url) => format!("a repository in {path} at {}", crate::redacted(&url)),
+        Some(url) => format!(
+            "a repository in {path} at {}",
+            patchula_mise::redacted(&url)
+        ),
         None => format!("a repository {path} may add"),
     }
 }

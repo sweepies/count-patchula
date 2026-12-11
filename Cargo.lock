@@ -2309,6 +2309,7 @@ version = "0.14.0"
 dependencies = [
  "patchula-config",
  "patchula-manager",
+ "patchula-mise",
  "patchula-process",
  "patchula-report",
  "patchula-words",
@@ -2370,9 +2371,11 @@ dependencies = [
 name = "patchula-mise"
 version = "0.14.0"
 dependencies = [
+ "globset",
  "serde_json",
  "thiserror 2.0.21",
  "toml_edit",
+ "url",
 ]
 
 [[package]]

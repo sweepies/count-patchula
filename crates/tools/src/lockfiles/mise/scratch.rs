@@ -11,6 +11,43 @@ pub(in crate::lockfiles) struct Declaration {
     pub(in crate::lockfiles) spec: toml_edit::Item,
 }
 
+/// The baseline and edited checkout texts the mise layout resolver reads,
+/// each read only when the resolver asks for it.
+struct LayoutTree<'a> {
+    root: &'a Path,
+    baseline: &'a BTreeMap<String, BaseFile>,
+    paths: Vec<&'a str>,
+    texts: BTreeMap<&'a str, std::cell::OnceCell<String>>,
+}
+
+impl<'a> LayoutTree<'a> {
+    fn new(root: &'a Path, baseline: &'a BTreeMap<String, BaseFile>) -> Self {
+        Self {
+            root,
+            baseline,
+            paths: baseline.keys().map(String::as_str).collect(),
+            texts: baseline
+                .keys()
+                .map(|path| (path.as_str(), std::cell::OnceCell::new()))
+                .collect(),
+        }
+    }
+}
+
+impl patchula_mise::resolve::Tree for LayoutTree<'_> {
+    fn paths(&self) -> Vec<&str> {
+        self.paths.clone()
+    }
+    fn text(&self, path: &str) -> Option<&str> {
+        let cell = self.texts.get(path)?;
+        let text = cell.get_or_init(|| {
+            std::fs::read_to_string(self.root.join(path))
+                .unwrap_or_else(|_| self.baseline[path].content.to_string())
+        });
+        Some(text.as_str())
+    }
+}
+
 /// The scratch tree for one lockfile.
 #[derive(Default)]
 pub(in crate::lockfiles) struct Tree {
@@ -179,7 +216,7 @@ type Keep<'a> = dyn FnMut(&str, &toml_edit::Item) -> bool + 'a;
 /// or, when mise refuses the table, a `tools` mise refuses as well, so
 /// mise refuses the file as it would the repository's.
 fn task_tools(tools: &toml_edit::Item, keep: &mut Keep<'_>) -> Option<toml_edit::Item> {
-    if patchula_manager::mise_task_tools_refusal(tools).is_some() {
+    if patchula_mise::tasks::task_tools_refusal(tools).is_some() {
         return Some(toml_edit::value("refused by mise"));
     }
     let mut table = toml_edit::InlineTable::new();
@@ -190,118 +227,6 @@ fn task_tools(tools: &toml_edit::Item, keep: &mut Keep<'_>) -> Option<toml_edit:
         }
     }
     (!table.is_empty()).then(|| toml_edit::value(table))
-}
-
-/// Whether `path`, a path an include list or `config_roots` names, stays
-/// inside the repository resolved lexically from each of `bases`, the
-/// directories mise may resolve it from: no template, URL, remote source,
-/// absolute or home path, and no `..` that climbs above the repository. A
-/// glob before a `..` (`**/..`) or a brace alternative (`{..,x}`) could climb
-/// any distance, so neither passes. mise reads a path that leaves the
-/// repository from wherever it lands, outside the tree the Count wrote, so
-/// such a path names nothing here, as it names no task file to the mise
-/// manager.
-fn inside(bases: &[&str], path: &str) -> bool {
-    if templated(path)
-        || path.contains("://")
-        || path.contains("::")
-        || path.contains(['{', '}', '\\'])
-        || path.starts_with('~')
-    {
-        return false;
-    }
-    bases.iter().all(|base| {
-        let mut depth = base.split('/').filter(|part| !part.is_empty()).count();
-        let mut glob = false;
-        for component in Path::new(path).components() {
-            match component {
-                std::path::Component::Normal(part) => {
-                    glob |= part
-                        .to_str()
-                        .is_none_or(|part| part.contains(['*', '?', '[']));
-                    depth += 1;
-                }
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir if !glob && depth > 0 => depth -= 1,
-                _ => return false,
-            }
-        }
-        true
-    })
-}
-
-/// The paths an include list or `config_roots` names that stay inside the
-/// repository from every one of `bases` (`inside`).
-fn local_paths(
-    paths: &toml_edit::Item,
-    bases: &[&str],
-    sidecars: &BTreeSet<String>,
-) -> Option<toml_edit::Item> {
-    let mut out = toml_edit::Array::new();
-    for path in paths
-        .as_array()?
-        .iter()
-        .filter_map(toml_edit::Value::as_str)
-    {
-        if inside(bases, path) && !reaches(bases, path, sidecars) {
-            out.push(path);
-        }
-    }
-    Some(toml_edit::value(out))
-}
-
-/// Whether `path`, resolved from any of `bases`, lies in mise's sidecar
-/// directory, or may name one of `files`, the sidecar files the tree holds:
-/// the file itself, a directory above it, or a glob, which may match
-/// anything below its literal part. mise reads an
-/// included TOML file as a task file whatever its name.
-fn reaches(bases: &[&str], path: &str, files: &BTreeSet<String>) -> bool {
-    bases.iter().any(|base| {
-        let mut parts: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
-        for component in Path::new(path).components() {
-            match component {
-                std::path::Component::Normal(part) => {
-                    let part = part.to_str().unwrap_or("*");
-                    if part.contains(['*', '?', '[']) {
-                        break;
-                    }
-                    parts.push(part);
-                }
-                std::path::Component::ParentDir => {
-                    parts.pop();
-                }
-                _ => {}
-            }
-        }
-        let literal = parts.join("/");
-        // A path into mise's sidecar directory, whatever the tree holds
-        // there.
-        if patchula_manager::mise_sidecar(&format!("{literal}/_")) {
-            return true;
-        }
-        files.iter().any(|file| {
-            literal.is_empty() || *file == literal || file.starts_with(&format!("{literal}/"))
-        })
-    })
-}
-
-/// The directories mise may resolve the includes and `config_roots` of the
-/// configuration at `path` from: the directory it configures, its own
-/// root (a `conf.d` folder's own folder), and the folder that holds it.
-fn bases(path: &str) -> Vec<&str> {
-    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let mut out: Vec<&str> = [
-        patchula_manager::mise_config_root(path),
-        patchula_manager::mise_owner_root(path),
-        Some(folder),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|base| base.trim_end_matches('/'))
-    .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// The configuration at `path` as the scratch tree writes it: `[tools]`,
@@ -325,10 +250,67 @@ fn config(
     sidecars: &BTreeSet<String>,
     keep: &mut Keep<'_>,
 ) -> Result<String, String> {
-    let bases = bases(path);
+    let bases = patchula_mise::resolve::bases(path);
     let doc = toml_edit::Document::parse(text)
         .map_err(|e| e.to_string())?
         .into_mut();
+    let mut tools_out = None;
+    let mut monorepo_root = None;
+    let mut monorepo_out = None;
+    let mut task_config_out = None;
+    let mut tasks_out = None;
+    for (key, item) in doc.iter() {
+        match patchula_mise::keys::class(key) {
+            patchula_mise::keys::Key::Tools | patchula_mise::keys::Key::Include => {}
+            patchula_mise::keys::Key::Monorepo => {
+                if key == "monorepo_root" {
+                    monorepo_root = item.as_bool();
+                } else if key == "monorepo" {
+                    monorepo_out = item.as_table_like().and_then(|monorepo| {
+                        let mut table = toml_edit::Table::new();
+                        if let Some(roots) = monorepo.get("config_roots").and_then(|roots| {
+                            patchula_mise::resolve::local_paths(roots, &bases, sidecars)
+                        }) {
+                            table.insert("config_roots", roots);
+                        }
+                        if let Some(lockfile) =
+                            monorepo.get("lockfile").and_then(toml_edit::Item::as_bool)
+                        {
+                            table.insert("lockfile", toml_edit::value(lockfile));
+                        }
+                        (!table.is_empty()).then_some(table)
+                    });
+                }
+            }
+            patchula_mise::keys::Key::TaskConfig => {
+                task_config_out = patchula_mise::resolve::task_include_item(doc.as_table())
+                    .and_then(|includes| {
+                        patchula_mise::resolve::local_paths(includes, &bases, sidecars)
+                    });
+            }
+            patchula_mise::keys::Key::Tasks => {
+                tasks_out = item.as_table_like().map(|tasks| {
+                    let mut written = toml_edit::Table::new();
+                    written.set_implicit(true);
+                    for (task, item) in tasks.iter().filter(|(task, _)| !templated(task)) {
+                        if let Some(tools) =
+                            item.get("tools").and_then(|tools| task_tools(tools, keep))
+                        {
+                            let mut table = toml_edit::Table::new();
+                            table.insert("tools", tools);
+                            written.insert(task, toml_edit::Item::Table(table));
+                        }
+                    }
+                    written
+                });
+            }
+            patchula_mise::keys::Key::TaskTemplates
+            | patchula_mise::keys::Key::Env
+            | patchula_mise::keys::Key::Settings
+            | patchula_mise::keys::Key::Inert
+            | patchula_mise::keys::Key::Unknown => {}
+        }
+    }
     let mut out = toml_edit::DocumentMut::new();
     if let Some(included) = included {
         let mut parts = vec![doc.clone()];
@@ -359,46 +341,24 @@ fn config(
             }
         }
         if !table.is_empty() {
-            out["tools"] = toml_edit::Item::Table(table);
+            tools_out = Some(table);
         }
     }
-    if let Some(flag) = doc.get("monorepo_root").and_then(toml_edit::Item::as_bool) {
+    if let Some(table) = tools_out {
+        out["tools"] = toml_edit::Item::Table(table);
+    }
+    if let Some(flag) = monorepo_root {
         out["monorepo_root"] = toml_edit::value(flag);
     }
-    if let Some(monorepo) = doc.get("monorepo").and_then(toml_edit::Item::as_table_like) {
-        let mut table = toml_edit::Table::new();
-        if let Some(roots) = monorepo
-            .get("config_roots")
-            .and_then(|roots| local_paths(roots, &bases, sidecars))
-        {
-            table.insert("config_roots", roots);
-        }
-        if let Some(lockfile) = monorepo.get("lockfile").and_then(toml_edit::Item::as_bool) {
-            table.insert("lockfile", toml_edit::value(lockfile));
-        }
-        if !table.is_empty() {
-            out["monorepo"] = toml_edit::Item::Table(table);
-        }
+    if let Some(table) = monorepo_out {
+        out["monorepo"] = toml_edit::Item::Table(table);
     }
-    if let Some(includes) = doc
-        .get("task_config")
-        .and_then(|config| config.get("includes"))
-        .and_then(|includes| local_paths(includes, &bases, sidecars))
-    {
+    if let Some(includes) = task_config_out {
         let mut table = toml_edit::Table::new();
         table.insert("includes", includes);
         out["task_config"] = toml_edit::Item::Table(table);
     }
-    if let Some(tasks) = doc.get("tasks").and_then(toml_edit::Item::as_table_like) {
-        let mut written = toml_edit::Table::new();
-        written.set_implicit(true);
-        for (task, item) in tasks.iter().filter(|(task, _)| !templated(task)) {
-            if let Some(tools) = item.get("tools").and_then(|tools| task_tools(tools, keep)) {
-                let mut table = toml_edit::Table::new();
-                table.insert("tools", tools);
-                written.insert(task, toml_edit::Item::Table(table));
-            }
-        }
+    if let Some(written) = tasks_out {
         out["tasks"] = toml_edit::Item::Table(written);
     }
     Ok(out.to_string())
@@ -425,7 +385,7 @@ fn task_file(text: &str, keep: &mut Keep<'_>) -> Result<String, String> {
 /// that does not parse makes mise refuse every task, so the header keeps
 /// one that does not parse either. `None` for a file without tools.
 fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
-    let entries = patchula_manager::mise_task_header_entries(text);
+    let entries = patchula_mise::tasks::task_header_entries(text);
     if entries.is_empty() {
         return None;
     }
@@ -436,8 +396,7 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
             Err(_) => return Some("#!/bin/sh\n#MISE unparsed = [\n".into()),
         }
     }
-    if patchula_manager::mise_task_header_refusal(headers.iter().map(|doc| doc.as_table()))
-        .is_some()
+    if patchula_mise::tasks::task_header_refusal(headers.iter().map(|doc| doc.as_table())).is_some()
     {
         return None;
     }
@@ -476,18 +435,19 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
 /// path inside the repository (`mise_config_includes`), a file the checkout
 /// does not hold or that does not parse, or one with a key mise refuses in
 /// an included file (`mise_fragment_refusal`).
+#[cfg(test)]
 fn fragments(
     path: &str,
     text: &str,
     text_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
     let doc = toml_edit::Document::parse(text).ok()?;
-    patchula_manager::mise_config_includes(path, doc.as_table())
+    patchula_mise::resolve::config_includes(path, doc.as_table())
         .into_iter()
         .map(|named| {
             let text = text_of(&named.ok()?)?;
             let fragment = toml_edit::Document::parse(text.as_str()).ok()?;
-            patchula_manager::mise_fragment_refusal(fragment.as_table())
+            patchula_mise::keys::fragment_refusal(fragment.as_table())
                 .is_none()
                 .then_some(text)
         })
@@ -503,15 +463,15 @@ enum Kind {
 
 fn kind(path: &str) -> Option<Kind> {
     let leaf = path.rsplit('/').next().unwrap_or(path);
-    if patchula_manager::mise_sidecar(path) || leaf.ends_with(".lock") {
+    if patchula_mise::paths::sidecar(path) || leaf.ends_with(".lock") {
         return None;
     }
     if path.ends_with(".toml") {
-        if patchula_manager::mise_config_root(path).is_some() {
+        if patchula_mise::paths::config_root(path).is_some() {
             // A local configuration is the checkout's own, and a
             // `.miserc.toml` renames configurations and picks environments:
             // neither is written.
-            return (patchula_manager::mise_tools_file(path)).then_some(Kind::Config);
+            return (patchula_mise::paths::tools_file(path)).then_some(Kind::Config);
         }
         return Some(Kind::TaskFile);
     }
@@ -619,13 +579,11 @@ fn at_or_above(ancestor: &str, directory: &str) -> bool {
 /// under `MISE_ENV=env`: one configuring `at` or a directory above it, for
 /// no environment or that one.
 fn loaded(path: &str, at: &str, env: Option<&str>) -> bool {
-    let configures = patchula_manager::mise_config_root(path)
+    let configures = patchula_mise::paths::config_root(path)
         .is_some_and(|root| at_or_above(root.trim_end_matches('/'), at));
-    let own = patchula_manager::mise_lockfile_of(path).and_then(|lock| {
-        let leaf = lock.rsplit('/').next().unwrap_or(&lock).to_owned();
-        leaf.strip_prefix("mise.")
-            .and_then(|rest| rest.strip_suffix(".lock"))
-            .map(str::to_owned)
+    let own = patchula_mise::paths::lockfile_of(path).and_then(|lock| {
+        let leaf = lock.rsplit('/').next().unwrap_or(&lock);
+        patchula_mise::paths::LockName::parse(leaf).and_then(|name| name.env().map(str::to_owned))
     });
     configures && own.as_deref().is_none_or(|own| Some(own) == env)
 }
@@ -715,21 +673,30 @@ pub(in crate::lockfiles) async fn tree(
     // What each configuration's `include` merges into it, and every file
     // one names: such a file is part of the configurations that include
     // it, and the tree writes its tools there, never the file.
-    let held = |path: &str| baseline.contains_key(path).then(|| text_of(path));
+    let layout_tree = LayoutTree::new(root, baseline);
+    let layout = patchula_mise::resolve::resolve(&layout_tree);
     let mut included: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     let mut fragment_paths: BTreeSet<String> = BTreeSet::new();
-    for (path, kind, text) in &files {
+    for (path, kind, _) in &files {
         if !matches!(kind, Kind::Config) {
             continue;
         }
-        included.insert(path.as_str(), fragments(path, text, &held));
-        if let Ok(doc) = toml_edit::Document::parse(text.as_str()) {
-            fragment_paths.extend(
-                patchula_manager::mise_config_includes(path, doc.as_table())
-                    .into_iter()
-                    .flatten(),
-            );
-        }
+        let Some(config) = layout.config(path) else {
+            continue;
+        };
+        fragment_paths.extend(config.includes.iter().flatten().cloned());
+        included.insert(
+            path.as_str(),
+            if layout.refusals(path).is_some() {
+                None
+            } else {
+                config
+                    .includes
+                    .iter()
+                    .map(|named| named.as_ref().ok().map(|path| text_of(path)))
+                    .collect()
+            },
+        );
     }
     let files: Vec<(&String, Kind, String)> = files
         .into_iter()
@@ -1038,7 +1005,7 @@ mod tests {
         .unwrap();
         assert!(out.contains("tools = \"refused by mise\""), "{out}");
         assert!(
-            patchula_manager::mise_task_tools_refusal(
+            patchula_mise::tasks::task_tools_refusal(
                 &out.parse::<toml_edit::DocumentMut>().unwrap()["tasks"]["x"]["tools"]
             )
             .is_some()
@@ -1090,11 +1057,21 @@ mod tests {
             (&[""], "https://example.com/tasks.toml", false),
             (&["a"], "a\\..\\..\\x", false),
         ] {
-            assert_eq!(inside(bases, path), kept, "{bases:?} {path}");
+            assert_eq!(
+                patchula_mise::resolve::inside(bases, path),
+                kept,
+                "{bases:?} {path}"
+            );
         }
         // A `conf.d` folder's includes resolve from its own folder too.
-        assert_eq!(bases("mise/conf.d/x/mise.toml"), ["", "mise/conf.d/x"]);
-        assert_eq!(bases("sub/.config/mise.toml"), ["sub", "sub/.config"]);
+        assert_eq!(
+            patchula_mise::resolve::bases("mise/conf.d/x/mise.toml"),
+            ["", "mise/conf.d/x"]
+        );
+        assert_eq!(
+            patchula_mise::resolve::bases("sub/.config/mise.toml"),
+            ["sub", "sub/.config"]
+        );
     }
 
     /// A `path:` version or a task tool's `path` points mise at a directory
@@ -1220,9 +1197,17 @@ mod tests {
             ("tasks.toml", false),
             (".mise/tasks", false),
         ] {
-            assert_eq!(reaches(&[""], path, &files), reached, "{path}");
+            assert_eq!(
+                patchula_mise::resolve::reaches(&[""], path, &files),
+                reached,
+                "{path}"
+            );
         }
-        assert!(reaches(&["sub"], "../.mise/locks", &files));
+        assert!(patchula_mise::resolve::reaches(
+            &["sub"],
+            "../.mise/locks",
+            &files
+        ));
         let text = "[task_config]\nincludes = ['.mise/locks/npm-x/1.0.0/evil.toml', 'tasks.toml']\n[monorepo]\nconfig_roots = ['.mise/locks/npm-x/1.0.0', 'packages/api']\n";
         let out = config("mise.toml", text, Some(&[]), &files, &mut all).unwrap();
         assert!(!out.contains(".mise/locks"), "{out}");

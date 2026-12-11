@@ -1170,7 +1170,7 @@ mod tests {
                 || crate::gradle::build_logic(path)
                 // mise's configs steer lookups via `redirected`; mise's
                 // `steers` is empty.
-                || crate::mise::config_file(path)
+                || patchula_mise::paths::config_file(path)
         }
         for path in [
             ".npmrc",

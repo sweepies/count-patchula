@@ -2812,7 +2812,7 @@ impl Executor for MiseFixture {
                 .unwrap()
                 .into_iter()
                 .filter(|(path, _)| {
-                    !path.ends_with(".lock") && !patchula_manager::mise_sidecar(path)
+                    !path.ends_with(".lock") && !patchula_mise::paths::sidecar(path)
                 })
                 .map(|(_, text)| text)
                 .collect();

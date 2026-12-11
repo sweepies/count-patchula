@@ -3017,7 +3017,7 @@ fn mise_includes_resolve_from_the_including_directory_inside_the_repository() {
         "other/nested/b.toml",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
+        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
     };
     assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
     assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
@@ -3074,7 +3074,7 @@ fn mise_includes_of_the_repository_root_reach_every_task_file_below_it() {
         "README.md",
     ];
     let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
+        patchula_mise::resolve::included_files(directory, include, paths.iter().copied())
     };
     let everything = ["tasks.toml", "sub/deep/more.toml"];
     assert_eq!(found("", "."), everything);
@@ -7836,6 +7836,20 @@ fn mise_follows_the_local_files_a_configuration_includes() {
         patchula_manager::apply(included, edits).unwrap(),
         included.replace("1.0.0", "2.0.0")
     );
+}
+
+/// `.miserc.toml` renames configurations and chooses the environment; an
+/// `include` key in it is not one the Count follows.
+#[test]
+fn a_miserc_include_is_not_followed() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let scanner = Scanner::new(&config).unwrap();
+    let read = read_files([(
+        ".miserc.toml".into(),
+        "include = [\"config/tools.toml\"]\n".into(),
+    )]);
+    assert!(scanner.more(&read, ["config/tools.toml"]).is_empty());
 }
 
 /// An included file is part of the configuration that includes it: its

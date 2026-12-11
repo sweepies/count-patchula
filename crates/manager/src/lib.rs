@@ -11,16 +11,6 @@ pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
-pub use mise::{
-    config_includes as mise_config_includes, config_root as mise_config_root,
-    fragment_refusal as mise_fragment_refusal, in_task_directory as mise_task_directory,
-    included_files, loaded_by_name as mise_loaded_by_name, local_config as mise_local_config,
-    lockfile as mise_lockfile, lockfile_of as mise_lockfile_of, owner_root as mise_owner_root,
-    sidecar as mise_sidecar, task_files_of as mise_task_files,
-    task_header_entries as mise_task_header_entries,
-    task_header_refusal as mise_task_header_refusal, task_tools_refusal as mise_task_tools_refusal,
-    tools_file as mise_tools_file,
-};
 mod cargo;
 mod composer;
 mod credentials;
@@ -1033,7 +1023,7 @@ impl Scanner {
     /// built-in selection and the paths every `files` entry for it adds.
     fn selects(&self, manager: Manager, path: &str) -> bool {
         // mise's own dependency sidecars are no project of any manager.
-        if mise::sidecar(path) {
+        if patchula_mise::paths::sidecar(path) {
             return false;
         }
         ecosystem(manager).selected(&self.config, path)
@@ -1162,53 +1152,6 @@ pub mod testing {
     }
 }
 
-/// A registry value as recorded when the Count cannot use it: any user,
-/// password or query removed, so a secret in it never reaches a report.
-pub(crate) fn redacted(value: &str) -> String {
-    const UNREADABLE: &str = "<unreadable URL>";
-    if !value.contains("://") {
-        // A path or name; one with an `@` may be a URL with a user in it, and
-        // a query or fragment may hold a token.
-        return match value.split_once(['?', '#']) {
-            _ if value.contains('@') => UNREADABLE.into(),
-            Some((kept, _)) => format!("{kept} (credentials removed)"),
-            None => value.to_owned(),
-        };
-    }
-    let Ok(mut url) = url::Url::parse(value) else {
-        return UNREADABLE.into();
-    };
-    let user = !url.username().is_empty() || url.password().is_some();
-    // An `@` that did not end a user means a password holding `/`, `?` or `#`
-    // ended the host early, leaving part of itself where the host should be.
-    if value.contains('@') && !user {
-        return UNREADABLE.into();
-    }
-    // A user ends at the last `@`; a parser that ended it sooner took part
-    // of the password for the host.
-    if let Some((_, after)) = value.rsplit_once('@')
-        && !after
-            .to_ascii_lowercase()
-            .starts_with(url.host_str().unwrap_or("\0"))
-    {
-        return UNREADABLE.into();
-    }
-    let secret = user || url.query().is_some() || url.fragment().is_some();
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_query(None);
-    url.set_fragment(None);
-    let kept = url.as_str().trim_end_matches('/');
-    // Or it ended the host early and left the rest of itself in the path.
-    if kept.contains('@') {
-        return UNREADABLE.into();
-    }
-    if secret {
-        format!("{kept} (credentials removed)")
-    } else {
-        kept.to_owned()
-    }
-}
 /// A registry URL a repository names: an `https://` scheme in any case, a
 /// non-empty host, and no user, query, fragment, space or `$` to expand.
 /// Normalised to a lowercase scheme, without a trailing slash or surrounding
@@ -1694,7 +1637,7 @@ mod tests {
             ] {
                 // As redacted, and as the Python reader records an index.
                 let parsed = crate::pypi::named(&value).recorded();
-                for recorded in [Some(super::redacted(&value)), parsed]
+                for recorded in [Some(patchula_mise::redacted(&value)), parsed]
                     .into_iter()
                     .flatten()
                 {

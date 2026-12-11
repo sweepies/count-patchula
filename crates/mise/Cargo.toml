@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+globset = "0.4"
 serde_json.workspace = true
 thiserror.workspace = true
 toml_edit = "0.25.17"
+url = "2.5.8"

@@ -581,14 +581,26 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
+/// The baseline tree the mise layout resolver reads.
+struct BaselineTree<'a>(&'a BTreeMap<String, BaseFile>);
+
+impl patchula_mise::resolve::Tree for BaselineTree<'_> {
+    fn paths(&self) -> Vec<&str> {
+        self.0.keys().map(String::as_str).collect()
+    }
+    fn text(&self, path: &str) -> Option<&str> {
+        self.0.get(path).map(|file| file.content.as_ref())
+    }
+}
+
 /// mise's lockfile name for a directory's base configurations.
-const MISE_LOCK: &str = "mise.lock";
+const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 
 /// Whether a mise run may read `path` though no file role names it: a file
 /// the repository's mise file selection takes that mise does not load by its
 /// name, so a tool list, a TOML task file or a file task.
 pub(super) fn listed(scanner: &patchula_manager::Scanner, path: &str) -> bool {
-    !patchula_manager::mise_loaded_by_name(path) && scanner.selected(Manager::Mise, path)
+    !patchula_mise::paths::loaded_by_name(path) && scanner.selected(Manager::Mise, path)
 }
 
 /// The files in `directory` itself that the repository's mise file
@@ -610,39 +622,38 @@ fn tools_files(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
+    let tree = BaselineTree(baseline);
+    let layout = patchula_mise::resolve::resolve(&tree);
     let mut included = BTreeSet::new();
-    for (path, file) in baseline
-        .iter()
-        .filter(|(path, _)| path.ends_with(".toml") && patchula_manager::mise_loaded_by_name(path))
-    {
-        let doc = toml_edit::Document::parse(file.content.as_ref()).map_err(|e| e.to_string())?;
-        // A file a configuration names in `include` is part of it.
-        for fragment in patchula_manager::mise_config_includes(path, doc.as_table())
-            .into_iter()
-            .flatten()
+    let all: Vec<&str> = baseline.keys().map(String::as_str).collect();
+    let loaded = baseline
+        .keys()
+        .filter(|path| path.ends_with(".toml") && patchula_mise::paths::loaded_by_name(path));
+    for path in loaded {
+        if let Some(error) = layout
+            .config(path)
+            .and_then(|config| config.parse_error.as_deref())
         {
-            included.extend(
-                baseline
-                    .get_key_value(&fragment)
-                    .map(|(path, _)| path.as_str()),
-            );
+            return Err(error.to_owned().into());
         }
-        for include in doc
-            .get("task_config")
-            .and_then(|section| section.get("includes"))
-            .and_then(toml_edit::Item::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(toml_edit::Value::as_str)
-        {
-            // A configuration in a folder (`.config/mise.toml`) includes
-            // from the folder it configures.
-            let root = patchula_manager::mise_config_root(path)
-                .map_or_else(|| super::directory(path), |root| root.trim_end_matches('/'));
-            included.extend(patchula_manager::included_files(
-                root,
-                include,
-                baseline.keys().map(String::as_str),
+        let Some(config) = layout.config(path) else {
+            continue;
+        };
+        // A file a configuration names in `include` is part of it.
+        included.extend(
+            config
+                .includes
+                .iter()
+                .flatten()
+                .filter(|fragment| baseline.contains_key(*fragment))
+                .map(String::as_str),
+        );
+        if let Some(named) = &config.task_includes {
+            let named: Vec<&str> = named.iter().map(String::as_str).collect();
+            included.extend(patchula_mise::resolve::task_files_of(
+                &config.root,
+                Some(&named),
+                &all,
             ));
         }
     }
@@ -693,16 +704,6 @@ fn isolated(work: &Path) -> Result<Variables, String> {
         ("MISE_SYSTEM_CONFIG_FILE".into(), empty),
     ])
 }
-
-/// The files mise keeps in a sidecar directory: each graph's project and
-/// lock (`files` of `AubeLock` and `UvLock` in mise's
-/// `src/lockfile/graph.rs`).
-const SIDECAR_FILES: [&str; 4] = [
-    "package.json",
-    "aube-lock.yaml",
-    "pyproject.toml",
-    "uv.lock",
-];
 
 /// The lockfile key that lists the tool stubs a lockfile records.
 const TOOL_STUBS: &str = "tool-stubs";
@@ -817,9 +818,7 @@ impl Runner {
         let lock_path = context::join(directory, lockfile);
         // An environment's lockfile is written from that environment's
         // configuration, which mise reads under `MISE_ENV`.
-        let env = lockfile
-            .strip_prefix("mise.")
-            .and_then(|rest| rest.strip_suffix(".lock"));
+        let env = patchula_mise::paths::LockName::parse(lockfile).and_then(|name| name.env());
         let original = &baseline
             .get(&lock_path)
             .ok_or_else(|| format!("missing committed {lock_path}"))?
@@ -855,8 +854,8 @@ impl Runner {
             .keys()
             .filter(|path| {
                 let leaf = path.rsplit('/').next().unwrap_or(path);
-                !patchula_manager::mise_local_config(leaf)
-                    && patchula_manager::mise_lockfile_of(path).as_deref()
+                !patchula_mise::paths::local_config(leaf)
+                    && patchula_mise::paths::lockfile_of(path).as_deref()
                         == Some(lock_path.as_str())
             })
             .collect();
@@ -875,7 +874,7 @@ impl Runner {
         let at = if lists.is_empty() {
             writes_here
                 .iter()
-                .filter_map(|path| patchula_manager::mise_config_root(path))
+                .filter_map(|path| patchula_mise::paths::config_root(path))
                 .map(|root| root.trim_end_matches('/'))
                 .max_by_key(|root| root.len())
                 .unwrap_or(directory)
@@ -909,14 +908,14 @@ impl Runner {
         let mut sidecar_files: BTreeMap<String, &str> = BTreeMap::new();
         for dir in &candidate_dirs {
             let repository = context::join(directory, dir);
-            if !patchula_manager::mise_sidecar(&repository) {
+            if !patchula_mise::paths::sidecar(&repository) {
                 return Err(format!(
                     "mise.lock keeps a dependency graph at {repository}, outside mise's sidecar directory"
                 )
                 .into());
             }
             for (path, text) in files_below(baseline, &repository) {
-                if !SIDECAR_FILES.contains(&path) {
+                if !patchula_mise::paths::SIDECAR_FILES.contains(&path) {
                     return Err(format!(
                         "mise.lock keeps {repository}/{path} in a dependency sidecar, which holds mise's own files alone"
                     )
@@ -1170,7 +1169,7 @@ impl Runner {
             for entry in entries {
                 for sidecar in sidecars(entry)? {
                     let repository = context::join(directory, &sidecar.path);
-                    if !patchula_manager::mise_sidecar(&repository) {
+                    if !patchula_mise::paths::sidecar(&repository) {
                         return Err(format!(
                             "mise lock kept the dependency graph of {name} at {repository}, outside mise's sidecar directory"
                         )
@@ -1273,7 +1272,7 @@ impl Runner {
                 continue;
             }
             let leaf = path.rsplit('/').next().unwrap_or(path);
-            if leaf.starts_with("mise") && leaf.ends_with(".lock") {
+            if patchula_mise::paths::LockName::family(leaf) {
                 continue;
             }
             let inside = if directory.is_empty() {
