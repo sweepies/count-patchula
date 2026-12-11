@@ -24,7 +24,7 @@ concurrency:
 env:
   # The mise release jdx/mise-action installs, pinned so a new one arrives as
   # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.2"
+  PIN_MISE: "2026.12.6"
 
 jobs:
   dry-run:
