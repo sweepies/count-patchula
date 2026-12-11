@@ -855,7 +855,7 @@ impl Runner {
             .collect();
         if let Some(why) = writes_here
             .iter()
-            .find_map(|path| layout.monorepo_refusal(path))
+            .find_map(|path| layout.monorepo_lock_refusal(path))
         {
             return Err(format!("{lock_path} is not regenerated: {why}").into());
         }

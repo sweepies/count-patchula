@@ -937,6 +937,25 @@ impl Layout {
     /// the Count runs at the root, so only the root and its listed config
     /// roots may write it here.
     pub fn monorepo_refusal(&self, config: &str) -> Option<String> {
+        self.monorepo_place(config).err().map(|(why, _)| why)
+    }
+
+    /// Why the shared lockfile the configuration at `config` would write
+    /// cannot be regenerated from the monorepo root. A configuration no
+    /// `config_roots` entry covers is none: mise run at the root does not
+    /// read it, so the lock holds the root's and the listed projects' tools
+    /// whatever it declares.
+    pub fn monorepo_lock_refusal(&self, config: &str) -> Option<String> {
+        match self.monorepo_place(config) {
+            Err((why, false)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// `Err` with the reason the layout around `config` is not reproduced,
+    /// and whether that is only that no `config_roots` entry covers it.
+    fn monorepo_place(&self, config: &str) -> Result<(), (String, bool)> {
+        let refuse = |why: String| Err((why, false));
         let mut applicable = Vec::new();
         for (path, layout) in &self.configs {
             let leaf = path.rsplit('/').next().unwrap_or(path);
@@ -953,12 +972,16 @@ impl Layout {
         }
         applicable.sort_by_key(|(root, _, _)| root.len());
         let [(root, declaring, layout)] = applicable.as_slice() else {
-            return (applicable.len() > 1).then(|| {
-                format!("{config} sits below nested monorepo roots, whose union the Count does not reproduce")
-            });
+            return if applicable.len() > 1 {
+                refuse(format!(
+                    "{config} sits below nested monorepo roots, whose union the Count does not reproduce"
+                ))
+            } else {
+                Ok(())
+            };
         };
         if layout.monorepo_lockfile != Some(true) {
-            return None;
+            return Ok(());
         }
         let leaf = declaring.rsplit('/').next().unwrap_or(declaring);
         if paths::lockfile_of(declaring)
@@ -969,7 +992,7 @@ impl Layout {
             .unwrap_or(false)
             || paths::local_config(leaf)
         {
-            return Some(format!(
+            return refuse(format!(
                 "{declaring} declares a monorepo root in a local or environment configuration, whose overlay the Count does not reproduce"
             ));
         }
@@ -981,21 +1004,21 @@ impl Layout {
                     || other.monorepo_config_roots.is_some())
         });
         if monorepo_elsewhere {
-            return Some(format!(
+            return refuse(format!(
                 "monorepo settings at {root} are layered across configurations, which the Count does not reproduce"
             ));
         }
         let Some(patterns) = &layout.monorepo_config_roots else {
-            return Some(format!(
+            return refuse(format!(
                 "{declaring} enables a monorepo lockfile without [monorepo].config_roots"
             ));
         };
         if patterns.is_empty() {
-            return Some(format!("{declaring} has an empty [monorepo].config_roots"));
+            return refuse(format!("{declaring} has an empty [monorepo].config_roots"));
         }
         let roots = match self.monorepo_roots(root, patterns) {
             Ok(roots) => roots,
-            Err(why) => return Some(format!("{declaring}: {why}")),
+            Err(why) => return refuse(format!("{declaring}: {why}")),
         };
         let owned = paths::config_root(config)
             .unwrap_or_default()
@@ -1005,11 +1028,14 @@ impl Layout {
                 .iter()
                 .any(|listed| owned == listed || owned.starts_with(&format!("{listed}/")))
         {
-            return Some(format!(
-                "{config} is below monorepo root {root} but outside its config_roots; whether mise locks it there depends on the directory mise ran from"
+            return Err((
+                format!(
+                    "{config} is below monorepo root {root} but outside its config_roots; whether mise locks it there depends on the directory mise ran from"
+                ),
+                true,
             ));
         }
-        None
+        Ok(())
     }
 
     /// Where the configuration at `path` locks its tools, through the

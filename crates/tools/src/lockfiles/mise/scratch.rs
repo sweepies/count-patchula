@@ -440,7 +440,8 @@ fn task_file(text: &str, keep: &mut Keep<'_>) -> Result<String, String> {
 /// A file task as the scratch tree writes it: a `#MISE tools` header line
 /// with the tools its header entries make together, and no body. An entry
 /// that does not parse makes mise refuse every task, so the header keeps
-/// one that does not parse either. `None` for a file without tools.
+/// one that does not parse either. The template it extends stays named.
+/// `None` for a file with neither.
 fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
     let entries = patchula_mise::tasks::task_header_entries(text);
     if entries.is_empty() {
@@ -480,10 +481,32 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
             }
         }
     }
-    let tools = task_tools(&toml_edit::Item::Table(tools), keep)?;
-    let line = tools.to_string();
-    // A value that spans lines would leave the header.
-    (!line.contains('\n')).then(|| format!("#!/bin/sh\n#MISE tools = {}\n", line.trim()))
+    // The template the task extends gives it tools too, a later entry's
+    // over an earlier one's.
+    let extends = headers
+        .iter()
+        .rev()
+        .find_map(|header| header.get("extends").and_then(toml_edit::Item::as_str));
+    let tools = task_tools(&toml_edit::Item::Table(tools), keep);
+    if tools.is_none() && extends.is_none() {
+        return None;
+    }
+    let mut out = String::from("#!/bin/sh\n");
+    for (key, value) in [
+        ("tools", tools.map(|tools| tools.to_string())),
+        (
+            "extends",
+            extends.map(|extends| toml_edit::value(extends).to_string()),
+        ),
+    ] {
+        let Some(value) = value else { continue };
+        // A value that spans lines would leave the header.
+        if value.contains('\n') {
+            return None;
+        }
+        out.push_str(&format!("#MISE {key} = {}\n", value.trim()));
+    }
+    Some(out)
 }
 
 /// The text of each file the configuration at `path` names in `include`,
