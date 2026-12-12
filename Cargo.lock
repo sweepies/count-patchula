@@ -1939,9 +1939,9 @@ dependencies = [
 
 [[package]]
 name = "nodejs-semver"
-version = "8.0.0"
+version = "8.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9605166cd15062eba146fdfb7f3b94acdd0f3692fc08d2ff6071991be6141711"
+checksum = "63379122a1a60f1e944550c098caadfdb3f102e651c91f652aec9453a905dd18"
 dependencies = [
  "smallvec",
  "thiserror 2.0.21",
