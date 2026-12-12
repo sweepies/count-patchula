@@ -58,179 +58,69 @@ const TASK_OPTIONS: &str = "mise layers the options of a task's tool over those 
      in a way the Count does not reproduce, so a task's tool is looked up only when neither has \
      options in a table";
 
-/// The files extraction holds, as a tree the mise layout resolver reads.
-struct FilesTree<'a>(&'a Files);
+/// The files extraction holds, as a tree the mise layout resolver reads:
+/// symlinks extraction knows stay symlinks.
+struct FilesTree<'a> {
+    files: &'a Files,
+    paths: resolve::Paths,
+}
 
-impl resolve::Tree for FilesTree<'_> {
-    fn paths(&self) -> Vec<&str> {
-        self.0.keys().map(String::as_str).collect()
-    }
-    fn text(&self, path: &str) -> Option<&str> {
-        self.0.get(path).and_then(|text| text.read().ok())
-    }
-    fn kind(&self, path: &str) -> resolve::EntryKind {
-        match self.0.get(path) {
-            Some(crate::Text::Unread(crate::Unread::Link)) => resolve::EntryKind::Link,
-            Some(_) => resolve::EntryKind::File,
-            None if path.is_empty()
-                || self
-                    .0
-                    .keys()
-                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
-            {
-                resolve::EntryKind::Dir
-            }
-            None => resolve::EntryKind::Missing,
+impl<'a> FilesTree<'a> {
+    fn new(files: &'a Files) -> Self {
+        Self {
+            files,
+            paths: resolve::Paths::new(files.iter().map(|(path, text)| {
+                (
+                    path.as_str(),
+                    matches!(text, crate::Text::Unread(crate::Unread::Link)),
+                )
+            })),
         }
     }
 }
 
-/// The files extraction holds plus one candidate path a fetch round asks
-/// about. Directories are the prefixes of those paths; symlinks extraction
-/// knows stay symlinks.
-struct ProbeTree<'a> {
-    files: &'a Files,
-    extra: &'a str,
-}
-impl resolve::Tree for ProbeTree<'_> {
-    fn paths(&self) -> Vec<&str> {
-        self.files
-            .keys()
-            .map(String::as_str)
-            .chain([self.extra])
-            .collect()
+impl resolve::Tree for FilesTree<'_> {
+    fn paths(&self) -> &resolve::Paths {
+        &self.paths
     }
     fn text(&self, path: &str) -> Option<&str> {
         self.files.get(path).and_then(|text| text.read().ok())
     }
+}
+
+/// The files extraction holds plus one candidate path a fetch round asks
+/// about, a file: its folders are directories too.
+struct ProbeTree<'a> {
+    files: &'a FilesTree<'a>,
+    extra: &'a str,
+}
+
+impl resolve::Tree for ProbeTree<'_> {
+    fn paths(&self) -> &resolve::Paths {
+        &self.files.paths
+    }
+    fn text(&self, path: &str) -> Option<&str> {
+        self.files.text(path)
+    }
     fn kind(&self, path: &str) -> resolve::EntryKind {
-        match self.files.get(path) {
-            Some(crate::Text::Unread(crate::Unread::Link)) => resolve::EntryKind::Link,
-            Some(_) => resolve::EntryKind::File,
-            None if path == self.extra => resolve::EntryKind::File,
-            None if path.is_empty()
-                || self
-                    .paths()
-                    .iter()
-                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
-            {
-                resolve::EntryKind::Dir
-            }
-            None => resolve::EntryKind::Missing,
+        use resolve::EntryKind;
+        match self.files.kind(path) {
+            kind @ (EntryKind::File | EntryKind::Link) => kind,
+            _ if path == self.extra => EntryKind::File,
+            EntryKind::Missing if self.extra.starts_with(&format!("{path}/")) => EntryKind::Dir,
+            kind => kind,
         }
     }
-}
-
-/// The canonical tool keys a task item declares directly.
-fn direct_keys(task: &dyn toml_edit::TableLike) -> BTreeSet<String> {
-    task.get("tools")
-        .and_then(|tools| tools.as_table_like())
-        .into_iter()
-        .flat_map(|tools| tools.iter().map(|(name, _)| patchula_mise::lock_key(name)))
-        .collect()
-}
-
-/// A task that names a template in `extends`, as one configuration reads
-/// it.
-struct Extension {
-    /// The configuration whose task it is.
-    config: String,
-    /// The directory that configuration configures.
-    root: String,
-    /// The template, as written.
-    template: String,
-    /// The canonical tool keys the task declares itself.
-    direct: BTreeSet<String>,
-    /// The file the task is declared in.
-    file: String,
-}
-
-/// Every `extends` relation extraction can follow. Inline tasks and TOML
-/// task files carry one per task, and a file task one for its header
-/// entries merged as mise merges them; a task file several configurations
-/// read carries one per configuration.
-fn task_extends(files: &Files, layout: &resolve::Layout) -> Vec<Extension> {
-    let mut out = Vec::new();
-    let mut task = |config: &str, root: &str, item: &dyn toml_edit::TableLike, file: &str| {
-        if let Some(template) = item.get("extends").and_then(toml_edit::Item::as_str)
-            && !resolve::templated(template)
-        {
-            out.push(Extension {
-                config: config.to_owned(),
-                root: root.trim_end_matches('/').to_owned(),
-                template: template.to_owned(),
-                direct: direct_keys(item),
-                file: file.to_owned(),
-            });
-        }
-    };
-    for (path, config) in layout.configs() {
-        let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
-            continue;
-        };
-        let Ok(doc) = toml_edit::Document::parse(text) else {
-            continue;
-        };
-        if let Some(tasks) = doc.get("tasks").and_then(|item| item.as_table_like()) {
-            for (_, item) in tasks.iter() {
-                if let Some(item) = item.as_table_like() {
-                    task(path, &config.root, item, path);
-                }
+    fn below(&self, dir: &str) -> Vec<&str> {
+        let mut out = self.files.below(dir);
+        if dir.is_empty() || self.extra.starts_with(&format!("{dir}/")) {
+            let at = out.partition_point(|path| *path < self.extra);
+            if out.get(at) != Some(&self.extra) {
+                out.insert(at, self.extra);
             }
         }
+        out
     }
-    for path in files.keys().map(String::as_str) {
-        let configs: Vec<&str> = layout
-            .memberships(path)
-            .iter()
-            .filter_map(|member| match member {
-                resolve::Membership::TaskFile { config } => Some(config.as_str()),
-                _ => None,
-            })
-            .collect();
-        if configs.is_empty() {
-            continue;
-        }
-        let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
-            continue;
-        };
-        // The tasks the file declares: a TOML task file's top-level tables,
-        // or a file task's header entries merged as mise merges them.
-        let declared: Vec<toml_edit::Item> = if path.ends_with(".toml") {
-            let Ok(doc) = toml_edit::Document::parse(text) else {
-                continue;
-            };
-            doc.iter().map(|(_, item)| item.clone()).collect()
-        } else {
-            // mise refuses every task over an entry that does not parse.
-            let Ok(entries) = tasks::task_header_entries(text)
-                .iter()
-                .map(|entry| entry.toml.parse::<toml_edit::DocumentMut>())
-                .collect::<Result<Vec<_>, _>>()
-            else {
-                continue;
-            };
-            let tables = || entries.iter().map(|doc| doc.as_table());
-            let mut header = tasks::merged_header(tables());
-            // A `tools` mise refuses is dropped whole; `extends` stays.
-            if tasks::task_header_refusal(tables()).is_some() {
-                header.remove("tools");
-            }
-            vec![toml_edit::Item::Table(header)]
-        };
-        for config in configs {
-            let root = layout
-                .config(config)
-                .map(|config| config.root.as_str())
-                .unwrap_or_default();
-            for item in &declared {
-                if let Some(item) = item.as_table_like() {
-                    task(config, root, item, path);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// `locks` as a dependency records them: empty when the dependency's own
@@ -251,135 +141,9 @@ fn recorded_lockfiles(file: &str, locks: BTreeSet<String>) -> Vec<String> {
     }
 }
 
-type TemplateKey = (String, String, String);
-type TemplateDefinitions = BTreeMap<String, BTreeMap<String, (BTreeSet<String>, bool)>>;
-
-/// Where the tasks that use one template tool run.
-#[derive(Default)]
-struct TemplateUse {
-    /// The lockfiles of every task that uses it.
-    lockfiles: BTreeSet<String>,
-    /// The configurations whose tasks use it, which mise installs it for.
-    tasks: BTreeSet<String>,
-}
-
-/// The template tools tasks use, keyed by `(template file, encoded template
-/// name, canonical tool)`, the task files naming a template nothing
-/// defines, why a template tool cannot be followed, and the encoded names
-/// of the templates another template extends.
-struct TemplateLocks {
-    uses: BTreeMap<TemplateKey, TemplateUse>,
-    missing_files: BTreeSet<String>,
-    refused: BTreeMap<TemplateKey, String>,
-    chain_targets: BTreeSet<String>,
-}
-
-/// The template tools the tasks extending a template use.
-fn template_locks(files: &Files, layout: &resolve::Layout) -> TemplateLocks {
-    let mut definitions: TemplateDefinitions = BTreeMap::new();
-    let mut chain_targets = BTreeSet::new();
-    for (path, _) in layout.configs() {
-        let Some(text) = files.get(path).and_then(|text| text.read().ok()) else {
-            continue;
-        };
-        let Ok(doc) = toml_edit::Document::parse(text) else {
-            continue;
-        };
-        let Some(templates) = doc
-            .get("task_templates")
-            .and_then(|item| item.as_table_like())
-        else {
-            continue;
-        };
-        let mut mine = BTreeMap::new();
-        for (name, item) in templates
-            .iter()
-            .filter(|(name, _)| !resolve::templated(name))
-        {
-            if let Some(target) = item.get("extends").and_then(toml_edit::Item::as_str) {
-                chain_targets.insert(pointer_token(target));
-            }
-            mine.insert(
-                pointer_token(name),
-                (
-                    item.get("tools")
-                        .and_then(|tools| tools.as_table_like())
-                        .into_iter()
-                        .flat_map(|tools| {
-                            tools.iter().map(|(tool, _)| patchula_mise::lock_key(tool))
-                        })
-                        .collect(),
-                    item.get("extends").is_some(),
-                ),
-            );
-        }
-        definitions.insert(path.to_owned(), mine);
-    }
-    let mut out: BTreeMap<TemplateKey, TemplateUse> = BTreeMap::new();
-    let mut missing_files = BTreeSet::new();
-    let mut refused = BTreeMap::new();
-    for Extension {
-        config: task_config,
-        root: task_root,
-        template,
-        direct,
-        file: task_file,
-    } in task_extends(files, layout)
-    {
-        // A nearer configuration's template overrides a parent's. The path
-        // order breaks ties inside one directory deterministically.
-        let mut candidates: Vec<_> = definitions
-            .iter()
-            .filter(|(path, _)| {
-                layout.config(path).is_some_and(|config| {
-                    let root = config.root.trim_end_matches('/');
-                    task_root == root
-                        || root.is_empty()
-                        || task_root.starts_with(&format!("{root}/"))
-                })
-            })
-            .collect();
-        candidates.sort_by_key(|(path, _)| {
-            std::cmp::Reverse(layout.config(path).map_or(0, |config| config.root.len()))
-        });
-        // Definitions are keyed as a dependency's pointer spells the name.
-        let template = pointer_token(&template);
-        let Some((file, (tools, chains))) = candidates
-            .into_iter()
-            .find_map(|(path, templates)| templates.get(&template).map(|tools| (path, tools)))
-        else {
-            missing_files.insert(task_file);
-            continue;
-        };
-        for tool in tools.iter().filter(|tool| !direct.contains(*tool)) {
-            let key = (file.clone(), template.clone(), tool.clone());
-            if *chains {
-                refused.insert(
-                    key.clone(),
-                    "the task template extends another template, a chain the Count does not reproduce"
-                        .to_owned(),
-                );
-            } else if let Some(why) = layout.monorepo_refusal(&task_config) {
-                // The template's tools lock where the extending task's do,
-                // which is nowhere the Count can name.
-                refused.insert(key.clone(), why);
-            }
-            let used = out.entry(key).or_default();
-            used.lockfiles.extend(layout.config_lockfile(&task_config));
-            used.tasks.insert(task_config.clone());
-        }
-    }
-    TemplateLocks {
-        uses: out,
-        missing_files,
-        refused,
-        chain_targets,
-    }
-}
-
 /// The mise layout of `files`.
 fn layout(files: &Files) -> resolve::Layout {
-    resolve::resolve(&FilesTree(files))
+    resolve::resolve(&FilesTree::new(files))
 }
 
 /// How mise reads a file the mise manager extracts.
@@ -408,21 +172,15 @@ pub(super) fn task_files<'a>(
     files: impl Iterator<Item = (&'a String, &'a crate::Text)>,
     layout: &resolve::Layout,
 ) -> (BTreeMap<String, BTreeSet<String>>, Option<Warning>) {
-    let selected: Vec<_> = files.collect();
-    let selected_paths: BTreeSet<&str> = selected.iter().map(|(path, _)| path.as_str()).collect();
-    let found = layout.task_file_map(|path| selected_paths.contains(path));
+    let selected: BTreeMap<&str, &crate::Text> =
+        files.map(|(path, text)| (path.as_str(), text)).collect();
+    let found = layout.task_file_map(|path| selected.contains_key(path));
     let mut broken = Vec::new();
     let mut tomls = 0;
     for (path, text) in selected {
-        let Some((_, includer)) = layout
-            .task_includers()
-            .find(|(candidate, _)| *candidate == path.as_str())
-        else {
+        let Some(includer) = layout.task_includer(path) else {
             continue;
         };
-        if !selected_paths.contains(path.as_str()) {
-            continue;
-        }
         tomls += 1;
         if !includer.broken {
             continue;
@@ -431,7 +189,7 @@ pub(super) fn task_files<'a>(
             Err(unread) => unread.reason(path),
             Ok(_) => format!(
                 "{path}: {}",
-                includer.parse_error.as_deref().unwrap_or("unreadable TOML")
+                layout.parse_error(path).unwrap_or("unreadable TOML")
             ),
         };
         broken.push((path, why));
@@ -443,7 +201,7 @@ pub(super) fn task_files<'a>(
         .then(|| {
             broken
                 .into_iter()
-                .find(|(path, _)| !found.contains_key(path.as_str()))
+                .find(|(path, _)| !found.contains_key(*path))
         })
         .flatten()
         .map(|(_, why)| {
@@ -543,9 +301,12 @@ pub(super) fn extract(
             })?;
             entries.push((header, entry));
         }
-        let refusal =
-            tasks::task_header_refusal(entries.iter().map(|(header, _)| header.as_table()));
-        if let Some(why) = refusal {
+        let tables: Vec<&toml_edit::Table> = entries
+            .iter()
+            .map(|(header, _)| header.as_table())
+            .collect();
+        let merged = tasks::merged_header(tables.iter().copied());
+        if let Some(why) = tasks::header_refusal(&merged) {
             reader.skipped.push(Skipped {
                 manager: Manager::Mise,
                 file: path.into(),
@@ -556,11 +317,6 @@ pub(super) fn extract(
         } else {
             // A tool a later entry replaces is not the one mise reads; one
             // whose table later entries extend takes their options too.
-            let tables: Vec<&toml_edit::Table> = entries
-                .iter()
-                .map(|(header, _)| header.as_table())
-                .collect();
-            let merged = tasks::merged_header(tables.iter().copied());
             let merged_tools = merged.get("tools").and_then(|tools| tools.as_table_like());
             for (index, (header, entry)) in entries.iter().enumerate() {
                 let Some(tools) = header.get("tools").and_then(|tools| tools.as_table_like())
@@ -1339,17 +1095,8 @@ impl<'f> Around<'f> {
         };
         let fragments: Vec<&str> = files
             .keys()
-            .filter(|path| {
-                around
-                    .layout
-                    .memberships(path)
-                    .iter()
-                    .any(|member| match member {
-                        resolve::Membership::Fragment { config, .. } => !paths::miserc(config),
-                        resolve::Membership::TaskFile { .. } => false,
-                    })
-            })
             .map(String::as_str)
+            .filter(|path| around.included_anywhere(path))
             .collect();
         around.configs = configs
             .iter()
@@ -1360,28 +1107,18 @@ impl<'f> Around<'f> {
         around
     }
     /// The files `config` includes that the Count follows, in the order
-    /// written.
-    fn included<'a>(&'a self, config: &str) -> impl Iterator<Item = &'a str> {
-        let layout = if paths::miserc(config) {
-            None
-        } else {
-            self.layout.config(config)
-        };
-        layout
+    /// written. A `.miserc.toml` includes nothing.
+    fn included<'a>(&'a self, config: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        (!paths::miserc(config))
+            .then(|| self.layout.included(config))
             .into_iter()
-            .flat_map(|layout| layout.includes.iter())
             .flatten()
-            .map(String::as_str)
     }
     /// Whether a configuration includes `path`.
     fn included_anywhere(&self, path: &str) -> bool {
         self.layout
-            .memberships(path)
-            .iter()
-            .any(|member| match member {
-                resolve::Membership::Fragment { config, .. } => !paths::miserc(config),
-                resolve::Membership::TaskFile { .. } => false,
-            })
+            .includers(path)
+            .any(|config| !paths::miserc(config))
     }
     /// The configurations that include `path` and leave its declaration
     /// of the tool `key` live, which are the ones mise installs it for.
@@ -1390,21 +1127,6 @@ impl<'f> Around<'f> {
             .live_includers(path, key)
             .filter(|config| !paths::miserc(config))
             .collect()
-    }
-    /// The configurations that read `path` as a task file.
-    fn task_including<'a>(&'a self, path: &str) -> Vec<&'a str> {
-        self.layout
-            .memberships(path)
-            .iter()
-            .filter_map(|member| match member {
-                resolve::Membership::TaskFile { config } => Some(config.as_str()),
-                resolve::Membership::Fragment { .. } => None,
-            })
-            .collect()
-    }
-    /// Why `config`'s `include` fails every tool it governs.
-    fn include_refusal(&self, config: &str) -> Option<String> {
-        self.layout.refusals(config)
     }
     /// The mise configuration at `path` as a document, when the Count read
     /// and parsed it.
@@ -1473,7 +1195,7 @@ fn redirected(
     let key = patchula_mise::lock_key(&dep.name);
     let fragment = around.included_anywhere(dep.file.as_str());
     let including = around.including(dep.file.as_str(), &key);
-    let task_including = around.task_including(dep.file.as_str());
+    let task_including: Vec<&str> = around.layout.task_configs(dep.file.as_str()).collect();
     let task_file = !task_including.is_empty();
     // The configurations whose tasks request the tool: a configuration's
     // own inline task, each configuration that reads a task file, or each
@@ -1505,11 +1227,10 @@ fn redirected(
         .filter(|_| !contexts.is_empty())
         .chain(contexts.iter().copied())
     {
-        if let Some((_, includer)) = around
+        if let Some(why) = around
             .layout
-            .task_includers()
-            .find(|(candidate, _)| *candidate == config)
-            && let Some(why) = includer.include_refusals.first()
+            .task_includer(config)
+            .and_then(|includer| includer.include_refusals.first())
         {
             return Some(why.clone());
         }
@@ -1548,7 +1269,7 @@ fn redirected(
         }
         related.push(*config);
         let text = files.get(*config)?;
-        if let Some(why) = around.include_refusal(config) {
+        if let Some(why) = around.layout.refusals(config) {
             return Some(why);
         }
         // An included file is part of the configuration: its tables and
@@ -1684,7 +1405,8 @@ impl crate::Ecosystem for Descriptor {
     /// name, and the files they name in `include`. A task file `exclude`
     /// leaves out is not read: no manager extracts it.
     fn more<'a>(&self, config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
-        let layout = layout(files);
+        let tree = FilesTree::new(files);
+        let layout = resolve::resolve(&tree);
         let includes: Vec<(String, Vec<String>)> = layout
             .configs()
             .filter(|(path, _)| path.ends_with(".toml") && paths::tools_file(path))
@@ -1695,14 +1417,17 @@ impl crate::Ecosystem for Descriptor {
         // configurations are: their `[env]` can move a tool.
         let fragments: Vec<(String, Vec<String>)> = layout
             .configs()
-            .filter(|(path, _)| !paths::miserc(path))
+            .filter(|(path, layout)| !paths::miserc(path) && !layout.include_entries.is_empty())
             .map(|(path, layout)| (path.to_owned(), layout.include_entries.clone()))
-            .filter(|(_, entries)| !entries.is_empty())
             .collect();
         let exclude = config.exclude.clone();
         (!includes.is_empty() || !fragments.is_empty()).then(move || {
             Box::new(move |path: &str| {
-                let probe = ProbeTree { files, extra: path };
+                // The tree indexed once, with the candidate added.
+                let probe = ProbeTree {
+                    files: &tree,
+                    extra: path,
+                };
                 fragments.iter().any(|(config, entries)| {
                     entries.iter().any(|entry| {
                         resolve::include_target(&probe, config, entry)
@@ -1710,15 +1435,9 @@ impl crate::Ecosystem for Descriptor {
                     })
                 }) || (exclude.is_empty() || !exclude.matches(path))
                     && includes.iter().any(|(root, named)| {
-                        let named: Vec<&str> = named.iter().map(String::as_str).collect();
-                        resolve::task_files_of(
-                            &ProbeTree { files, extra: path },
-                            root,
-                            Some(&named),
-                        )
-                        .0
-                        .iter()
-                        .any(|task_file| task_file == path)
+                        resolve::task_files_of(&probe, root, Some(named))
+                            .0
+                            .contains(path)
                     })
             }) as PathPredicate<'a>
         })
@@ -1757,15 +1476,11 @@ impl crate::Ecosystem for Descriptor {
         );
         let feeds = shared.feeds.as_ref().expect("NuGet feeds prepared");
         // The tools of a file a selected configuration names in `include`
-        // are that configuration's, the first when several include it. A
-        // file mise also reads by its own name stays a configuration.
-        let fragments: BTreeMap<String, (String, BTreeSet<String>)> = resolved
-            .fragment_roles(|config| {
-                paths::tools_file(config) && scanner.selected(Manager::Mise, config)
-            })
-            .into_iter()
-            .map(|(path, role)| (path, (role.config, role.shadowed)))
-            .collect();
+        // are the configurations'. A file mise also reads by its own name
+        // stays a configuration.
+        let fragments = resolved.fragments(|config| {
+            paths::tools_file(config) && scanner.selected(Manager::Mise, config)
+        });
         // The task files and included files of the selected configurations
         // are read wherever they are.
         let included: BTreeSet<String> =
@@ -1775,7 +1490,7 @@ impl crate::Ecosystem for Descriptor {
             also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
                 let role = match (fragments.get(path), task_files.get(path)) {
-                    (Some((_, shadowed)), _) => Role::Fragment(shadowed),
+                    (Some(shadowed), _) => Role::Fragment(shadowed),
                     (None, Some(_)) => Role::TaskFile,
                     (None, None) => Role::Named,
                 };
@@ -1796,13 +1511,19 @@ impl crate::Ecosystem for Descriptor {
                     &configs,
                     resolved.take().expect("the mise finisher runs once"),
                 );
-                let TemplateLocks {
-                    uses: template_uses,
-                    missing_files: missing_template_files,
-                    refused: refused_templates,
-                    chain_targets,
-                } = template_locks(files, &around.layout);
-                let mut unused_templates = Vec::new();
+                let resolve::Templates {
+                    uses,
+                    missing: missing_template_files,
+                    chained,
+                } = around.layout.templates();
+                // Template names as a dependency's pointer spells them.
+                let template_uses: BTreeMap<_, _> = uses
+                    .into_iter()
+                    .map(|((file, name, tool), used)| ((file, pointer_token(&name), tool), used))
+                    .collect();
+                let chain_targets: BTreeSet<String> =
+                    chained.iter().map(|name| pointer_token(name)).collect();
+                let mut unused_templates = BTreeSet::new();
                 for dep in out
                     .dependencies
                     .iter_mut()
@@ -1823,7 +1544,7 @@ impl crate::Ecosystem for Descriptor {
                         if let Some(used) = template_uses.get(&key) {
                             dep.lockfiles = recorded_lockfiles(&dep.file, used.lockfiles.clone());
                             template_tasks.extend(used.tasks.iter().map(String::as_str));
-                            if let Some(why) = refused_templates.get(&key) {
+                            if let Some(why) = &used.refusal {
                                 dep.registry = origins::Named::Unusable(why.clone()).registry();
                             }
                         } else if chain_targets.contains(template) {
@@ -1835,7 +1556,8 @@ impl crate::Ecosystem for Descriptor {
                             )
                             .registry();
                         } else {
-                            unused_templates.push((dep.file.clone(), dep.location.pointer.clone()));
+                            unused_templates
+                                .insert((dep.file.clone(), dep.location.pointer.clone()));
                         }
                     } else {
                         dep.lockfiles = recorded_lockfiles(

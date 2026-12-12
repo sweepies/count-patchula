@@ -23,34 +23,16 @@ pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 /// The repository tree and already checked-out configuration texts the
 /// mise layout resolver reads during checkout.
 struct CheckoutTree<'a> {
-    paths: Vec<&'a str>,
+    paths: patchula_mise::resolve::Paths,
     texts: BTreeMap<&'a str, String>,
-    links: BTreeSet<&'a str>,
 }
 
 impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
-    fn paths(&self) -> Vec<&str> {
-        self.paths.clone()
+    fn paths(&self) -> &patchula_mise::resolve::Paths {
+        &self.paths
     }
     fn text(&self, path: &str) -> Option<&str> {
         self.texts.get(path).map(String::as_str)
-    }
-    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
-        use patchula_mise::resolve::EntryKind;
-        if self.links.contains(path) {
-            EntryKind::Link
-        } else if self.paths.contains(&path) {
-            EntryKind::File
-        } else if path.is_empty()
-            || self
-                .paths
-                .iter()
-                .any(|candidate| candidate.starts_with(&format!("{path}/")))
-        {
-            EntryKind::Dir
-        } else {
-            EntryKind::Missing
-        }
     }
 }
 
@@ -369,12 +351,12 @@ impl Runner {
                 }
             }
             let tree = CheckoutTree {
-                paths: listed.keys().copied().collect(),
+                paths: patchula_mise::resolve::Paths::new(
+                    listed
+                        .iter()
+                        .map(|(path, (mode, _, _))| (*path, *mode == SYMLINK_MODE)),
+                ),
                 texts,
-                links: listed
-                    .iter()
-                    .filter_map(|(path, (mode, _, _))| (*mode == SYMLINK_MODE).then_some(*path))
-                    .collect(),
             };
             let wanted = patchula_mise::resolve::wanted(&tree);
             let mut included = BTreeMap::new();

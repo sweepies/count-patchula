@@ -35,10 +35,11 @@ fn paths(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|p| (*p).to_owned()).collect()
 }
 
-/// The first job, as this suite's one-lockfile cases expect; plural mise
-/// jobs are pinned in the tools crate.
+/// The one job of this suite's one-lockfile cases, if any.
 fn job(dep: &Dependency, update: &Update, paths: &BTreeSet<String>) -> Result<Option<Job>, String> {
-    Ok(jobs(dep, update, paths)?.into_iter().next())
+    let mut jobs = jobs(dep, update, paths)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
 }
 
 #[test]

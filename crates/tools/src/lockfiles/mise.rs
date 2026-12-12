@@ -563,31 +563,37 @@ fn arguments(name: &str, spec: &toml_edit::Item) -> Result<Vec<String>, String> 
     }
 }
 
+/// The index of `baseline`'s paths, its symlinks marked, as the mise
+/// layout resolver reads it.
+pub(super) fn layout_paths(baseline: &BTreeMap<String, BaseFile>) -> patchula_mise::resolve::Paths {
+    patchula_mise::resolve::Paths::new(
+        baseline
+            .iter()
+            .map(|(path, file)| (path.as_str(), file.mode == "120000")),
+    )
+}
+
 /// The baseline tree the mise layout resolver reads.
-struct BaselineTree<'a>(&'a BTreeMap<String, BaseFile>);
+struct BaselineTree<'a> {
+    baseline: &'a BTreeMap<String, BaseFile>,
+    paths: patchula_mise::resolve::Paths,
+}
+
+impl<'a> BaselineTree<'a> {
+    fn new(baseline: &'a BTreeMap<String, BaseFile>) -> Self {
+        Self {
+            baseline,
+            paths: layout_paths(baseline),
+        }
+    }
+}
 
 impl patchula_mise::resolve::Tree for BaselineTree<'_> {
-    fn paths(&self) -> Vec<&str> {
-        self.0.keys().map(String::as_str).collect()
+    fn paths(&self) -> &patchula_mise::resolve::Paths {
+        &self.paths
     }
     fn text(&self, path: &str) -> Option<&str> {
-        self.0.get(path).map(|file| file.content.as_ref())
-    }
-    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
-        use patchula_mise::resolve::EntryKind;
-        match self.0.get(path) {
-            Some(file) if file.mode == "120000" => EntryKind::Link,
-            Some(_) => EntryKind::File,
-            None if path.is_empty()
-                || self
-                    .0
-                    .keys()
-                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
-            {
-                EntryKind::Dir
-            }
-            None => EntryKind::Missing,
-        }
+        self.baseline.get(path).map(|file| file.content.as_ref())
     }
 }
 
@@ -620,17 +626,14 @@ fn tools_files(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let tree = BaselineTree(baseline);
+    let tree = BaselineTree::new(baseline);
     let layout = patchula_mise::resolve::resolve(&tree);
     let mut included: BTreeSet<String> = BTreeSet::new();
     let loaded = baseline
         .keys()
         .filter(|path| path.ends_with(".toml") && patchula_mise::paths::loaded_by_name(path));
     for path in loaded {
-        if let Some(error) = layout
-            .config(path)
-            .and_then(|config| config.parse_error.as_deref())
-        {
+        if let Some(error) = layout.parse_error(path) {
             return Err(error.to_owned().into());
         }
         let Some(config) = layout.config(path) else {
@@ -646,9 +649,8 @@ fn tools_files(
                 .cloned(),
         );
         if let Some(named) = &config.task_includes {
-            let named: Vec<&str> = named.iter().map(String::as_str).collect();
             included
-                .extend(patchula_mise::resolve::task_files_of(&tree, &config.root, Some(&named)).0);
+                .extend(patchula_mise::resolve::task_files_of(&tree, &config.root, Some(named)).0);
         }
     }
     Ok(candidates
@@ -844,7 +846,7 @@ impl Runner {
             }
         }
         // The configurations mise writes to this lockfile, by their names.
-        let layout = patchula_mise::resolve::resolve(&BaselineTree(baseline));
+        let layout = patchula_mise::resolve::resolve(&BaselineTree::new(baseline));
         let writes_here: Vec<&str> = layout
             .writers(&lock_path)
             .into_iter()
@@ -861,9 +863,8 @@ impl Runner {
         }
         if let Some(why) = writes_here.iter().find_map(|path| {
             layout
-                .task_includers()
-                .find(|(candidate, _)| candidate == path)
-                .and_then(|(_, includer)| includer.include_refusals.first())
+                .task_includer(path)
+                .and_then(|includer| includer.include_refusals.first())
         }) {
             return Err(format!("{lock_path} is not regenerated: {why}").into());
         }
