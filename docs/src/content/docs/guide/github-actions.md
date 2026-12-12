@@ -2,10 +2,13 @@
 title: "Run with GitHub Actions"
 description: "Run Count Patchula on a schedule with the GitHub Action, for one repository or a whole organization, and the action's inputs."
 ---
-Use the GitHub Action for scheduled batches. It installs the Count with
-mise, restores the cache and runs `patchula run`. Commit `patchula.pkl` in
+Use the GitHub Action if you want scheduled updates without hosting a
+service. For updates as you push and [dashboard actions](/guide/dashboard/#checkboxes)
+between scheduled runs, we recommend the [GitHub App server](/guide/server/).
+
+The Action installs the Count with mise, restores the cache and runs
+`patchula run`. Commit `patchula.pkl` in
 each repository or supply configs centrally with `--config-dir`.
-For webhook-driven updates see the [GitHub App server](/guide/server/).
 To update the actions used by your workflows, see [GitHub Actions dependencies](/ecosystems/github-actions/).
 
 :::caution[Use a GitHub App token]

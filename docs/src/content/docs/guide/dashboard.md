@@ -35,7 +35,10 @@ first error. See the CLI log or JSON report for the captured output.
 
 ## Checkboxes
 
-The next live run processes checked actions.
+With the [GitHub App server](/guide/server/), ticking a box sends a
+webhook that queues the repository ahead of scheduled work. The box
+stays ticked until the Count processes it. With the GitHub Action or
+CLI, checked actions wait for the next live run.
 
 - Re-check this repository: look everything up again and regenerate or
   rebase its branches. Release age, limits and your closures still apply to new

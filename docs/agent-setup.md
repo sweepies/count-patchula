@@ -91,24 +91,21 @@ the Count is set up.
 
 **Ask** how the user wants to run the Count:
 
+- **[GitHub App server](https://count-patchula.sweepy.dev/guide/server/) (recommended).**
+  Explain how the server keeps caches warm, shares work across repositories
+  and queues dashboard and PR actions as soon as GitHub delivers the webhook.
 - **Locally, with the CLI.** The user runs `patchula` on their own machine. See
-  [getting started](https://count-patchula.sweepy.dev/getting-started/).
-- **In CI, with the GitHub Action.** A scheduled workflow runs the Count. It is
-  the simplest setup for a handful of repositories. See
+  [getting started](https://count-patchula.sweepy.dev/getting-started/#try-the-cli).
+- **In CI, with the GitHub Action.** A scheduled workflow runs the Count
+  without a dedicated host. See
   [GitHub Actions](https://count-patchula.sweepy.dev/guide/github-actions/).
-- **As a server, with the GitHub App server.** Recommend this one, and say
-  why: caches stay warm between batches, so every batch after the first is
-  cheap; webhooks batch together work from many repositories; and a ticked
-  checkbox on a pull request or the dashboard is acted on within seconds
-  instead of at the next scheduled run. See the
-  [GitHub App server](https://count-patchula.sweepy.dev/guide/server/).
 
 If the user chooses the server, **ask** where they want to deploy it. The docs
-recommend [Railway](https://count-patchula.sweepy.dev/guide/server/#hosting-on-railway): it bills for the CPU
+recommend [Railway](https://count-patchula.sweepy.dev/server/deployment/#hosting-on-railway): it bills for the CPU
 and memory a service actually uses, by the minute, and the server sits idle
 between batches with little memory in use. Railway's Serverless setting must
 stay off: a server that slept would miss its scheduled sweeps. The guide also
-has a [systemd unit](https://count-patchula.sweepy.dev/guide/server/#systemd) for a machine of their own.
+has a [systemd unit](https://count-patchula.sweepy.dev/server/deployment/#systemd) for a machine of their own.
 
 Take facts about each option from the linked pages, and give the user the
 links.

@@ -3,21 +3,55 @@ title: "GitHub App server"
 description: "Run patchula serve as a GitHub App: webhooks, scheduled sweeps, dashboard actions, the repository API and remote commands."
 ---
 
-`patchula serve` runs the shared engine as a GitHub App. It mints installation
-tokens, queues webhook events and checks repositories on a schedule. Changes
-to dashboard checkboxes can trigger a run between sweeps.
+Run `patchula serve` once for all the repositories you maintain. The
+server signs in as your GitHub App and renews installation tokens for you.
+You can manage updates from GitHub and leave the lockfile tools on the server.
 
-The server listens on `127.0.0.1:8080` by default. Put an HTTPS reverse
-proxy in front of `POST /webhook` for GitHub deliveries. Use the
-[health endpoints](/server/monitoring/#health-check) for monitoring, [remote commands](/server/remote/)
-to start runs and the [repository API](/server/api/) for read-only access.
+## Why run a server?
+
+- **Your clicks take priority.** Tick **Add to the batch PR** and GitHub
+  sends a webhook. The Count puts your request ahead of scheduled work,
+  moves the update into the [batch](/guide/batch/) and closes the original PR.
+- **Repositories share work.** The [poller](/internals/scheduler/) checks
+  for releases and advisories across repositories. The server keeps
+  downloads, tools and partial clones between runs.
+- **Quiet repositories still get updates.** By default an [hourly sweep](/server/events/#quiet-sweeps)
+  checks for missed events and updates whose release-age wait has expired.
+  The queue survives restarts on persistent storage.
 
 ## Set up a server
 
-1. [Create and install the GitHub App](/server/app/).
-2. [Configure access and credentials](/server/settings/).
-3. [Deploy the server](/server/deployment/) and [check readiness](/server/monitoring/).
-4. Preview a run from your machine with `patchula remote run --dry-run acme/my-app`. See [remote commands](/server/remote/) for sign-in and server discovery.
+1. **Choose a host.** You need an always-on process, persistent storage
+   and a public HTTPS address. Use the [container image](/server/deployment/#container-image)
+   on your own host or [Railway](/server/deployment/#hosting-on-railway).
+   You can also run the binary with [systemd](/server/deployment/#systemd).
+2. **[Create the GitHub App](/server/app/).** Set its webhook URL to
+   `https://patchula.example.com/webhook`, replacing the hostname with
+   yours. Install it on the repositories you want to maintain.
+3. **[Configure the server](/server/settings/).** Supply the App ID,
+   private key and webhook secret. Check which installations and
+   repositories the settings allow. Repositories with `patchula.pkl`
+   on the default branch can receive PRs once the server starts.
+4. **[Deploy](/server/deployment/) and [check readiness](/server/monitoring/).**
+   The binary listens on `127.0.0.1:8080` by default. The container listens
+   on `0.0.0.0:8080`. Route GitHub’s HTTPS deliveries to `POST /webhook`.
+5. **[Opt in a repository](/getting-started/#add-a-config).** Commit
+   `patchula.pkl` to its default branch. Check that GitHub received a
+   `202` for the push and look for the [dashboard](/guide/dashboard/) in
+   the repository’s issues.
+
+## Use the server from your terminal
+
+If you have push access, you can preview a run against the default branch
+using the server’s tools and credentials. Replace the host and repository
+with yours.
+
+```sh
+patchula remote run --server https://patchula.example.com --dry-run acme/my-app
+```
+
+On first use, sign in through GitHub. Once the Count advertises the server
+on a PR or dashboard, the CLI can [find it automatically](/server/remote/#found-from-a-repository).
 
 ## Operator’s guide
 

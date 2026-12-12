@@ -70,19 +70,36 @@ const sidebar = [
     label: "Start here",
     items: [
       { label: "Getting started", slug: "getting-started" },
-      { label: "Installation", slug: "installation" },
+      {
+        label: "GitHub App server",
+        slug: "guide/server",
+        badge: { text: "Recommended", variant: "default" },
+      },
       { label: "How it works", slug: "guide/how-it-works" },
       { label: "Coming from Renovate", slug: "renovate/migrating" },
     ],
   },
   {
+    label: "Server setup and operation",
+    items: [
+      { label: "Creating a GitHub App", slug: "server/app" },
+      { label: "Settings and credentials", slug: "server/settings" },
+      { label: "Deployment", slug: "server/deployment" },
+      { label: "Monitoring", slug: "server/monitoring" },
+      { label: "Webhooks and scheduling", slug: "server/events" },
+      { label: "Remote commands", slug: "server/remote" },
+      { label: "Repository API", slug: "server/api" },
+    ],
+  },
+  {
     label: "Using the Count",
     items: [
+      { label: "Understanding the dashboard", slug: "guide/dashboard" },
+      { label: "Installation", slug: "installation" },
       { label: "Running locally", slug: "guide/local" },
       { label: "Terminal UI", slug: "guide/tui" },
-      { label: "Run with GitHub Actions", slug: "guide/github-actions" },
       { label: "Applying updates", slug: "guide/apply" },
-      { label: "Understanding the dashboard", slug: "guide/dashboard" },
+      { label: "Run with GitHub Actions", slug: "guide/github-actions" },
     ],
   },
   {
@@ -133,20 +150,6 @@ const sidebar = [
       { label: "Release notes", slug: "guide/release-notes" },
       { label: "Batching", slug: "guide/batch" },
       { label: "Auto-merge", slug: "guide/auto-merge" },
-    ],
-  },
-  {
-    label: "Operating a server",
-    collapsed: true,
-    items: [
-      { label: "Overview", slug: "guide/server" },
-      { label: "Creating a GitHub App", slug: "server/app" },
-      { label: "Deployment", slug: "server/deployment" },
-      { label: "Settings and credentials", slug: "server/settings" },
-      { label: "Webhooks and scheduling", slug: "server/events" },
-      { label: "Remote commands", slug: "server/remote" },
-      { label: "Repository API", slug: "server/api" },
-      { label: "Monitoring", slug: "server/monitoring" },
     ],
   },
   {

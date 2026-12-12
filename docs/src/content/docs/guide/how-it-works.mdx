@@ -5,18 +5,18 @@ description: "What happens during a Count Patchula run, from reading repositorie
 
 import { Steps } from "@astrojs/starlight/components";
 
-Choose a command by [where your files are](#working-tree-or-github).
-A dry run shows planned edits. A live run also checks branch ownership,
-regenerates required lockfiles and handles dashboard actions.
+The [GitHub App server](/guide/server/) queues a run when you push to
+the default branch or tick a dashboard checkbox. It combines nearby
+events and checks for updates on a schedule. A [one-off CLI run](/guide/local/)
+uses the same engine.
 
 ## A run, start to finish
 
 <Steps>
 
-1. **Read the repository.** For `patchula run acme/my-app` the Count reads
-   the default branch through the GitHub API. Commit `patchula.pkl` at the
-   root to opt in. With `--all-repos` he checks the repositories the token
-   can access.
+1. **Read the repository.** The Count reads the default branch through
+   the GitHub API. Commit `patchula.pkl` at the root to opt in. The server
+   limits each batch to repositories in one installation.
 2. **Find dependencies.** Each [manager](/guide/managers/) reads the
    files it recognises and records where to edit each version. An unchanged
    commit and configuration can reuse the previous extraction.
@@ -25,7 +25,7 @@ regenerates required lockfiles and handles dashboard actions.
    conditional requests reduce traffic. A package can still need separate
    requests for dates, advisories or a fresh digest.
 4. **Choose updates.** [Version policies](/guide/lookup-policy/) and
-   release age determine eligible versions. [Grouping rules](/guide/pull-requests/)
+   release age determine eligible versions. [Grouping rules](/guide/grouping/)
    can put several updates on a branch. Major updates stay separate from
    smaller upgrades in the same group. Two updates can edit the same lockfile
    in separate PRs.
@@ -56,11 +56,11 @@ logs can change between releases.
 
 ## Two ways to run
 
-Use `patchula lookup` to report updates or `patchula run` to publish them
-in one batch. The [GitHub App server](/guide/server/) runs the same engine
-on a schedule and in response to webhooks. Use
-[`patchula remote`](/server/remote/) to start a batch
-on the server from your machine.
+- **On the server** you can use [`patchula remote`](/server/remote/) to
+  start a batch between [webhook events and sweeps](/server/events/).
+- **On your machine** use `patchula lookup` to report updates or
+  `patchula run` to publish them. With `--all-repos` the Count checks
+  repositories the token can access.
 
 ### Tokens
 
