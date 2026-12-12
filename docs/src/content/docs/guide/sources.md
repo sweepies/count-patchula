@@ -88,10 +88,11 @@ The Count runs mise the way he runs the lockfile tools, and more strictly:
   configuration files (the highest-precedence file's entry replaces the
   others whole), so each entry goes with its own. Every version in an array
   goes with the first one's options, as mise lists the tool with them. A
-  task's tool is refused when it or the tool's `[tools]` entry has options
-  in a table, since mise layers the two by version in a way the Count does
-  not reproduce; brackets on a task tool's name are part of the tool and
-  pass.
+  task's tool is refused when its table has options or when the matching
+  `[tools]` entry has options in brackets or a table. mise layers the two
+  by version in a way the Count does not reproduce. The check follows tool
+  aliases, so options for `nodejs` count for a task requesting `node`.
+  Brackets on the task tool's own name are part of the tool and pass.
 - With tool names and options validated first: no leading `-` in the name or
   in any option key or string value, no `@` outside an npm scope, no
   `@version` selector, length limits, and options only in the Count's own

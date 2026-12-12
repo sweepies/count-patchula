@@ -171,13 +171,13 @@ pub fn config_root(path: &str) -> Option<&str> {
     .then_some(dir)
 }
 
-/// The environment of a configuration named `leaf`, as mise's
+/// The environment of a configuration at `path`, as mise's
 /// `extract_env_from_config_path` (`src/lockfile.rs`) reads it with
 /// `^(?:\.?mise|config)\.([^.]+)(?:\.local)?\.toml$`: `ci` for
 /// `mise.ci.toml`, `.mise.ci.toml`, `config.ci.toml` or `mise.ci.local.toml`,
 /// none for a base or plain local one.
-fn config_env(leaf: &str) -> Option<&str> {
-    let stem = leaf.strip_suffix(".toml")?;
+pub fn config_env(path: &str) -> Option<&str> {
+    let stem = leaf(path).strip_suffix(".toml")?;
     let stem = stem.strip_suffix(".local").unwrap_or(stem);
     let env = [".mise.", "mise.", "config."]
         .iter()

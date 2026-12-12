@@ -619,11 +619,7 @@ fn at_or_above(ancestor: &str, directory: &str) -> bool {
 fn loaded(path: &str, at: &str, env: Option<&str>) -> bool {
     let configures = patchula_mise::paths::config_root(path)
         .is_some_and(|root| at_or_above(root.trim_end_matches('/'), at));
-    let own = patchula_mise::paths::lockfile_of(path).and_then(|lock| {
-        let leaf = lock.rsplit('/').next().unwrap_or(&lock);
-        patchula_mise::paths::LockName::parse(leaf).and_then(|name| name.env().map(str::to_owned))
-    });
-    configures && own.as_deref().is_none_or(|own| Some(own) == env)
+    configures && patchula_mise::paths::config_env(path).is_none_or(|own| Some(own) == env)
 }
 
 /// The value the configurations mise loads give the list setting `key`,

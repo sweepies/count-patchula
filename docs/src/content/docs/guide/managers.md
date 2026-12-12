@@ -329,7 +329,8 @@ include (see [mise lookups](/guide/sources/#mise-lookups)).
 makes one configuration the monorepo root, and `[monorepo] lockfile = true`
 locks listed project configurations in the root lockfile. The Count follows
 `config_roots` literal paths and `*` globs component by component, never
-through a symlink; an entry with `**`, `?` or `[` fails the affected lookups
+through a symlink. `./packages/*` and `packages/*` name the same projects.
+An entry with `**`, `?` or `[` fails the affected lookups
 closed. This reproduction does not depend on the
 directory mise happens to run from: where mise's cwd-dependent union would
 put a project's tools in doubt, as for a project no `config_roots` entry
@@ -338,10 +339,12 @@ wrong file. A missing root, a path that leaves the repository, a symlink on
 the way, nested monorepo roots, and competing monorepo declarations fail
 closed for the same reason.
 
-Task templates are followed one level: the tools of a template a task names
-in `extends` lock where that task's tools lock, and are checked as that
-task's own tools are, in the configuration that owns each task extending it:
-options on the tool in that configuration's `[tools]` hierarchy, or a task
+The Count follows one level of task templates. A template's tools lock with
+the task that names it in `extends`. For `mise.lock` he resolves templates
+without an environment. For `mise.ci.lock` he uses the nearest definition
+visible under `MISE_ENV=ci`, with a CI definition taking precedence over
+a base definition in the same directory. Each task's configuration governs
+the template's tools too. Options on the tool in its `[tools]` hierarchy, or a task
 include there the Count does not follow, fail the template tool's lookup. mise's chaining of one
 template to another, a template a task file itself defines, and a task's
 reference to a template nothing defines are not reproduced; their tools fail

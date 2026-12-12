@@ -911,6 +911,36 @@ fn placements() -> Vec<Placement> {
         env: None,
         at: &[""],
     });
+    out.push(Placement {
+        name: "a base task with an inactive environment template",
+        files: vec![
+            ("mise.toml".into(), format!(
+                "[task_templates.base]\ntools = {{ {} }}\n[tasks.build]\nextends = \"base\"\nrun = \"true\"\n",
+                http_tool_at("template", "1.0.0")
+            )),
+            ("mise.ci.toml".into(), format!(
+                "[task_templates.base]\ntools = {{ {} }}\n",
+                http_tool_at("template", "2.0.0")
+            )),
+        ],
+        env: None,
+        at: &[""],
+    });
+    out.push(Placement {
+        name: "an environment task with an override and a base fallback",
+        files: vec![
+            ("mise.toml".into(), format!(
+                "[task_templates.base]\ntools = {{ {} }}\n[task_templates.common]\ntools = {{ {} }}\n",
+                http_tool_at("template", "1.0.0"), http_tool("common")
+            )),
+            ("mise.ci.toml".into(), format!(
+                "[task_templates.base]\ntools = {{ {} }}\n[tasks.build]\nextends = \"base\"\nrun = \"true\"\n[tasks.lint]\nextends = \"common\"\nrun = \"true\"\n",
+                http_tool_at("template", "2.0.0")
+            )),
+        ],
+        env: Some("ci"),
+        at: &[""],
+    });
     // Two projects read one TOML task file: mise run in either locks the
     // file's task tools, and the tools those tasks inherit from a template,
     // in that project's lockfile.
@@ -1127,6 +1157,42 @@ async fn real_mise_layouts_lock_each_configuration_location_beside_it() {
 async fn real_mise_layouts_lock_task_tools_with_their_configuration() {
     check_placement("a file task's tool").await;
     check_placement("an included TOML task file's tool").await;
+}
+
+#[tokio::test]
+async fn real_mise_layouts_resolve_templates_in_the_lockfile_environment() {
+    check_placement("a base task with an inactive environment template").await;
+    check_placement("an environment task with an override and a base fallback").await;
+}
+
+#[test]
+fn real_mise_layouts_alias_options_apply_to_the_canonical_tool() {
+    let files = vec![(
+        "mise.toml".to_owned(),
+        r#"
+[tools]
+nodejs = { version = "22.0.0", foo = "base" }
+[tasks.build]
+tools = { node = "22.0.0" }
+run = "true"
+"#
+        .to_owned(),
+    )];
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("repo");
+    write_layout(&dir, &files);
+    let tool: serde_json::Value = serde_json::from_str(&real_mise(
+        &dir,
+        &temp.path().join("scratch"),
+        &[],
+        false,
+        &["tool", "node", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(tool["tool_options"]["foo"], "base");
+    let deps = count_dependencies(&files.into_iter().collect(), &config());
+    let task = deps.iter().find(|dep| dep.name == "node").unwrap();
+    assert!(task.registry.is_some());
 }
 
 /// mise locks the tools of a file a configuration names in `include` in
@@ -1897,7 +1963,7 @@ async fn real_mise_layouts_lock_monorepo_projects_at_the_root() {
         &[
             (
                 "mise.toml",
-                "monorepo_root = true\n\n[monorepo]\nconfig_roots = [\"packages/api\"]\nlockfile = true\n\n[tools]\n\"http:root\" = { version = \"1.0.0\", url = \"{url}\" }\n",
+                "monorepo_root = true\n\n[monorepo]\nconfig_roots = [\"./packages/*\"]\nlockfile = true\n\n[tools]\n\"http:root\" = { version = \"1.0.0\", url = \"{url}\" }\n",
             ),
             (
                 "packages/api/mise.toml",
