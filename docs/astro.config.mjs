@@ -186,7 +186,7 @@ export default defineConfig({
     starlight({
       title: "Count Patchula",
       description:
-        "Review dependency updates, security fixes and lockfile changes in GitHub pull requests.",
+        "A modern dependency updater with strong defaults. He never sleeps. Neither do your CVEs.",
       logo: { src: "./src/assets/logo.svg", alt: "Count Patchula, a bat holding a wrench" },
       favicon: "/favicon.svg",
       head: [
