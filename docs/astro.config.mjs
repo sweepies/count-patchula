@@ -81,6 +81,7 @@ const sidebar = [
       { label: "Release age and channels", slug: "guide/lookup-policy" },
       { label: "Security advisories", slug: "guide/security" },
       { label: "Managers", slug: "guide/managers" },
+      { label: "Updating mise tools", slug: "guide/mise" },
       { label: "Sources", slug: "guide/sources" },
       { label: "Versioning", slug: "guide/versioning" },
     ],
@@ -135,6 +136,7 @@ const sidebar = [
       { label: "Overview", slug: "internals" },
       { label: "Design", slug: "internals/design" },
       { label: "Engine", slug: "internals/engine" },
+      { label: "Running mise", slug: "internals/mise" },
       { label: "SQLite cache", slug: "internals/cache" },
       { label: "Poller", slug: "internals/scheduler" },
       { label: "GitHub client", slug: "internals/github-client" },
@@ -184,7 +186,7 @@ export default defineConfig({
     starlight({
       title: "Count Patchula",
       description:
-        "A modern dependency updater with strong defaults. He never sleeps. Neither do your CVEs.",
+        "Review dependency updates, security fixes and lockfile changes in GitHub pull requests.",
       logo: { src: "./src/assets/logo.svg", alt: "Count Patchula, a bat holding a wrench" },
       favicon: "/favicon.svg",
       head: [

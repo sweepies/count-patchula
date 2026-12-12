@@ -39,16 +39,13 @@ describes.
 - `widen` extends the range to include the new version, where the syntax can
   express that (see below), and otherwise behaves as `preserve`.
 
-A constraint that cannot be rewritten to allow the new version without guessing
-(`>=1.0 <2.0` needing `3.0`, or a Bundler `">= 1, < 2"` needing 2) is not a
-failed lookup. The Count found the release; he just will not invent a
-declaration for it. The release is reported as a
-[notice](/reference/report/) with the reason, listed on the dashboard under
-"Newer versions not proposed", and the dependency's other updates go ahead.
+If moving to 3.0 requires guessing how to rewrite `>=1.0 <2.0`, the Count
+reports a [notice](/reference/report/) under **Newer versions not proposed**
+on the dashboard. Other updates can proceed.
 
-Under `preserve` a shifted range keeps the precision it was declared with:
-`~=2.28` becomes `~=3.1`, not `~=3.1.4`, and Terraform's `~> 6.0` becomes
-`~> 7.1`. A specifier that needs the whole version, such as `==2.28`, takes it.
+`preserve` keeps the original precision where possible. For example,
+`~=2.28` becomes `~=3.1` and Terraform’s `~> 6.0` becomes `~> 7.1`.
+Exact specifiers such as `==2.28` take the full target version.
 
 ### What `widen` does per ecosystem
 

@@ -2,10 +2,11 @@
 title: "Lockfiles"
 description: "How the Count regenerates lockfiles with each ecosystem's real tool, which tools cover which lockfiles, and what happens when one fails."
 ---
-An update that leaves a stale lockfile behind is not an update. When a changed
-manifest has a committed lockfile, the Count regenerates it with the
-ecosystem's real tool, and the manifest and lockfile go into the same verified
-commit. If the tool fails, nothing is published.
+When a manifest changes, the Count regenerates its supported committed
+lockfiles and publishes the changes together. If a required tool fails,
+the branch stays unpublished. See [what is refused](#what-is-refused) for
+unsupported formats and [maintenance](#lockfile-maintenance) for refreshes
+without a manifest edit.
 
 ## Tools by lockfile
 
@@ -33,125 +34,15 @@ commit. If the tool fails, nothing is published.
 | `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
-mise decides which configurations a lockfile records and how it layers them.
-`mise lock` runs in a copy of the repository's mise files that the Count
-writes: every configuration, TOML task file and file task at its own path,
-each reduced to the sections that decide what mise locks (`[tools]`,
-`monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
-`[task_config]`'s `includes`, each task's `tools`, a file task's
-`#MISE tools` header) and declaring only the tools the update moves. mise
-merges the tools of a file a configuration names in its top-level `include`
-into that configuration and locks them in its lockfile, but reads no
-`include` in safe mode. So the copy holds no `include` and no included file:
-the Count writes each included file's tools into the `[tools]` of the
-configuration that includes it, below the configuration's own and below those
-of a file included after it, as mise merges them, and mise locks them where
-it would. A configuration with an `include` the Count does not follow (see
-[mise lookups](/guide/sources/#mise-lookups)) declares no tool in the copy.
-A task `includes` or `config_roots` path resolves component by component
-rather than lexically. One that would leave the repository, pass through a
-symlink, or put `..` after a named folder in a glob is not reproduced: the affected lookup or
-lock fails closed rather than guessing where mise's cwd-dependent rules would
-put the tool. A missing or file intermediate component matches no task file,
-as it does for mise; a tool installed
-from a `path:` version, or declaring an option safe mode refuses
-(`install_env`, an `http:` tool's `version_expr`, `version_date_expr`,
-`version_date_next_expr` or `checksum_expr`, or a `file://` URL), fails the
-update, and one declared with a template, even one written with TOML escapes,
-fails an update and stays as locked in maintenance. Of the committed lockfile,
-only the moved tools' entries reach mise, without its `tool-stubs`, and every
-other entry and the `tool-stubs` list are written back as committed; one recorded from a backend its name does not pick, or with a URL
-that holds a login, fails the update, and so does a sidecar directory holding
-anything but mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
-`uv.lock`. In safe mode, mise ignores a task file an include names outside its
-configuration's own root, such as `../tasks.toml` from `sub/mise.toml`, so a
-lock that needs one fails. The copy lies apart from the checkout, mise reads
-no configuration above it and none of the operator's or the system's, and it
-always runs in safe mode. mise runs
-there from the directory its configurations for the lockfile are rooted in, so
-it locks each configuration where it locks it in the repository: `mise.lock`
-beside it (`.config/mise.toml` in `.config/mise.lock`, `mise/config.toml` in
-`mise/mise.lock`, a `conf.d` fragment in the lock of the folder holding
-`conf.d`), an environment configuration such as `mise.ci.toml` in that
-environment's `mise.ci.lock` under `MISE_ENV=ci`, and a monorepo project's
-configuration in the root's lockfile when the root sets
-`[monorepo] lockfile = true`. Configurations that write one lockfile and
-declare one tool at several versions, or with other options, get an entry
-each, as mise writes them. A `mise.toml` in a subdirectory is locked by a
-`mise.lock` of its own, and with none beside it the Count updates the manifest
-alone.
+### mise
 
-mise folds no `.tool-versions` into a lockfile, so a tool there moves in
-`.tool-versions` alone, and a `mise.lock` beside one records the
-configurations' tools only. With `idiomatic_version_file_enable_tools` in the `[settings]` of a
-configuration mise loads for the lockfile, mise locks the tool an idiomatic
-version file such as `.node-version` names in the lockfile of the
-configuration around it, and lockfile maintenance relocks that entry so: the
-Count hands mise the setting, and the file, which must hold one version and
-nothing else. A tool whose version mise can also read from a file in a format
-of its own (`package.json`, `go.mod`, `go.work`, `Gemfile`, `.sdkmanrc`) in
-the directories mise reads, or one with no plain version file, is left out,
-and its entry stays as locked. The mise
-manager reads no idiomatic version file, so an update that moves one (the
-npm manager moves `.node-version`) leaves its `mise.lock` entry to
-maintenance. Tools with no platform entries, such as `rust`, lock for the
-platforms the rest of the lockfile records. A tool list mise never loads as
-configuration ([mise lookups](/guide/sources/#mise-lookups)) is locked by a
-`mise.lock` beside it, if there is one, as if it were the configuration of its
-directory; a `mise.lock` beside both a tool list and a configuration fails the
-update. `lockfile_platforms` in the `[settings]` of a configuration mise loads
-for the lockfile decides the platforms it locks for, with the one the Count
-runs on, as `mise lock` adds its own; otherwise the lockfile's recorded
-platforms do. A value that is no platform mise accepts, or two configurations
-that set a setting differently, fail the update. Lockfile maintenance relocks the entries a configuration or tool list
-declares, and leaves an entry nothing declares as it is locked, as
-`mise lock --bump` does.
+The Count regenerates each committed lock that uses the declaration.
+See [Updating mise tools](/guide/mise/) to find the lock for a configuration,
+included file, task or template. Updates preserve unrelated entries and
+replace the changed tool’s sidecars. The [mise runner](/internals/mise/)
+describes the reduced configuration and verification checks.
 
-Tools a task installs for itself are locked with the rest: those under
-`[tasks.<name>]` in a configuration, and those in the config's task
-files, TOML task files and file tasks' `#MISE tools` headers alike
-([mise](/guide/managers/#mise)), as mise locks them. A task file mise refuses,
-such as a TOML task file with a task tool it cannot read or a file task whose
-header entry does not parse, fails the lock, as it fails `mise lock`.
-
-`mise lock` runs the way a [mise lookup](/guide/sources/#mise-lookups) does:
-each tool it locks, with its options, passes the same name and option checks
-first, so a name with an `asdf:` or `vfox:` backend or an option pointing at
-a cloud instance-metadata endpoint fails the update before mise starts. mise
-runs with those plugin backends disabled. A tool whose registry entry lists a
-plugin backend first, such as `yarn` or `poetry`, is locked with its next
-backend (`aqua:yarnpkg/berry`, `pypi:poetry`), and the lock entry's `backend`
-records that one.
-
-That copy holds no `[env]` and no settings, so `mise lock` resolves every
-tool from the source its name picks. A tool whose lookup fails because the
-project's configuration may send it to another registry, index or proxy
-([package backends](/guide/sources/#package-backends-and-the-projects-settings))
-is never relocked there: lockfile maintenance leaves it as it is locked and
-locks the rest, and an update that would relock it fails before mise starts.
-
-The Count finds a tool's lock entry under the name mise records it by: without
-bracketed options or a `core:` prefix, and with `nodejs`, `golang` and
-`dotnet-core` written as `node`, `go` and `dotnet`. Two declarations that mise
-records under one name, such as `node` and `nodejs`, fail the update. Only the
-updated tools' entries are written. Every other entry keeps its committed bytes,
-including fields a newer mise wrote that the Count's mise does not know. Any
-other change mise makes fails the update with the entries it changed: another
-tool's entry, an entry added or removed, or the lockfile's own metadata such as
-`lockfile_version`. One metadata change is part of an update: mise removes an
-npm package's `[package-pins]` row once the updated tool's new entry records
-that same repository as its provenance, and the Count removes it with the
-entry.
-
-mise keeps the dependency graph of an `npm:` or `pipx:` tool in a sidecar
-directory beside the lockfile (`.mise/locks/<tool>/<version>/`, or
-`.config/mise/locks/<tool>/<version>/` for a lockfile in `.config`), and the
-tool's entry points at it by path and digest. An update writes the new version's sidecar and
-removes the old one's. Other tools' sidecars stay as committed. These
-directories are mise's alone: no other manager reads the `package.json`,
-`aube-lock.yaml`, `pyproject.toml` or `uv.lock` inside them. The update fails
-when mise writes an entry without the graph the committed one had, a sidecar
-its digest does not match, or a sidecar no updated entry points at.
+### Cargo
 
 A Cargo update across a semver-incompatible boundary, such as `0.22` to `0.23`
 or `1.x` to `2.x`, adds a second entry beside the old one, because other crates
@@ -159,48 +50,34 @@ may still require it. The Count runs `cargo update --workspace` for it, which
 locks what the edited manifests need and moves no other package, then pins the
 entry to the target with `--precise` if Cargo locked a newer release.
 
-Install scripts are skipped, and no tool runs code from the repository or
-its packages; a lock that cannot be regenerated without it is refused (see
-[what is refused](#what-is-refused)). A lockfile that does not change after an edit that
-changed recorded dependencies fails the branch, so a tool that says "up to date"
-without re-resolving cannot publish a stale lock. An edit that cannot affect the
-lock, such as a description, is not a failure. Where the Count can read the
-lock back (npm, `aube-lock.yaml`, Bun, Cargo, uv, `pylock.toml`, Bundler, Composer, Terraform providers, `Chart.lock`,
-`PklProject.deps.json`), the requested version must be the one the new lock
-records; Pkl may lock a newer one of the same major version (see [Pkl](#pkl)). `pnpm-lock.yaml` and `yarn.lock` are not read back.
+### Checking the result
+
+A successful tool exit alone cannot confirm an update. If a change affects
+recorded dependencies, an unchanged lock blocks the branch. An unrelated
+edit such as a description can leave the lock alone.
+
+The Count checks the requested version in npm, aube, Bun, Cargo, uv,
+`pylock.toml`, Bundler, Composer, Terraform provider, Helm chart and Pkl
+locks. [Pkl](#pkl) allows a newer release in the same major line.
+`pnpm-lock.yaml` and `yarn.lock` have no version read-back check.
+[Isolation](#isolation) explains how tools run without install scripts.
 
 ## Lockfile-only packages {#lockfile-only-packages}
 
-A vulnerable package that only a lockfile records, with no declaration of its
-own, gets a [security fix](/guide/security/#lockfile-only-packages) that
-changes the lockfile alone. Two locks can move one:
+For a [vulnerable transitive package](/guide/security/#lockfile-only-packages),
+the Count can change the lock alone in two formats.
 
-- **`Cargo.lock`**: `cargo update -p <crate>@<current> --precise <fix>`.
-- **`package-lock.json`**: npm, whatever `lockfiles.npmEngine` says, since
-  aube keeps a version a dependent's range excludes and npm does not. npm
-  has no command that moves one nested package to an exact version, so the
-  run takes two passes. The first runs `npm install --package-lock-only`
-  with a temporary `overrides` entry in the root `package.json`,
-  `"<package>@<current>": "<fix>"`, which moves every copy at the vulnerable
-  version and no other. The manifest is then put back and npm runs again as
-  it would for any update. npm keeps a moved copy only where every package
-  that depends on it allows the fix, and puts the rest back.
+- **Cargo** runs `cargo update -p <crate>@<current> --precise <fix>`.
+- **npm** runs twice for `package-lock.json` regardless of `lockfiles.npmEngine`.
+  A temporary root override moves every copy at the vulnerable version.
+  The second pass restores the original manifest and lets npm check every
+  dependent’s range.
 
-The new lock must show the fix and no copy left at the vulnerable version,
-with every other version of the package where it was. When a dependent's
-range holds a copy back, the update is held with that reason until the
-repository changes; the dependent has to move first. The temporary override
-never reaches the pull request, and the Count does not write a permanent
-`overrides` or `resolutions` entry. A package the repository already
-overrides is left where the repository put it, and the update is held saying
-so.
-
-npm's output for the move matches aube's for the rest of the lock: on a lock
-aube keeps, only the moved entries change, and aube's next run leaves them
-as npm wrote them. Another lockfile in the same directory, such as a
-`yarn.lock`, is regenerated as it would be for any update; only
-`package-lock.json` is moved. npm never writes a `yarn.lock` beside its lock:
-the Count sets it aside while npm runs, and Yarn regenerates it.
+Every vulnerable copy must move to the fix and other versions must stay
+in place. If a dependent blocks the fix, update that dependent first.
+An existing override can also prevent the move. The temporary override
+never enters the PR. Other locks in the directory regenerate normally,
+with `yarn.lock` set aside while npm runs.
 
 :::caution[Not supported]
 Binary `bun.lockb` and `gradle.lockfile` are not regenerated. Bun 1.4
@@ -247,30 +124,16 @@ with `--with-all-dependencies --minimal-changes`.
 
 ## Why aube for npm, pnpm and Yarn Classic
 
-[aube](https://aube.sh) rewrites pnpm and npm lockfiles in place about 10 to 20
-times faster than pnpm or npm (0.1 s against 1.5 to 2.5 s on a 265-package
-project), and Yarn Classic locks about 30 times faster than Yarn 1 (25 ms
-against 0.8 s on a 70-package project), so the Count uses it for all three.
+The Count uses [aube](https://aube.sh) for faster lockfile updates.
+The trade-offs depend on the format.
 
-aube's npm lockfiles stay valid for `npm ci`,
-but a later `npm install` may rewrite a few lines (hoisting and `funding`
-metadata). On larger pnpm graphs aube may keep a second copy of a package pnpm
-would deduplicate. `lockfiles.npmEngine = "npm"` restores native npm for
-`package-lock.json`. Trees with local `file:` dependencies stay with aube,
-which keeps them valid since 2.8.1
-([aube#1796](https://github.com/aubepkg/aube/issues/1796)).
-
-aube's Yarn Classic output matches Yarn 1's for the same update, and an
-unchanged lock stays byte for byte the same
-([aube#1885](https://github.com/aubepkg/aube/issues/1885), fixed in 2.9.0). A
-few newly locked entries may lack the `#sha1` suffix Yarn 1 adds to `resolved`
-URLs; Yarn accepts them.
-
-A Berry `yarn.lock` stays with Yarn, because aube's Berry output is rejected by
-Yarn ([aube#1794](https://github.com/aubepkg/aube/issues/1794),
-[aube#1795](https://github.com/aubepkg/aube/issues/1795)). Yarn's version comes
-from `packageManager` in `package.json`, then a Yarn 2 or newer pin in
-`mise.toml`, then the default below. `bun.lock` stays with Bun.
+| Format | What to expect |
+|---|---|
+| npm | The lock works with `npm ci`. A later `npm install` may adjust hoisting or funding metadata. Set `lockfiles.npmEngine = "npm"` for native npm. Trees with local `file:` dependencies [stay with aube](https://github.com/aubepkg/aube/issues/1796). |
+| pnpm | Large graphs can contain an extra copy of a package pnpm would deduplicate. |
+| Yarn Classic | Unchanged locks [keep their bytes](https://github.com/aubepkg/aube/issues/1885). Some new `resolved` URLs omit the optional `#sha1` suffix. |
+| Yarn Berry | Yarn regenerates its own lock because it [rejects aube’s output](https://github.com/aubepkg/aube/issues/1794). The version comes from `packageManager`, then a Yarn 2+ mise pin, then the default below. |
+| Bun | Bun regenerates `bun.lock`. |
 
 ## Which tool version
 
@@ -459,197 +322,124 @@ its own local cache. APM reads only `apm.yml`, so a manifest named
 
 ### gh-actions-lock
 
-A `.github/workflows/actions.lock` is regenerated only for workflows the
-lockfile already lists: `--no-onboard` and `--no-narrow` are always set, so
-the Count adds no workflow or action to the lockfile and rewrites no `uses:`
-ref he did not edit. An update touching a workflow the lock does not list
-leaves it alone, and a run whose edited workflows are all unlisted runs no
-tool at all.
+The Count keeps the existing coverage of `.github/workflows/actions.lock`.
+`--no-onboard` prevents adding workflows and actions. `--no-narrow` preserves
+the way refs are written, including SHA pins.
 
-An update inside an in-repository `action.yml` or `action.yaml` depends on
-how the workflows call it. A local `./` composite is never followed or
-locked by the tool, so the update leaves the lockfile alone and publishes
-as it would without one. A composite called with the tool's same-repository
-syntax, `uses: $/<dir>`, is relocked under the workflows that call it: the
-Count finds the listed workflows whose steps reach the file through `$/`,
-nested composites included, runs the tool over exactly those, and the
-read-back wants the new ref under each of them. If a listed workflow or a
-composite on the way cannot be read or parsed, which workflows call it is
-unknown and the update is held with the reason. A workflow or action file
-that is a symlink is left out of the tool's checkout, so whatever reaches it
-fails with the tool's reason, and only the `actions.lock` work is held.
+| What changed | What gets relocked |
+|---|---|
+| Workflow already in the lock | That workflow |
+| Unlisted workflow or local `./` composite | No lock change |
+| Same-repository `$/<dir>` composite | Every listed workflow that reaches it, including nested calls |
+| Reusable workflow at `jobs.<id>.uses` | Outside the tool’s step-level coverage |
 
-The tool authenticates to github.com only, through `GH_TOKEN`, `GH_HOST` and
-`GH_REPO` and nothing else in its environment: on the App server it gets a
-scoped installation token; the CLI and the GitHub Action hand it the run's
-own token, as Renovate does. `gh` and `git` are kept off its `PATH`, so no
-GitHub Enterprise configuration can redirect it. An action the token cannot
-read — a private one — holds the update with the reason instead of
-publishing a lock that dropped it, and a rate-limit or outage answer makes
-the update wait rather than fail.
+An unreadable workflow or composite can make the caller set unknown.
+The Count holds the affected update. Symlinked workflow and action files
+stay out of the tool’s checkout. A private action needs a token that can
+read it. Rate limits and outages make the update wait.
 
-The tool can report success while still refusing to cover an action, so a
-clean exit is not enough: the run then checks the lock itself with the
-tool's offline `--verify-local` pass over the same paths, and reads the
-regenerated `actions.lock` back — every step-level `uses:` in the files the
-run scoped must appear under its workflow (a `$/` composite's under every
-workflow that calls it), keyed as the tool keys it (owner
-and repository lowercased, no sub-path), and a written SHA must be the
-commit the lock records — before the commit opens. Reusable workflows at
-`jobs.<id>.uses` are not in the lock and are not checked, and an edited
-workflow the lock does not list is not the run's to prove. Last, the tool's
-online `--no-fix` check reads each locked action's manifest at its locked
-commit, so a lock entry that leaves out an action a composite uses holds the
-update instead of being published; an unreachable GitHub makes it wait.
-`actions.lock` is the only file the tool may change; the usual
-unexpected-write guard holds for the rest.
+The tool receives `GH_TOKEN`, `GH_HOST` and `GH_REPO` for github.com.
+The App server supplies a scoped installation token. CLI and Action runs
+use their run token. Neither `gh` nor `git` is on the tool’s `PATH`.
 
-`--no-narrow` also leaves a SHA pin as written: an existing pin the update
-moves stays a pin in the workflow, and the lock records it under that SHA
-with the tag it resolves to.
+#### How verification works
 
-[Lockfile maintenance](#lockfile-maintenance) runs the same command with
-`--relock` and no workflow paths. The tool resolves every ref the listed
-workflows use again, direct and inside composites, and advances each one
-that moved upstream to its new commit: a floating ref such as `v7`, or a tag
-that was moved forward. A moved ref whose old commit is no longer in the
-ref's history is not advanced; it fails the run with the tool's reason, as
-does any other blocking finding in any workflow. The tool resolves every
-workflow in `.github/workflows/`, listed or not, so a broken ref in a
-workflow the lock does not list (a typo, a deleted tag, a private action, a
-workflow that does not parse) fails the relock too. A listed workflow that
-uses an action the lock does not list yet blocks the relock until the
-repository's owner runs `gh actions-lock` to add it. The whole-directory run
-also drops listed workflows that no longer exist, never onboards a workflow
-or action the lock does not list, and never rewrites a workflow: the
-maintenance commit holds `actions.lock` alone. When every listed workflow
-is gone, the tool removes `actions.lock` and the maintenance commit deletes
-it; the PR says so. The regenerated lock must list exactly the listed
-workflows that still exist, or the relock fails, and the proof is
-`--verify-local` and the online `--no-fix` check over those workflows. The maintenance PR lists each
-moved ref under its workflow, with the commit it now resolves to and the one
-the lock had. No release-age wait applies to what a relock picks up: the
-tool takes no cutoff, so a ref that moved an hour ago is locked like any
-other.
+1. Run the offline `--verify-local` check over the same workflows.
+2. Check every covered step’s `uses:` under its workflow, using lowercase
+   owner and repository without the subpath. A pinned SHA must match the
+   recorded commit.
+3. Run `--no-fix` online to check action manifests at their locked commits.
+   An omitted composite dependency blocks publication. Only `actions.lock`
+   may change.
+
+#### Refreshing moved refs
+
+[Maintenance](#lockfile-maintenance) runs `--relock` across the whole
+workflow directory. Floating refs and moved tags advance only when the old
+commit is in the new history. There’s no age cutoff. The PR lists the old
+and new commits under each affected workflow.
+
+A broken ref or invalid file can stop this pass even in an unlisted workflow.
+If a listed workflow uses a new action, run `gh actions-lock` to add it
+first. Maintenance removes deleted workflows and deletes the lock when
+the last listed workflow disappears. The remaining coverage must match
+the surviving listed workflows and pass both verification steps.
 
 ## The tool store
 
-Tools install into the Count's own mise data directory, separate from yours:
-`PATCHULA_TOOLS_DIR`, or `tools/` in the cache directory. It persists
-between runs, so keep it on a volume. The Count installs his own pinned mise
-there on first use and runs that for every tool and lookup; the mise on `PATH`
-only installs and starts it. A tool version is recorded with a timestamp
-once `mise install` has installed it, apart from the run that uses it, and
-each successful run refreshes the timestamp. A tool that fails keeps its
-install.
+Persist `PATCHULA_TOOLS_DIR` or the default `tools/` under the cache
+directory. On first use, mise on `PATH` bootstraps the Count’s pinned mise.
+The Count records each installation and refreshes its timestamp after
+successful runs. Failed runs keep installed tools. An interrupted install
+without a record is rebuilt after a 30-minute allowance.
 
-- `patchula tools install` prewarms every pinned default, for example in an
-  image build.
-- `patchula tools prune --days 30` uninstalls versions no run has used for 30
-  days. Pinned defaults stay. It also empties the private nix store and nix's
-  fetcher cache, whatever `--days` says: they hold only downloaded flake
-  inputs, and a `nixpkgs` input alone takes several hundred MB. The next nix
-  run downloads what it needs again, so run prune on a schedule if you update
-  flakes.
-- An install that was never recorded, such as one cut short, is removed and
-  redone from scratch on first use (30-minute allowance).
-- mise runs every tool with its plugin backends, `asdf` and `vfox`, disabled,
-  so no plugin code runs. Yarn installs from `aqua:yarnpkg/berry` and Poetry
-  from `pypi:poetry`, the next backends their registry entries list. A tool
-  version a store holds from a plugin backend counts as missing: its first
-  use removes every version of that tool and installs it again.
-- Every tool run has a 180-second limit per command.
+| Command | Effect |
+|---|---|
+| `patchula tools install` | Preinstall pinned defaults, for example during an image build |
+| `patchula tools prune --days 30` | Remove unused versions after 30 days, keeping pinned defaults. Also clear the private Nix store and fetcher cache regardless of age. |
 
-On a local run, Node, Go, Bun, aube, Yarn, uv and Terraform versions you
-already have in your own mise (`MISE_DATA_DIR`, or `~/.local/share/mise`, on
-the same filesystem as the store) are hard-linked into the store instead of
-downloaded. That takes no time or extra disk, and pruning never touches your
-installs. Each version is borrowed once; if that fails, mise installs it.
-Python, Ruby and PHP installs depend on where they live, so they are
-always installed fresh, as are APM, any install with a symlink leading outside its
-own directory and any made through a plugin backend. The server never borrows.
+Pruning means Nix downloads its inputs again. Schedule it if large inputs
+such as `nixpkgs` accumulate. Each tool command has a 180-second limit.
+
+Plugin backends `asdf` and `vfox` are disabled. Yarn uses
+`aqua:yarnpkg/berry` and Poetry uses `pypi:poetry`. If a tool came from
+a plugin, the Count removes its stored versions before reinstalling.
+
+Local runs can hard-link Node, Go, Bun, aube, Yarn, uv and Terraform from
+your mise data directory on the same filesystem. Pruning leaves the
+originals alone. Failed links, escaping symlinks, plugins, APM and
+location-dependent installs such as Python, Ruby and PHP require a fresh
+install. The server always installs its own tools.
 
 ## Isolation
 
-Each tool runs in a scratch tree checked out from a persistent partial clone,
-containing only the files the tool reads. A repository's branches regenerate
-their lockfiles side by side, one per CPU core up to four, each in its own
-tree; only the checkout from the shared clone takes turns. Every process starts from an
-allowlisted environment with its own HOME, npm config, Cargo home and Go paths.
-Parent tokens, cloud credentials, Git helpers and your tool configuration are
-not inherited. Git alone gets a temporary credential header for the
-installation token, kept out of URLs, arguments and stored config. Yarn runs
-the release the Count pins. It reads every `.yarnrc.yml` from the project up
-to the filesystem root, so each one from the project up to the repository
-root is replaced for the run by a copy without `yarnPath`, plugins,
-`networkSettings` or `${VAR}` interpolations, since the scratch tree holds no
-`.yarn/`, the run closes some hosts (see [what is refused](#what-is-refused))
-and has none of the variables; a `${VAR}` registry stays, so Yarn stops on it.
-The committed files come back afterwards. npm, pnpm, aube and Bun see each `.npmrc` with only its
-`registry=` and `@scope:registry=` lines, and Bun each `bunfig.toml` with
-only its `install.registry` and `install.scopes` URLs, so a private scope
-resolves where your own installs would, never to the public package of its
-name. Every other `bunfig.toml` setting is left out, its tokens and
-passwords too: Bun sends the operator's credentials for that registry
-instead, and never installs a security scanner (`[install.security]`), which
-runs a package's code. A `bunfig.toml` the Count cannot read (see
-[package registries](/guide/sources/#package-registries)), or one with a
-registry URL naming an environment variable, which the run does not have,
-fails the run instead.
+Lockfile jobs use separate temporary trees from a persistent partial clone.
+Checkout operations take turns. Regeneration runs in parallel up to one
+branch per CPU core, capped at four.
 
-Install scripts are skipped wherever a tool allows it (npm, aube, which also
-writes Yarn Classic locks, Bun, Yarn, and Composer with plugins off too),
-because a lockfile needs none of them.
+Each process receives an explicit environment with isolated home and
+package-manager paths. Parent tokens, cloud credentials, Git helpers and
+personal tool settings stay out. Git receives a temporary credential
+header for checkout. See [registry credentials](#private-registries-in-lockfile-tools)
+for package access.
+
+| Input | What the tool sees |
+|---|---|
+| `.yarnrc.yml` | A temporary copy without `yarnPath`, plugins, `networkSettings` or general variable substitutions. A registry that needs an unavailable variable stops Yarn. |
+| `.npmrc` | Only `registry=` and `@scope:registry=` for npm, pnpm, aube and Bun |
+| `bunfig.toml` | Registry and scope URLs. Credentials come from the operator. Security scanners and other settings stay disabled. Unreadable files and variable-based registry URLs block regeneration. |
+
+npm, aube, Bun, Yarn and Composer skip install scripts. Composer also
+disables plugins. The checkout retains the original configuration files.
 
 ### uv and Bundler run no repository or package code
 
-Python and Ruby tools can only answer some questions by running code: uv
-builds a package whose metadata is not static to read it, which runs its
-build backend, and Bundler evaluates the Gemfile, which is Ruby, and the
-gemspecs it names. The Count never lets them, for any repository. What can
-be locked without running code is locked; an update whose lock cannot be is
-skipped with the reason on the dashboard and in the run report, never
-written with a stale lock, and lockfile maintenance is skipped the same way.
+If resolving dependencies requires executing a build or evaluating project
+code, the Count holds the update or maintenance run. The dashboard and
+report explain why.
 
-- **uv** runs with `--no-build` (and `UV_NO_BUILD=1`), so every package it
-  resolves comes as a wheel or not at all, and with the interpreter given by
-  version (`UV_PYTHON`). `--no-build` does not cover the workspace's own
-  packages, which uv builds whenever their metadata is dynamic, even a
-  dynamic version alone, so an update is refused when any `pyproject.toml`
-  of the workspace (the project's own, and every one under a uv workspace
-  root above it) declares `dynamic` metadata, or lists a workspace member
-  outside the workspace. A package that has only a source distribution, or
-  a path dependency whose metadata is not static, is refused when uv
-  reports it would have to build it.
-- **Bundler** never sees the repository's Gemfile. The Count renders one
-  from its own reading of it, with only `source`, `gem`, `group`,
-  `platforms` and `ruby` lines rebuilt from their parsed values, and runs
-  `bundle lock` on that beside a copy of `Gemfile.lock`, in a scratch
-  directory outside the checkout; only `Gemfile.lock` comes back. Bundler
-  runs with the Ruby's own Bundler (`BUNDLE_VERSION=system`, never a version
-  the lock names, which it would download and run), no repository
-  `.bundle/config`, and no git transport. An update is refused when the
-  Gemfile holds a `gemspec`, a gem from `path:`, `git:`, `github:` or another
-  forge, `git_source`, `plugin`, `eval_gemfile`, `install_if`, or any line
-  the Count does not read, or when `Gemfile.lock` has a `GIT`, `PATH` or
-  `PLUGIN SOURCE` section.
+**uv** runs with `--no-build`, `UV_NO_BUILD=1` and an explicit interpreter
+version. Workspace members can still require a build for dynamic metadata.
+The Count checks every workspace `pyproject.toml` and refuses dynamic
+fields, including a dynamic version, and members outside the workspace.
+Source distributions and path dependencies that require a build also fail.
 
-Each tool runs as the leader of its own process group. Whatever it leaves
-running, such as a helper process, is killed when it exits, however it
-exits, and when it times out or the run is cancelled, so nothing it started
-keeps the run's environment past it unless it leaves the group on purpose
-(`setsid`).
+**Bundler** receives a generated Gemfile in a temporary directory beside
+a copy of `Gemfile.lock`. Only the lock returns. The generated file contains
+literal `source`, `gem`, `group`, `platforms` and `ruby` entries. Bundler
+uses `BUNDLE_VERSION=system` with no project `.bundle/config` or Git transport.
 
-Output is kept only when something fails, at most 4 KiB of each stream.
+Remove unsupported Gemfile constructs such as `gemspec`, Git or path gems,
+`git_source`, `plugin`, `eval_gemfile` and `install_if` before retrying.
+`GIT`, `PATH` and `PLUGIN SOURCE` lock sections also prevent regeneration.
 
-:::note[No tool runs repository or package code]
-Regenerating a lockfile reads package metadata and nothing else: no tool runs
-code from the repository or from the packages it depends on, directly or
-through other packages. A lock that cannot be regenerated without running
-such code is [refused](#what-is-refused) instead. The
-[threat model](/internals/threat-model/#how-each-tool-keeps-to-it) lists the
-guard each tool runs under.
-:::
+### Process lifetime and output
+
+Each tool leads a process group. On exit, timeout or cancellation the
+runner kills remaining members. A helper that deliberately leaves the
+group with `setsid` can outlive it. On failure the runner retains up to
+4 KiB from each output stream. See the
+[tool-specific safeguards](/internals/threat-model/#how-each-tool-keeps-to-it).
 
 ## What is refused
 
@@ -904,25 +694,26 @@ lockfiles {
 }
 ```
 
-`refresh = true` keeps one `patchula/lock-file-maintenance` branch that
-refreshes every lockfile within the manifests' ranges, at most once per ISO
-week, and no sooner than `waitHours` after the last successful refresh.
-For `.github/workflows/actions.lock` maintenance relocks the refs that
-moved upstream in the workflows it lists, as [gh-actions-lock](#gh-actions-lock)
-describes, with no release-age wait. When the relock fails, the branch still
-carries the other lockfiles' refresh and the failure becomes a report
-warning; it fails the branch only when nothing else changed. The
-default window is Monday 00:00 to 04:00 UTC; explicit update windows
-replace it. Windows work as for updates: the first run after a window time
-picks it up, however often the Count runs. A maintenance resolve has no
-update to take a wait from, so for Cargo the run holds everything it newly
-locks to the strictest active `waitHours` any update class reaches on any
-of the repository's crates.io dependencies. When a rule cannot be evaluated
-for one of them (a `current` filter that is not a valid requirement, say),
-maintenance is held with that error, named for the dependency, rather than
-relocking with no wait; a Cargo update's job is held the same way.
-Failures do not count as a completed refresh, and a closed maintenance PR can
-come back the following week. A lock the Count [refuses](#what-is-refused)
-holds maintenance with that reason, like an update.
+The Count uses one `patchula/lock-file-maintenance` branch to refresh
+committed locks within the manifests’ ranges.
 
-`tidyGo = true` runs `go mod tidy` instead of `go mod download` after Go updates.
+| Setting | Effect |
+|---|---|
+| `refresh = true` | Enable at most one refresh per ISO week |
+| `waitHours` | Minimum time since the last successful refresh |
+| Update windows | Replace the default Monday 00:00–04:00 UTC window |
+
+The first run after a scheduled time picks up the refresh. Failed attempts
+don’t count as completed refreshes. Closing the PR allows another next week.
+An [unsupported lock](#what-is-refused) can hold maintenance.
+
+- **Cargo** uses the strictest active release wait across update classes
+  for the repository’s crates.io dependencies. If a rule cannot be evaluated,
+  the error names the dependency and holds the job.
+- **GitHub Actions** [relocks moved refs](#refreshing-moved-refs) without
+  a release-age wait. If this fails while other locks change, the PR keeps
+  those changes and reports a warning. Otherwise the branch fails.
+- **mise** refreshes [declared entries](/guide/mise/#lockfile-maintenance)
+  and preserves entries it cannot reproduce.
+
+For Go updates, `tidyGo = true` substitutes `go mod tidy` for `go mod download`.

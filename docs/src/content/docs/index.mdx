@@ -1,6 +1,6 @@
 ---
 title: Count Patchula
-description: A modern dependency updater for GitHub with strong defaults.
+description: Review dependency updates, security fixes and lockfile changes in GitHub pull requests.
 template: splash
 editUrl: false
 lastUpdated: false
@@ -9,7 +9,7 @@ head:
     content: Count Patchula | Dependency updates for GitHub
 hero:
   title: Count Patchula <span class="hero-subtitle">vants to update your deps.</span>
-  tagline: He never sleeps. Neither do your CVEs. A modern dependency updater with strong defaults.
+  tagline: He checks your dependencies and opens GitHub pull requests with the updates you choose.
   image:
     file: ../../assets/logo.svg
     alt: Count Patchula, a bat holding a wrench
@@ -32,63 +32,56 @@ import { Card, CardGrid, LinkButton } from "@astrojs/starlight/components";
 import SpeedBars from "../../components/SpeedBars.astro";
 
 <CardGrid>
-  <Card title="Blazing fast" icon="seti:rust">
-    One native binary. Up to 90 times faster than Renovate on large real-world projects.
+  <Card title="Try a dry run" icon="seti:rust">
+    Add a small Pkl file to one repository. Preview the branches and diffs before giving the Count write access.
+
+    <LinkButton href="/getting-started/" variant="minimal" icon="right-arrow">First pull request</LinkButton>
+  </Card>
+  <Card title="Find security fixes" icon="warning">
+    The Count checks exact versions in supported public ecosystems against OSV.dev. See which advisories affect you and what each proposed update fixes.
+
+    <LinkButton href="/guide/security/" variant="minimal" icon="right-arrow">Security coverage</LinkButton>
+  </Card>
+  <Card title="Choose what moves together" icon="pkl">
+    Group related packages, set a minimum release age and choose which updates can merge automatically. Check your rules locally before committing them.
+
+    <LinkButton href="/guide/configuration/" variant="minimal" icon="right-arrow">Configure updates</LinkButton>
+  </Card>
+  <Card title="Review the lockfile too" icon="seti:lock">
+    For supported lockfiles, the Count runs the package manager and commits the result alongside the manifest. If regeneration fails, he holds the branch.
+
+    <LinkButton href="/guide/lockfiles/" variant="minimal" icon="right-arrow">Lockfile support</LinkButton>
+  </Card>
+  <Card title="Run across repositories" icon="server">
+    Run one batch from the CLI or use the built-in GitHub App server for scheduled scans and webhooks. Both share lookups across repositories when access allows.
+
+    <LinkButton href="/guide/server/" variant="minimal" icon="right-arrow">Run the server</LinkButton>
+  </Card>
+  <Card title="Compare run times" icon="rocket">
+    Our benchmark measures six repositories with cold and warm caches.
 
     <SpeedBars />
 
-    <LinkButton href="/benchmarks/" variant="minimal" icon="right-arrow">Benchmarks</LinkButton>
-  </Card>
-  <Card title="Security fixes first" icon="warning">
-    Every dependency with an exact version is checked against OSV.dev. A fix skips the release-age wait, schedule windows and PR limits, and when your rules hold every fix back, the Count proposes the lowest release that fixes the most anyway.
-
-    <LinkButton href="/guide/security/" variant="minimal" icon="right-arrow">Security advisories</LinkButton>
-  </Card>
-  <Card title="One run, every repository" icon="rocket">
-    Repositories are scanned concurrently, and each package is looked up once per batch however many repositories use it. Unchanged work is skipped through validators and receipts.
-
-    <LinkButton href="/guide/how-it-works/" variant="minimal" icon="right-arrow">How it works</LinkButton>
-  </Card>
-  <Card title="Backed by modern tools" icon="seti:lock">
-    Lockfiles are regenerated with the real tools, from npm to Cargo, Go and uv, installed by mise. npm, pnpm and Yarn Classic locks go through aube, which rewrites them 10 to 20 times faster than npm and pnpm, and every tool's package cache stays warm between runs.
-
-    <LinkButton href="/guide/lockfiles/" variant="minimal" icon="right-arrow">Lockfiles</LinkButton>
-  </Card>
-  <Card title="Typed configuration" icon="pkl">
-    Policy is written in Pkl against a published schema. Unknown fields are errors with a file and line, not a silently ignored typo.
-
-    <LinkButton href="/guide/configuration/" variant="minimal" icon="right-arrow">Configuration</LinkButton>
-  </Card>
-  <Card title="Enterprise features included" icon="server">
-    The GitHub App server is part of the same MIT-licensed binary: webhooks, scheduled sweeps, a priority queue that puts your clicks first, several installations at once, warm caches and a JSON API for dashboards. Renovate keeps its reporting API and worker scaling for its paid Enterprise Edition, and its webhook server is free but not open source.
-
-    <LinkButton href="/guide/server/" variant="minimal" icon="right-arrow">Server mode</LinkButton>
+    <LinkButton href="/benchmarks/" variant="minimal" icon="right-arrow">Results and methodology</LinkButton>
   </Card>
 </CardGrid>
 
 ## What it does
 
-Point the Count at some repositories with a token and a small Pkl file. He reads
-their manifests through the GitHub API, looks up newer versions, and opens one
-pull request per update, each with a regenerated lockfile, release notes and a
-verified commit signed by GitHub.
-
-```sh
-patchula run --dry-run acme/my-app   # look first
-patchula run acme/my-app             # then for real
-```
+Commit this file at the root of a repository to opt in with the
+[default settings](/guide/configuration/#defaults).
 
 ```pkl
 // patchula.pkl
 amends "PatchulaConfig.pkl"
-
-rules {
-  new Rule {
-    select { updates { "patch" } }
-    apply { merge = true }
-  }
-}
 ```
 
-Over 30 ecosystems are supported, from npm and Cargo to Helm, Terraform and Nix
-flakes. See the [compatibility matrix](/renovate/compatibility/).
+With a token that can read the repository, preview the proposed changes.
+
+```sh
+patchula run --dry-run acme/my-app
+```
+
+To publish them as pull requests with GitHub-signed commits, follow the
+[setup guide](/getting-started/). Check the [compatibility matrix](/renovate/compatibility/)
+for the files and package sources the Count supports.

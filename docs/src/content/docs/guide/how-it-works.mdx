@@ -5,61 +5,62 @@ description: "What happens during a Count Patchula run, from reading repositorie
 
 import { Steps } from "@astrojs/starlight/components";
 
-One process takes a whole batch of repositories. A run goes like this:
+Choose a command by [where your files are](#working-tree-or-github).
+A dry run shows planned edits. A live run also checks branch ownership,
+regenerates required lockfiles and handles dashboard actions.
 
 ## A run, start to finish
 
 <Steps>
 
-1. Repositories come from the command line, the current checkout, or
-   with `--all-repos` everything the token can reach. Each one needs a
-   `patchula.pkl` at its root; the rest are skipped.
-2. Files are read through the GitHub API at the default branch's
-   commit, or from the working tree when no repository is named. No clone.
-   If neither the commit nor the resolved config changed
-   since the last run, the previous extraction is reused.
-3. Every dependency's source is queried once per batch, however
-   many repositories share it. Responses are stored with their ETag or
-   Last-Modified validators, so a warm lookup is mostly `304 Not Modified`.
-   Release and tag histories are read newest first and stop at the first
-   release already known.
-4. Rules pick the target for each dependency: the newest release
-   allowed by its version policy, release-age wait, schedule window and PR
-   limits. Updates that share a group, or a lockfile, land on one branch.
-5. For each branch the Count edits the exact bytes of each
-   declaration, runs the lockfile tool in a scratch tree when one is needed,
-   and creates a single commit through the API, which GitHub signs. An atomic ref
-   lease guards the branch, and branches holding anyone else's
-   commits are left alone, with a note on their PR saying so.
-6. A receipt records what was written. On the next run a matching
-   receipt skips verification, tooling and PR reconciliation. An unchanged
-   repository costs one GraphQL inventory query on the write side.
+1. **Read the repository.** For `patchula run acme/my-app` the Count reads
+   the default branch through the GitHub API. Commit `patchula.pkl` at the
+   root to opt in. With `--all-repos` he checks the repositories the token
+   can access.
+2. **Find dependencies.** Each [manager](/guide/managers/) reads the
+   files it recognises and records where to edit each version. An unchanged
+   commit and configuration can reuse the previous extraction.
+3. **Check releases.** Repositories can share a lookup when the package,
+   source, registry and access permissions agree. Cached responses and
+   conditional requests reduce traffic. A package can still need separate
+   requests for dates, advisories or a fresh digest.
+4. **Choose updates.** [Version policies](/guide/lookup-policy/) and
+   release age determine eligible versions. [Grouping rules](/guide/pull-requests/)
+   can put several updates on a branch. Major updates stay separate from
+   smaller upgrades in the same group. Two updates can edit the same lockfile
+   in separate PRs.
+5. **Publish eligible branches.** Schedule windows and PR limits control
+   when ordinary updates go out. The Count edits the declarations,
+   regenerates required [lockfiles](/guide/lockfiles/) and writes a
+   GitHub-signed commit. He leaves branches with other people’s commits
+   alone.
+6. **Remember what changed.** On the next run the Count checks the live
+   branch and PR inventory. With matching [receipts](/guide/pull-requests/)
+   an unchanged repository can need just one GraphQL query for this step.
+   Discovery and registry lookups have their own costs.
 
 </Steps>
 
-The result is a [versioned JSON report](/reference/report/) for whatever called
-the Count. Logs are for people and are never meant to be parsed.
+Use the [versioned JSON report](/reference/report/) for automation. Human-readable
+logs can change between releases.
 
 ## Principles
 
-- Batch-native: repositories run concurrently (eight by default) behind one
-  GitHub rate-limit governor.
-- Conditional everywhere: every GET sends a validator when it has one, and
-  GitHub does not count 304 responses against the primary rate limit.
-- No clone unless a lockfile tool needs a working tree. Then a persistent
-  partial clone (`blob:none`) supplies only the files that tool reads.
-- Fail loudly: unknown config fields, unknown managers and unsupported lockfile
-  formats are errors, never silent skips. A file that does not parse at all is
-  skipped with a warning, and warnings stop branch cleanup so nothing is closed
-  by mistake.
+- **Share work across a batch.** Up to eight repositories run concurrently
+  by default, with a shared GitHub rate limit.
+- **Fetch files as needed.** The GitHub API handles discovery. Lockfile tools
+  that need a checkout can use a persistent partial clone.
+- **Keep uncertain branches.** An unreadable manifest produces a warning.
+  The scope of the missing information determines which branches the Count
+  leaves alone during cleanup.
 
 ## Two ways to run
 
-`patchula run` and `patchula lookup` process one batch with a token you supply
-and exit. `patchula serve` is a long-running [GitHub App
-server](/guide/server/): it verifies webhooks, keeps a deduplicated queue, sweeps
-on a cron schedule and keeps every cache warm between batches. Both use the same engine, so a batch
-behaves the same however it started.
+Use `patchula lookup` to report updates or `patchula run` to publish them
+in one batch. The [GitHub App server](/guide/server/) runs the same engine
+on a schedule and in response to webhooks. Use
+[`patchula remote`](/guide/server/#run-from-your-machine) to start a batch
+on the server from your machine.
 
 ### Tokens
 
@@ -71,29 +72,30 @@ behaves the same however it started.
 4. the token of a GitHub CLI signed in with `gh auth login`, read with
    `gh auth token --hostname github.com`
 
-The Count only talks to github.com, so he asks `gh` for that host whatever
-its default host is. If `gh` is not installed, is not signed in, fails, or
+For GitHub API access the Count asks `gh` for github.com regardless of its
+default host. If `gh` is not installed, is not signed in, fails, or
 does not answer within 10 seconds, he carries on without it and the error
 names all four sources. The token is never printed or logged.
 
 ## Working tree or GitHub
 
-With no repository named, `lookup`, `apply` and [`tui`](/guide/tui/) read the
-working tree in the current directory, uncommitted changes included, with the
-same config discovery and file selection as a repository read from GitHub. Like
-a push, it carries tracked files and untracked ones Git does not ignore, so
-anything `.gitignore`, `.git/info/exclude` or the global excludes file ignores,
-such as `node_modules/`, is skipped. A directory that is not a Git checkout is
-read whole, except `.git`, and the config's `exclude` applies either way. To
-read another checkout, `cd` there first. The report names the checkout
-`local/<directory name>`; a directory name that is not a valid repository name —
-it holds a space, `@` or non-ASCII characters, say — is reported as `local/`
-followed by the SHA-256 of the name instead. Lookups still reach the registries.
-`lookup` writes nothing, `tui` writes only the updates you select, and `apply`
-writes every selected update in place.
+| Command | Files read | Where changes go |
+|---|---|---|
+| `patchula lookup` | Current working tree | Report only |
+| `patchula apply` or `patchula tui` | Current working tree | Local files |
+| `patchula lookup acme/my-app` | Default branch on GitHub | Report only |
+| `patchula run` | Default branch of the checkout’s GitHub repository | GitHub |
+| `patchula run --dry-run` | Same GitHub branch as `run` | Preview only |
+| `patchula run --dry-run --dir .` | Local directory with `patchula.pkl` | Preview only |
 
-`run` reads GitHub rather than the working tree, even with `--dry-run`. With no
-repository named, it runs the checkout's GitHub repository: its `origin` remote,
-or its only remote. Pass `--dry-run --dir <DIR>` to plan branches and diffs from
-a local directory instead. To run on a [Count Patchula server](/guide/server/#run-from-your-machine)
-instead of on this machine, use `patchula remote`.
+Without a repository argument, `run` uses the checkout’s `origin` or its only
+remote. To include uncommitted changes, use a working-tree command. For
+`lookup`, [`apply`](/guide/apply/) and [`tui`](/guide/tui/), see
+[local config discovery](/guide/configuration/#where-the-config-lives) if you
+haven’t created a config yet.
+
+Local scans include tracked files and untracked files that Git doesn’t
+ignore. Outside a checkout the Count reads the directory except for `.git`.
+Your `exclude` rules still apply, and lookups still contact registries.
+Reports identify the checkout as `local/<directory name>`. For names that
+aren’t valid repository names the Count uses the SHA-256 of the name instead.

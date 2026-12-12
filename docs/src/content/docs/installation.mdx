@@ -113,3 +113,15 @@ stays up to date across upgrades without needing the `usage` binary.
 `mise run docs:cli` in a checkout also generates `generated/patchula.1`, the
 bash, zsh and fish completions under `generated/completions`, and the [CLI
 reference](/reference/cli/).
+
+## Set up with a coding agent {#agent-setup}
+
+To have a coding agent check for a Renovate config and walk you through
+setup, give it this prompt in your repository.
+
+```text wrap
+Fetch https://raw.githubusercontent.com/sweepies/count-patchula/main/docs/agent-setup.md and follow its instructions to set up Count Patchula for this repository.
+```
+
+The [page index](/llms.txt) lists the docs for agents. To read a page as
+Markdown, append `index.md` to its URL or request `Accept: text/markdown`.

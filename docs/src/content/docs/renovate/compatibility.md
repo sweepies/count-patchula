@@ -180,7 +180,24 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | none, for OS packages in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |
 | JSONata managers, custom datasources | none |
 | `hostRules`, private registries | operator [`registries`](/guide/sources/#private-registries) with basic or bearer credentials, and [`mirrorOf`](/guide/sources/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
-| `registryUrls`, `.npmrc`, uv and Poetry indexes, Gemfile sources, Composer repositories, NuGet sources, Maven and Gradle repositories, Cargo alternate registries and source replacement | npm reads `.npmrc` and `.yarnrc.yml`, and Bun's `bunfig.toml` too, Python takes each package's index from `uv.lock` or `poetry.lock` ([registries](/guide/sources/#package-registries)), and an unrecorded package in a project with a private index fails its lookup instead of guessing; a gem takes the source a plain Gemfile names or the `remote:` its `Gemfile.lock` records, read through its compact index; a PHP package takes the registry `composer.lock` records, else the Composer repositories `composer.json` configures, in Composer's order with `canonical`, `only` and `exclude`, then Packagist, and a VCS or artifact repository it would reach fails the lookup; a NuGet package comes from every v3 feed `nuget.config` gives a restore, merged as NuGet merges configs, or the feeds its `packageSourceMapping` maps it to; a Terraform provider or module on another host comes from that host's registry; Maven and Gradle artifacts come from Maven Central, Google's Maven repository or the Gradle Plugin Portal only when no build file names another repository, and private repositories fail every lookup of that build for now; a crate from an alternate registry is looked up in the sparse index the repository's `.cargo/config.toml` defines for it, and a crate replaced by a source other than a vendored directory fails its lookup; npm, PyPI, Packagist, NuGet, RubyGems and Terraform extractors take a `registry` template; `npmrc` and `npmToken` options have no equivalent |
+| `registryUrls` and project registry settings | [Registry selection by ecosystem](#registry-selection). There is no equivalent to `npmrc` or `npmToken`. |
 | `postUpgradeTasks` | none, on purpose |
 | `gitAuthor` | none; commits are made through the API and signed by GitHub |
 | Merge confidence, abandonment detection, replacement PRs, draft PRs | none |
+
+## Registry selection
+
+Keep credentials in [operator settings](/guide/sources/#private-registries).
+The repository determines which registry a package uses.
+
+| Ecosystem | Where to configure it |
+|---|---|
+| [npm, Yarn and Bun](/guide/sources/#npm-yarn-and-bun) | `.npmrc`, `.yarnrc.yml` and `bunfig.toml` |
+| [Python](/guide/sources/#python) | The package’s recorded index in the project or workspace lock |
+| [RubyGems](/guide/sources/#rubygems) | A literal Gemfile source or `Gemfile.lock` remote |
+| [Composer](/guide/sources/#composer) | `composer.lock` and the ordered repositories in `composer.json` |
+| [NuGet](/guide/sources/#nuget) | Enabled v3 feeds and `packageSourceMapping` |
+| [Terraform](/guide/sources/#terraform) | The host in the provider or module address |
+| [Maven and Gradle](/guide/sources/#maven-and-gradle) | Supported public repositories only |
+| [Cargo](/guide/sources/#cargo) | Sparse alternate registries in Cargo configuration |
+| [Custom extractors](/guide/sources/#custom-extractors) | A `registry` template for supported sources |

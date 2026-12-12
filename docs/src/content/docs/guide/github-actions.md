@@ -2,15 +2,10 @@
 title: "GitHub Actions"
 description: "Run Count Patchula on a schedule with the GitHub Action, for one repository or a whole organization, and the action's inputs."
 ---
-The repository is also a GitHub Action. It installs the Count with mise,
-keeps his cache between runs, and runs `patchula run`. A repository is updated
-when it invites him with a `patchula.pkl` (see [getting
-started](/getting-started/)), or when an organization runner supplies its config
-with `--config-dir`.
-
-For a handful of repositories this is the simplest setup. For more, or for PR
-checkboxes that act straight away, run the [GitHub App server](/guide/server/)
-instead.
+Use the GitHub Action for scheduled batches. It installs the Count with
+mise, restores the cache and runs `patchula run`. Commit `patchula.pkl` in
+each repository or supply configs centrally with `--config-dir`.
+For webhook-driven updates see the [GitHub App server](/guide/server/).
 
 :::caution[Use a GitHub App token]
 Both setups use a GitHub App installation token. Pull requests opened with a

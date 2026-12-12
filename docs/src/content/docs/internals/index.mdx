@@ -5,12 +5,13 @@ description: How the Count is put together, for people working on him.
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-How the Count is put together, for people working on him. None of this is
-needed to use him.
+Start with **Design** to find the crate responsible for a change. Follow a
+repository through **Engine** to see when that code runs.
 
 <CardGrid>
   <LinkCard title="Design" href="/internals/design/" description="The goals, principles and crate layout." />
   <LinkCard title="Engine" href="/internals/engine/" description="How a batch moves from extraction to writes." />
+  <LinkCard title="Running mise" href="/internals/mise/" description="Tool arguments, temporary projects and lockfile verification." />
   <LinkCard title="SQLite cache" href="/internals/cache/" description="HTTP entries, catalogs, freshness and host limits." />
   <LinkCard title="Poller" href="/internals/scheduler/" description="How the server re-reads watched catalogs and OSV queries once for the fleet." />
   <LinkCard title="GitHub client" href="/internals/github-client/" description="REST and GraphQL, conditional requests and the rate-limit governor." />

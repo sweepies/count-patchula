@@ -10,17 +10,14 @@ config](/renovate/migrating/).
 
 ## Where the config lives
 
-The Count reads `patchula.pkl` at the repository root. A repository without
-one is skipped, so nothing happens to a repository that did not ask. That holds
-for `run` and `lookup` on named repositories, `--all-repos` and the server.
+For GitHub runs, commit `patchula.pkl` at the repository root on the default
+branch. This opts the repository in for named lookups and runs, `--all-repos`
+and the server.
 
-The working tree is different, because the person running the command is the
-one asking. `lookup`, `tui` and `apply` with no repository named, in a
-checkout with no `patchula.pkl`, ask at a terminal whether to use the defaults
-for this run, write a starter `patchula.pkl`, or quit. The starter file is
-only `amends "PatchulaConfig.pkl"` and a comment. Without a terminal they fail
-and name the two ways on: `--default-config` for the defaults this run, or a
-committed `patchula.pkl`.
+For a local `lookup`, `tui` or `apply` without that file, an interactive
+terminal offers three choices. Use the defaults once, write a starter file
+or quit. In automation, supply `--default-config` or create `patchula.pkl`
+first. A local `run --dry-run --dir` needs the file.
 
 ```pkl
 // patchula.pkl
@@ -74,36 +71,23 @@ means.
 
 ## Defaults
 
-The [schema](/reference/configuration/) is the complete list. In short, the Count
-starts out cautious:
+A minimal config inherits the [schema defaults](/reference/configuration/).
 
-- every supported manager is selected, each with its own file patterns;
-- versions are pinned exactly, except in Cargo, pyproject, Bundler and Composer,
-  where a built-in rule keeps ranges and moves the lockfile for releases inside
-  them (see [version policies](/guide/versioning/#version-policies)); GitHub
-  Actions (`actionDigests`) and container images and OCI charts
-  (`imageDigests`) are pinned to digests;
-- every update gets its own PR, except that a Pkl package and the other
-  dependencies its GitHub repository ships
-  [share one](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies),
-  with the `dependencies` label and a
-  `chore(deps):` commit prefix (`fix(deps):` for [security fixes](/guide/security/#security-updates-go-first)),
-  and release notes are included;
-- nothing auto-merges, except [reference data](#reference-data) such as CA
-  root bundles, which also skips the release-age wait;
-- dated releases wait 24 hours before they are proposed;
-- at most 10 ordinary update PRs are open at once, with no limit per hour and
-  no schedule window; the rest wait for a slot and are listed on the
-  dashboard. [Security fixes](/guide/security/#security-updates-go-first) skip
-  both limits, though `security.apply` can still hold them, with `active`,
-  `waitHours` or `windows`, so the total can pass 10;
-- a dependency dashboard issue is kept up to date, and `prs { dashboard = false }`
-  turns it off;
-- branches start with `patchula/` and are rebased only when they conflict;
-- installed and vendored dependencies (`node_modules`, `bower_components`,
-  `vendor`), `.git`, and test and example directories (`test`, `tests`,
-  `__tests__`, `__fixtures__`, `fixtures`, `examples`) are excluded, at any
-  depth.
+| Setting | Default behaviour |
+|---|---|
+| Discovery | All managers use their built-in file patterns. |
+| [Versions](/guide/versioning/#version-policies) | Pin exactly. Cargo, pyproject, Bundler and Composer keep ranges and move the lock for in-range releases. |
+| Digests | Pin actions (`actionDigests`), images and OCI charts (`imageDigests`). |
+| [Release age](/guide/lookup-policy/) | Wait 24 hours for dated releases. |
+| [Branches](/guide/pull-requests/) | Use `patchula/` and rebase on conflicts. Updates usually get separate PRs. Pins and [Pkl packages](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies) can share branches. |
+| PR contents | Include release notes, label `dependencies` and prefix commits with `chore(deps):` or `fix(deps):` for security fixes. |
+| [Limits](/guide/pull-requests/#limits-and-holds) | Up to 10 ordinary PRs open at once, no hourly cap or schedule window. [Security fixes](/guide/security/#security-updates-go-first) bypass the caps but still follow `security.apply`. |
+| [Auto-merge](/guide/auto-merge/) | Only [reference data](#reference-data) such as CA root bundles, which also skips the age wait. |
+| [Dashboard](/guide/dashboard/) | Enabled. Set `prs { dashboard = false }` to turn it off. |
+
+The Count excludes `node_modules`, `bower_components`, `vendor`, `.git`,
+`test`, `tests`, `__tests__`, `__fixtures__`, `fixtures` and `examples`
+at any depth.
 
 ## Rules
 

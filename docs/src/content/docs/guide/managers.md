@@ -2,18 +2,14 @@
 title: "Managers"
 description: "Every package manager Count Patchula supports, the files each one reads, and the lockfiles it regenerates."
 ---
-A manager finds dependencies in one kind of file and knows how to edit them.
-Every manager is on by default; `managers` in your config replaces the list,
-a `files` entry adds paths to one manager's built-in file patterns, and
-`exclude` leaves paths out.
+Managers recognise dependency files and edit version declarations.
+All are enabled by default. Set [`managers`](/guide/configuration/#choosing-files-and-managers)
+to replace the list, `files` to add patterns or `exclude` to omit paths.
 
-Edits are surgical. Each dependency is extracted with the exact byte range of
-its version, and an update rewrites those bytes and nothing else, keeping your
-quoting, comments and formatting. A YAML value is read as written: a plain
-`tag: 1.10` is the tag `1.10`, not the number 1.1. A new plain YAML value stays
-unquoted only when YAML reads it back as the same text; otherwise it is
-written in double quotes, so `tag: 1.9` becomes `tag: "1.10"` and `version: 2`
-becomes `version: "3"`.
+For scalar edits the Count replaces only the version’s bytes, preserving
+comments and surrounding formatting. He quotes new YAML values when
+necessary to keep their meaning. For example, `tag: 1.9` can become
+`tag: "1.10"` so the tag survives a YAML round trip.
 
 | Manager | Files | Lockfile the Count regenerates |
 |---|---|---|
@@ -45,7 +41,7 @@ becomes `version: "3"`.
 | `gitlabci-include` | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
 | `nix` | `flake.lock` beside a `flake.nix` | `flake.lock` |
 | `apm` | `apm.yml`, `apm.yaml` | `apm.lock.yaml` |
-| `pkl` | `*.pkl`, except the root `patchula.pkl` | |
+| `pkl` | `*.pkl` except the root `patchula.pkl`, and `PklProject` | `PklProject.deps.json` |
 | `regex` | whatever your [extractors](/guide/configuration/#custom-extractors) select | |
 
 Lockfiles provide the current version where they exist. Their transitive
@@ -70,65 +66,49 @@ file, and let members refer to it:
 | pnpm, Yarn 4, Bun | `catalog` and `catalogs` in the workspace root's `pnpm-workspace.yaml`, `.yarnrc.yml` or `package.json` | `"foo": "catalog:"`, `"foo": "catalog:name"` |
 | NuGet | `PackageVersion` in the nearest `Directory.Packages.props` | `PackageReference` with no version |
 
-The edit goes to the root entry, and one edit moves every member that refers
-to it. So the root entry decides: its rules choose the target, the branch
-and the group, and a member's own rules never split it onto a branch of its
-own. The PR's table names the root and each member in one row, and the
-root entry's lockfile is regenerated with it; a lockfile beside a member is
-not, and a Cargo wait comes from the root entry's rules. When the root entry gets
-no update, because its rules turn it off or its target is held back, no
-member moves either. A member that declares its own version (a plain
-requirement in Cargo or `package.json`, `VersionOverride` in a project)
-keeps it and is updated on its own. `patchula apply` edits the same way: a
-file that holds both the root entry and a member reference changes only at
-the root entry.
+The root entry controls version selection, grouping, branch naming and
+any Cargo wait. One edit moves all linked members. The PR lists them
+together and regenerates the root lock. A held or disabled root holds
+its members too. A member with its own version or `VersionOverride`
+updates independently. `patchula apply` follows the same rules.
 
-pnpm and Bun read a nested workspace's catalogs differently depending on
-where they run. Take a folder that an outer workspace's globs cover and
-that defines a workspace and catalog of its own. Run from the outer root,
-the tool uses the outer catalog, and pnpm warns that the nested
-`pnpm-workspace.yaml` does not apply. Run from inside the folder, it uses the
-folder's own catalog. The Count takes the view from the outer root: a
-`catalog:` specifier in that folder moves with the outer catalog's entry,
-and the folder's own catalog entries are updated where they are declared.
+For nested pnpm and Bun workspaces the Count resolves member references
+from the outer workspace, as the tools do when run there. A nested
+catalog’s own definitions still update where declared.
 
-Gradle version catalogs, and Maven `${property}` versions defined in the
-same POM, are dependencies where they are declared; a build script's
-`libs.` accessor is not read. A Maven property defined in a parent POM is
-not followed, so a child POM version that names one is left alone. Go
-workspaces and uv workspaces keep no versions for their members.
+Gradle catalogs and Maven properties in the same POM update at their
+definitions. The Count skips Gradle `libs.` accessors and references to
+properties defined in a parent POM. Go and uv workspaces don’t hold member
+versions centrally.
 
 ## JavaScript
 
-`npm` covers dependencies, devDependencies, peers, optional dependencies,
-aliases (`npm:pkg@^1`), nested overrides, resolutions and `packageManager`.
-Only a version, range or dist-tag names a registry version. Everything else
-is left alone, since the package of that name on the registry may be someone
-else's: `workspace:`, `file:`, `link:`, `catalog:`, `portal:`, `patch:` and
-the other local protocols, `github:`, `gitlab:`, `bitbucket:`, `gist:`, git
-and tarball URLs, any other `scheme:`, the `owner/repo` GitHub shorthand,
-paths and `.tgz` files. Catalogs are
-dependencies where they are declared: `catalog` and named `catalogs` in
-`pnpm-workspace.yaml`, `.yarnrc.yml` for Yarn 4, and the root `package.json`
-for Bun. A `catalog:` specifier refers to the catalogs of its workspace
-root, as each tool finds it, and
-[moves with it](#declarations-kept-at-a-root). pnpm reads only the
-`pnpm-workspace.yaml` of the outermost folder whose own `packages` cover the
-member, and Bun only the `package.json` of the outermost folder whose own
-`workspaces` cover it: in neither tool does a member's own definition add
-its folders to the root's workspace. Yarn, whose workspaces may list
-workspaces of their own, reads the `.yarnrc.yml` at the project root they
-lead up to and any above it, the nearest one listing the package winning. A
-catalog file inside a member is ignored, and one the Count cannot parse
-leaves every specifier it could decide unlinked. A specifier that two tools'
-catalogs both list refers to neither. `.nvmrc` and `.node-version` pin Node; aliases such as
-`lts/*` are not versions. `.npmrc`, `.yarnrc.yml` and Bun's `bunfig.toml`
-name each package's [registry](/guide/sources/#package-registries).
+The `npm` manager handles `package.json` when both `npm` and `bun` are on.
+It reads dependencies, development, peer and optional packages, npm aliases,
+nested overrides, resolutions and `packageManager`. Registry lookups need a
+version, range or dist-tag. Local protocols, paths, Git references, tarballs
+and repository shorthands stay untouched.
 
-When both `npm` and `bun` are enabled, `npm` owns `package.json` so nothing is
-updated twice. Binary `bun.lockb` is not regenerated: Bun rewrites it in
-place, but the Count writes text files only, so an update beside one holds
-as lockfile-pending. Switch to text `bun.lock`.
+### Where to edit a catalog version
+
+A `catalog:` reference [moves with its root entry](#declarations-kept-at-a-root).
+Edit the package in the owning `catalog` or named `catalogs` table.
+
+| Tool | Catalog location |
+|---|---|
+| pnpm | `pnpm-workspace.yaml` in the outermost workspace whose `packages` include the member |
+| Bun | `package.json` in the outermost workspace whose `workspaces` include the member |
+| Yarn 4 | `.yarnrc.yml` at or above the project root. The nearest definition wins. |
+
+Yarn follows nested workspaces. In pnpm and Bun a member’s own workspace
+list cannot extend its parent’s coverage. A member-local catalog, an
+unreadable catalog or competing tools defining the same reference can
+leave it unlinked.
+
+For Node, use a version in `.nvmrc` or `.node-version`. Aliases such as
+`lts/*` are skipped. Check [registry selection](/guide/sources/#npm-yarn-and-bun)
+for scoped packages. For Bun, switch from binary `bun.lockb` to text
+`bun.lock` to allow lockfile updates.
 
 ## GitHub Actions
 
@@ -261,133 +241,11 @@ are not updated.
 
 ## mise
 
-Strings, arrays, version tables and `.tool-versions`. A task's own `tools`
-are read too: under `[tasks.<name>]` in a configuration, in a
-TOML task file, and in a file task's `#MISE tools={...}` header (any line
-`#MISE`, `# [MISE]`, `// MISE`, `-- MISE` or `:: MISE`, as mise reads it). A
-config's task files are the ones it includes with `task_config.includes`, by
-file, glob (`tasks/*.toml`) or directory (its files at any depth), or, when it
-includes none, every file in mise's default task directories beside it
-(`mise-tasks`, `.mise-tasks`, `.mise/tasks`, `.config/mise/tasks`,
-`mise/tasks`); names starting with `.` are skipped, as mise skips them. Include
-paths resolve component by component, as the filesystem does: `dir/../tasks.toml`
-reaches `tasks.toml` only when `dir` is a directory, while `file.toml/../tasks.toml`
-and `file.toml/` match nothing, as they do for mise. A symlink anywhere on the
-path, or a glob with `..` after a named folder (`tasks/../*.toml`), is a form the Count does not reproduce and
-fails the affected task tools rather than guessing. In a
-TOML task file every top-level table is a task, so a table named `tools` is a
-task, not the tool section. mise reads a task's tool as a version or a table
-with one of `version`, `path`, `prefix` or `ref`; anything else, such as a
-list of versions, makes mise drop a file task's whole `tools` and refuse a
-TOML task file or a config whole; a file task's header entry that does not
-parse as TOML, such as `#MISE depends=[` cut short by a line of code, makes
-mise refuse every task. The Count reads none of their tools
-either. mise merges a file task's header entries into one table before it
-reads them, and so does the Count: a later entry's tool replaces an earlier
-one's (`#MISE tools.jq = "1.8.0"` after `#MISE tools.jq = "1.7.1"` leaves only
-1.8.0), a tool table split over entries keeps every key, and the last
-`extends` names the template. A task file several configurations include is
-read by mise run beside each of them as that configuration's, so its task
-tools lock in the lockfile of every one.
-
-The Count reads every configuration mise reads tools from, under every name
-mise reads one by (see [mise lookups](/guide/sources/#mise-lookups)):
-`mise.toml`, `.mise.toml` and `.config/mise.toml`, `config.toml` in a
-`mise/`, `.mise/` or `.config/mise/` folder, `.config/mise/mise.toml`, the
-`conf.d/` fragments of those folders, and the environment configurations of
-each, such as `mise.ci.toml` and `.config/mise.ci.toml`. mise reads an
-environment configuration only under `MISE_ENV`; the Count reads them all,
-since each is one a run uses, and each is locked in its own `mise.<env>.lock`
-([lockfiles](/guide/lockfiles/)). A local configuration (`mise.local.toml`,
-`mise.ci.local.toml`, any name with `.local.`) is left out: mise reads it, but
-it is each checkout's own and not committed. `.miserc.toml` holds settings,
-not tools. The task files a configuration includes are read wherever they
-are, and those in the default task directories when it includes none. A
-`mise` entry of [`files`](/guide/configuration/#choosing-files-and-managers)
-adds the files it lists to these, such as a tool list mise never loads (see
-[mise lookups](/guide/sources/#mise-lookups)); every configuration and task
-file above is still read. `exclude` leaves out any of them.
-
-A configuration's top-level `include` names files mise merges into it. The
-Count follows each local one: a literal path relative to the folder that
-holds the configuration, to a file in the repository. The tools of an
-included file are tools of the configuration that includes it. An update
-edits them in the included file, and mise locks them in that configuration's
-lockfile, where the Count relocks them. When several configurations include
-one file, a tool there belongs only to those that leave its declaration live:
-a configuration that declares the tool itself, under any spelling (`nodejs`
-for `node`), or includes a later file that does, keeps its own, so the
-included declaration is neither relocked in its lockfile nor checked against
-its settings. mise takes only some keys in an
-included file (`tools`, `env`, `vars`, `hooks`, aliases, `plugins`, `wrappers`
-and `bootstrap`) and refuses the configuration over any other, such as
-`[settings]`, tasks or a further `include`. When an `include` cannot be
-followed, every tool the configuration governs fails its lookup, naming the
-include (see [mise lookups](/guide/sources/#mise-lookups)).
-
-`monorepo_root = true` (or the deprecated `experimental_monorepo_root`)
-makes one configuration the monorepo root, and `[monorepo] lockfile = true`
-locks listed project configurations in the root lockfile. The Count follows
-`config_roots` literal paths and `*` globs component by component, never
-through a symlink. `./packages/*` and `packages/*` name the same projects.
-An entry with `**`, `?` or `[` fails the affected lookups
-closed. This reproduction does not depend on the
-directory mise happens to run from: where mise's cwd-dependent union would
-put a project's tools in doubt, as for a project no `config_roots` entry
-covers, the affected tools fail their lookups rather than locking in the
-wrong file. A missing root, a path that leaves the repository, a symlink on
-the way, nested monorepo roots, and competing monorepo declarations fail
-closed for the same reason.
-
-The Count follows one level of task templates. A template's tools lock with
-the task that names it in `extends`. For `mise.lock` he resolves templates
-without an environment. For `mise.ci.lock` he uses the nearest definition
-visible under `MISE_ENV=ci`, with a CI definition taking precedence over
-a base definition in the same directory. Each task's configuration governs
-the template's tools too. Options on the tool in its `[tools]` hierarchy, or a task
-include there the Count does not follow, fail the template tool's lookup. mise's chaining of one
-template to another, a template a task file itself defines, and a task's
-reference to a template nothing defines are not reproduced; their tools fail
-closed rather than taking a colocated `mise.lock` by default.
-
-The Count asks mise
-itself for each tool's versions (`mise ls-remote --json`), so a tool is found
-wherever mise finds it: a short registry name such as `jq`, or an identifier for
-any backend that reads release metadata (`aqua`, `github`, `gitlab`,
-`forgejo`, `packslip`, `npm`, `pypi`, `cargo`, `go`, `gem`, `dotnet`,
-`conda`, `spm` and `core`). That includes every form of
-packslip source: `packslip:owner/repo`, `packslip:github.com/owner/repo`, a
-tool inside a monorepo (`packslip:github.com/owner/repo/tools/name`) and a
-tool on a publisher's domain. An existing `mise.lock` is regenerated with the
-update. mise runs in a [sandbox](/guide/sources/#mise-lookups), with the
-Count's own pinned mise and none of your configuration. A package tool that
-your mise configuration's `[env]` or `[settings]` sends to another registry,
-index or proxy fails its lookup rather than being looked up on the public
-registry, and the configuration's other tools update as usual (see [package
-backends](/guide/sources/#package-backends-and-the-projects-settings)).
-
-A tool's options, in its table (`rust = { version = "1.100.0", profile =
-"minimal" }`) or in brackets on its name
-(`"github:org/tool[bin=tool]"`), go to mise with the lookup, so it lists
-versions the way it installs them, `api_url` and `version_list_url`
-included. Some tools are refused for safety (plugin backends, Git-ref
-installs); see [mise lookups](/guide/sources/#mise-lookups).
-
-The options stay out of the tool's branch name: `"github:org/tool[bin=tool]"`
-updates on `patchula/github-org-tool-1.x`. The same tool with options that
-only change how mise installs it (`os`, `depends`, `postinstall`, `lazy`,
-`lazy_bins`, and Rust's `profile`, `components`, `targets` and
-`mr_boxington`) shares the plain tool's branch, so `rust = "1.100.0"` in one
-file and `rust = { version = "1.100.0", profile = "minimal" }` in another
-move to 1.100.1 in one PR. Any other option can change which versions mise
-lists, so the same tool with other options gets a branch of its own, whose
-name keeps its options.
-
-`http:` and `s3:` tools without `version_list_url` (or `version_prefix` for s3,
-also per platform under `platforms`) are skipped with a reason, not looked up:
-mise lists their versions only from those options, so there is nothing to
-ask. They are not counted as lookup
-failures.
+The `mise` manager reads base and environment configurations, included
+tools, tasks, templates and `.tool-versions`. A shared declaration can
+update several lockfiles. See [Updating mise tools](/guide/mise/) for a
+worked example, configuration names, precedence and monorepo rules.
+For registry and backend selection, see [mise lookups](/guide/sources/#mise-lookups).
 
 ## Cargo, Go and Terraform
 
@@ -494,27 +352,19 @@ When `apm.lock.yaml` sits beside `apm.yml`, the Count refreshes it with
 
 ## Pkl
 
-`pkl` reads the `package://` URIs in the `amends`, `extends`, `import` and
-`import*` clauses and `import(…)` expressions of [Pkl](https://pkl-lang.org/)
-modules. Comments and imports inside other strings are ignored. The
-repository's own `patchula.pkl` is not read: its imports must already be local
-modules.
+The `pkl` manager reads literal `package://` URIs in `amends`, `extends`,
+`import`, `import*` and `import(…)`. It ignores comments, imports embedded
+in strings and the repository’s `patchula.pkl`, which requires local imports.
 
-`.pkl` is also the extension of Python pickles and of the Git LFS pointers
-that stand for large ones. A `.pkl` file that is not text or is over 1 MiB is
-left out unread, and one that never writes `package:` imports nothing and is
-not parsed. None of these fails the repository's scan, as an unreadable file
-other managers select does, or turns off auto-merge and branch cleanup, as a
-warning does. A `.pkl` file that writes `package:` but is not valid Pkl is
-skipped with a warning.
+Python pickles and Git LFS pointers can share the `.pkl` extension. The
+manager skips binary files, files over 1 MiB and files without `package:`.
+Invalid Pkl containing `package:` produces a warning.
 
-A package is named by its URI without `package://` and the version, and looked
-up in the `pkl` [source](/guide/sources/) under the semver scheme, which Pkl
-requires of package versions. Pkl reads a package from any host: it fetches
-the metadata of `package://<host>/<path>@<version>` from
-`https://<host>/<path>@<version>`. No host lists a package's versions, so the
-Count reads them from the GitHub releases that publish the package. Three URI
-forms name that repository themselves:
+### Match a package to its releases
+
+Pkl fetches metadata by version over HTTPS. The Count discovers available
+semantic versions through GitHub releases. These URI forms identify the
+publishing repository directly.
 
 | Package URI | Repository | Release tags |
 |---|---|---|
@@ -522,60 +372,35 @@ forms name that repository themselves:
 | `package://pkg.pkl-lang.org/github.com/<owner>/<repo>/<name>@<version>` | `<owner>/<repo>` | `<name>@<version>` |
 | `package://pkg.pkl-lang.org/<project>/<name>@<version>` | `apple/<project>` | `<name>@<version>` |
 
-`pkg.pkl-lang.org` sends every bare project path to an Apple repository, so
-the last form is looked up there. Only a package's own tags count, so the
-packages of one repository, such as `pkl.toml` and `k8s.contrib` in
-`apple/pkl-pantry`, are separate packages with branches of their own.
+Each package uses its own tags, so `pkl.toml` and `k8s.contrib` from
+`apple/pkl-pantry` have independent release histories.
 
-A release URI writes the version twice, in the tag and after the `@`. Its
-package keeps the tag's spelling with `%version%` in place of the version:
-`package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0` is the package
-`github.com/jdx/hk/releases/download/v%version%/hk` at `2.9.0`, and an update
-writes both copies, to `v2.11.1/hk@2.11.1`. Any other tag of that spelling
-counts as a release, so a tag such as `v2.12.0-final` reads as the prerelease
-`2.12.0-final`, which a stable version is not updated to.
+For a GitHub asset URI the version appears twice. Updating
+`package://github.com/jdx/hk/releases/download/v2.9.0/hk@2.9.0` changes
+both the tag and the suffix, preserving the `v`. The package key uses
+`github.com/jdx/hk/releases/download/v%version%/hk`. The usual
+[prerelease rules](/guide/lookup-policy/) apply.
 
-Any other URI, on any host, is the package as written, such as
-`pkl.example.com/team/lib` for `package://pkl.example.com/team/lib@1.2.0`.
-The Count reads the metadata of the declared version, and its
-`packageZipUrl` names the repository: an asset of the GitHub release
-`https://github.com/<owner>/<repo>/releases/download/<tag>/…` whose tag holds
-the version once gives `<owner>/<repo>` and tags spelled like `<tag>`. A
-release counts only once the host serves metadata for it at
-`https://<host>/<path>@<version>`, describing that very version, so a host
-that lags behind its releases is never ahead of what Pkl can import. A
-package whose metadata downloads from anywhere else has no versions the
-Count can list, and its lookup fails with that reason. Only the version
-after the `@` is written; a tag elsewhere in the path stays as it is, and a
-release must be served at the path with only that version changed. Operator
-[credentials](/guide/sources/#private-registries) go only to a host an
-operator entry covers.
+For another host the Count checks the declared version’s `packageZipUrl`.
+It must identify a GitHub release asset with the version appearing once
+in its tag. The host must serve matching metadata at the new version’s
+URL before an update can proceed. Only the suffix after `@` changes.
+[Operator credentials](/guide/sources/#private-registries) apply only to
+covered URLs.
 
-A URI that pins a checksum, `@1.0.0::sha256:<hex>`, is updated with the new
-version's checksum: the SHA-256 of the metadata the host serves for it, which
-Pkl checks the metadata it downloads against. Its releases are checked on the
-host the same way, and a release without a checksum is never proposed.
+A `::sha256:` pin requires the new metadata’s SHA-256. The Count skips
+invalid checksums (use 64 lowercase hex digits), non-semantic versions,
+escaped URIs, text blocks, user information, non-DNS hosts and query
+strings. Paths permit letters, digits and `._+@-` in each segment.
 
-Rules select these dependencies by the source `pkl`, not `github-releases` as
-in Renovate, by the package above, or by the dependency name, which is the
-package's own name: `hk`, so `dependencies { "hk" }` selects it.
-
-These URIs are skipped:
-
-- a host that is not a DNS name with an optional port, such as an IP
-  literal in brackets or one with user information;
-- a path with a query, an escape, or characters other than letters, digits
-  and `._+@-`;
-- a checksum other than `sha256:` and 64 lowercase hex digits, which Pkl
-  rejects too;
-- a version that is not a semantic version;
-- a URI written with escapes or as a text block.
+For rules use source `pkl`. Select a package by URI without the
+`package://` prefix and version, or use its dependency name, for example
+`dependencies { "hk" }`.
 
 ### PklProject
 
-A `PklProject` declares a project's packages in `dependencies`. The project
-is a Pkl module, and the Count never evaluates a repository's Pkl, so he
-reads the dependencies from its text, in this form only:
+The manager reads a `PklProject` as text. Declare package URIs as literal
+strings in a single `dependencies` block.
 
 ```pkl
 amends "pkl:Project"
@@ -589,29 +414,16 @@ dependencies {
 }
 ```
 
-Each entry's `uri` is a package URI, read and updated as above. A
-`checksums` block pins the SHA-256 of the package's metadata, which Pkl
-checks, and takes the place of a `::sha256:` checksum, which Pkl refuses in
-a project's URI. An update writes the new version's checksum into the block,
-and is never proposed without one. The rest of the project, such as its
-`package` section or `evaluatorSettings`, is not read and may hold anything.
+Pin metadata in a `checksums` block. The Count updates that value with the
+URI and requires a checksum for the new version. Other project sections,
+including `package` and `evaluatorSettings`, can contain arbitrary Pkl.
 
-A project is skipped whole, with the reason, when its dependencies cannot be
-read without evaluating it: it amends a module other than `pkl:Project`,
-which may declare dependencies of its own, or `dependencies` holds anything
-but entries of the form above with plain strings, such as a computed URI,
-a spread, a generator or a second definition. These entries are skipped one
-by one:
+A different parent module, computed URI, spread, generator or duplicate
+dependency block makes the entire project ambiguous. The Count skips
+individual local imports, invalid package URIs, URI fragments, inline
+`::sha256:` pins and escaped or multiline strings.
 
-- a local dependency, `["lib"] = import("../lib/PklProject")`: its lock
-  entry and its packages come from the other project's own `package` section
-  and dependencies, which the Count does not read;
-- a URI with a `::sha256:` checksum or a fragment, which Pkl refuses there;
-- a URI or checksum written with escapes or as a text block;
-- what a module's package URI is skipped for.
-
-When `PklProject.deps.json` sits beside the project, the Count regenerates
-it with `pkl project resolve`; see [lockfiles](/guide/lockfiles/#pkl).
+A committed `PklProject.deps.json` is [regenerated with Pkl](/guide/lockfiles/#pkl).
 
 ### Pkl packages move with their repository's other dependencies
 

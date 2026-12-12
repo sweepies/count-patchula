@@ -103,12 +103,13 @@ On top of that, each tool keeps the rule like this:
   passes the lookup's checks before mise starts. Lookups run in mise's safe
   mode, so a template in a tool's options runs nothing. `mise lock` reads only
   what the Count wrote, in a directory of its own in the system's temporary
-  directory, apart from the run's checkout and driver. That is: a copy of the
-  repository's mise files in which each configuration keeps `[tools]`,
-  `monorepo_root`, `[monorepo]`'s `config_roots` and `lockfile`,
-  `[task_config]`'s `includes` and each task's `tools`, a TOML task file keeps
-  each task's `tools`, a file task keeps a `#MISE tools` header and no body,
-  and local configurations, `.miserc.toml` and `.tool-versions` are left out.
+  directory, apart from the run's checkout and driver. The
+  [temporary project](/internals/mise/#build-a-temporary-project) keeps
+  selected `[tools]`, `monorepo_root`, `[monorepo]`’s `config_roots` and
+  `lockfile`, and `[task_config]`’s `includes`. Tasks retain their tools
+  and `extends` names, and templates retain their tools. File tasks keep
+  the relevant headers without a body. Local configurations, `.miserc.toml`
+  and `.tool-versions` stay out of the copy.
   A configuration's top-level `include` is never written, and neither is a
   file one names: safe mode reads no `include`, so the Count writes the
   `[tools]` of each local file it follows into the configuration that

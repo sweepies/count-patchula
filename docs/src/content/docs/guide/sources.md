@@ -28,8 +28,9 @@ manager, and rules can select by it.
 
 ## Fetching less
 
-Every response is stored with its validators, and every repeat request is
-conditional. Unauthenticated registries honour their declared `max-age`. Go proxy
+When a cached response has a validator, the Count can revalidate it with a
+conditional request. Registry responses can also stay fresh for their declared
+`max-age`. Go proxy
 lists, OCI tag pages and OCI referrers lists get a one-hour local freshness
 floor, even when they carry an ETag or Last-Modified
 (`http.goFreshnessSecs` and `http.registryFreshnessSecs` in the
@@ -58,225 +59,87 @@ unchanged head. Webhook invalidation or periodic reconciliation covers that.
 
 ## mise lookups
 
-A `mise` dependency's versions are what `mise ls-remote --json --prerelease
-<tool>` prints, so every backend mise reads release metadata from works, and
-the Count keeps no copy of mise's registry or backend rules. mise lists a
-version, its date, whether it is a prerelease and, for GitHub-hosted tools, a
-release URL. Backends leave out what they do not know: Node lists a date only,
-and some `go:` versions have no date and so no release-age wait. Prereleases
-are listed, and the Count's [prerelease rules](/guide/lookup-policy/) decide
-whether to offer them. A version mise marks `prerelease`, such as a GitHub
-release flagged as one, counts as a prerelease even when it looks stable, just
-as it does for `github-releases`.
+The Count runs `mise ls-remote --json --prerelease <tool>` using his
+[pinned mise](/guide/lockfiles/#the-tool-store). The bundled registry
+snapshot maps short names to backends. The running binary supplies versions,
+release dates and links when the backend knows them.
 
-The Count runs mise the way he runs the lockfile tools, and more strictly:
+Use a short name like `jq` or a backend such as `aqua`, `github`, `gitlab`,
+`forgejo`, `packslip`, `npm`, `pypi`, `cargo`, `go`, `gem`, `dotnet`, `conda`,
+`spm` or `core`. Packslip accepts `owner/repo`, `github.com/owner/repo`,
+a nested tool path or a publisher’s domain. For declaration syntax and
+lockfiles, see [Updating mise tools](/guide/mise/).
 
-- With his own pinned mise from the [tool
-  store](/guide/lockfiles/#the-tool-store), not yours.
-- From a new, empty directory for each lookup, with a scratch `HOME` and
-  nothing inherited from the Count's environment. mise loads no configuration
-  (`MISE_NO_CONFIG`), env templates (`MISE_NO_ENV`) or hooks
-  (`MISE_NO_HOOKS`), so neither your global configuration nor a repository's
-  `mise.toml` can apply.
-- In mise's safe mode (`MISE_SAFE`), so a template in a tool's options can
-  use functions such as `os()` but cannot run a command or read a file.
-- With the tool's options passed on as mise reads them, in brackets on the
-  tool argument: the options in its table, sorted and written one way, or the
-  brackets on its name as written (an entry with both is refused). mise
-  applies them as it does when it installs; nothing installs, so options that
-  only matter then never run. mise does not merge a tool's options across
-  configuration files (the highest-precedence file's entry replaces the
-  others whole), so each entry goes with its own. Every version in an array
-  goes with the first one's options, as mise lists the tool with them. A
-  task's tool is refused when its table has options or when the matching
-  `[tools]` entry has options in brackets or a table. mise layers the two
-  by version in a way the Count does not reproduce. The check follows tool
-  aliases, so options for `nodejs` count for a task requesting `node`.
-  Brackets on the task tool's own name are part of the tool and pass.
-- With tool names and options validated first: no leading `-` in the name or
-  in any option key or string value, no `@` outside an npm scope, no
-  `@version` selector, length limits, and options only in the Count's own
-  form (`key="value"` pairs joined by `,`) or mise's plain `key=value` one,
-  whose values must not read as numbers, booleans or dates.
-- With options that point mise at any host followed, apart from cloud
-  instance-metadata endpoints: a URL whose host is, or resolves to, a
-  link-local address (169.254.0.0/16, fe80::/10), AWS's `fd00:ec2::254`,
-  `metadata.google.internal` or `metadata` is refused, since those hand out
-  the credentials of the machine the Count runs on and the answer would
-  become versions in a pull request. A host that does not resolve is refused
-  too. mise resolves the name again and follows redirects, so a host that
-  changes its answer or redirects there is not caught; block the metadata
-  endpoint in the network where that matters.
-- With no AWS credentials for mise's s3 backend: no `AWS_*` variable is
-  inherited, its config and credential files are in the scratch home, and
-  `AWS_EC2_METADATA_DISABLED` stops it fetching the machine's own.
-- With the backends `asdf` and `vfox` disabled (`MISE_DISABLE_BACKENDS`), and
-  names for them refused before mise starts. A backend prefix mise does not
-  know fails in mise, which runs no plugin for it. Nothing installs during a lookup
-  (`MISE_AUTO_INSTALL=0`). [`mise lock`](/guide/lockfiles/) runs with the
-  same backends disabled and the same name and option checks, including the
-  instance-metadata one, on every tool it locks.
-- With a GitHub token as `MISE_GITHUB_TOKEN`, only when he talks to
-  github.com, and no other credential: mise's `gh` login, credential command
-  and Git credential helper lookups are off. As a GitHub App (`patchula serve`,
-  `--all-repos` with App credentials, or an Action run on several
-  repositories) the token is a read-only one he mints for the repository the
-  lookup is for, so a repository's `mise.toml` sees only that repository and
-  public tools, never another private repository the App can read. Release
-  notes for a mise tool look it up the same way. With a
-  personal token, or the token of an Action run on its own repository, mise
-  gets that token. A tool's options can send mise elsewhere (`api_url` for a
-  GitHub Enterprise server, say), and the token goes with them, as it does
-  when mise installs the tool: it is the token of a repository whose own
-  entry wrote those options, never another's.
-- With a three-minute limit per lookup and at most four running at once.
+- **Options.** A tool’s table options or bracketed options travel with the
+  lookup, including `api_url` and `version_list_url`. Each declaration has
+  its own options. An array uses the first version’s options for listing.
+- **Release policy.** [Prerelease rules](/guide/lookup-policy/) apply to
+  versions marked as prereleases even when the version looks stable.
+  Versions without dates, including some `go:` releases, have no age wait.
+  The Count skips versions he cannot order and reports unclassifiable pins.
+- **Node LTS.** A separate `mise ls-remote node lts` supplies the LTS line.
+  If it fails or returns nothing, only LTS users see the problem.
+- **Release notes.** When the listing lacks a release URL, the Count can
+  find the upstream repository through npm, PyPI or crates.io. Without
+  a repository there are no notes.
+- **Caching.** Listings last an hour per tool, options, mirror and access
+  scope. Public data can be shared. A private repository’s own releases
+  and uncertain sources such as tools with options stay repository-scoped.
+  A manual retry or failed lookup triggers a fresh request.
 
-What happens to a listing:
-
-- It is cached for an hour, per tool, options, mirror setting and who may
-  see it. A tool released from another repository, or from a package
-  registry, lists public data, which every repository shares. A tool released
-  from the repository itself, or one whose source the Count cannot tell (a
-  `go:` or `http:` tool, or any tool with options) in a private repository,
-  is listed for that repository alone. A listing made without a token is
-  public. A manual retry, or a failed lookup, asks mise again.
-- The Node LTS line comes from `mise ls-remote node lts`. When that listing
-  fails or is empty, the catalog stays whole without LTS evidence, so only a
-  dependency on the LTS channel reports it.
-- A tool installed from a Git ref (`cargo:` with a Git URL) lists only `HEAD`,
-  which the Count reports as having no release versions.
-- Any other listing is kept. Versions that do not order are never proposed, and
-  a pin that does not order is reported as one the Count cannot classify.
-- Where there is no release URL, release notes find a tool's repository from
-  the backend mise picks for it when that is npm, PyPI or crates.io. A tool
-  whose listing and backend name no repository has no release notes.
+The [mise runner](/internals/mise/) uses a clean environment, safe mode and
+no plugin backends. It installs nothing during lookup. Tool options can
+change where requests go, including requests carrying the GitHub token.
+With App credentials the Count uses a read-only token for the requesting
+repository. With a personal token, mise receives that token. Review
+[credential handling](/internals/mise/#check-arguments-and-credentials)
+before enabling custom endpoints.
 
 ### Package backends and the project's settings
 
-The sandbox lists versions without the project's configuration, but mise
-installs a tool with it. A tool whose backend installs from a package
-registry (`npm`, `pypi` and `pipx`, `cargo`, `gem`, `go`, `dotnet`,
-explicitly or through mise's registry, as `aws-cdk` is `npm:aws-cdk`) fails
-its lookup where the project's configuration may send it to another
-registry, index or proxy: the Count never looks it up on the public
-registry instead, where the same name may be someone else's package. Of
-the project's own files only NuGet feeds
-other than nuget.org's, in the tool's folder, above it or below it, move a
-tool. mise 2026.12.0 runs every other installer outside the project: npm
-tools install in the tool's own folder (its embedded aube, aube's binary,
-Bun) or globally (npm, pnpm), and uv, pipx and `cargo install` run in the
-tool's install folder, where uv's tool commands read only user and system
-configuration, pip has no project configuration and Cargo reads no
-`.cargo/config.toml` of the project. So the project's `.npmrc`,
-`.yarnrc.yml`, `bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and
-`.cargo/config.toml` move no tool.
+A lookup runs without the project’s configuration. If that configuration
+could send an install to another registry, index or proxy, the Count
+refuses the affected lookup. Otherwise he could propose a public package
+with the same name. Maintenance leaves that tool’s lock entry in place.
 
-A variable in a mise configuration's `[env]` moves a tool only when it can
-change where that tool comes from, for the installers that see `[env]`:
-`PIP_*`, `UV_*` and `PIPX_*` for pypi and pipx tools, `CARGO_*` for cargo,
-`GEM_*` and `GEMRC` for gem, `NUGET_*` and `DOTNET_*` for dotnet, `GO*` for
-go, `GIT_*` for spm, and the homes each reads its user configuration from;
-`PYTHON_BUILD_DEFINITIONS`, `PYTHON_BUILD_ROOT`, `RUBY_BUILD_DEFINITIONS`
-and `RUBY_BUILD_ROOT` for core Python and Ruby, which add definitions to the
-version list python-build and ruby-build print; and `RUSTUP_*` and
-`CARGO_HOME` for core Rust. python-build's and ruby-build's other variables,
-such as their mirrors, change only where a compiled version's source
-archive downloads from, so they move nothing. `gem install` runs without
-Bundler, so `BUNDLE_*` moves nothing either. Any of these variables fails
-the tool's lookup, a source it names included, such as `UV_INDEX_URL`,
-`PIP_EXTRA_INDEX_URL`, `CARGO_REGISTRY_DEFAULT`,
-`CARGO_REGISTRIES_<NAME>_INDEX` or `GOPROXY`. A variable that only runs code in the project's own
-install, such as `LD_PRELOAD`, changes nothing the Count looks up. Any
-variable fails a tool whose backend the Count does not know, including a
-vfox or asdf plugin a short name's registry entry lists first, since the
-plugin's code can read anything. `core:` names, `nodejs` and `golang` count
-as the core tools they are. mise downloads every other tool itself, out of
-`[env]`'s reach.
+| Backend | Settings and variables to check |
+|---|---|
+| `pypi`, `pipx` | Python backend settings such as `pypi.registry_url`, `PIP_*`, `UV_*`, `PIPX_*` |
+| `cargo` | `cargo.registry_name`, `CARGO_*` including alternate registry indexes |
+| `gem` | `GEM_*`, `GEMRC`. The installer runs outside Bundler. |
+| `dotnet` | `NUGET_*`, `DOTNET_*` and non-default NuGet feeds in, above or below the tool directory |
+| `go` | `GO*`, including `GOPROXY`. `[settings.go]` also affects core Go. |
+| `spm` | `GIT_*` |
+| Core Python and Ruby | Build definitions and roots (`PYTHON_BUILD_DEFINITIONS`, `PYTHON_BUILD_ROOT` and the Ruby equivalents) |
+| Core Rust | `RUSTUP_*` and `CARGO_HOME` |
+| `npm` | Registry variables, scoped registries and npm settings other than `package_manager` |
 
-npm, pnpm, Bun and `aube_cli` run as their own process and see every
-variable, so where `npm.package_manager` picks one of them, any variable
-that chooses where it fetches from fails npm tools: `NPM_CONFIG_*`,
-`PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`, `BUN_*`, and the homes
-its user `.npmrc` is read from (`HOME`, `USERPROFILE`, `APPDATA`,
-`XDG_CONFIG_HOME`). mise's default, its embedded aube, reads `[env]`
-wherever mise exports it (`mise exec`, tasks, an activated shell), though a
-plain `mise install` leaves it out, and it reads a registry in npm's
-spelling: `NPM_CONFIG_REGISTRY` or `npm_config_registry` (the rest of the
-name in any case) and a scoped `"npm_config_@scope:registry"` fail npm
-tools whichever installer runs, a tool whose npm backend is only a fallback
-included. A variable that only runs code in the project's own install, such
-as `LD_PRELOAD` or `NODE_OPTIONS`, changes nothing the Count looks up, and
-choosing the installer moves nothing by itself.
+These checks include aliases and short names such as `aws-cdk` that resolve
+to a package backend. The backend’s own `[settings]` table and variables
+that select its user configuration directory can also affect lookup.
+An unknown backend can read any variable, so any `[env]` entry can block it.
 
-A backend's own `[settings]` table fails that backend's tools, such as
-`pypi.registry_url` for pypi and pipx tools, `cargo.registry_name` for cargo
-tools, or any npm setting but `package_manager` for npm tools; a core tool's
-table, such as `[settings.python]`, fails that tool, and `[settings.go]`
-both go tools and core Go. Lockfile maintenance leaves a tool that fails
-this way as it is locked: `mise lock` runs on a copy of the project's mise
-files without their `[env]` and settings, and would resolve it elsewhere
-(see [lockfiles](/guide/lockfiles/)).
+**npm installers.** Embedded aube can see registry variables when mise
+exports them to a task or activated shell. Check `NPM_CONFIG_REGISTRY`,
+`npm_config_registry` and scoped keys such as `"npm_config_@scope:registry"`
+even if npm is a fallback. External npm, pnpm, Bun and `aube_cli` installers
+also see `NPM_CONFIG_*`, `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
+`BUN_*` and user config locations (`HOME`, `USERPROFILE`, `APPDATA`,
+`XDG_CONFIG_HOME`). Choosing an installer alone doesn’t redirect a tool.
 
-Every tool fails its lookup where a mise configuration there holds any table
-but those below, such as `[plugins]`, `[tool_alias]` or `[secrets]`, or a
-task template that declares tools; sets a `MISE_*`
-variable or loads variables from files (`_.file`, `_.source`); or sets any
-setting but those below, such as one that changes which configuration or
-registry mise reads:
-`env`, `override_config_filenames`, `disable_backends` or `use_versions_host`.
-Tables and settings that only steer mise's own behaviour are fine: `include`
-of local files (below), hooks,
-watched files, shell aliases, agent skills, dotfiles, monorepo roots,
-`[tool_config]`, `[deps]`, `[doctor]`, and settings for output, lockfiles,
-tasks, timeouts, provenance checks and release age. A tool also fails where a
-`.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` exists, or
-where the Count cannot read the configuration. Options on the tool's own
-entry do not fail it: they go to mise with the lookup.
+**Project files.** In mise 2026.12.0 these installers generally run globally
+or in the tool’s own directory. The project’s `.npmrc`, `.yarnrc.yml`,
+`bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and `.cargo/config.toml`
+therefore don’t redirect mise tools. NuGet feeds are the exception above.
+The same files can still affect dependencies handled by other managers.
 
-A file a configuration names in its top-level `include` is part of that
-configuration: its `[env]` and tables fail the tools they would fail written
-in the configuration itself, in the folder the configuration governs. Every
-tool the configuration governs fails its lookup, naming the include, where
-one is:
-
-- a remote source (`git::`, `oci::`, `zip::`) or any URL, which the Count
-  does not fetch;
-- an absolute path or one below the home folder (`~`);
-- a path that leaves the repository;
-- a templated path;
-- a file the Count cannot read or parse, a missing one or a directory
-  included;
-- a file with a key mise refuses in an included file, such as `[settings]`,
-  tasks or a further `include`: mise refuses the configuration with it.
-
-mise locks an included file's tools in the lockfile of each configuration
-that includes it, and the Count relocks one lockfile for a tool. The tools of
-a file included by configurations that lock in different lockfiles, such as
-`mise.toml` and `mise.ci.toml`, or two projects' `mise.toml`, fail their
-lookups; those of a file included by configurations sharing one lockfile do
-not.
-
-A mise configuration is a file under a name mise reads one by, and no
-other: `mise.toml`, `.mise.toml` and `.config/mise.toml`; `config.toml` in a
-`mise/`, `.mise/` or `.config/mise/` folder; `.config/mise/mise.toml`; any
-TOML file directly in one of those folders' `conf.d/` that is not hidden; and
-`mise.toml` in a folder inside `conf.d/`. Each counts with its `.local`,
-environment and environment `.local` variants (`mise.local.toml`,
-`mise/config.prod.toml`, `.mise.ci.local.toml`). Other TOML files in those
-folders, such as the `Cargo.toml` of a crate in `crates/mise/`, are not
-configuration.
-
-A file mise never loads as configuration is a tool list only:
-one that [`files`](/guide/configuration/#choosing-files-and-managers) gives the mise manager under any
-other name, which is not `.tool-versions` and which no configuration includes
-with `task_config.includes`. No `mise install` reads its tools with the
-project's configuration, so the settings and variables of the configurations
-around it and the project's registry files don't hold them back. A
-`.miserc.toml` that may govern its folder can rename the files mise reads as
-configuration, so there it answers to everything a configuration does. A file
-you load another way, through `MISE_DEFAULT_CONFIG_FILENAME` or
-`MISE_OVERRIDE_CONFIG_FILENAMES` in your own environment, is not one the Count
-can see as loaded: give it a configuration's name instead.
+**If all tools fail**, check for unreadable configurations, unsupported
+tables (`[plugins]`, `[tool_alias]`, `[secrets]`), `MISE_*` variables,
+`_.file`, `_.source` or settings such as `override_config_filenames`,
+`disable_backends` and `use_versions_host`. Hooks, skills, task settings,
+lockfile settings and supported [includes and templates](/guide/mise/#include-tools-or-tasks)
+can coexist with updates. A fragment’s environment applies wherever it is
+included.
 
 ## mise-versions host
 
@@ -445,283 +308,209 @@ registries {
   a request that sent some: a request without credentials never gains any on
   a redirect. A token issued under an entry stays within that entry's prefix.
 
-A dependency's source decides where its versions come from. Helm repositories,
-OCI and Docker registries, Maven repositories and GitLab, Gitea or Forgejo tags carry
-their URL, so a private one works with an entry. npm and Python dependencies
-can name their own [package registry](#package-registries). The other package
-registries still read their public registry, or its mirror. Lockfile tools get
-registry credentials only from entries that set `tools = true`; see
-[lockfiles](/guide/lockfiles/#private-registries-in-lockfile-tools) for the
-forms each tool takes and what that exposes.
+A registry entry authorises requests to a matching URL. It doesn’t add a
+new package source or enable an unsupported registry type. Check the
+[ecosystem rules](#package-registries) below. Lockfile tools receive
+credentials only for entries with `tools = true`. See
+[private registries in lockfile tools](/guide/lockfiles/#private-registries-in-lockfile-tools)
+for the exposure and scope of each tool.
 
 ### Package registries
 
-A dependency can come from a registry of its own instead of its source's
-public one. The repository says which, and the report shows it as the
-dependency's `registry`:
+Look for `registry` in the [JSON report](/reference/report/). The repository
+names the source. The operator supplies any credentials separately.
+When the files leave the source ambiguous, the Count reports a failed
+lookup to avoid substituting a public package with the same name.
 
-- npm reads `.npmrc` files at or above each `package.json`:
-  `@scope:registry=` for a scope, else `registry=` for every package, each
-  from the nearest file that sets it. Yarn Berry's `npmRegistryServer` in
-  `.yarnrc.yml`, at the top level and under `npmScopes`, works the same and
-  wins over `.npmrc` in the same directory. Bun's `bunfig.toml` works the
-  same and wins over both, as Bun reads it after `.npmrc`: `[install]
-  registry` for every package and `[install.scopes]` for a scope, each a URL
-  string or a table of `url` with `token`, `username` or `password`. A
-  registry table without a `url` is Bun's default, the public registry. It
-  counts for the manifests at or below it whether `npm` or `bun` owns them.
-  A file that names no registry does not hide one further up. Packages only
-  a lockfile records get the same registry as a declared one would.
-  `packageManager` stays on the public registry, since Corepack does not
-  read `.npmrc`.
+#### npm, Yarn and Bun
 
-  The Count reads `bunfig.toml` strictly, so a file Bun could read
-  differently fails every lookup at or below it, with a warning naming the
-  file: one that is not TOML, an `[install]` key Bun does not read (Bun's
-  own keys such as `exact` or `linker` are fine), a registry that is neither
-  a string nor a table of those keys, a value that is not a string, or a
-  scope with no `url`. Other tables, such as `[test]` or `[run]`, are
-  ignored.
-- A mise npm, pypi, pipx, cargo or go tool comes from the source its
-  installer reads from the mise configuration's `[env]` and settings; see
-  [package backends](#package-backends-and-the-projects-settings).
-- Ruby gems come from what `Gemfile.lock` records and what the Gemfile
-  says. A Gemfile is Ruby, so the Count reads it only when every line is a
-  plain `source`, `gem`, `group`, `platforms`, `gemspec`, `ruby` or `end`
-  with literal values. Then each gem comes from its `source:` option, else
-  the `source` block around it, else the one top-level `source`, and where
-  `Gemfile.lock` records the gem too, the two must agree. A Gemfile with any
-  other line, such as a condition, a `git_source`, an `eval_gemfile` or a
-  `gem` continued onto a second line, or with several top-level sources,
-  leaves it to the `remote:` the lock records. A gem neither settles fails
-  its lookup, saying it could come from several sources: commit
-  `Gemfile.lock`. A project `.bundle/config` with a setting that could move
-  gems, such as a mirror or `BUNDLE_GEMFILE`, fails every lookup. Gems from
-  git, a path or GitHub are listed as skipped. A gem source other than
-  RubyGems is read through the compact index Bundler reads
-  (`info/<gem>`); a server without one fails the lookup.
-- PHP packages come from what `composer.lock` records, else from where
-  Composer would find them. Composer marks a package from a Composer
-  registry with the registry's `notification-url`, Packagist's being
-  `https://packagist.org/downloads/`: a package with Packagist's mark comes
-  from Packagist, and one with another registry's mark is looked up in the
-  repositories `composer.json` configures, as below but without Packagist.
-  A package the lock does not record is looked up as Composer looks it up:
-  in the `repositories` in the order they are listed (an object's keys in
-  their order in the file), then Packagist, unless `"packagist.org": false`
-  turns it off or a Composer repository on packagist.org or one of its
-  subdomains takes its place. An entry keyed `packagist.org` replaces
-  Packagist at the end, and `"name": false` turns off only an entry of that
-  name that comes after it in the file, as Composer merges them. A
-  repository whose `only` or `exclude` patterns leave the package out is
-  skipped. The first canonical repository (`canonical` is true unless set
-  to false) that has the package is the last one asked; a non-canonical
-  one adds its versions and the search goes on, an earlier repository's
-  version winning over a later one's. A Composer repository is read the way
-  Composer 2 reads it: its `packages.json`, then its `metadata-url` for the
-  package when it has one (asked only for the packages its
-  `available-packages` and `available-package-patterns` list, when either
-  list is not empty), else the versions it and every file it `includes`
-  list, together, as Satis writes them. An included file's own includes are
-  read too. Only the metadata document's entry for the package counts; a
-  document without one, or one that is not there, means the repository
-  does not have the package. A `packages.json` or included file that cannot
-  be fetched, even one that is not there, fails the lookup, as it fails
-  `composer update`.
-  Composer fetches every include from the repository's URL, less a
-  trailing `/<file>.json`, then a `/` and the name as written, even one
-  that is a URL of its own, and so does the Count. Composer 1's provider
-  protocol, a root that lists a package beside a `metadata-url`, and
-  includes that include each other, which Composer reads without end, fail
-  the lookup. A package a `path` or
-  inline `package` repository provides before any other repository is
-  listed as skipped; the Count reads the `name` in each `composer.json`
-  a path or its `*` pattern reaches. A VCS or artifact repository, a path
-  that leaves the repository or reaches nothing the Count read, a
-  repository with `options`, and one of a type the Count does not know may
-  provide any package, so a lookup that reaches one fails: give it `only`
-  patterns, or commit `composer.lock`. A Composer plugin in the lock and
-  the merge plugin can add repositories the Count does not see, so a
-  package the lock does not record fails its lookup. With `config.lock` set
-  to false, Composer and the Count ignore the lock. A `composer.json` with
-  comments, which Composer does not read, one whose `repositories` is
-  neither a list nor an object, which Composer's schema refuses, or a lock
-  the Count cannot read, fails every lookup.
-- NuGet packages come from every package source a restore would read, since
-  `packages.lock.json` does not record a package's source and NuGet takes a
-  version from any source that has it. The sources are the ones NuGet
-  merges from the `nuget.config` files that apply, over nuget.org from its
-  default user config: each config from the repository root down to the
-  project's folder adds its sources, a key added again takes the closer
-  value, `<clear />` drops the sources (or disabled sources) above it, and
-  `disabledPackageSources` turns sources off. A package's versions are those
-  every enabled source lists together, the first source's entry winning for
-  a version two list; a source that fails fails the lookup, and one that
-  does not have the package adds nothing. With `packageSourceMapping`, from
-  one config alone, only the enabled sources its most specific pattern (an
-  exact ID, else the longest prefix) maps the package to count, and a
-  package it maps nowhere fails its lookup. Mappings in several configs,
-  which NuGet merges in ways the Count does not follow, fail every lookup.
-  A source is a v3 feed when it says `protocolVersion="3"` or its URL ends
-  in `.json`; the Count reads its service index, the flat container it
-  names, and its registrations when it has them, for dates and unlisted and
-  deprecated flags. A v2 feed or a local folder fails the lookups that
-  would read it. A `dotnet-tools.json` manifest counts every folder below
-  it with a config of its own, and a shared MSBuild file such as
-  `Directory.Packages.props`, which can be imported from anywhere, counts
-  every folder with one; where those folders' sources differ, the lookup
-  fails. Anything NuGet could read differently fails every lookup it could
-  affect: a config the Count cannot read, with a section it does not know
-  such as `fallbackPackageFolders`, with `remove`, a `clear` anywhere but
-  first, a key twice in one section, or a pattern other than an ID or a
-  prefix ending in its only `*`; a config spelled other than
-  `nuget.config`, `NuGet.config` or `NuGet.Config`; a source or mapping
-  key with spaces around it or outside ASCII; and an MSBuild file that sets
-  `RestoreSources`, `RestoreAdditionalProjectSources`, `RestoreConfigFile`,
-  `RestoreFallbackFolders`, `RestoreRootConfigDirectory` or
-  `RestoreSolutionDirectory`, or that the Count cannot read.
-- Terraform providers and registry modules come from the host their
-  address names: `app.terraform.io/acme/cloud` from `app.terraform.io`'s
-  registry, which the Count finds as Terraform does, through the host's
-  `.well-known/terraform.json`. An address without a host, or on
-  `registry.terraform.io` or `registry.opentofu.org`, is the public
-  registry's. A module address on `github.com` or `bitbucket.org` is a Git
-  repository to Terraform and is not looked up.
-- Crates come from crates.io unless a dependency names another registry,
-  since Cargo never looks a crate up anywhere else; one from git or a path
-  is listed as skipped. One from an alternate registry (`registry =
-  "<name>"`) is looked up in that registry's sparse index, which a
-  `[registries.<name>]` table in a `.cargo/config.toml` or `.cargo/config`
-  in the manifest's folder or above names (where Cargo looks when it runs
-  there; a sibling member's configuration does not count), or that
-  `registry-index` gives outright,
-  and its `Cargo.lock` entry from that registry resolves it. Its lookup
-  fails when no configuration in the repository defines the registry
-  (Cargo would read it from the user's own configuration or the
-  environment), two define it differently, a `[source]` table replaces it,
-  or its index is a Git index, which the Count does not read
-  (`sparse+https://…` only). Updating its `Cargo.lock` entry needs an
-  operator [registries](#private-registries) entry with `tools = true` for
-  the index: Cargo runs outside the repository, and that is how it learns
-  the registry. A `.cargo/config.toml` or
-  `.cargo/config` in the crate's folder or above that replaces crates.io
-  with another source fails its crates.io lookups, since `Cargo.lock`
-  records crates.io for a replaced crate all the same; a vendored
-  `directory` source, as `cargo vendor` sets up, keeps crates.io's crates
-  and is fine. Cargo reads configuration from wherever it runs, so one
-  anywhere in the crate's workspace counts. A configuration that is a
-  symlink to a file inside the repository, directly or through other
-  links, is read from that file, as Cargo reads it. A configuration the
-  Count cannot read, such as a symlink leading out of the repository, or
-  one that includes others, fails them too, and so does
-  a `[patch]` or `[replace]` entry taking a crate from another registry,
-  in the crate's manifest, any manifest above it or an applying
-  configuration, since it can stand for any crate under any name Cargo
-  takes for it.
-- Go modules are looked up on `proxy.golang.org`. A module path names the
-  place its code is served from, so the proxy cannot serve someone else's
-  code under a private path; which paths are private is `GOPRIVATE` in the
-  environment, which no committed file sets, so a private module's path does
-  reach the proxy in its lookup. Modules a `replace` directive names are
-  skipped; see [Go](/guide/managers/).
-- Maven and Gradle artifacts come from Maven Central (or Google's Maven
-  repository for Android groups, and the Gradle Plugin Portal for plugins)
-  only when no build file in the repository could take them from anywhere
-  else. Neither tool records which repository served an artifact, and both
-  try repositories in order, so the Count does not work out which one an
-  artifact comes from: any other repository anywhere fails every lookup of
-  that build system, since private Maven repositories are not read yet.
-  For Maven, that is a `repository`, `pluginRepository` or `mirror` other
-  than Central's or Google's in any build POM or profile (including POMs a
-  `<module>`, a parent's `<relativePath>` or `.mvn/maven.config` names),
-  or in any file named `*settings.xml` in the repository or named by
-  `.mvn/maven.config`; one in `distributionManagement` does not count, nor
-  does one in a template or test POM (see [Maven and
-  Gradle](/guide/managers/#maven-and-gradle)). For
-  Gradle, the Count reads every script, the sources in `buildSrc`,
-  `build-logic`, `build-conventions` and `gradle/plugins`, and everything
-  the settings include and the scripts apply, leaving out test and resource
-  source sets (`src/test/`, `src/integration-test/`, `src/<set>/resources/`
-  and the like), which test
-  build logic rather than make it up. A repository word that is part of a
-  name, such as `org.apache.maven` in a `package` or `import` statement or
-  in a qualified type name, is not a call. `mavenCentral()`, `google()`,
-  `gradlePluginPortal()` and `jcenter()` are fine, without a body, while
-  `maven`, `ivy`, `flatDir`, `mavenLocal`, `exclusiveContent` or a
-  custom `ArtifactRepository` outside a `publishing` block fails every
-  lookup — the Count does not weigh `content` filters or
-  `exclusiveContent`, so even a repository bounded to named groups fails
-  them all — as do `repositories.all` and `repositories.add`, build
-  logic the Count cannot read, an `includeBuild` outside the settings or
-  with a computed name, and an `apply from` other than a plain path,
-  `file(…)`, `rootProject.file(…)`, or a path under `$rootDir` or
-  `$projectDir`. A build whose lookups fail says so once, in a warning
-  naming the file and, where the Count reads it, the repository's
-  address, rather than once per dependency. Repositories that a Gradle
-  plugin, a Maven build extension, an init script or a CI machine's own
-  settings add are not in the repository's files, so the Count does not
-  see them; Maven Central and the Gradle Plugin Portal check who owns a
-  group or plugin ID, which keeps someone else from publishing your
-  coordinates there.
-- Python packages come from what the project's lockfile records. The
-  Count does not work out which index uv or Poetry would pick from their
-  settings; the tool already did, and wrote it down:
-  - `uv.lock` records each package's index; uv reads the one at its
-    workspace root (the nearest whose `members` name the project and whose
-    `exclude` leaves it in), or the project's own outside a workspace.
-  - `poetry.lock` records each package's source, and nothing for PyPI.
-  - `pylock.toml` records each package's `index`.
-  - A lock above the project that belongs to another one does not count,
-    nor does a workspace member's own `uv.lock`. A package whose entries
-    disagree, within one lockfile or between `uv.lock` and `poetry.lock`,
-    is ambiguous.
+For each manifest, the nearest setting wins. A scoped registry takes
+precedence over a general one. In the same directory, read this table
+from highest to lowest priority.
 
-  A package no lockfile records is PyPI's only when the project configures
-  no index at all: no index, `index-url`, `extra-index-url`, `find-links`,
-  `no-index` or `torch-backend` in any `uv.toml` or `[tool.uv]` (its `[pip]`
-  table included) at or above it, no index pins in `[tool.uv.sources]`, no
-  override naming a URL, and no Poetry source or dependency pinned to one.
-  Otherwise its lookup fails, saying it could come from several registries:
-  commit a lockfile that records it. That is how a public package could
-  otherwise stand in for a private one of the same name.
+| File | General registry | Scoped registry |
+|---|---|---|
+| `bunfig.toml` | `[install] registry` | `[install.scopes]` |
+| `.yarnrc.yml` | `npmRegistryServer` | `npmScopes` |
+| `.npmrc` | `registry=` | `@scope:registry=` |
 
-  A lockfile can be stale, recording PyPI for a package the project now
-  takes from a private index. The update itself then runs the real `uv
-  lock` with the project's settings, which resolves from the index uv
-  actually uses, so it never installs the public package in its place;
-  `poetry.lock` is never regenerated (see
-  [what is refused](/guide/lockfiles/#what-is-refused)).
+A file without a registry leaves inherited settings in effect. The rules
+apply to lockfile-only packages and both JavaScript managers. Corepack’s
+`packageManager` pin stays on the public registry. For tools installed by
+mise see [package backends](#package-backends-and-the-projects-settings).
 
-  A package from git, a path, a URL or a workspace member, by
-  `[tool.uv.sources]`, a Poetry dependency, a `name @ url` requirement or
-  the lockfile, is not looked up at all: its name on PyPI may be someone
-  else's. It is reported as skipped instead.
+Bun accepts registry strings and tables containing `url`, `token`,
+`username` or `password`. A general table without `url` selects the public
+default. A scoped table needs a URL. Malformed TOML, unknown install keys,
+invalid registry shapes and non-string registry values block lookups below
+that file. Other sections such as `[test]` and `[run]` don’t affect selection.
 
-  Everything the Count cannot read fails closed, for every package, locked
-  or not. Every setting uv accepts is either one that configures an index
-  or known not to, which tests check against uv itself, and every key a
-  Poetry source or dependency may have is known. A key the Count does not
-  know, a section that does not fit, a `pyproject.toml`, `uv.toml` or
-  lockfile that does not parse, a settings file it cannot read (such as one
-  behind a symlink), or workspace globs it might read differently from uv
-  make every lookup fail. Indexes come only from these files, never from
-  PDM, Rye, Pixi or Hatch settings (`[tool.pdm]`, `pdm.toml`, `pdm.lock`,
-  `[tool.rye]`, `[tool.pixi]`, `pixi.toml`, `[tool.hatch]`, `hatch.toml`),
-  `pip.conf`, `PIP_*` or `UV_*` variables, Dockerfiles or CI workflows: a
-  project that names a private index only there has its packages looked up
-  on PyPI, so configure the index for uv, or commit a `uv.lock`. Private indexes are read through their
-  simple API, as PEP 691 JSON or PEP 503 HTML; HTML gives no upload times,
-  so no release-age wait.
+#### RubyGems
 
-  pip requirements files are not maintained at all; see
-  [managers](/guide/managers/#python).
-- An npm, PyPI, Packagist, NuGet, RubyGems or Terraform [custom
-  extractor](/guide/configuration/#custom-extractors) can set `registry`, a
-  template such as `"{registry}"`: the registry's https URL (a Composer
-  repository, a NuGet v3 service index, a gem source, or a Terraform
-  registry's host as `https://host`). An empty or unmatched capture means
-  the public registry. Without it, npm packages follow `.npmrc` like a
-  `package.json` beside them.
+For a literal Gemfile the Count checks the gem’s `source:`, enclosing
+`source` block and single global source in that order. A source recorded in
+`Gemfile.lock` must agree. For conditional Ruby, multiple global sources,
+multiline declarations or constructs such as `eval_gemfile`, commit a lock
+with an unambiguous `remote:`.
+
+Mirrors and settings such as `BUNDLE_GEMFILE` in `.bundle/config` can
+redirect the whole project and block lookups. Git, path and GitHub gems
+are skipped. A private server must supply Bundler’s `info/<gem>` compact
+index. [Regenerating the lock](/guide/lockfiles/#uv-and-bundler-run-no-repository-or-package-code)
+has stricter requirements.
+
+#### Composer
+
+1. **Check the lock.** Unless `config.lock` is false, a Packagist
+   `notification-url` selects Packagist. A different registry marker limits
+   the search to configured repositories.
+2. **Search in order.** For an unrecorded package follow `repositories`
+   in file order, then Packagist unless disabled or replaced. An entry
+   keyed `packagist.org` replaces the final default. A named `false`
+   disables a later entry of that name. Respect `only` and `exclude`.
+3. **Combine versions.** Stop at the first matching canonical repository
+   (the default). With `canonical: false` continue, keeping the earlier
+   source’s version when two sources supply it.
+
+Composer 2 repositories supply `packages.json` and either `metadata-url`
+or inline packages with recursive `includes`. Availability lists and
+patterns limit metadata requests. Missing package metadata means the
+search can continue. A missing root or include, cyclic includes, mixed
+inline and metadata definitions for the package, and Composer 1 providers
+fail the lookup. Includes resolve from the repository URL after removing
+a trailing JSON filename, even for names that look like URLs.
+
+Path and inline packages are skipped when identified. A VCS or artifact
+repository, unknown type, repository with `options` or unresolved path
+can block any package that reaches it. Narrow the repository with `only`
+or commit `composer.lock`. Plugins can add sources, so packages missing
+from the lock may still be ambiguous. Invalid JSON, malformed repository
+lists and unreadable locks block the whole project.
+
+#### NuGet
+
+`packages.lock.json` doesn’t identify a feed. The Count merges
+`nuget.config` files from root to project, starting with nuget.org.
+Nearer keys override earlier ones. A leading `<clear />` resets a section
+and `disabledPackageSources` disables named feeds.
+
+- With `packageSourceMapping` in one file, use the exact package ID or
+  longest matching prefix. Unmapped packages and mappings spread across
+  configs fail.
+- Combine versions from enabled matching feeds. The first copy of a
+  duplicate version wins. A missing package adds nothing, but an
+  unreachable feed fails the lookup.
+- Use a v3 service index (`protocolVersion="3"` or a `.json` URL). The
+  Count reads its flat container and available registrations. Local
+  folders and v2 feeds are unsupported.
+- For `dotnet-tools.json` check descendant configs. For shared MSBuild
+  files check all possible importing directories. The sources must agree.
+
+Check the spelling (`nuget.config`, `NuGet.config` or `NuGet.Config`),
+duplicate or non-ASCII keys, surrounding spaces, misplaced clears,
+`remove`, unsupported sections and patterns other than an ID or a single
+trailing `*`. Unreadable files or MSBuild overrides to restore sources,
+config files, fallback folders, root config or solution directories also
+block affected lookups.
+
+#### Terraform
+
+A host in a provider or module address selects that host’s registry through
+`.well-known/terraform.json`. Unqualified addresses, `registry.terraform.io`
+and `registry.opentofu.org` use public registries. Terraform treats module
+addresses on GitHub and Bitbucket as Git repositories and the Count skips them.
+
+#### Cargo
+
+Crates default to crates.io. Git and path dependencies are skipped.
+For an alternate registry, give `registry-index` directly or define
+`[registries.<name>]` in `.cargo/config.toml` or `.cargo/config` in the
+manifest directory or an ancestor. A sibling’s definition doesn’t apply.
+Use a `sparse+https://` index and commit the matching `Cargo.lock`.
+Regeneration also needs an [operator entry](#private-registries) with
+`tools = true` because Cargo runs outside the repository.
+
+Check these causes of failed lookups.
+
+- The registry definition is missing, conflicting, replaced or points to
+  a Git index.
+- A workspace config replaces crates.io. The lock still names crates.io
+  after replacement, so the Count cannot infer the new source. A vendored
+  `directory` source is supported.
+- The config includes other files or cannot be read. Symlinks resolving to
+  a file inside the repository work.
+- A `[patch]` or `[replace]` in the manifest, an ancestor manifest or
+  applicable configuration can substitute a crate from another registry.
+
+#### Go
+
+Module paths go to `proxy.golang.org`, including private paths. The Count
+cannot infer your environment’s `GOPRIVATE` from committed files. Modules
+covered by `replace` are skipped.
+
+#### Maven and Gradle
+
+The Count uses Maven Central, Google’s Maven repository for Android groups
+and the Gradle Plugin Portal for plugins. Another repository anywhere in
+the build can change which artifact wins. Private Maven repositories are
+unsupported. One warning identifies the offending file and, when available,
+its repository address.
+
+**Maven.** Check repositories, plugin repositories and mirrors in build
+POMs, profiles, `*settings.xml` and files referenced through modules,
+`relativePath` or `.mvn/maven.config`. Publishing destinations in
+`distributionManagement` and [template or test POMs](/guide/managers/#maven-and-gradle)
+don’t count.
+
+**Gradle.** Check scripts, included builds, `buildSrc`, `build-logic`,
+`build-conventions` and `gradle/plugins`. Test and resource sets, imports,
+qualified names and publishing blocks are excluded. Plain `mavenCentral()`,
+`google()`, `gradlePluginPortal()` and `jcenter()` calls work. Custom
+repositories, `mavenLocal`, `ivy`, `flatDir`, `exclusiveContent` and changes
+through `repositories.all` or `repositories.add` block the build even with
+content filters. Keep `includeBuild` literal and in settings. Use a plain
+path, `file(…)`, `rootProject.file(…)`, `$rootDir` or `$projectDir` for
+`apply from`. Unreadable or computed build logic can block discovery.
+
+The Count can’t see extra repositories supplied by plugins, build extensions,
+init scripts or CI settings outside the repository.
+
+#### Python
+
+| Lockfile | Index evidence |
+|---|---|
+| `uv.lock` | Package index at the nearest workspace root that includes the project, or the project’s own lock outside a workspace |
+| `poetry.lock` | Package source, with PyPI as the implicit default |
+| `pylock.toml` | Package `index` |
+
+Conflicting lock entries are ambiguous. If the project sets an index but
+the package is missing from the lock, commit an updated lock. With no index
+settings, unrecorded packages default to PyPI. Git, URL, path and workspace
+dependencies are skipped. A stale lock can still point to PyPI. During
+regeneration uv resolves against the project’s actual settings.
+[Poetry locks](/guide/lockfiles/#what-is-refused) cannot be regenerated.
+
+Check `uv.toml`, `[tool.uv]` (including pip settings), `[tool.uv.sources]`,
+URL overrides, Poetry sources and dependency pins. Index settings include
+`index`, `index-url`, `extra-index-url`, `find-links`, `no-index` and
+`torch-backend`. Unknown keys, malformed files, unsupported workspace globs
+and unreadable settings can block even locked packages.
+
+A private index named only in PDM, Rye, Pixi, Hatch, `pip.conf`, environment
+variables, Dockerfiles or CI workflows is invisible to the Count. Configure
+it for uv or commit `uv.lock` to avoid lookups on PyPI. Private indexes use
+PEP 691 JSON or PEP 503 HTML. HTML has no upload times for release-age
+checks. See [Python support](/guide/managers/#python) for file selection.
+
+#### Custom extractors
+
+For npm, PyPI, Packagist, NuGet, RubyGems and Terraform, set
+[`registry`](/guide/configuration/#custom-extractors) to a template such as
+`"{registry}"` for an HTTPS registry URL. NuGet expects a v3 service index
+and Terraform expects `https://host`. An unmatched or empty capture selects
+the public registry. Without the template npm follows `.npmrc`.
+
+#### Shared rules for project settings
 
 `.npmrc`, `.yarnrc.yml` and `bunfig.toml` are read whenever npm, Bun or an
 npm extractor is enabled, and every `pyproject.toml`, `uv.toml`, `uv.lock`,
@@ -789,43 +578,25 @@ registries {
 
 ## Dates and release age
 
-Publication dates feed the [release-age wait](/guide/lookup-policy/). Sources
-that date one version per request date only the candidates: every release
-newer than the version a dependency is on, wherever it sorts, so a patch
-release on an older line is dated like a new major, with prereleases among
-them only when the dependency is on one or a `permitted` filter is set. When
-several dependencies share a package, the candidates are the union of theirs.
-A dependency whose current value is no version (a dist-tag, `latest`), or that
-an `extractVersion` pattern or a runtime toolchain range reads, makes every
-version a candidate. Older versions are listed unchecked; they can never be
-proposed. Each answer is kept, so a later lookup from an older version asks
-only about the versions it adds.
+The [release-age wait](/guide/lookup-policy/#the-release-age-wait) uses
+publication dates. Where dates require separate requests, the Count
+combines candidates across declarations and caches each answer. This
+includes patch releases on older lines. A floating value, extracted
+version or runtime range can make the entire listing relevant.
 
-Go dates a candidate through the proxy's `.info` documents only when policy
-reads its date: for each update class, the releases newer than the first
-one past the wait, that one, and older ones only when a decision needs
-them, such as a lowest security fix or a release tried because a newer one
-cannot be written into the declaration. A module with a hundred releases
-since the version a dependency is on usually needs two or three. The
-proposals and held-back releases are the ones dating every candidate would
-give. Each answer is kept, so a warm lookup asks only about versions it has
-not seen; versions the proxy lists but cannot describe are dropped. npm, crates, PyPI,
-RubyGems and Packagist report dates directly; a gem source's compact index
-dates a version where the server records when it was pushed, and a Composer
-repository where it records a `time`. NuGet reads them from the
-registration pages, skipping a page whose versions all sit at or below the
-version every dependency on the package is on. Maven Central's search API lags
-by months, so Maven dates each candidate once by its POM's `Last-Modified`
-header and keeps the answer; the POM is read the way the metadata is, through
-an operator [mirror](#private-registries) when one stands in. A date request
-that fails, a 429 the retries do not clear included, leaves its version
-unchecked, so a positive wait holds it until a later lookup reads the date.
-So does a date a registry gives that is not an RFC 3339 timestamp.
-GitHub tags are dated [as the release-age
-wait describes](/guide/lookup-policy/#the-release-age-wait). mise tools use the
-date mise lists, which is a backend's own release or publication date. GitLab
-tags use the annotated tag's date. Lightweight GitLab tags, Gitea and Forgejo
-tags, and hosted runner labels are undated and have no wait.
+| Source | Date evidence |
+|---|---|
+| npm, crates.io, PyPI, RubyGems, Packagist | Registry metadata. Private gem indexes need a push date and Composer repositories need `time`. |
+| Go | Proxy `.info` for versions [policy needs](/internals/engine/#release-dates-and-policy). Versions the proxy cannot serve drop out. |
+| NuGet | Registration pages containing potential upgrades |
+| Maven | The candidate POM’s `Last-Modified` header, through the [mirror](#mirrors) when configured |
+| GitHub tags | Matching release date, then annotated tag date |
+| GitLab tags | Annotated tag date |
+| mise | The date supplied by the backend |
 
-Where release notes look for each dependency's repository is under [finding
-the upstream](/guide/release-notes/#finding-the-upstream).
+Lightweight tags without release dates, Gitea and Forgejo tags and hosted
+runner labels have no age wait. A failed date request or an invalid timestamp
+leaves the version unchecked. A positive wait holds it until a later lookup
+succeeds.
+
+For release notes see [finding the upstream](/guide/release-notes/#finding-the-upstream).
