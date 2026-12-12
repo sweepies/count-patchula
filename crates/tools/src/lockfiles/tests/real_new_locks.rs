@@ -110,9 +110,7 @@ async fn run(
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     if !maintenance_run {
         let mut draft = Draft::from(p).update().lock_jobs(jobs).changes(changes);
         for (path, content) in edits {

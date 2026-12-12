@@ -608,9 +608,7 @@ async fn real_apm_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     // A manifest with no dependencies leaves the lock as APM wrote it.
     assert_already_current(&p);
@@ -642,7 +640,7 @@ fn assert_already_current(p: &Plan) {
 #[tokio::test]
 async fn apm_locks_use_the_lock_only_command() {
     let manifest = "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - owner/repo#v1.0.0\n";
-    for (lock, refresh, error) in [
+    for (lock, is_refresh, error) in [
         ("lockfile_version: '1'\n", true, false),
         ("lockfile_version: '1'\n", false, false),
         ("fixture deterministic lock\n", false, true),
@@ -656,10 +654,8 @@ async fn apm_locks_use_the_lock_only_command() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        if !refresh {
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
+        if !is_refresh {
             p = Draft::from(p)
                 .update()
                 .content("apm.yml", manifest.replace("v1.0.0", "v1.1.0"))
@@ -667,7 +663,7 @@ async fn apm_locks_use_the_lock_only_command() {
         }
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let calls = executor.calls.lock().unwrap();
-        let expected: &[&str] = if refresh {
+        let expected: &[&str] = if is_refresh {
             &["apm", "lock", "--update"]
         } else {
             &["apm", "lock"]
@@ -823,6 +819,14 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
         public_only: Default::default(),
     }
 }
+fn refresh(
+    config: &Config,
+    snapshot: &Snapshot,
+) -> Result<Option<Plan>, patchula_update::PlanError> {
+    let planning = patchula_update::Planning::new(config, &[], snapshot)?;
+    maintenance(&repo(), &planning, None, monday())
+}
+
 fn monday() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T01:00:00Z".parse().unwrap()
 }
@@ -854,9 +858,7 @@ async fn a_credentialed_tool_failure_shows_no_output() {
     let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap();
@@ -960,11 +962,7 @@ async fn plans_regenerate_lockfiles_side_by_side() {
     let snapshot = snapshot(&files);
     let config = config();
     let mut plans: Vec<_> = (0..3)
-        .map(|_| {
-            maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap()
-        })
+        .map(|_| refresh(&config, &snapshot).unwrap().unwrap())
         .collect();
     let finished = std::sync::atomic::AtomicUsize::new(0);
     patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {
@@ -1012,9 +1010,7 @@ async fn committed_registry_credentials_stop_the_run_before_any_tool() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let ran_bun = executor
             .calls
@@ -1046,9 +1042,7 @@ async fn tool_failure_is_reported_without_api_writes_or_partial_scratch_files() 
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -1104,9 +1098,7 @@ async fn all_tools_are_targeted_scrubbed_and_versions_are_read_without_loading_r
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     let cargo = draft
         .lock_jobs_mut()
@@ -1287,9 +1279,7 @@ async fn node_lockfiles_use_aube_yarn_and_bun_by_lockfile_format() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1341,9 +1331,7 @@ async fn the_npm_engine_setting_restores_native_npm_for_npm_locks() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config_with("npmEngine = \"npm\"");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1441,9 +1429,7 @@ async fn an_unchanged_lockfile_after_a_manifest_edit_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -1483,9 +1469,7 @@ async fn a_manifest_edit_outside_the_dependencies_leaves_the_lock_alone() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -1515,9 +1499,7 @@ async fn aube_lock_yaml_is_regenerated_in_place_beside_other_lockfiles() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p).update().build();
         assert_eq!(p.lock_jobs().len(), 1, "{locks:?}");
         assert_eq!(p.lock_jobs()[0].ecosystem, Ecosystem::Node);
@@ -1559,9 +1541,7 @@ async fn aube_lock_yaml_creation_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
@@ -1591,9 +1571,7 @@ async fn maintenance_refreshes_node_lockfiles_within_the_manifest_ranges() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config_with("npmEngine = \"npm\"");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     assert!(p.is_maintenance());
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1693,9 +1671,7 @@ async fn real_tools_produce_deterministic_lockfiles_from_local_offline_fixtures(
             let runner = test_runner(temp.path(), executor);
             let mut snapshot = snapshot(&files);
             let config = config();
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             assert!(p.lock_jobs().iter().all(|j| j.ecosystem == ecosystem));
             prepare_one(&runner, &mut p, &mut snapshot, &config).await;
             match lock {
@@ -1771,9 +1747,7 @@ async fn real_aube_rewrites_pnpm_npm_and_yarn_classic_locks_in_place() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p).update().build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         // An already-current lock is skipped; that still proves the engine choice.
@@ -1821,9 +1795,7 @@ async fn real_aube_regenerates_a_stale_aube_lock_that_aube_ci_accepts() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -2072,9 +2044,14 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
         let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo, &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = maintenance(
+            &repo,
+            &patchula_update::Planning::new(&config, &[], &snapshot).unwrap(),
+            None,
+            monday(),
+        )
+        .unwrap()
+        .unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
         assert!(p.contents()["Cargo.lock"].contains(version));
@@ -2163,9 +2140,7 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
         let runner = test_runner(temp.path(), executor);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft.lock_jobs_mut()[0].scope = Scope::Package {
             package: package.into(),
@@ -2510,9 +2485,7 @@ async fn cargo_gets_credentialed_registries_from_the_environment() {
     let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let envs = executor.envs.lock().unwrap();
@@ -2597,9 +2570,7 @@ async fn a_linked_or_large_cargo_configuration_is_read_or_fails_the_job() {
         let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let envs = executor.envs.lock().unwrap();
         if works {
@@ -2643,9 +2614,7 @@ async fn cargo_lock_adds_a_semver_incompatible_entry_then_pins_the_target() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft.lock_jobs_mut()[0].scope = Scope::Package {
         package: "base64".into(),
@@ -2707,9 +2676,7 @@ fn provider_lock_drift_is_rejected_before_publication() {
     ]);
     let config = config();
     let snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .change(patchula_update::Change {
             registry: None,
@@ -3018,9 +2985,7 @@ async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manife
             };
             let job = job(&dep, &update, &snapshot).unwrap().unwrap();
             assert_eq!(job.ecosystem, Ecosystem::Mise);
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![job])
@@ -3113,9 +3078,7 @@ async fn mise_lock_leaves_tool_versions_out() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let tomls = executor.tomls.lock().unwrap().clone();
@@ -3160,9 +3123,7 @@ async fn mise_update(
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -3258,9 +3219,7 @@ async fn mise_skills_update(
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -3590,9 +3549,7 @@ async fn mise_lock_maintenance_follows_recorded_names_and_keeps_unchanged_bytes(
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let calls = executor.calls.lock().unwrap();
@@ -3663,9 +3620,7 @@ async fn mise_lock_refuses_tools_a_lookup_would_refuse() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(
             p.action().status,
@@ -3724,9 +3679,7 @@ async fn mise_lock_updates_a_tool_that_records_no_platforms() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -3806,9 +3759,12 @@ async fn mise_lock_maintenance_leaves_a_redirected_tool_as_locked() {
     let mut snapshot = snapshot(&files);
     let mut p = maintenance(
         &repo(),
-        &config,
-        &snapshot,
-        &dependencies.iter().collect::<Vec<_>>(),
+        &patchula_update::Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
         None,
         monday(),
     )
@@ -3883,9 +3839,7 @@ async fn mise_lock_ignores_configuration_below_the_lockfile() {
     let job = job(in_file("mise.toml"), &update, &snapshot)
         .unwrap()
         .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -3986,9 +3940,7 @@ async fn mise_lock_shares_its_download_store_only_for_tools_the_name_sources() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -4054,9 +4006,7 @@ async fn mise_lock_in_a_subdirectory_reads_the_configuration_beside_it() {
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
     assert_eq!(job.directory, "services/api");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4155,9 +4105,7 @@ async fn lock_tools_file(
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
     assert_eq!(job.directory, "crates/x");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4218,9 +4166,7 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let tomls = inner.tomls.lock().unwrap().clone();
@@ -4278,9 +4224,7 @@ async fn mise_lock_maintenance_holds_a_lock_beside_a_linked_tool_list() {
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap_or_default();
@@ -4328,7 +4272,7 @@ async fn mise_lock_maintenance_reads_included_task_files_in_subfolders() {
         let temp = tempfile::tempdir().unwrap();
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        let mut p = refresh(&config, &snapshot)
             .unwrap()
             .unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -4411,9 +4355,7 @@ async fn mise_lock_reads_file_task_headers() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p).update();
         draft = draft.lock_jobs(vec![job]).edit(
             "mise.toml",
@@ -4495,9 +4437,7 @@ async fn mise_node_update_beside(extra: &[(&str, &str)]) -> (BranchAction, Vec<S
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4624,9 +4564,7 @@ async fn mise_lock_records_every_request_a_multi_version_declaration_makes() {
                 ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
             };
             let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![job])
@@ -4698,9 +4636,7 @@ fn npm_change(value: &str) -> patchula_update::Change {
 fn readable_locks_must_resolve_the_requested_version() {
     let config = config();
     let seed = BTreeMap::from([("package-lock.json".to_string(), "{}\n".to_string())]);
-    let mut p = maintenance(&repo(), &config, &snapshot(&seed), &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot(&seed)).unwrap().unwrap();
     p = Draft::from(p).changes(vec![npm_change("2.0.0")]).build();
     let manifest = "{\"dependencies\":{\"fixture\":\"2.0.0\"}}\n";
     let lost = "{\"name\":\"t\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"dependencies\":{\"fixture\":\"2.0.0\"}}}}\n";
@@ -4781,9 +4717,7 @@ async fn npm_v1_locks_are_refused_without_running_a_tool() {
                 let runner = test_runner(temp.path(), executor.clone());
                 let mut snap = snapshot(&files);
                 let config = config_with(engine);
-                let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-                    .unwrap()
-                    .unwrap();
+                let p = refresh(&config, &snap).unwrap().unwrap();
                 let mut draft = Draft::from(p);
                 draft
                     .lock_jobs_mut()
@@ -5050,9 +4984,7 @@ async fn a_bad_pin_for_another_tool_does_not_hold_a_go_run() {
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut first = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &first).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut first, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
 }
@@ -5073,9 +5005,7 @@ async fn go_keeps_its_module_cache_writable() {
             .with_cache_limit(cache_gib);
         let mut first = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &first).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut first, &config).await;
         let calls = executor.calls.lock().unwrap();
         let envs = executor.envs.lock().unwrap();
@@ -5289,9 +5219,7 @@ async fn bun_sees_only_the_registries_bunfig_names() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let seen = executor.watched.lock().unwrap().clone();
         assert!(!p.contents().contains_key("bunfig.toml"), "{bunfig:?}");
@@ -5350,9 +5278,7 @@ async fn an_unchanged_lockfile_after_a_catalog_edit_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content("pnpm-workspace.yaml", "catalog:\n  fixture: 2.0.0\n")
@@ -5395,9 +5321,7 @@ async fn real_yarn_berry_uses_a_sanitised_yarnrc_and_restores_it() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -5428,9 +5352,7 @@ async fn uv_locks_run_targeted_with_the_project_interpreter() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -5520,9 +5442,7 @@ async fn poetry_locks_are_refused_without_running_a_tool() {
             let runner = test_runner(temp.path(), executor.clone());
             let mut snap = snapshot(&files);
             let config = config();
-            let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let p = refresh(&config, &snap).unwrap().unwrap();
             let mut draft = Draft::from(p);
             draft
                 .lock_jobs_mut()
@@ -5610,9 +5530,7 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -5665,9 +5583,7 @@ async fn real_uv_regenerates_a_python_lock() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -6088,9 +6004,7 @@ async fn real_bundler_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(p.contents().contains_key("Gemfile.lock"));
@@ -6124,9 +6038,7 @@ async fn composer_locks_use_static_php() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     let calls = executor.calls.lock().unwrap();
     assert!(
@@ -6164,9 +6076,7 @@ async fn static_php_requires_an_exact_version() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -6196,9 +6106,7 @@ async fn real_composer_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -6374,9 +6282,12 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
     .unwrap();
     let plans = patchula_update::plan(
         &repository,
-        &config,
-        &dependencies.iter().collect::<Vec<_>>(),
-        &snapshot(&files),
+        &patchula_update::Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -6477,9 +6388,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
     .unwrap();
     let plans = patchula_update::plan(
         &repository,
-        &config,
-        &[&dependency],
-        &snapshot(&files),
+        &patchula_update::Planning::new(&config, &[&dependency], &snapshot(&files)).unwrap(),
         false,
         None,
         monday(),
@@ -6573,9 +6482,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
         "Cargo.lock".into(),
         lock("2.1.1+zstd.1.5.7"),
     )]));
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     plan = Draft::from(plan)
         .change(patchula_update::Change {
             registry: None,
@@ -6847,9 +6754,7 @@ async fn real_cargo_moves_a_locked_package_without_a_manifest_change() {
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &[&dep],
-        &snapshot,
+        &patchula_update::Planning::new(&config, &[&dep], &snapshot).unwrap(),
         false,
         None,
         monday(),
@@ -6969,9 +6874,12 @@ async fn flake_update(
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &extraction.dependencies.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -7071,9 +6979,7 @@ async fn flake_maintenance_skips_refused_inputs() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         assert_eq!(
             p.lock_jobs()
                 .iter()
@@ -7192,9 +7098,7 @@ async fn real_nix_relocks_a_flake_offline() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let lock: serde_json::Value = serde_json::from_str(&p.contents()["flake.lock"]).unwrap();
@@ -7299,9 +7203,7 @@ async fn real_nix_refuses_a_declared_http_input_before_fetching() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -7655,9 +7557,12 @@ fn lock_only_plan(
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &extraction.dependencies.iter().collect::<Vec<_>>(),
-        &snapshot(files),
+        &patchula_update::Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -7866,9 +7771,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
             let temp = tempfile::tempdir().unwrap();
             let runner = test_runner(temp.path(), executor.clone());
             let mut snapshot = snapshot(&files);
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![Job {
@@ -8020,9 +7923,7 @@ async fn mise_lock_follows_the_tools_tasks_install() {
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update().lock_jobs(vec![job]);
     for (path, old) in [("mise.toml", old), ("tasks.toml", old_tasks)] {
         draft = draft.edit(
@@ -8115,9 +8016,7 @@ async fn lock_task_file_tool(
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().expect("a lock job");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8219,9 +8118,7 @@ async fn mise_lock_hands_mise_a_task_that_declares_a_tool_with_other_options() {
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8280,9 +8177,7 @@ async fn lock_node_declared_twice(old: &str, lock: String) -> (Plan, Vec<String>
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8866,9 +8761,7 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut first = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &first).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut first, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let root = temp.path().join("cache/tool-caches");
@@ -8891,9 +8784,7 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
     let temp = tempfile::tempdir().unwrap();
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut failed = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &failed, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &failed).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut failed, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let root = temp.path().join("cache/tool-caches");
@@ -9007,9 +8898,7 @@ async fn a_repository_that_commits_credentials_runs_no_tool() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap();
@@ -9494,9 +9383,7 @@ async fn packages_lock_json_is_refused_without_running_dotnet() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snap = snapshot(&files);
         let config = config();
-        let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let p = refresh(&config, &snap).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft
             .lock_jobs_mut()
@@ -9558,9 +9445,7 @@ async fn go_gets_private_hosts_through_netrc_and_downloads() {
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let envs = executor.envs.lock().unwrap();
@@ -9593,9 +9478,7 @@ async fn cargo_runs_update_workspace_for_untargeted_jobs() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft
         .lock_jobs_mut()
@@ -9729,9 +9612,7 @@ async fn tool_pins_from_manifests_are_checked_before_any_tool_runs() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         if let Some(expected) = expected {
             assert_eq!(
@@ -9780,9 +9661,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap1 = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snap1, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap1).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap1, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     assert!(
@@ -9800,9 +9679,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor);
     let mut snap2 = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap2, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap2).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap2, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -9820,9 +9697,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor);
     let mut snap3 = snapshot(&files);
-    let p = maintenance(&repo(), &config, &snap3, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snap3).unwrap().unwrap();
     let mut p = Draft::from(p)
         .file(FileAction {
             path: "mise.toml".into(),
@@ -9884,9 +9759,7 @@ async fn a_link_no_job_reads_stays_out_of_the_checkout() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -9914,9 +9787,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap = snapshot(&files);
-    let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snap).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -9932,9 +9803,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let snap = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft
         .lock_jobs_mut()
@@ -9964,9 +9833,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     assert!(held(p.action().reason.as_deref()), "{:?}", p.action());
@@ -9983,9 +9850,7 @@ async fn a_tool_cannot_write_over_a_link() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -10025,9 +9890,7 @@ async fn tools_cannot_write_outside_their_lockfiles_and_manifests() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft
             .lock_jobs_mut()
@@ -10081,9 +9944,7 @@ async fn a_tool_that_produces_no_lockfile_fails() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft.lock_jobs_mut().retain(|j| j.ecosystem == ecosystem);
         p = draft.build();
@@ -10114,9 +9975,7 @@ async fn a_flake_job_for_an_input_the_lock_lacks_fails() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -10191,9 +10050,7 @@ async fn terraform_relocks_over_a_committed_lock() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(
@@ -10241,9 +10098,7 @@ async fn mise_lock_that_drops_platforms_or_moves_the_target_fails() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &upd, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -10334,9 +10189,7 @@ async fn a_failing_installation_token_stops_the_run() {
     let runner = test_runner(temp.path(), executor.clone()).with_credentials(Arc::new(Failing));
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -11726,9 +11579,7 @@ async fn relock_prepared_with(
     let runner = test_runner(temp.path(), executor.clone());
     let snap = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     assert!(
         p.lock_jobs()
             .iter()
@@ -12499,9 +12350,7 @@ async fn real_relock(
         Runner::new(temp.path().join("worktrees"), proxy.token()).with_executor(executor.clone());
     let mut snapshot = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     p
 }
@@ -12682,9 +12531,7 @@ async fn maintain(files: &BTreeMap<String, String>, executor: Arc<dyn Executor>)
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     p
 }
@@ -12725,9 +12572,7 @@ fn a_refused_lock_holds_the_update_instead_of_failing_it() {
         "pyproject.toml",
         "[project]\nname = \"app\"\nversion = \"1.0\"\n",
     )]);
-    let mut p = maintenance(&repo(), &config(), &snapshot(&files), &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config(), &snapshot(&files)).unwrap().unwrap();
     p.lockfiles_failed(contract::Failure::Refused("uv.lock is refused".into()));
     assert_eq!(p.action().status, BranchStatus::Skipped);
     assert_eq!(p.action().reason.as_deref(), Some("uv.lock is refused"));

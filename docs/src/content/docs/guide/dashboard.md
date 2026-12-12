@@ -58,10 +58,12 @@ In order:
    guessing, each with the specific constraint that blocks it;
 7. updates you closed ("Updates you closed"), with a box to recreate each
    suppressed target;
-8. lookup warnings and sources served from stale cache: one box per failing
-   package and source, listing every file that declares it. Ticking it
-   retries the lookup for all of them;
-9. report warnings: what extraction or lookup could not read, one line each;
+8. lookup warnings, errors and stale results. Each retry box covers one
+   manager, package and source across files. The Count matches warnings by
+   package and source, so two packages can share a display name without
+   sharing warnings.
+9. report warnings, including warnings about a whole file or source and
+   package warnings that could not be matched to a declaration.
 10. skipped declarations ("Skipped"): versions a manager found but does not
     keep current, such as a tool version in a workflow step's `with:`
     ([version inputs](/guide/managers/#version-inputs)), each with its file and

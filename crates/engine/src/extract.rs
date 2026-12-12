@@ -1,15 +1,7 @@
-//! The repository-derived states and the code that derives what they
-//! store: a repository's config (`config`), the config its modules evaluate
-//! to (`config-files`), the extraction of the files it reads (`files`),
-//! that extraction with its snapshot (`extract`), and the snapshot texts
-//! only planning reads (`extract-texts`). The tree and blob reads,
-//! the repository view and the config evaluation that produce their values
-//! live here too. Their rows in `tests/state-versions.tsv` hash this file
-//! rather than `lib.rs`, so the rest of the engine changes without
-//! invalidating them. The head read that picks the commit and tree stays in
-//! `lib.rs`: the commit is the key a value answers for, not something
-//! derived from the files.
+//! Cache the extracted dependencies and split the snapshot texts by
+//! whether lookup or only planning needs them.
 use super::*;
+use repository::repository_scope;
 
 /// An extraction with the snapshot of the files it read.
 #[derive(Serialize, Deserialize)]
@@ -41,13 +33,6 @@ pub(super) struct CachedTexts {
     config_hash: String,
     files: BTreeMap<String, patchula_lockfiles::BaseFile>,
 }
-/// A repository's config at `commit`, `None` when it has none.
-#[derive(Serialize, Deserialize)]
-pub(super) struct RepoConfig {
-    commit: String,
-    schema_hash: String,
-    config: Option<Config>,
-}
 /// The extraction of the files `files_hash` names under the config
 /// `config_hash` names.
 #[derive(Serialize, Deserialize)]
@@ -56,39 +41,16 @@ pub(super) struct FileExtraction {
     config_hash: String,
     extraction: Extraction,
 }
-/// The config the modules `files_hash` names evaluate to.
-#[derive(Serialize, Deserialize)]
-pub(super) struct EvaluatedConfig {
-    files_hash: String,
-    schema_hash: String,
-    config: Config,
-}
-/// The config schema's hash, which config-derived state is keyed by.
-pub(super) fn schema_hash() -> String {
-    patchula_manager::hash(patchula_config::SCHEMA.as_bytes())
-}
-/// The scope of a repository's one row of a repository-derived state.
-fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
-    patchula_cache::RepositoryScope {
-        repository: repository.into(),
-    }
-}
-impl State for RepoConfig {
-    const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 100;
-    const CODE_VERSIONED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
 impl State for CachedExtraction {
     const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 103;
+    const VERSION: u32 = 104;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 impl State for CachedTexts {
     const NAMESPACE: &'static str = "extract-texts";
-    const VERSION: u32 = 103;
+    const VERSION: u32 = 104;
     const CODE_VERSIONED: bool = true;
     // The text of every file with a dependency, which in a large
     // repository runs to megabytes of JSON.
@@ -97,25 +59,14 @@ impl State for CachedTexts {
 }
 impl State for FileExtraction {
     const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 103;
+    const VERSION: u32 = 104;
     const CODE_VERSIONED: bool = true;
     const COMPRESSED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-impl State for EvaluatedConfig {
-    const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 100;
-    const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
 type Entry = model::TreeEntry;
 
 impl Engine {
-    async fn tree(&self, repo: &str, sha: &str) -> Result<Vec<Entry>> {
-        // A tree named by SHA cannot change; a cached answer needs no
-        // revalidation, and a later full write reads the same tree from it.
-        Ok(self.github.tree(repo, sha).await?)
-    }
     /// The repository view for `entries`: the shared selection-and-reading
     /// engine, its blob reads answered by GitHub batches — one `blobs`
     /// call per selection and per round of the include chain.
@@ -144,17 +95,6 @@ impl Engine {
             repo,
         };
         repository::view(&mut source, listing, &scanner, config).await
-    }
-    async fn file(&self, repo: &str, sha: &str) -> Result<String> {
-        String::from_utf8(self.blob(repo, sha).await?)
-            .map_err(|_| Error::Invalid("selected file is not UTF-8".into()))
-    }
-    async fn blob(&self, repo: &str, sha: &str) -> Result<Vec<u8>> {
-        self.github
-            .blobs(repo, &[sha.to_owned()])
-            .await?
-            .remove(sha)
-            .ok_or_else(|| Error::Invalid("blob missing from the batch".into()))
     }
     /// The extraction of `view` with the snapshot it was read from, or the
     /// view's refusal.
@@ -238,34 +178,10 @@ impl Engine {
         tree_sha: &str,
         texts: bool,
     ) -> Result<Work> {
-        let mut tree = None;
-        let config = if let Some(config) = override_config {
-            Some(config.clone())
+        let (config, tree) = if let Some(config) = override_config {
+            (Some(config.clone()), None)
         } else {
-            if let Some(config) = self.saved_config(repo, &commit).await? {
-                config
-            } else {
-                let entries = self.tree(repo, tree_sha).await?;
-                let path = Some(patchula_config::CONFIG_PATH).filter(|p| {
-                    entries
-                        .iter()
-                        .any(|entry| entry.path == *p && entry.kind == "blob")
-                });
-                let saved = RepoConfig {
-                    commit: commit.clone(),
-                    schema_hash: schema_hash(),
-                    config: if let Some(path) = path {
-                        Some(self.config(repo, path, &entries).await?)
-                    } else {
-                        None
-                    },
-                };
-                self.cache
-                    .set_state(&repository_scope(repo), &saved)
-                    .await?;
-                tree = Some(entries);
-                saved.config
-            }
+            self.repository_config(repo, &commit, tree_sha).await?
         };
         let Some(config) = config else {
             report.status = Status::Skipped;
@@ -284,7 +200,7 @@ impl Engine {
             let entries = if let Some(tree) = tree {
                 tree
             } else {
-                self.tree(repo, tree_sha).await?
+                self.github.tree(repo, tree_sha).await?
             };
             let view = self.repository_view(repo, entries, &config).await?;
             let cached = match self
@@ -302,20 +218,6 @@ impl Engine {
                 .await?
         };
         Ok(Work::from_extraction(report, config, cached))
-    }
-    /// The repository's saved config at `commit`: `Some(None)` when it has
-    /// none, `None` when no config is saved for that commit.
-    pub(super) async fn saved_config(
-        &self,
-        repo: &str,
-        commit: &str,
-    ) -> Result<Option<Option<Config>>> {
-        Ok(self
-            .cache
-            .state::<RepoConfig>(&repository_scope(repo))
-            .await?
-            .filter(|saved| saved.commit == commit && saved.schema_hash == schema_hash())
-            .map(|saved| saved.config))
     }
     /// Saves `extracted` as the repository's extraction at `commit`, its
     /// planning-only texts in their own row, written first: an extraction
@@ -389,79 +291,6 @@ impl Engine {
             extracted.snapshot.restore_texts(saved.files);
         }
         Ok(Some(extracted))
-    }
-    async fn config(&self, repo: &str, path: &str, entries: &[Entry]) -> Result<Config> {
-        // The config's local-module closure is the config crate's walk; the
-        // module texts it asks for come from the tree's blobs.
-        // Symlinks are never read, as in the view: a linked config module
-        // is missing here, not fetched as the link's target text. A config
-        // reads a few modules, so each is found in the tree as asked rather
-        // than indexing every path.
-        let mut read = |module: &str| {
-            let sha = entries
-                .iter()
-                .find(|entry| {
-                    entry.path == module
-                        && entry.kind == "blob"
-                        && entry.mode != repository::SYMLINK_MODE
-                })
-                .map(|entry| entry.sha.as_str());
-            async move {
-                match sha {
-                    Some(sha) => self
-                        .file(repo, sha)
-                        .await
-                        .map(Some)
-                        .map_err(|error| error.to_string()),
-                    None => Ok(None),
-                }
-            }
-        };
-        let modules = patchula_config::import_files(
-            path,
-            patchula_config::SCHEMA_NAME,
-            patchula_config::SCHEMA,
-            &mut read,
-        )
-        .await
-        .map_err(Error::Invalid)?;
-        let files: BTreeMap<String, String> = modules
-            .into_iter()
-            .map(|(path, text)| (format!("/repo/{path}"), text))
-            .collect();
-        for (path, text) in &files {
-            let path = path.strip_prefix("/repo/").unwrap_or(path);
-            if let Some(kind) = patchula_manager::committed_credentials(path, text) {
-                return Err(Error::Invalid(patchula_manager::credential_reason(
-                    path, &kind,
-                )));
-            }
-        }
-        let path = format!("/repo/{path}");
-        // Evaluation is a function of the modules read, so the same modules
-        // on another commit reuse it. CODE_VERSIONED covers the decoding and
-        // validation the schema text does not.
-        let scope = repository_scope(repo);
-        let files_hash = patchula_manager::hash_json(&(&path, &files))?;
-        if let Some(saved) = self.cache.state::<EvaluatedConfig>(&scope).await?
-            && saved.files_hash == files_hash
-            && saved.schema_hash == schema_hash()
-        {
-            return Ok(saved.config);
-        }
-        let config = tokio::task::spawn_blocking(move || {
-            patchula_config::load_files(&path, files).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| Error::Invalid(e.to_string()))?
-        .map_err(Error::Invalid)?;
-        let saved = EvaluatedConfig {
-            files_hash,
-            schema_hash: schema_hash(),
-            config,
-        };
-        self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.config)
     }
 }
 /// The remote side of a repository view: each read is one `blobs` batch

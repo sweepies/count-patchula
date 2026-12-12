@@ -1,6 +1,7 @@
 //! Ordered repository policy evaluated over looked-up, batch-shared catalogs.
 #![forbid(unsafe_code)]
 mod advisories;
+mod catalog;
 pub use advisories::{advisory_query, affects, fixes, report_advisories};
 pub mod images;
 mod pins;
@@ -48,22 +49,46 @@ pub struct Evaluation {
     /// What evaluation found wrong without failing, such as a version
     /// comment that names another release than its pin.
     pub warnings: Vec<String>,
-    /// The catalog's pending releases (see `Version::pending`) whose date
-    /// or existence this evaluation had to read, as the catalog spells
-    /// them. When it is not empty the rest of the evaluation is empty: the
-    /// caller dates these and evaluates again. A caller that cannot must
-    /// not use the evaluation.
-    pub dates_wanted: std::collections::BTreeSet<String>,
 }
+
+/// Evaluation either finishes, needs another round of release dates, or fails.
+/// Only a finished evaluation can carry proposals or evidence.
+pub type EvaluationResult = std::result::Result<Evaluation, EvaluationError>;
+
 impl Evaluation {
-    /// An evaluation that stopped to ask for the dates of `wanted`.
-    fn wanting(wanted: std::collections::BTreeSet<String>) -> Self {
-        Self {
-            dates_wanted: wanted,
-            ..Self::default()
+    /// The settle pass combines requests across evaluations. A policy
+    /// failure needs no dates and is reported by the final pass.
+    pub fn dates_wanted(result: EvaluationResult) -> Option<std::collections::BTreeSet<String>> {
+        match result {
+            Err(EvaluationError::NeedsDates(versions)) => Some(versions),
+            _ => None,
         }
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EvaluationError {
+    NeedsDates(std::collections::BTreeSet<String>),
+    Invalid(String),
+}
+
+impl From<String> for EvaluationError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl std::fmt::Display for EvaluationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsDates(_) => f.write_str(
+                "release dates the policy reads were not all read, so nothing is proposed",
+            ),
+            Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NotProposed {
     pub version: String,
@@ -306,6 +331,10 @@ impl Evaluator {
             catalog: None,
         })
     }
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn new(config: &Config, context: Context<'_>) -> Result<Self> {
         let mut evaluator = Self {
             config: config.clone(),
@@ -735,7 +764,7 @@ impl Evaluator {
         advisories: Advisories<'_>,
         catalog: Option<&Catalog>,
         now: DateTime<Utc>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         let (query, found) = advisories;
         if !dep.proposing().lock.transitive_movable || self.ignored(dep) {
             return Ok(Evaluation::default());
@@ -780,7 +809,9 @@ impl Evaluator {
                 .find(|version| version.version == target)
         });
         if let Some(version) = released.filter(|version| version.pending) {
-            return Ok(Evaluation::wanting([version.version.clone()].into()));
+            return Err(EvaluationError::NeedsDates(
+                [version.version.clone()].into(),
+            ));
         }
         // The fix answers to `security.apply`'s wait as a direct target does
         // to its own, so the proposal and Cargo's `deny` agree instead of the
@@ -831,7 +862,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         advisories: Option<Advisories<'_>>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         // Parsed once: `fixes` is asked about every candidate version.
         let fix_index =
             advisories.map(|(query, found)| crate::advisories::Fixes::new(dep, query, found));
@@ -852,7 +883,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         self.evaluate_fixing(dep, catalog, now, overrides, fixes)
     }
     /// [`Self::evaluate_with`], with `fixes` naming the advisories each
@@ -864,7 +895,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         let proposing = dep.proposing();
         if self.ignored(dep) {
             return Ok(Evaluation::default());
@@ -901,7 +932,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         let target = Dependency {
             current: named.tag.clone(),
             resolved: Some(named.tag.clone()),
@@ -963,909 +994,8 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
-        let proposing = dep.proposing();
-        let scheme = Ecosystem::of(dep.scheme, dep.source);
-        let mut held_back = Vec::new();
-        let mut not_proposed = Vec::new();
-        // Releases held because their source could not be asked for a date.
-        let mut unread: Vec<(String, Update)> = Vec::new();
-        // Pending releases (`Version::pending`) whose date or existence a
-        // decision below reads; a phase that wants some returns them alone.
-        let wanted = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
-        let want = |version: &Version| {
-            wanted.borrow_mut().insert(version.version.clone());
-        };
-        // `candidate_order`, reading a pending release's date only where it
-        // breaks a tie: between two releases of the same text.
-        let ordered = |a: &Parsed, av: &Version, b: &Parsed, bv: &Version| {
-            if (av.pending || bv.pending) && av.version == bv.version && scheme.order(a, b).is_eq()
-            {
-                for version in [av, bv].into_iter().filter(|v| v.pending) {
-                    want(version);
-                }
-            }
-            candidate_order(scheme, a, av, b, bv)
-        };
-        // The release channel's part of eligibility, which reads no date.
-        let channel_admits = |selected: &str, effective: &Effective<'_>| -> Result<bool> {
-            if effective.policy.channel == ReleaseChannel::Lts {
-                let lts = catalog
-                    .dist_tags
-                    .get("lts")
-                    .and_then(|v| scheme.parse(v).ok())
-                    .ok_or_else(|| "catalog has no LTS channel evidence".to_owned())?;
-                return Ok(scheme
-                    .parse(selected)
-                    .is_ok_and(|v| v.0.major == lts.0.major));
-            }
-            Ok(true)
-        };
-        // A check that reads no date but fails for a pending release fails
-        // only if the release exists, so the failure asks for it instead.
-        let guarded = |version: &Version, checked: Result<bool>| -> Result<bool> {
-            match checked {
-                Err(_) if version.pending => {
-                    want(version);
-                    Ok(false)
-                }
-                checked => checked,
-            }
-        };
-        let mut eligible = |version: &Version,
-                            selected: &str,
-                            kind: Update,
-                            effective: &Effective<'_>|
-         -> Result<Check> {
-            match channel_admits(selected, effective) {
-                Ok(false) => return Ok(Check::Ineligible),
-                // Whether a pending release fails the check rests on it
-                // existing.
-                Err(error) if !version.pending => return Err(error),
-                _ => {}
-            }
-            // A pending release may not exist, so it is wanted whatever
-            // the wait: eager dating would have dropped one the source
-            // cannot describe.
-            if version.pending {
-                want(version);
-                return Ok(Check::Pending);
-            }
-            // The gate chooses proposals; it never removes extracted/current releases.
-            // A dashboard tick narrows the wait to a committed cooldown's:
-            // what the repository commits, the Count cannot waive.
-            let gated = overrides.contains(&(selected.into(), kind.to_string()));
-            let wait = if gated {
-                effective.floor.as_ref().map_or(0, |(_, c)| c.hours)
-            } else {
-                effective.policy.wait_hours
-            };
-            // An unchecked release's date is unknown, not absent: it waits
-            // until a lookup reads it, never skips the wait.
-            if version.unchecked && wait > 0 {
-                unread.push((selected.into(), kind));
-                return Ok(Check::Ineligible);
-            }
-            let Some(published) = version.published_at.filter(|_| wait > 0) else {
-                return Ok(Check::Eligible);
-            };
-            let published = published.at();
-            let until = eligible_at(published, wait);
-            if until <= now {
-                return Ok(Check::Eligible);
-            }
-            held_back.push(HeldBack {
-                version: selected.into(),
-                versions: vec![selected.into()],
-                update_type: kind,
-                published_at: timestamp(published),
-                eligible_at: timestamp(until),
-                target_eligible_at: Some(timestamp(until)),
-                // A hold reports the cooldown only when the floor decides
-                // the wait: always once ticked, otherwise when the cooldown
-                // is the longer of the two.
-                cooldown: effective
-                    .floor
-                    .as_ref()
-                    .filter(|(rules, cooldown)| gated || cooldown.hours >= *rules)
-                    .map(|(_, cooldown)| patchula_report::Cooldown {
-                        hours: cooldown.hours,
-                        file: cooldown.file.clone(),
-                    }),
-            });
-            Ok(Check::Ineligible)
-        };
-        // A flake input follows whatever its reference resolves to now, so its
-        // only update is a new locked revision, dated by that commit.
-        if dep.source == Source::Nix {
-            let effective = self.effective(dep, Update::Digest)?;
-            let Some((version, digest)) = catalog
-                .versions
-                .first()
-                .and_then(|v| Some((v, v.digest.as_deref()?.to_owned())))
-                .filter(|(_, digest)| {
-                    effective.policy.active && dep.digest.as_deref() != Some(digest)
-                })
-            else {
-                return Ok(Evaluation::default());
-            };
-            match eligible(version, &digest, Update::Digest, &effective)? {
-                Check::Eligible => {}
-                Check::Pending => return Ok(Evaluation::wanting(wanted.take())),
-                Check::Ineligible => {
-                    return Ok(Evaluation {
-                        updates: Vec::new(),
-                        held_back,
-                        ..Default::default()
-                    });
-                }
-            }
-            let mut update =
-                self.proposal(None, None, Some(digest), Update::Digest, &effective.policy);
-            update.release_age = release_age(version, now);
-            return Ok(Evaluation {
-                updates: vec![update],
-                held_back,
-                ..Default::default()
-            });
-        }
-        let extractor = self.extractor(dep)?;
-        let normalize =
-            |text: &str| -> Option<String> { extracted(extractor.as_ref(), text).map(Into::into) };
-        let resolved = self.resolved_current_version(dep, catalog)?;
-        let current = resolved
-            .as_deref()
-            .or(dep.resolved.as_deref())
-            .unwrap_or(&dep.current);
-        let current = normalize(current).unwrap_or_else(|| current.into());
-        // Dist-tags and mise's latest are intentionally floating values. Exact
-        // policy can pin them without pretending a resolved version was known.
-        let latest = if dep.kind == DependencyKind::Tool && dep.current == "latest" {
-            self.latest_target(dep, catalog, scheme, &normalize)?
-        } else {
-            None
-        };
-        let tag_target = catalog
-            .dist_tags
-            .get(&dep.current)
-            .and_then(|v| normalize(v))
-            .or(latest);
-        if let Some(target) = tag_target {
-            let effective = self.effective(dep, Update::Pin)?;
-            if effective.policy.active
-                && effective.policy.versions == VersionPolicy::Exact
-                && permitted_matches(effective.permitted, scheme, &target)?
-            {
-                let ceiling = scheme.parse(&target).map_err(|e| e.to_string())?;
-                let mut candidates: Vec<_> = catalog
-                    .versions
-                    .iter()
-                    .filter(|v| !v.yanked && !v.deprecated)
-                    .filter_map(|v| {
-                        Some((
-                            v,
-                            normalize(&v.version)?,
-                            scheme.parse(&normalize(&v.version)?).ok()?,
-                        ))
-                    })
-                    .filter(|(v, _, p)| {
-                        scheme.order(p, &ceiling) != Ordering::Greater
-                            && (!prerelease(p, v) || !ceiling.0.pre.is_empty())
-                    })
-                    .collect();
-                candidates.sort_by(|a, b| ordered(&b.2, b.0, &a.2, a.0));
-                let mut selected = None;
-                for (version, value, _) in candidates {
-                    if !guarded(
-                        version,
-                        permitted_matches(effective.permitted, scheme, &value),
-                    )? {
-                        continue;
-                    }
-                    match eligible(version, &value, Update::Pin, &effective)? {
-                        Check::Eligible => {
-                            selected = Some((version, value));
-                            break;
-                        }
-                        Check::Pending => break,
-                        Check::Ineligible => {}
-                    }
-                }
-                if !wanted.borrow().is_empty() {
-                    return Ok(Evaluation::wanting(wanted.take()));
-                }
-                let Some((version, target)) = selected else {
-                    return Ok(Evaluation {
-                        updates: Vec::new(),
-                        held_back: summarize(held_back, scheme),
-                        resolved_current: Some(resolved),
-                        ..Default::default()
-                    });
-                };
-                let mut update = self.proposal(
-                    Some(
-                        scheme
-                            .new_range(&dep.current, &target, VersionPolicy::Exact)
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    Some(target),
-                    None,
-                    Update::Pin,
-                    &effective.policy,
-                );
-                update.release_age = release_age(version, now);
-                return Ok(Evaluation {
-                    updates: vec![update],
-                    held_back: summarize(held_back, scheme),
-                    resolved_current: Some(resolved),
-                    ..Default::default()
-                });
-            }
-            return Ok(Evaluation {
-                resolved_current: Some(resolved),
-                ..Default::default()
-            });
-        }
-        let baseline = scheme
-            .parse(&current)
-            .ok()
-            .or_else(|| scheme.floor(&dep.current, &current));
-        // Branch and opaque refs are preserved. Their digest is proposed through
-        // digest_proposal after the engine resolves that same ref.
-        if baseline.is_none() && (proposing.unversioned.opaque || scheme == Ecosystem::Docker) {
-            return Ok(Evaluation {
-                resolved_current: Some(resolved),
-                ..Default::default()
-            });
-        }
-        let baseline = baseline
-            .or_else(|| {
-                catalog
-                    .dist_tags
-                    .get(&dep.current)
-                    .and_then(|v| scheme.parse(v).ok())
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{}: cannot classify current value {}",
-                    dep.name, dep.current
-                )
-            })?;
-        // The current version is a prerelease by its syntax, or because its
-        // source marks it one.
-        let marked = |v: &&Version| {
-            v.prerelease && normalize(&v.version).as_deref() == Some(current.as_str())
-        };
-        let current_prerelease = !baseline.0.pre.is_empty()
-            || catalog
-                .versions
-                .iter()
-                .filter(|v| !v.pending)
-                .any(|v| marked(&v));
-        // Only a pending release says so: whether it exists decides.
-        if !current_prerelease {
-            for version in catalog.versions.iter().filter(|v| v.pending).filter(marked) {
-                want(version);
-            }
-            if !wanted.borrow().is_empty() {
-                return Ok(Evaluation::wanting(wanted.take()));
-            }
-        }
-        let policies = [Update::Major, Update::Minor, Update::Patch, Update::Pin]
-            .into_iter()
-            .map(|kind| self.effective(dep, kind).map(|effective| (kind, effective)))
-            .collect::<Result<Vec<_>>>()?;
-        let pinned = &policies
-            .iter()
-            .find(|(kind, _)| *kind == Update::Pin)
-            .expect("Pin is among the policies")
-            .1;
-        let secured = policies
-            .iter()
-            .cloned()
-            .map(|(kind, effective)| (kind, self.secured(effective)))
-            .collect::<Vec<_>>();
-        // The lowest fix answers to neither `permitted` nor `channel`.
-        let unfiltered = secured
-            .iter()
-            .cloned()
-            .map(|(kind, mut effective)| {
-                effective.permitted = None;
-                effective.policy.channel = patchula_words::ReleaseChannel::Stable;
-                (kind, effective)
-            })
-            .collect::<Vec<_>>();
-        let mut fix_candidates: Vec<(Parsed, &Version, String, Update, usize)> = Vec::new();
-        // Releases past every filter that reads no date, in catalog order;
-        // their dates are read below, newest first per track, and only as
-        // far as a decision needs them.
-        let mut admitted: Vec<Admitted<'_, '_>> = Vec::new();
-        // `lookup_evidence`'s rejected releases, gathered in the same pass:
-        // it compares against the declared current version, not `baseline`.
-        let evidence_baseline = scheme
-            .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-            .ok();
-        let mut rejected = Vec::new();
-        // An npm range under exact versions is also pinned to its highest
-        // satisfying release, which this same pass looks for. A declared
-        // value that is no npm range at all is an evaluation error; it, or
-        // the first error the pin's search meets, is reported where the
-        // search's answer is used, after everything that comes before it.
-        let pins_range = scheme == Ecosystem::Npm
-            && pinned.policy.versions == VersionPolicy::Exact
-            && scheme.parse(&dep.current).is_err();
-        let pin_range = pins_range
-            .then(|| scheme.requirement(&dep.current).ok())
-            .flatten();
-        let mut pin_error = pins_range
-            .then(|| scheme.satisfies(&dep.current, "0.0.0").err())
-            .flatten()
-            .map(|e| e.to_string());
-        let pin_secure = pins_range.then(|| self.secured(pinned.clone()));
-        let mut pin_selected: Option<(&Version, Parsed, &Effective<'_>)> = None;
-        // A catalog its source sorted newest first under this scheme lists
-        // nothing this pass reads after its first release at or below both
-        // baselines, so the pass stops there. An extraction pattern reads
-        // other text than the sort did, and the pin's search reads every
-        // release.
-        let stop_at = (catalog.sorted.scheme() == Some(scheme)
-            && extractor.is_none()
-            && !pins_range)
-            .then(|| match &evidence_baseline {
-                Some(evidence) if scheme.order(evidence, &baseline).is_lt() => evidence,
-                _ => &baseline,
-            });
-        let past = |parsed: &Parsed| {
-            stop_at.is_some_and(|stop| scheme.order(parsed, stop) != Ordering::Greater)
-        };
-        for version in &catalog.versions {
-            if let Some(range) = &pin_range
-                && pin_error.is_none()
-            {
-                let effective = match &pin_secure {
-                    Some(secure) if !fixes(&version.version).is_empty() => secure,
-                    _ => pinned,
-                };
-                let found: Result<Option<Parsed>> = 'found: {
-                    if !effective.policy.active || version.deprecated || version.yanked {
-                        break 'found Ok(None);
-                    }
-                    match guarded(
-                        version,
-                        permitted_matches(effective.permitted, scheme, &version.version),
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => break 'found Ok(None),
-                        Err(error) => break 'found Err(error),
-                    }
-                    let Ok(parsed) = scheme.parse(&version.version) else {
-                        break 'found Ok(None);
-                    };
-                    match guarded(
-                        version,
-                        range.satisfies(&version.version).map_err(|e| e.to_string()),
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => break 'found Ok(None),
-                        Err(error) => break 'found Err(error),
-                    }
-                    if dep.resolved.as_deref() == Some(version.version.as_str()) {
-                        // Taken without a date, but only if it exists.
-                        if version.pending {
-                            want(version);
-                            break 'found Ok(None);
-                        }
-                        break 'found Ok(Some(parsed));
-                    }
-                    eligible(version, &version.version, Update::Pin, effective)
-                        .map(|check| (check == Check::Eligible).then_some(parsed))
-                };
-                match found {
-                    Ok(Some(parsed)) => {
-                        if pin_selected.as_ref().is_none_or(|(previous, p, _)| {
-                            candidate_order(scheme, &parsed, version, p, previous).is_gt()
-                        }) {
-                            pin_selected = Some((version, parsed, effective));
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => pin_error = Some(error),
-                }
-            }
-            if version.yanked || version.deprecated {
-                if let Some(value) = extracted(extractor.as_ref(), &version.version)
-                    && let Some(baseline) = &evidence_baseline
-                    && let Ok(v) = scheme.parse(value)
-                {
-                    if scheme.order(&v, baseline).is_gt() {
-                        rejected.push(rejected_version(version, value));
-                    } else if past(&v) {
-                        break;
-                    }
-                }
-                continue;
-            }
-            let Some(normalized) = normalize(&version.version) else {
-                continue;
-            };
-            let Ok(parsed) = scheme.parse(&normalized) else {
-                continue;
-            };
-            if scheme.order(&parsed, &baseline) != Ordering::Greater {
-                if past(&parsed) {
-                    break;
-                }
-                continue;
-            }
-            // Only Actions float a short tag such as v4 along its release line;
-            // an APM tag names one release.
-            if proposing.short_tags == ShortTags::Floating
-                && numeric_fields(&dep.current).is_some_and(|n| n < 3)
-                && numeric_prefix(&dep.current, &normalized)
-            {
-                // The same floating alias changes only its digest. Emitting a
-                // patch/minor as well duplicates that update and can invent a
-                // zero-filled baseline when no full tag matches the pinned SHA.
-                continue;
-            }
-            if !scheme.same_release_line(
-                &baseline,
-                baseline.2.as_deref().unwrap_or(&dep.current),
-                &parsed,
-                &normalized,
-            ) {
-                continue;
-            }
-            let kind = if pin_range
-                .as_ref()
-                .is_some_and(|range| range.matches(&parsed).unwrap_or(false))
-            {
-                Update::Pin
-            } else {
-                scheme.classify(&baseline, &parsed)
-            };
-            let fixed = fixes(&normalized).len();
-            if fixed > 0 && self.config.security.lowest_fix {
-                fix_candidates.push((parsed.clone(), version, normalized.clone(), kind, fixed));
-            }
-            let effective = &if fixed == 0 { &policies } else { &secured }
-                .iter()
-                .find(|(update, _)| *update == kind)
-                .expect("version classification")
-                .1;
-            if !effective.policy.active
-                || !guarded(
-                    version,
-                    permitted_matches(effective.permitted, scheme, &normalized),
-                )?
-            {
-                continue;
-            }
-            if proposing.range == Range::Support
-                && effective.policy.versions == VersionPolicy::Preserve
-            {
-                // A supported runtime interval is not an installed-version
-                // pin. Widening its ceiling needs compatibility evidence.
-                continue;
-            }
-            // Prereleases require a prerelease current or a permitted filter
-            // that asks for them; one that only narrows or excludes does not.
-            if prerelease(&parsed, version)
-                && !current_prerelease
-                && !asks_for_prerelease(effective.permitted, scheme, &normalized, &parsed)
-            {
-                continue;
-            }
-            if !guarded(version, channel_admits(&normalized, effective))? {
-                continue;
-            }
-            admitted.push(Admitted {
-                parsed,
-                version,
-                normalized,
-                kind,
-                effective,
-            });
-        }
-        // A range pin's search asked for dates as it went.
-        if !wanted.borrow().is_empty() {
-            return Ok(Evaluation::wanting(wanted.take()));
-        }
-        // Tracks (`same_track`) in order of first appearance, each newest
-        // first; a stable sort keeps catalog order among equals, so the
-        // first eligible release of a track is the one an eager pass over
-        // every release would have kept as its best.
-        let mut tracks: Vec<Vec<usize>> = Vec::new();
-        for (index, candidate) in admitted.iter().enumerate() {
-            let track = tracks.iter_mut().find(|track| {
-                let first = &admitted[track[0]];
-                same_track(
-                    &baseline,
-                    (&first.parsed, first.kind),
-                    (&candidate.parsed, candidate.kind),
-                )
-            });
-            match track {
-                Some(track) => track.push(index),
-                None => tracks.push(vec![index]),
-            }
-        }
-        for track in &mut tracks {
-            track.sort_by(|&a, &b| {
-                let (a, b) = (&admitted[a], &admitted[b]);
-                ordered(&b.parsed, b.version, &a.parsed, a.version)
-            });
-        }
-        // Each admitted release's check, once made: a release is checked at
-        // most once, so its hold is reported once, as an eager pass would.
-        let mut checked: Vec<Option<Check>> = vec![None; admitted.len()];
-        macro_rules! check_at {
-            ($index:expr) => {{
-                let index = $index;
-                match checked[index] {
-                    Some(check) => check,
-                    None => {
-                        let candidate = &admitted[index];
-                        let check = eligible(
-                            candidate.version,
-                            &candidate.normalized,
-                            candidate.kind,
-                            candidate.effective,
-                        )?;
-                        checked[index] = Some(check);
-                        check
-                    }
-                }
-            }};
-        }
-        // Each track's best: its first eligible release. The newer ones are
-        // checked on the way, so their holds are reported; the older ones
-        // are checked only when a decision below reads them. A pending
-        // release stops its track this round, with a window of the pending
-        // releases after it as long as the holds already met, so a long
-        // run of fresh releases takes few rounds.
-        let mut best: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> =
-            Vec::with_capacity(3);
-        for track in &tracks {
-            let mut held = 0;
-            for (position, &index) in track.iter().enumerate() {
-                match check_at!(index) {
-                    Check::Eligible => {
-                        let top = &admitted[index];
-                        best.push((
-                            top.parsed.clone(),
-                            top.version,
-                            top.normalized.clone(),
-                            top.kind,
-                            top.effective,
-                        ));
-                        break;
-                    }
-                    Check::Ineligible => held += 1,
-                    Check::Pending => {
-                        for &next in track[position + 1..]
-                            .iter()
-                            .filter(|&&next| admitted[next].version.pending)
-                            .take(held)
-                        {
-                            want(admitted[next].version);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-        if !wanted.borrow().is_empty() {
-            return Ok(Evaluation::wanting(wanted.take()));
-        }
-        // When no proposal fixes as much as some release could, also propose
-        // the lowest release that fixes the most.
-        let covered = best
-            .iter()
-            .map(|(_, _, normalized, _, _)| fixes(normalized).len())
-            .max()
-            .unwrap_or(0);
-        // Whether the pass runs can rest on a pending candidate existing.
-        let fixes_more = fix_candidates.iter().any(|c| c.4 > covered && !c.1.pending);
-        if !fixes_more {
-            for candidate in fix_candidates.iter().filter(|c| c.4 > covered) {
-                want(candidate.1);
-            }
-            if !wanted.borrow().is_empty() {
-                return Ok(Evaluation::wanting(wanted.take()));
-            }
-        }
-        if fixes_more {
-            fix_candidates.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| scheme.order(&a.0, &b.0)));
-            for (parsed, version, normalized, kind, _) in fix_candidates {
-                let effective = &unfiltered
-                    .iter()
-                    .find(|(update, _)| *update == kind)
-                    .expect("version classification")
-                    .1;
-                if !effective.policy.active
-                    || (prerelease(&parsed, version) && !current_prerelease)
-                    || (proposing.range == Range::Support
-                        && effective.policy.versions == VersionPolicy::Preserve)
-                {
-                    continue;
-                }
-                match eligible(version, &normalized, kind, effective)? {
-                    Check::Eligible => {
-                        best.push((parsed, version, normalized, kind, effective));
-                        break;
-                    }
-                    Check::Pending => break,
-                    Check::Ineligible => {}
-                }
-            }
-            if !wanted.borrow().is_empty() {
-                return Ok(Evaluation::wanting(wanted.take()));
-            }
-        }
-        let mut result = Vec::with_capacity(best.len() + 1);
-        // Each best release, then the eligible releases of its track below
-        // it, newest first: the ones tried when its declaration cannot be
-        // rewritten for it. They are checked only when reached.
-        'tracks: for top in best {
-            let mut reported = false;
-            let track = tracks
-                .iter()
-                .find(|track| {
-                    let first = &admitted[track[0]];
-                    same_track(&baseline, (&top.0, top.3), (&first.parsed, first.kind))
-                })
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let mut lower = track.iter();
-            let mut first = Some((top.1, top.2.clone(), top.3, top.4));
-            loop {
-                // The best first; past it, the next eligible release below
-                // it, found only when the one before was not proposed.
-                let entry = match first.take() {
-                    Some(entry) => Some(entry),
-                    None => {
-                        let mut found = None;
-                        for &index in lower.by_ref() {
-                            let candidate = &admitted[index];
-                            if !ordered(&candidate.parsed, candidate.version, &top.0, top.1).is_lt()
-                            {
-                                continue;
-                            }
-                            match check_at!(index) {
-                                Check::Eligible => {
-                                    found = Some((
-                                        candidate.version,
-                                        candidate.normalized.clone(),
-                                        candidate.kind,
-                                        candidate.effective,
-                                    ));
-                                    break;
-                                }
-                                Check::Pending => break,
-                                Check::Ineligible => {}
-                            }
-                        }
-                        found
-                    }
-                };
-                let Some((version, normalized, kind, effective)) = entry else {
-                    break;
-                };
-                let new_value = match proposing.written {
-                    Written::TagAtPrecision => action_value(&dep.current, &version.version),
-                    Written::VersionAtPrecision => action_value(&dep.current, &normalized),
-                    Written::Tag => version.version.clone(),
-                    Written::Range => {
-                        let value = if proposing.range == Range::Peer
-                            && effective.policy.versions == VersionPolicy::Widen
-                        {
-                            if scheme
-                                .matches(
-                                    &dep.current,
-                                    &scheme.parse(&normalized).map_err(|e| e.to_string())?,
-                                )
-                                .unwrap_or(false)
-                            {
-                                dep.current.clone()
-                            } else {
-                                let target =
-                                    scheme.parse(&normalized).map_err(|e| e.to_string())?;
-                                let minor = if target.0.major == 0 {
-                                    target.0.minor
-                                } else {
-                                    0
-                                };
-                                let patch = if target.0.major == 0 && minor == 0 {
-                                    target.0.patch
-                                } else {
-                                    0
-                                };
-                                format!(
-                                    "{} || ^{}.{}.{}",
-                                    dep.current, target.0.major, minor, patch
-                                )
-                            }
-                        } else if proposing.keeps_satisfied
-                            && scheme
-                                .matches(
-                                    &dep.current,
-                                    &scheme.parse(&normalized).map_err(|e| e.to_string())?,
-                                )
-                                .unwrap_or(false)
-                        {
-                            dep.current.clone()
-                        } else {
-                            match scheme.new_range(
-                                &dep.current,
-                                &normalized,
-                                effective.policy.versions,
-                            ) {
-                                Ok(value) => value,
-                                // The lookup worked; the declaration is what cannot be edited.
-                                Err(patchula_versioning::Error::Compound(_)) => {
-                                    // Report the newest release once, then try the older
-                                    // ones the same track displaced.
-                                    if !reported {
-                                        reported = true;
-                                        not_proposed.push(NotProposed {
-                                    version: normalized,
-                                    reason: format!(
-                                        "the constraint `{}` cannot be rewritten to allow it without guessing",
-                                        dep.current
-                                    ),
-                                });
-                                    }
-                                    continue;
-                                }
-                                Err(e) => return Err(e.to_string()),
-                            }
-                        };
-                        // Preserve aliases and packageManager identity via extraction
-                        // location metadata, while current/newValue describe the version.
-                        value
-                    }
-                };
-                // A release the declared range already allows leaves the manifest
-                // alone. With a committed lockfile it still moves the lock to the
-                // target; without one there is nothing to change.
-                let in_range = new_value == dep.current;
-                let lock_only = in_range
-                    && proposing.lock.locked(dep.resolved.as_deref()).is_some()
-                    && effective.policy.versions != VersionPolicy::Exact;
-                if in_range
-                    && !lock_only
-                    && (proposing.lock.keeps_ranges
-                        || matches!(scheme, Ecosystem::Maven | Ecosystem::Nuget)
-                        || proposing.runtime_toolchain)
-                {
-                    // Lockfile maintenance is a separate, explicitly enabled operation.
-                    continue 'tracks;
-                }
-                let mut update = self.proposal(
-                    (!lock_only).then_some(new_value),
-                    Some(normalized),
-                    if (effective.digest || proposing.pin.checksum) && proposing.pin.from_catalog {
-                        version.digest.as_deref().map(str::to_owned)
-                    } else {
-                        None
-                    },
-                    kind,
-                    &effective.policy,
-                );
-                update.release_age = release_age(version, now);
-                update.fixes = fixes(update.new_version.as_deref().unwrap_or_default());
-                // A fix inside the repository's cooldown was held by nothing;
-                // the report names the hold it bypassed so the lockfile run
-                // lets Cargo take it.
-                update.cooldown = inside_cooldown(dep, version.published_at, now);
-                result.push(update);
-                break;
-            }
-        }
-        if !wanted.borrow().is_empty() {
-            return Ok(Evaluation::wanting(wanted.take()));
-        }
-        if pins_range {
-            // Pin a range even when its highest satisfying release is unchanged.
-            if let Some(error) = pin_error {
-                return Err(error);
-            }
-            if let Some((v, _, effective)) = pin_selected {
-                let value = scheme
-                    .new_range(&dep.current, &v.version, VersionPolicy::Exact)
-                    .map_err(|e| e.to_string())?;
-                if !result
-                    .iter()
-                    .any(|p| p.new_version.as_deref() == Some(&v.version))
-                {
-                    let mut update = self.proposal(
-                        Some(value),
-                        Some(v.version.clone()),
-                        None,
-                        Update::Pin,
-                        &effective.policy,
-                    );
-                    update.release_age = release_age(v, now);
-                    update.fixes = fixes(&v.version);
-                    update.cooldown = inside_cooldown(dep, v.published_at, now);
-                    result.push(update);
-                }
-            }
-        }
-        result.sort();
-        result.dedup();
-        // The releases no decision read yet. Each one's hold or unread
-        // date is reported unless a proposal of its class supersedes it, so
-        // only those are checked; an eager pass would have checked them all
-        // and dropped the rest below.
-        for index in 0..admitted.len() {
-            if checked[index].is_none()
-                && !superseded(
-                    scheme,
-                    &result,
-                    &admitted[index].normalized,
-                    admitted[index].kind,
-                )
-            {
-                check_at!(index);
-            }
-        }
-        if !wanted.borrow().is_empty() {
-            return Ok(Evaluation::wanting(wanted.take()));
-        }
-        // Only report releases newer than the eligible proposal of their class.
-        held_back.retain(|held| !superseded(scheme, &result, &held.version, held.update_type));
-        held_back.sort();
-        held_back.dedup();
-        // Likewise for releases held because their date could not be read.
-        not_proposed.extend(
-            unread
-                .into_iter()
-                .filter(|(version, kind)| !superseded(scheme, &result, version, *kind))
-                .map(|(version, _)| NotProposed {
-                    version,
-                    reason: "the registry did not answer for its release date, so it waits until a later lookup reads one".into(),
-                }),
-        );
-        not_proposed.sort();
-        not_proposed.dedup();
-        // The report's lookup evidence, from the releases and class policies
-        // read above. A digest rule that fails leaves it to the report, which
-        // warns about the error as `lookup_evidence` does.
-        let lookup_evidence = self.effective(dep, Update::Digest).ok().map(|digest| {
-            let disabled_updates = Update::ALL
-                .iter()
-                .copied()
-                .filter(|kind| {
-                    let effective = match kind {
-                        Update::Digest => &digest,
-                        _ => {
-                            &policies
-                                .iter()
-                                .find(|(update, _)| update == kind)
-                                .expect("every other class is among the policies")
-                                .1
-                        }
-                    };
-                    !effective.policy.active || (*kind == Update::Digest && !effective.digest)
-                })
-                .collect();
-            patchula_report::LookupEvidence {
-                evaluated_at: timestamp(now),
-                disabled_updates,
-                rejected: sorted_rejected(rejected),
-                catalog: None,
-            }
-        });
-        Ok(Evaluation {
-            updates: result,
-            held_back: summarize(held_back, scheme),
-            not_proposed,
-            resolved_current: Some(resolved),
-            lookup_evidence,
-            ..Default::default()
-        })
+    ) -> EvaluationResult {
+        catalog::Scan::new(self, dep, catalog, now, overrides, fixes).evaluate()
     }
     /// Resolve an extracted version to its source identity without applying
     /// proposal filters. mise lists versions without tag prefixes; the
@@ -2140,24 +1270,6 @@ fn timestamp(value: DateTime<Utc>) -> String {
 /// same npm-style class against `baseline`. A next pre-1.0 compatibility
 /// boundary and a numeric-major alternative are both kept, even though Cargo
 /// calls both major.
-/// What checking one release's eligibility found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Check {
-    Eligible,
-    /// Held back, its date unread, or outside the release channel.
-    Ineligible,
-    /// Pending: its date must be read first (`Evaluation::dates_wanted`).
-    Pending,
-}
-/// A release past every filter that reads no date, as `evaluate_catalog`
-/// classified it.
-struct Admitted<'v, 'e> {
-    parsed: Parsed,
-    version: &'v Version,
-    normalized: String,
-    kind: Update,
-    effective: &'e Effective<'e>,
-}
 fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> bool {
     match (a.1 == Update::Pin, b.1 == Update::Pin) {
         (true, true) => true,
@@ -2357,6 +1469,7 @@ impl Evaluator {
         overrides: &std::collections::BTreeSet<(String, String)>,
     ) -> Result<Evaluation> {
         self.evaluate_with(dep, catalog, now, overrides, None)
+            .map_err(|error| error.to_string())
     }
 }
 #[cfg(test)]

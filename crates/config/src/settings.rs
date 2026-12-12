@@ -1,4 +1,5 @@
 use crate::validate::Issue;
+use patchula_words::MAX_WRITE_BURST;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -9,10 +10,6 @@ use std::{
 pub const SCHEMA: &str = include_str!("../../../PatchulaSettings.pkl");
 /// The name the settings schema is evaluated under.
 pub const SCHEMA_NAME: &str = "PatchulaSettings.pkl";
-
-/// The largest `github.writeBurst`: the GitHub client's own bound, which
-/// keeps writes under GitHub's content-request rate.
-pub const MAX_WRITE_BURST: usize = 19;
 
 /// Whether `id` is an installation id the server accepts: positive and
 /// within `i64`.

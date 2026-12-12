@@ -1,11 +1,11 @@
 //! Scheduled lockfile maintenance: a refresh plan over the lockfiles the
 //! enabled ecosystems claim, held between windows or after a completed run.
 use crate::error::{Error, PlanError};
-use crate::{Hold, Plan, Snapshot, branch_name};
+use crate::{Hold, Plan, Planning, branch_name};
 use patchula_cache::State;
 use patchula_config::Config;
 use patchula_lockfiles::{Ecosystem, refresh_jobs};
-use patchula_manager::{Dependency, hash};
+use patchula_manager::hash;
 use patchula_report::{BranchAction, BranchStatus, Repository};
 use serde::{Deserialize, Serialize};
 
@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 /// dependency runs do not close an outstanding maintenance PR.
 pub fn maintenance(
     repository: &Repository,
-    config: &Config,
-    snapshot: &Snapshot,
-    dependencies: &[&Dependency],
+    planning: &Planning<'_>,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Plan>, PlanError> {
     use chrono::Datelike;
+    let config = planning.evaluator.config();
+    let dependencies = planning.dependencies;
+    let snapshot = planning.snapshot;
     if !config.lockfiles.refresh {
         return Ok(None);
     }
@@ -47,10 +48,7 @@ pub fn maintenance(
     // the plan with the error, so Cargo never relocks under a wait of 0.
     let mut wait_error = None;
     if jobs.iter().any(|job| job.ecosystem == Ecosystem::Cargo) {
-        match patchula_lookup::Evaluator::new(config, Default::default())
-            .map_err(PlanError::Lookup)?
-            .lockfile_wait_hours(dependencies)
-        {
+        match planning.evaluator.lockfile_wait_hours(dependencies) {
             Ok(wait) => {
                 for job in &mut jobs {
                     if job.ecosystem == Ecosystem::Cargo {

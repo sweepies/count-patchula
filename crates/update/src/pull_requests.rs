@@ -1756,7 +1756,7 @@ impl Lifecycle {
                 use crate::pr::body::Fetched;
                 match sources.release_notes(&key.0, &key.1, &key.2).await {
                     Ok(note) => Fetched::Read(note),
-                    Err(error) if !lasting(&error, &key.0) => {
+                    Err(error) if !error.lasting(&key.0) => {
                         tracing::warn!(
                             package = %key.0.name,
                             from = %key.1,
@@ -1844,29 +1844,6 @@ pub async fn acknowledge_tick(
             .await?
             .is_some(),
     )
-}
-
-/// Whether a release-notes fetch for `id` that failed with `error` would
-/// fail the same way on every run: an unsafe package name or a tool name
-/// mise's policy refuses, a package or
-/// release the upstream does not know, an upstream answer the notes cannot
-/// use. Anything else — the network, a server error, a rate limit, the
-/// cache, a garbled answer, a refused credential — may pass, so it stays
-/// unsettled. A memoised failure keeps only its kind, so of those only
-/// `NotFound` reads as lasting.
-pub(crate) fn lasting(error: &patchula_notes::Error, id: &PackageId) -> bool {
-    use patchula_words::LookupErrorKind;
-    if !patchula_datasource::package_name_safe(&id.name)
-        || (id.source == patchula_words::Source::Mise && patchula_mise::check(&id.name).is_err())
-    {
-        return true;
-    }
-    match error {
-        patchula_notes::Error::Upstream(_)
-        | patchula_notes::Error::Source(patchula_datasource::Error::Invalid) => true,
-        patchula_notes::Error::Source(error) => error.kind() == LookupErrorKind::NotFound,
-        patchula_notes::Error::Earlier(failure) => failure.kind == LookupErrorKind::NotFound,
-    }
 }
 
 #[cfg(test)]
@@ -2025,68 +2002,6 @@ mod closed_pulls_tests {
             read.values()
                 .any(|pulls| pulls.as_ref().is_ok_and(|p| !p.is_empty()))
         );
-    }
-}
-
-#[cfg(test)]
-mod notes_failure_tests {
-    use super::lasting;
-    use patchula_config::PackageId;
-    use patchula_datasource::{Error, Failure};
-    use patchula_github::Error as GithubError;
-    use patchula_http::{CacheError, Error as HttpError};
-    use patchula_notes::Error as NotesError;
-    use patchula_words::{LookupErrorKind, Source};
-
-    /// Only a condition every run would repeat settles; the network, the
-    /// cache, a garbled answer and every other fault stay unsettled.
-    #[test]
-    fn only_lasting_notes_failures_settle() {
-        let id = PackageId::public(Source::Npm, "left-pad");
-        let source = |error| NotesError::Source(error);
-        let earlier = |kind| {
-            NotesError::Earlier(Failure {
-                kind,
-                message: String::new(),
-            })
-        };
-        for passing in [
-            source(Error::Http(CacheError::Transport(HttpError::Timeout))),
-            source(Error::Http(CacheError::Status(503))),
-            source(Error::Http(CacheError::Status(429))),
-            source(Error::Http(CacheError::Status(403))),
-            source(Error::RateLimit(60)),
-            source(Error::Http(CacheError::Worker)),
-            source(Error::Http(CacheError::Document)),
-            source(Error::Cache(patchula_cache::Error::Io(
-                std::io::Error::other("database is locked"),
-            ))),
-            source(Error::Github(GithubError::Pagination)),
-            earlier(LookupErrorKind::Network),
-            earlier(LookupErrorKind::Parse),
-            earlier(LookupErrorKind::Other),
-        ] {
-            assert!(!lasting(&passing, &id), "{passing}");
-        }
-        for repeating in [
-            source(Error::Http(CacheError::Status(404))),
-            source(Error::Http(CacheError::Status(410))),
-            source(Error::Invalid),
-            earlier(LookupErrorKind::NotFound),
-            NotesError::Upstream("missing release alias"),
-        ] {
-            assert!(lasting(&repeating, &id), "{repeating}");
-        }
-        // An unsafe name, or a tool name mise refuses, never resolves,
-        // whatever the read said.
-        let unsafe_name = PackageId::public(Source::Npm, "../etc");
-        assert!(lasting(&earlier(LookupErrorKind::Other), &unsafe_name));
-        let refused = PackageId::public(Source::Mise, "@scope/package");
-        assert!(lasting(&earlier(LookupErrorKind::Other), &refused));
-        assert!(!lasting(
-            &earlier(LookupErrorKind::Other),
-            &PackageId::public(Source::Mise, "node")
-        ));
     }
 }
 

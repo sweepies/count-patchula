@@ -325,9 +325,7 @@ async fn update(runner: Runner, files: BTreeMap<String, String>, case: &'static 
         &format!("\"{}\" = \"{}\"\n", case.tool, case.v2),
     );
     assert_ne!(&after, before);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     plan = Draft::from(plan)
         .update()
         .lock_jobs(vec![job])

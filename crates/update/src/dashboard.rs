@@ -356,11 +356,11 @@ fn listing(names: &[&str]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
-fn checkbox(label: &str, action: Action) -> String {
+fn checkbox(label: &str, action: &Action) -> String {
     format!(
         "- [ ] {label} {}{} -->\n",
         markers::ACTION,
-        serde_json::to_string(&action).expect("action")
+        serde_json::to_string(action).expect("action")
     )
 }
 /// The repository's dashboard issue, typed: `issue` is bot-authored and
@@ -390,6 +390,51 @@ pub fn issue(inventory: &Inventory) -> Result<Option<&crate::receipts::Issue>, E
 /// Byte budget before the footer, so the footer always fits within `LIMIT`.
 const CONTENT_LIMIT: usize = LIMIT - FOOTER.len();
 
+mod model;
+
+/// Declaration order is display order. Open PRs follow the image sections.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Section<'a> {
+    Tooling,
+    ToolingSilenced,
+    Images,
+    ImagesSilenced,
+    Batched,
+    Merged,
+    Pending,
+    Newer,
+    Templates,
+    Closed,
+    Lookups,
+    Warnings,
+    Skipped,
+    Detected(&'static str, &'a str),
+}
+type Sections<'a> = BTreeMap<Section<'a>, BTreeSet<(Option<u64>, String)>>;
+
+fn open_row(row: &model::Open<'_>) -> (u8, u64, String) {
+    let tracked = row.tracked;
+    let number = tracked.pr.number;
+    let Some(plan) = row.plan else {
+        return (
+            2,
+            number,
+            format!("- #{number} {}\n", safe(&tracked.pr.title)),
+        );
+    };
+    let note = tracked
+        .merge_note()
+        .map(|reason| format!(" — <sub>{}</sub>", safe(reason)))
+        .unwrap_or_default();
+    let line = format!("#{number} {}{note}", plan_line(plan));
+    let group = u8::from(plan.batch_items().is_none());
+    let text = match &row.batch {
+        Some(action) => checkbox(&line, action),
+        None => format!("- {line}\n"),
+    };
+    (group, number, text)
+}
+
 /// No wall clock or lookup evaluation timestamps: unchanged evidence renders identically.
 /// `server` is the URL to advertise to the CLI, if any.
 pub fn render(
@@ -400,291 +445,196 @@ pub fn render(
     recheck: Recheck,
     server: Option<&str>,
 ) -> String {
-    // Keep the numeric PR identity separate from the rendered Markdown.
-    let mut sections = BTreeMap::<String, BTreeSet<(Option<u64>, String)>>::new();
-    let mut open_prs = BTreeSet::<(u8, u64, String)>::new();
-    let mut any_batchable_pr = false;
-    let open_batch_pr = plans
-        .iter()
-        .find(|p| p.batch_items().is_some())
-        .and_then(|plan| {
-            prs.iter()
-                .find(|t| t.pr.state == "open" && t.pr.head.branch == plan.action().branch)
-                .map(|t| t.pr.number)
-        });
-    for row in merged.iter().filter(|row| row.merged_at.is_some()) {
-        if let Some(number) = row.number {
-            sections.entry("Merged".into()).or_default().insert((
-                Some(number),
-                format!(
-                    "| #{number} | {} | {} |\n",
-                    prose_cell(row.title.as_deref().unwrap_or("Update dependencies")),
-                    prose_cell(row.merge_note.as_deref().unwrap_or("merged")),
-                ),
-            ));
-        }
+    let model = model::Dashboard::collect(repo, plans, prs, merged);
+    let mut sections = Sections::new();
+    let open_batch_pr = model.open_batch_pr;
+    let any_batchable_pr = model.open.iter().any(|row| row.batch.is_some());
+    let open_prs = model.open.iter().map(open_row).collect::<BTreeSet<_>>();
+    branch_rows(&mut sections, &model);
+    dependency_rows(&mut sections, &model);
+    report_rows(&mut sections, repo, &model);
+    let timing = crate::pull_requests::recheck_timing(recheck);
+    let advertised = server
+        .map(|url| format!("{}\n", crate::advertise::marker(url)))
+        .unwrap_or_default();
+    let mut text = format!(
+        "{}\n{advertised}\n[The Count](https://count-patchula.sweepy.dev) keeps watch over this repository's dependencies. Tick a box and he will see to it {timing}.\n\n",
+        markers::DASHBOARD
+    );
+    text.push_str(&checkbox(
+        "Re-check this repository",
+        &Action::Recheck(hash(repo.repository.as_bytes())),
+    ));
+    if !model.vulnerabilities.is_empty() {
+        render_vulnerabilities(&mut text, &model.vulnerabilities);
     }
-    for tracked in prs.iter().filter(|t| {
-        t.pr.state == "open"
-            && !plans
-                .iter()
-                .any(|plan| t.pr.head.branch == plan.action().branch)
-    }) {
-        open_prs.insert((
-            2,
-            tracked.pr.number,
-            format!("- #{} {}\n", tracked.pr.number, safe(&tracked.pr.title)),
+
+    append_sections(
+        &mut text,
+        sections,
+        open_batch_pr,
+        any_batchable_pr,
+        &open_prs,
+    );
+    text.push_str(FOOTER);
+    text
+}
+
+fn branch_rows<'a>(sections: &mut Sections<'a>, model: &model::Dashboard<'a>) {
+    for (number, row) in model.merged.iter().copied() {
+        sections.entry(Section::Merged).or_default().insert((
+            Some(number),
+            format!(
+                "| #{number} | {} | {} |\n",
+                prose_cell(row.title.as_deref().unwrap_or("Update dependencies")),
+                prose_cell(row.merge_note.as_deref().unwrap_or("merged")),
+            ),
         ));
     }
-    for plan in plans {
-        if plan.action().status == patchula_report::BranchStatus::Merged {
-            continue;
-        }
-        let open = prs
-            .iter()
-            .find(|t| t.pr.state == "open" && t.pr.head.branch == plan.action().branch);
-        if let Some(tracked) = open {
-            let note = tracked
-                .merge_note()
-                .map(|reason| format!(" — <sub>{}</sub>", safe(reason)))
-                .unwrap_or_default();
-            let line = format!("#{} {}{note}", tracked.pr.number, plan_line(plan));
-            let (group, row) = if plan.batch_items().is_some() {
-                (0, format!("- {line}\n"))
-            } else if crate::pr::body::batchable(plan)
-                && let Some(origin) = batchable_pr_origin(tracked)
-            {
-                any_batchable_pr = true;
-                (1, checkbox(&line, Action::Batch(origin)))
-            } else {
-                (1, format!("- {line}\n"))
-            };
-            open_prs.insert((group, tracked.pr.number, row));
-        } else if plan.held(&crate::plan::Hold::Batched) {
-            // The batch PR is listed with the open PRs; these are its items.
-            let badges = plan_badges(plan);
-            let badges = if badges.is_empty() {
-                "—".into()
-            } else {
-                badges
-            };
-            sections
-                .entry("Batched".into())
-                .or_default()
-                .insert((None, format!("| {} | {badges} |\n", titled_cell(plan))));
-        } else if plan.held(&crate::plan::Hold::ClosedByOwner) {
-            sections
-                .entry("Updates you closed".into())
-                .or_default()
-                .insert((
-                    None,
-                    checkbox(&plan_line(plan), Action::Recreate(plan.update_key())),
-                ));
-        } else if plan.action().reason.is_some() {
-            let waiting = Waiting::of(plan);
-            let row = if waiting.tickable() {
-                checkbox(&plan_line(plan), Action::Create(plan.update_key()))
-            } else {
-                let failure = plan.failure().expect("every reason keeps its failure");
-                let mut row = format!("- {}: {}\n", titled(plan), escape(&failure.summary));
-                if let Some(detail) = &failure.detail {
-                    row.push_str(&details(detail, "  "));
-                }
-                row
-            };
-            sections
-                .entry(PENDING.into())
-                .or_default()
-                .insert((Some(waiting as u64), row));
-        }
+
+    for plan in &model.batched {
+        let badges = plan_badges(plan);
+        let badges = if badges.is_empty() {
+            "—".into()
+        } else {
+            badges
+        };
+        sections
+            .entry(Section::Batched)
+            .or_default()
+            .insert((None, format!("| {} | {badges} |\n", titled_cell(plan))));
     }
-    let mut vulnerabilities = BTreeMap::<(String, String, String), Vulnerable>::new();
-    let mut lookups = BTreeMap::<(String, String, String), Lookup>::new();
-    let mut attributed = BTreeSet::<&str>::new();
-    for file in &repo.package_files {
-        for dep in &file.dependencies {
-            if let Some(metadata) = &dep.metadata {
-                let version = dep
-                    .current
-                    .version
-                    .as_deref()
-                    .or(dep.current.value.as_deref())
-                    .unwrap_or("unknown");
-                for advisory in &metadata.advisories {
-                    let fix = fix_status(plans, prs, &file.path, dep, metadata, advisory);
-                    let group = vulnerabilities
-                        .entry((dep.manager.to_string(), dep.package.clone(), version.into()))
-                        .or_insert_with(|| Vulnerable {
-                            name: dep.name.clone(),
-                            version: version.into(),
-                            ..Default::default()
-                        });
-                    group.files.insert(file.path.clone());
-                    group.via.extend(metadata.via.iter().map(String::as_str));
-                    let entry = group
-                        .advisories
-                        .entry(advisory.id.clone())
-                        .or_insert_with(|| (advisory, fix.clone()));
-                    entry.1 = entry.1.clone().min(fix);
-                }
-                // Two pins of one tag differ only by digest.
-                let pinned = dep
-                    .current
-                    .digest
-                    .as_deref()
-                    .map(|digest| format!("@{}", digest.chars().take(19).collect::<String>()))
-                    .unwrap_or_default();
-                let image_ref = format!(
-                    "{}:{}{}",
-                    dep.package,
-                    dep.current.value.as_deref().unwrap_or("unknown"),
-                    pinned
-                );
-                let previous = dep
-                    .updates
-                    .iter()
-                    .filter_map(|u| u.image.as_deref())
-                    .find(|check| check.state == patchula_report::ImageState::PreviousUnavailable);
-                for check in metadata.image.iter().chain(previous) {
-                    let row = match &check.silenced {
-                        Some(reason) => (
-                            IMAGES_SILENCED,
-                            format!(
-                                "| {} | {} | {} |\n",
-                                code_cell(&image_ref),
-                                code_cell(&file.path),
-                                prose_cell(reason),
-                            ),
-                        ),
-                        None => (
-                            IMAGES,
-                            format!(
-                                "| {} | {} | {} |\n",
-                                code_cell(&image_ref),
-                                code_cell(&file.path),
-                                image_gap(check).replace('|', "\\|"),
-                            ),
-                        ),
-                    };
-                    sections
-                        .entry(row.0.into())
-                        .or_default()
-                        .insert((None, row.1));
-                }
-                let current_val = dep.current.value.as_deref().unwrap_or("unknown");
-                for held in &metadata.held_back {
-                    let eligible = escape(&text::when(
-                        held.target_eligible_at
-                            .as_deref()
-                            .unwrap_or(&held.eligible_at),
-                    ));
-                    // A hold by the repository's committed cooldown gets no
-                    // tick: not even the Count can create it early.
-                    let row = match &held.cooldown {
-                        Some(cooldown) => (
-                            Waiting::Cooldown,
-                            format!(
-                                "- **{}** {}&nbsp;→&nbsp;{} <kbd>{}</kbd> · {} · <sub>set in {}, eligible {}</sub>\n",
-                                code(&dep.name),
-                                code(current_val),
-                                code(&held.version),
-                                safe(held.update_type.as_str()),
-                                code(&file.path),
-                                code(&cooldown.file),
-                                eligible,
-                            ),
-                        ),
-                        None => (
-                            Waiting::ReleaseAge,
-                            checkbox(
-                                &format!(
-                                    "**{}** {}&nbsp;→&nbsp;{} <kbd>{}</kbd> · {} · <sub>eligible {}</sub>",
-                                    code(&dep.name),
-                                    code(current_val),
-                                    code(&held.version),
-                                    safe(held.update_type.as_str()),
-                                    code(&file.path),
-                                    eligible,
-                                ),
-                                Action::Create(held_key(
-                                    &file.path,
-                                    dep,
-                                    &held.version,
-                                    held.update_type.as_str(),
-                                )),
-                            ),
-                        ),
-                    };
-                    sections
-                        .entry(PENDING.into())
-                        .or_default()
-                        .insert((Some(row.0 as u64), row.1));
-                }
-                let warnings: Vec<_> = repo
-                    .warnings
-                    .iter()
-                    .map(|w| w.message.as_str())
-                    .filter(|w| {
-                        w.starts_with(&format!("{}:", dep.name))
-                            || w.starts_with(&format!("{} (", dep.name))
-                            || w.starts_with(&format!("{}@", dep.name))
-                    })
-                    .collect();
-                let failures: Vec<_> = repo
-                    .lookup_failures
-                    .iter()
-                    .filter(|f| {
-                        f.path == file.path && f.manager == dep.manager && f.name == dep.name
-                    })
-                    .collect();
-                if !metadata.stale.is_empty() || !warnings.is_empty() || !failures.is_empty() {
-                    // The lookup is shared by every file that declares the package.
-                    let lookup = lookups
-                        .entry((
-                            dep.manager.to_string(),
-                            dep.package.clone(),
-                            metadata.source.to_string(),
-                        ))
-                        .or_insert_with(|| Lookup {
-                            name: dep.name.clone(),
-                            source: metadata.source.to_string(),
-                            ..Default::default()
-                        });
-                    lookup.files.insert(file.path.clone());
-                    for (key, fetched) in &metadata.stale {
-                        let newest = lookup.stale.entry(key.clone()).or_insert(*fetched);
-                        *newest = (*newest).max(*fetched);
-                    }
-                    attributed.extend(warnings.iter().copied());
-                    lookup.warnings.extend(warnings);
-                    lookup.failures.extend(failures.into_iter().map(|f| {
-                        (
-                            f.datasource.to_string(),
-                            f.kind.as_str().to_owned(),
-                            f.message.clone(),
-                        )
-                    }));
-                }
+    for (plan, action) in &model.closed {
+        sections
+            .entry(Section::Closed)
+            .or_default()
+            .insert((None, checkbox(&plan_line(plan), action)));
+    }
+    for (plan, waiting, action) in &model.pending {
+        let row = if let Some(action) = action {
+            checkbox(&plan_line(plan), action)
+        } else {
+            let failure = plan.failure().expect("every reason keeps its failure");
+            let mut row = format!("- {}: {}\n", titled(plan), escape(&failure.summary));
+            if let Some(detail) = &failure.detail {
+                row.push_str(&details(detail, "  "));
             }
-            sections
-                .entry(format!("Detected: {}\0{}", dep.manager.as_str(), file.path))
-                .or_default()
-                .insert((
-                    None,
-                    format!(
-                        "| {} | {} |\n",
-                        code_cell(&dep.name),
-                        code_cell(dep.current.value.as_deref().unwrap_or("unknown"))
-                    ),
-                ));
-        }
+            row
+        };
+        sections
+            .entry(Section::Pending)
+            .or_default()
+            .insert((Some(*waiting as u64), row));
     }
-    for ((manager, package, source), lookup) in lookups {
+}
+
+fn dependency_rows<'a>(sections: &mut Sections<'a>, model: &model::Dashboard<'a>) {
+    for (path, dep, check) in model.images.iter().copied() {
+        let pinned = dep
+            .current
+            .digest
+            .as_deref()
+            .map(|digest| format!("@{}", digest.chars().take(19).collect::<String>()))
+            .unwrap_or_default();
+        let image_ref = format!(
+            "{}:{}{}",
+            dep.package,
+            dep.current.value.as_deref().unwrap_or("unknown"),
+            pinned
+        );
+        let row = match &check.silenced {
+            Some(reason) => (
+                Section::ImagesSilenced,
+                format!(
+                    "| {} | {} | {} |\n",
+                    code_cell(&image_ref),
+                    code_cell(path),
+                    prose_cell(reason),
+                ),
+            ),
+            None => (
+                Section::Images,
+                format!(
+                    "| {} | {} | {} |\n",
+                    code_cell(&image_ref),
+                    code_cell(path),
+                    image_gap(check).replace('|', "\\|"),
+                ),
+            ),
+        };
+        sections.entry(row.0).or_default().insert((None, row.1));
+    }
+
+    for model::Held {
+        path,
+        dep,
+        release: held,
+        reason,
+    } in &model.held
+    {
+        let current_val = dep.current.value.as_deref().unwrap_or("unknown");
+        let eligible = escape(&text::when(
+            held.target_eligible_at
+                .as_deref()
+                .unwrap_or(&held.eligible_at),
+        ));
+        // A hold by the repository's committed cooldown gets no
+        // tick: not even the Count can create it early.
+        let row = match reason {
+            model::HoldReason::Cooldown(file) => (
+                Waiting::Cooldown,
+                format!(
+                    "- **{}** {}&nbsp;→&nbsp;{} <kbd>{}</kbd> · {} · <sub>set in {}, eligible {}</sub>\n",
+                    code(&dep.name),
+                    code(current_val),
+                    code(&held.version),
+                    safe(held.update_type.as_str()),
+                    code(path),
+                    code(file),
+                    eligible,
+                ),
+            ),
+            model::HoldReason::ReleaseAge(action) => (
+                Waiting::ReleaseAge,
+                checkbox(
+                    &format!(
+                        "**{}** {}&nbsp;→&nbsp;{} <kbd>{}</kbd> · {} · <sub>eligible {}</sub>",
+                        code(&dep.name),
+                        code(current_val),
+                        code(&held.version),
+                        safe(held.update_type.as_str()),
+                        code(path),
+                        eligible,
+                    ),
+                    action,
+                ),
+            ),
+        };
+        sections
+            .entry(Section::Pending)
+            .or_default()
+            .insert((Some(row.0 as u64), row.1));
+    }
+
+    for (path, dep) in model.detected.iter().copied() {
+        sections
+            .entry(Section::Detected(dep.manager.as_str(), path))
+            .or_default()
+            .insert((
+                None,
+                format!(
+                    "| {} | {} |\n",
+                    code_cell(&dep.name),
+                    code_cell(dep.current.value.as_deref().unwrap_or("unknown"))
+                ),
+            ));
+    }
+    for (key, lookup) in &model.lookups {
         let mut row = checkbox(
             &format!(
                 "**{}** (<kbd>{}</kbd> · {})",
                 code(&lookup.name),
-                safe(&lookup.source),
+                safe(key.source.as_str()),
                 lookup
                     .files
                     .iter()
@@ -692,7 +642,7 @@ pub fn render(
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Action::Retry(retry_key(&manager, &package, &source)),
+            &key.retry(),
         );
         for (key, fetched) in &lookup.stale {
             row.push_str(&format!(
@@ -716,10 +666,13 @@ pub fn render(
             }
         }
         sections
-            .entry("Lookup warnings and errors".into())
+            .entry(Section::Lookups)
             .or_default()
             .insert((None, row));
     }
+}
+
+fn report_rows<'a>(sections: &mut Sections<'a>, repo: &Repository, model: &model::Dashboard<'a>) {
     for notice in &repo.notices {
         let range = format!(
             "{}&nbsp;→&nbsp;{}",
@@ -731,41 +684,35 @@ pub fn render(
                 Some(compare) => linked(&range, compare),
                 None => range,
             };
-            sections
-                .entry("Template updates".into())
-                .or_default()
-                .insert((
-                    None,
-                    format!(
-                        "| **{}** | {change} | {} |\n",
-                        code_cell(&notice.name),
-                        code_cell(&notice.path),
-                    ),
-                ));
+            sections.entry(Section::Templates).or_default().insert((
+                None,
+                format!(
+                    "| **{}** | {change} | {} |\n",
+                    code_cell(&notice.name),
+                    code_cell(&notice.path),
+                ),
+            ));
         } else {
             let reason = notice.reason.as_deref().map_or("—".into(), prose_cell);
-            sections
-                .entry("Newer versions not proposed".into())
-                .or_default()
-                .insert((
-                    None,
-                    format!(
-                        "| **{}** | {range} | {} | {reason} |\n",
-                        code_cell(&notice.name),
-                        code_cell(&notice.path),
-                    ),
-                ));
+            sections.entry(Section::Newer).or_default().insert((
+                None,
+                format!(
+                    "| **{}** | {range} | {} | {reason} |\n",
+                    code_cell(&notice.name),
+                    code_cell(&notice.path),
+                ),
+            ));
         }
     }
-    for warning in &repo.tooling {
-        let open: Vec<_> = prs
+
+    for (warning, numbers) in &model.tooling {
+        let open = numbers
             .iter()
-            .filter(|t| t.pr.state == "open" && warning.branches.contains(&t.pr.head.branch))
-            .map(|t| format!("#{}", t.pr.number))
-            .collect();
+            .map(|number| format!("#{number}"))
+            .collect::<Vec<_>>();
         let row = match &warning.silenced {
             Some(reason) => (
-                TOOLING_SILENCED,
+                Section::ToolingSilenced,
                 format!(
                     "| {} | {} | {} |\n",
                     code_cell(warning.rule.as_str()),
@@ -784,7 +731,7 @@ pub fn render(
                     format!(" Open now: {}.", open.join(", "))
                 };
                 (
-                    TOOLING,
+                    Section::Tooling,
                     format!(
                         "> [!CAUTION]\n> {}{open}\n\n",
                         tooling_line(
@@ -797,29 +744,21 @@ pub fn render(
                 )
             }
         };
-        sections
-            .entry(row.0.into())
-            .or_default()
-            .insert((None, row.1));
+        sections.entry(row.0).or_default().insert((None, row.1));
     }
-    // A warning about one dependency is already under its lookup.
-    for warning in repo
-        .warnings
-        .iter()
-        .map(|w| w.message.as_str())
-        .filter(|w| !attributed.contains(w))
-    {
+
+    for warning in &model.warnings {
         sections
-            .entry("Report warnings".into())
+            .entry(Section::Warnings)
             .or_default()
-            .insert((None, format!("- {}\n", safe(warning))));
+            .insert((None, format!("- {}\n", safe(&warning.message))));
     }
     for skipped in &repo.skipped {
         let file = match skipped.line {
             Some(line) => format!("{}:{line}", skipped.path),
             None => skipped.path.clone(),
         };
-        sections.entry(SKIPPED.into()).or_default().insert((
+        sections.entry(Section::Skipped).or_default().insert((
             None,
             format!(
                 "| {} | {} | {} |\n",
@@ -829,47 +768,20 @@ pub fn render(
             ),
         ));
     }
-    let timing = crate::pull_requests::recheck_timing(recheck);
-    let advertised = server
-        .map(|url| format!("{}\n", crate::advertise::marker(url)))
-        .unwrap_or_default();
-    let mut text = format!(
-        "{}\n{advertised}\n[The Count](https://count-patchula.sweepy.dev) keeps watch over this repository's dependencies. Tick a box and he will see to it {timing}.\n\n",
-        markers::DASHBOARD
-    );
-    text.push_str(&checkbox(
-        "Re-check this repository",
-        Action::Recheck(hash(repo.repository.as_bytes())),
-    ));
-    if !vulnerabilities.is_empty() {
-        render_vulnerabilities(&mut text, &vulnerabilities);
-    }
-    let mut sections: Vec<_> = sections.into_iter().collect();
-    sections.sort_by_key(|(section, _)| {
-        let rank = if section.starts_with(TOOLING) {
-            1
-        } else if section.starts_with(IMAGES) {
-            2
-        } else {
-            3 + match section.as_str() {
-                "Batched" => 1,
-                "Merged" => 2,
-                PENDING => 3,
-                "Template updates" | "Newer versions not proposed" => 4,
-                "Updates you closed" => 5,
-                "Lookup warnings and errors" => 6,
-                "Report warnings" => 7,
-                SKIPPED => 8,
-                _ => 9,
-            }
-        };
-        (rank, section.clone())
-    });
-    let image_gaps = sections.iter().any(|(section, _)| section == IMAGES);
-    let tooling = sections.iter().any(|(section, _)| section == TOOLING);
+}
+
+fn append_sections(
+    text: &mut String,
+    sections: Sections<'_>,
+    open_batch_pr: Option<u64>,
+    any_batchable_pr: bool,
+    open_prs: &BTreeSet<(u8, u64, String)>,
+) {
+    let image_gaps = sections.contains_key(&Section::Images);
+    let tooling = sections.contains_key(&Section::Tooling);
     let detected = sections
         .iter()
-        .filter(|(section, _)| section.starts_with("Detected: "))
+        .filter(|(section, _)| matches!(section, Section::Detected(..)))
         .fold((0, 0), |(files, rows), (_, r)| (files + 1, rows + r.len()));
     let mut outer = false;
     let mut open_written = false;
@@ -895,22 +807,15 @@ pub fn render(
         }
     };
     for (section, rows) in sections {
-        let rank = if section.starts_with(TOOLING) {
-            1
-        } else if section.starts_with(IMAGES) {
-            2
-        } else {
-            4
-        };
-        if rank > 2 && !open_written {
-            write_open(&mut text, &open_prs);
+        if section >= Section::Batched && !open_written {
+            write_open(text, open_prs);
             open_written = true;
         }
-        if section == PENDING {
-            pending(&mut text, rows);
+        if section == Section::Pending {
+            pending(text, rows);
             continue;
         }
-        if section.starts_with("Detected: ") && !outer {
+        if matches!(section, Section::Detected(..)) && !outer {
             // One line stands for every file's list.
             text.push_str(&format!(
                 "\n<details>\n<summary><strong>Every dependency found</strong> ({} in {} {})</summary>\n",
@@ -920,105 +825,8 @@ pub fn render(
             ));
             outer = true;
         }
-        let (start, end) = if section == TOOLING {
-            (
-                format!(
-                    "\n## {TOOLING}\n\nThese settings let updates merge on their own, and checks of this repository's CI, branch protection and delivery found a gap behind them.\n\n"
-                ),
-                "",
-            )
-        } else if section == TOOLING_SILENCED {
-            (
-                format!(
-                    "{}\n<details>\n<summary><strong>Silenced</strong> ({})</summary>\n\n| Warning | Reason | Open PRs |\n| --- | --- | --- |\n",
-                    if tooling {
-                        String::new()
-                    } else {
-                        format!("\n## {TOOLING}\n")
-                    },
-                    rows.len()
-                ),
-                "\n</details>\n",
-            )
-        } else if section == IMAGES {
-            (
-                format!(
-                    "\n## {IMAGES}\n\n> [!WARNING]\n> **These pinned images give the Count no usable package list**, so he can't tell whether a new digest fixes vulnerabilities. He still proposes their updates.\n\n| Image | File | Reason |\n| --- | --- | --- |\n"
-                ),
-                "",
-            )
-        } else if section == IMAGES_SILENCED {
-            (
-                format!(
-                    "{}\n<details>\n<summary><strong>Silenced</strong> ({})</summary>\n\n| Image | File | Reason |\n| --- | --- | --- |\n",
-                    if image_gaps {
-                        String::new()
-                    } else {
-                        format!("\n## {IMAGES}\n")
-                    },
-                    rows.len()
-                ),
-                "\n</details>\n",
-            )
-        } else if section == "Batched" {
-            let carried = open_batch_pr
-                .map(|n| format!("<sub>Carried by #{n}.</sub>\n\n"))
-                .unwrap_or_default();
-            (
-                format!("\n## Batched\n\n{carried}| Update | Type |\n| --- | --- |\n"),
-                "",
-            )
-        } else if section == "Merged" {
-            (
-                "\n## Merged\n\n| PR | Update | Status |\n| --- | --- | --- |\n".into(),
-                "",
-            )
-        } else if section == "Template updates" {
-            (
-                "\n## Template updates\n\n<sub>Run <code>copier update</code> to apply template updates.</sub>\n\n| Template | Change | File |\n| --- | --- | --- |\n".into(),
-                "",
-            )
-        } else if section == "Newer versions not proposed" {
-            (
-                "\n## Newer versions not proposed\n\n| Package | Change | File | Reason |\n| --- | --- | --- | --- |\n".into(),
-                "",
-            )
-        } else if section == "Updates you closed" {
-            (
-                "\n## Updates you closed\n\n<sub>Tick an update to bring it back as a new PR.</sub>\n\n".into(),
-                "",
-            )
-        } else if section == "Lookup warnings and errors" {
-            (
-                "\n## Lookup warnings and errors\n\n<sub>Tick a package to retry its lookup.</sub>\n\n".into(),
-                "",
-            )
-        } else if section == SKIPPED {
-            (
-                format!(
-                    "\n## {SKIPPED}\n\n<sub>Declarations the Count found but does not keep current, and why.</sub>\n\n| Value | File | Reason |\n| --- | --- | --- |\n"
-                ),
-                "",
-            )
-        } else if let Some(rest) = section.strip_prefix("Detected: ") {
-            let (manager, path) = rest.split_once('\0').unwrap_or(("", rest));
-            (
-                format!(
-                    "\n<details>\n<summary><code>{}</code> (<kbd>{}</kbd>, {} {})</summary>\n\n| Dependency | Current |\n| --- | --- |\n",
-                    safe(path),
-                    safe(manager),
-                    rows.len(),
-                    if rows.len() == 1 {
-                        "dependency"
-                    } else {
-                        "dependencies"
-                    }
-                ),
-                "\n</details>\n",
-            )
-        } else {
-            (format!("\n## {section}\n\n"), "")
-        };
+
+        let (start, end) = section.frame(rows.len(), tooling, image_gaps, open_batch_pr);
         if text.len() + start.len() + end.len() + 150 > CONTENT_LIMIT {
             break;
         }
@@ -1033,13 +841,135 @@ pub fn render(
         text.push_str(end);
     }
     if !open_written {
-        write_open(&mut text, &open_prs);
+        write_open(text, open_prs);
     }
     if outer {
         text.push_str("\n</details>\n");
     }
-    text.push_str(FOOTER);
-    text
+}
+
+impl Section<'_> {
+    fn frame(
+        self,
+        count: usize,
+        tooling: bool,
+        image_gaps: bool,
+        open_batch_pr: Option<u64>,
+    ) -> (String, &'static str) {
+        match self {
+            Section::Tooling => {
+            (
+                format!(
+                    "\n## {TOOLING}\n\nThese settings let updates merge on their own, and checks of this repository's CI, branch protection and delivery found a gap behind them.\n\n"
+                ),
+                "",
+            )
+        }
+Section::ToolingSilenced => {
+            (
+                format!(
+                    "{}\n<details>\n<summary><strong>Silenced</strong> ({})</summary>\n\n| Warning | Reason | Open PRs |\n| --- | --- | --- |\n",
+                    if tooling {
+                        String::new()
+                    } else {
+                        format!("\n## {TOOLING}\n")
+                    },
+                    count
+                ),
+                "\n</details>\n",
+            )
+        }
+Section::Images => {
+            (
+                format!(
+                    "\n## {IMAGES}\n\n> [!WARNING]\n> **These pinned images give the Count no usable package list**, so he can't tell whether a new digest fixes vulnerabilities. He still proposes their updates.\n\n| Image | File | Reason |\n| --- | --- | --- |\n"
+                ),
+                "",
+            )
+        }
+Section::ImagesSilenced => {
+            (
+                format!(
+                    "{}\n<details>\n<summary><strong>Silenced</strong> ({})</summary>\n\n| Image | File | Reason |\n| --- | --- | --- |\n",
+                    if image_gaps {
+                        String::new()
+                    } else {
+                        format!("\n## {IMAGES}\n")
+                    },
+                    count
+                ),
+                "\n</details>\n",
+            )
+        }
+Section::Batched => {
+            let carried = open_batch_pr
+                .map(|n| format!("<sub>Carried by #{n}.</sub>\n\n"))
+                .unwrap_or_default();
+            (
+                format!("\n## Batched\n\n{carried}| Update | Type |\n| --- | --- |\n"),
+                "",
+            )
+        }
+Section::Merged => {
+            (
+                "\n## Merged\n\n| PR | Update | Status |\n| --- | --- | --- |\n".into(),
+                "",
+            )
+        }
+Section::Templates => {
+            (
+                "\n## Template updates\n\n<sub>Run <code>copier update</code> to apply template updates.</sub>\n\n| Template | Change | File |\n| --- | --- | --- |\n".into(),
+                "",
+            )
+        }
+Section::Newer => {
+            (
+                "\n## Newer versions not proposed\n\n| Package | Change | File | Reason |\n| --- | --- | --- | --- |\n".into(),
+                "",
+            )
+        }
+Section::Closed => {
+            (
+                "\n## Updates you closed\n\n<sub>Tick an update to bring it back as a new PR.</sub>\n\n".into(),
+                "",
+            )
+        }
+Section::Lookups => {
+            (
+                "\n## Lookup warnings and errors\n\n<sub>Tick a package to retry its lookup.</sub>\n\n".into(),
+                "",
+            )
+        }
+Section::Skipped => {
+            (
+                format!(
+                    "\n## {SKIPPED}\n\n<sub>Declarations the Count found but does not keep current, and why.</sub>\n\n| Value | File | Reason |\n| --- | --- | --- |\n"
+                ),
+                "",
+            )
+
+            }
+            Section::Detected(manager,path) => {
+            (
+                format!(
+                    "\n<details>\n<summary><code>{}</code> (<kbd>{}</kbd>, {} {})</summary>\n\n| Dependency | Current |\n| --- | --- |\n",
+                    safe(path),
+                    safe(manager),
+                    count,
+                    if count == 1 {
+                        "dependency"
+                    } else {
+                        "dependencies"
+                    }
+                ),
+                "\n</details>\n",
+            )
+
+            }
+            Section::Warnings => ("\n## Report warnings\n\n".into(),""),
+            Section::Pending => unreachable!("pending groups rendered separately"),
+        }
+    }
 }
 
 const PENDING: &str = "Pending updates";
@@ -1483,7 +1413,6 @@ fn capitalise(text: &str) -> String {
 #[derive(Default)]
 struct Lookup<'a> {
     name: String,
-    source: String,
     files: BTreeSet<String>,
     stale: BTreeMap<String, i64>,
     warnings: BTreeSet<&'a str>,
@@ -1494,7 +1423,6 @@ struct Lookup<'a> {
 const TOOLING: &str = "Tooling warnings";
 /// Declarations extraction found and skipped, with why.
 const SKIPPED: &str = "Skipped";
-const TOOLING_SILENCED: &str = "Tooling warnings: silenced";
 
 /// A tooling warning as a dashboard line.
 fn tooling_line(warning: &patchula_report::ToolingWarning, branch: &str) -> String {
@@ -1519,7 +1447,6 @@ fn tooling_line(warning: &patchula_report::ToolingWarning, branch: &str) -> Stri
 }
 
 const IMAGES: &str = "Images the Count can't vouch for";
-const IMAGES_SILENCED: &str = "Images the Count can't vouch for: silenced";
 
 /// Why the Count can't vouch for an image, as a dashboard line.
 fn image_gap(check: &patchula_report::ImageCheck) -> String {

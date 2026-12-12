@@ -1385,9 +1385,7 @@ async fn real_mise_layouts_maintain_a_lock_with_an_included_files_tools() {
         git: Some(fixture(files.clone(), false, false)),
     }));
     let mut snapshot = snapshot(&files);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     assert_eq!(
         plan.action().status,
@@ -1469,9 +1467,7 @@ async fn real_mise_layouts_maintain_a_lock_beside_a_listed_tool_list() {
         git: Some(fixture(files.clone(), false, false)),
     }));
     let mut snapshot = snapshot(&files);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     assert_eq!(
         plan.action().status,
@@ -1546,9 +1542,7 @@ async fn real_mise_layouts_maintain_an_environment_lock() {
         git: Some(fixture(files.clone(), false, false)),
     }));
     let mut snapshot = snapshot(&files);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     assert_eq!(
         plan.action().status,
@@ -1683,9 +1677,7 @@ async fn maintain_with(
         git: Some(fixture(tree.clone(), false, false)),
     }));
     let mut snapshot = snapshot(&tree);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     // A lock mise leaves as committed is one maintenance leaves too.
     let want = if expected == stale {
@@ -2067,9 +2059,7 @@ async fn real_mise_layouts_read_no_configuration_around_the_lock_job() {
     }));
     let mut snapshot = snapshot(&tree);
     let config = config();
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     assert_eq!(
         plan.action().status,
@@ -2296,9 +2286,7 @@ async fn real_mise_layouts_refuse_a_sidecar_holding_more_than_mise_writes() {
         }));
         let mut snapshot = snapshot(&tree);
         let config = config();
-        let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
         assert!(!marker.exists(), "{planted} ran");
         assert_eq!(
@@ -2424,9 +2412,7 @@ async fn real_mise_layouts_render_no_escaped_template() {
     }));
     let mut snapshot = snapshot(&tree);
     let config = config();
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
     assert!(!marker.exists(), "the escaped template ran");
     assert_ne!(
@@ -2521,9 +2507,7 @@ async fn real_mise_layouts_hand_mise_no_tool_stubs() {
     }));
     let mut first = snapshot(&tree);
     let config = config();
-    let mut plan = maintenance(&repo(), &config, &first, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &first).unwrap().unwrap();
     prepare_one(&runner, &mut plan, &mut first, &config).await;
     assert_eq!(
         plan.action().status,

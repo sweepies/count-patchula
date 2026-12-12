@@ -8,6 +8,7 @@ mod lookup;
 mod overrides;
 mod poll;
 mod probe;
+mod repo_config;
 mod report;
 pub mod repository;
 pub mod settings;
@@ -22,7 +23,7 @@ pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 pub use write::{recheck_changes, rechecked};
 
 use catalogs::{CatalogCandidates, Catalogs, LookupKey, MiseVias};
-use extract::{Extracted, schema_hash};
+use extract::Extracted;
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
 use patchula_config::{Config, PackageId, PklPackage};
@@ -38,6 +39,7 @@ use patchula_report::{
 use patchula_words::{
     DependencyKind, LookupErrorKind, Recheck, ResolutionKind, Source, Update as UpdateKind,
 };
+use repo_config::schema_hash;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

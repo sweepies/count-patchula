@@ -68,6 +68,23 @@ impl From<serde_json::Error> for Error {
     }
 }
 impl Error {
+    /// Whether retrying this package would repeat the same failure. A
+    /// memoised failure preserves only its kind, so only a missing release
+    /// settles it unless the package name itself is invalid.
+    pub fn lasting(&self, id: &PackageId) -> bool {
+        use patchula_words::LookupErrorKind;
+        if !patchula_datasource::package_name_safe(&id.name)
+            || (id.source == patchula_words::Source::Mise
+                && patchula_mise::check(&id.name).is_err())
+        {
+            return true;
+        }
+        match self {
+            Self::Upstream(_) | Self::Source(patchula_datasource::Error::Invalid) => true,
+            Self::Source(error) => error.kind() == LookupErrorKind::NotFound,
+            Self::Earlier(failure) => failure.kind == LookupErrorKind::NotFound,
+        }
+    }
     /// The kind and message a memoised read keeps for later callers.
     fn failure(&self) -> Failure {
         match self {
@@ -106,7 +123,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 32;
+    const VERSION: u32 = 33;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
@@ -1432,5 +1449,63 @@ mod tests {
         // A Pkl id whose name does not parse has no namespace, so no name
         // heuristic reads its repository's tags.
         assert!(tag_name(&PackageId::public(Source::Pkl, "pkl.toml")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod notes_failure_tests {
+    use super::Error as NotesError;
+    use patchula_config::PackageId;
+    use patchula_datasource::{Error, Failure};
+    use patchula_github::Error as GithubError;
+    use patchula_http::{CacheError, Error as HttpError};
+    use patchula_words::{LookupErrorKind, Source};
+
+    /// Only a condition every run would repeat settles; the network, the
+    /// cache, a garbled answer and every other fault stay unsettled.
+    #[test]
+    fn only_lasting_notes_failures_settle() {
+        let id = PackageId::public(Source::Npm, "left-pad");
+        let source = |error| NotesError::Source(error);
+        let earlier = |kind| {
+            NotesError::Earlier(Failure {
+                kind,
+                message: String::new(),
+            })
+        };
+        for passing in [
+            source(Error::Http(CacheError::Transport(HttpError::Timeout))),
+            source(Error::Http(CacheError::Status(503))),
+            source(Error::Http(CacheError::Status(429))),
+            source(Error::Http(CacheError::Status(403))),
+            source(Error::RateLimit(60)),
+            source(Error::Http(CacheError::Worker)),
+            source(Error::Http(CacheError::Document)),
+            source(Error::Cache(patchula_cache::Error::Io(
+                std::io::Error::other("database is locked"),
+            ))),
+            source(Error::Github(GithubError::Pagination)),
+            earlier(LookupErrorKind::Network),
+            earlier(LookupErrorKind::Parse),
+            earlier(LookupErrorKind::Other),
+        ] {
+            assert!(!passing.lasting(&id), "{passing}");
+        }
+        for repeating in [
+            source(Error::Http(CacheError::Status(404))),
+            source(Error::Http(CacheError::Status(410))),
+            source(Error::Invalid),
+            earlier(LookupErrorKind::NotFound),
+            NotesError::Upstream("missing release alias"),
+        ] {
+            assert!(repeating.lasting(&id), "{repeating}");
+        }
+        // An unsafe name, or a tool name mise refuses, never resolves,
+        // whatever the read said.
+        let unsafe_name = PackageId::public(Source::Npm, "../etc");
+        assert!(earlier(LookupErrorKind::Other).lasting(&unsafe_name));
+        let refused = PackageId::public(Source::Mise, "@scope/package");
+        assert!(earlier(LookupErrorKind::Other).lasting(&refused));
+        assert!(!earlier(LookupErrorKind::Other).lasting(&PackageId::public(Source::Mise, "node")));
     }
 }

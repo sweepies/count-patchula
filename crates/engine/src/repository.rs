@@ -59,6 +59,13 @@ pub struct Listing {
     pub hidden: Vec<Hidden>,
 }
 
+/// The scope of a repository's one row of a repository-derived state.
+pub(super) fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
+    patchula_cache::RepositoryScope {
+        repository: repository.into(),
+    }
+}
+
 /// The Git tree modes of a symlink, an executable file and a plain file.
 pub(crate) const SYMLINK_MODE: &str = "120000";
 pub(crate) const EXECUTABLE_MODE: &str = "100755";

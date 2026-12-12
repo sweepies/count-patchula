@@ -631,13 +631,16 @@ async fn a_failed_plan_keeps_the_saved_controls() {
     assert!(
         patchula_update::plan(
             &work.report,
-            work.config.as_ref().unwrap(),
-            &work
-                .dependencies
-                .iter()
-                .map(|dep| &dep.dependency)
-                .collect::<Vec<_>>(),
-            &work.snapshot,
+            &patchula_update::Planning::new(
+                work.config.as_ref().unwrap(),
+                &work
+                    .dependencies
+                    .iter()
+                    .map(|dep| &dep.dependency)
+                    .collect::<Vec<_>>(),
+                &work.snapshot
+            )
+            .unwrap(),
             false,
             None,
             now(),

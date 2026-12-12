@@ -140,9 +140,12 @@ async fn move_leaf_beside(parent: &str, range: &str, yarn: bool) -> Moved {
     let mut snapshot = snapshot(&files);
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &dependencies.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
         false,
         None,
         monday(),
