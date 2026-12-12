@@ -16,7 +16,7 @@ testing = []
 
 [dependencies]
 patchula-cache = { path = "../cache" }
-patchula-config = { path = "../config" }
+patchula-words = { path = "../words" }
 patchula-http = { path = "../http" }
 reqwest.workspace = true
 tokio.workspace = true

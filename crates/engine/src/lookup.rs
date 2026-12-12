@@ -797,14 +797,10 @@ impl Engine {
                 .config
                 .as_ref()
                 .map(|config| {
-                    Evaluator::new(
+                    patchula_update::repository_evaluator(
                         config,
-                        patchula_lookup::Context {
-                            locked_workflows: patchula_update::actions_locked_workflows(
-                                &repo.snapshot,
-                            ),
-                            dependencies: repo.dependencies.iter().map(|d| &d.dependency).collect(),
-                        },
+                        &repo.snapshot,
+                        repo.dependencies.iter().map(|d| &d.dependency).collect(),
                     )
                 })
                 .transpose()
@@ -1227,7 +1223,11 @@ impl Engine {
                             .get(query)
                             .map(|found| (query, found.as_slice()))
                     });
-                    let mut asks = Vec::new();
+                    let mut request = |result: patchula_lookup::EvaluationResult| {
+                        if let Some(versions) = Evaluation::dates_wanted(result) {
+                            wanted.entry(key.clone()).or_default().extend(versions);
+                        }
+                    };
                     if !dep.needs.ignored {
                         let (first, second) = dry_evaluate(
                             eval,
@@ -1237,19 +1237,14 @@ impl Engine {
                             &repo.controls,
                             found,
                         );
-                        asks.extend(first.ok().map(|e| e.dates_wanted));
-                        asks.extend(second.and_then(|(e, _)| e.ok()).map(|e| e.dates_wanted));
+                        request(first);
+                        if let Some((next, _)) = second {
+                            request(next);
+                        }
                     }
                     // The report seeks a vulnerable lockfile package's fix.
                     if let Some(found) = found.filter(|(_, found)| !found.is_empty()) {
-                        asks.extend(
-                            eval.transitive_fix(&dep.dependency, found, Some(catalog), now)
-                                .ok()
-                                .map(|e| e.dates_wanted),
-                        );
-                    }
-                    for ask in asks.into_iter().filter(|ask| !ask.is_empty()) {
-                        wanted.entry(key.clone()).or_default().extend(ask);
+                        request(eval.transitive_fix(&dep.dependency, found, Some(catalog), now));
                     }
                 }
             }
@@ -2036,9 +2031,9 @@ fn mark_sent(sent: &Mutex<BTreeSet<Sent>>, package: Sent) {
 
 /// A dependency's plain evaluation, and the one with the dashboard's age
 /// overrides and the permits it uses, when there are overrides.
-type Evaluated = (
-    std::result::Result<Evaluation, String>,
-    Option<(std::result::Result<Evaluation, String>, Vec<String>)>,
+type Evaluated<E> = (
+    std::result::Result<Evaluation, E>,
+    Option<(std::result::Result<Evaluation, E>, Vec<String>)>,
 );
 /// One dependency's evaluation against `catalog`: plainly, then again with
 /// the dashboard's age overrides, and the permits they use, when it ticks a
@@ -2052,24 +2047,16 @@ pub(super) fn evaluate_dependency(
     now: DateTime<Utc>,
     controls: &patchula_update::dashboard::Controls,
     found: Option<patchula_lookup::Advisories<'_>>,
-) -> Evaluated {
+) -> Evaluated<String> {
     let (first, second) = dry_evaluate(eval, dep, catalog, now, controls, found);
-    let settled = |evaluation: std::result::Result<Evaluation, String>| {
-        evaluation.and_then(|evaluation| {
-            if evaluation.dates_wanted.is_empty() {
-                Ok(evaluation)
-            } else {
-                Err(UNSETTLED.to_owned())
-            }
-        })
+    let settled = |evaluation: patchula_lookup::EvaluationResult| {
+        evaluation.map_err(|error| error.to_string())
     };
     (
         settled(first),
         second.map(|(evaluation, permits)| (settled(evaluation), permits)),
     )
 }
-/// Why an evaluation that still wanted release dates proposed nothing.
-const UNSETTLED: &str = "release dates the policy reads were not all read, so nothing is proposed";
 /// [`evaluate_dependency`] as it ran, wanted dates and all.
 fn dry_evaluate(
     eval: &Evaluator,
@@ -2078,7 +2065,7 @@ fn dry_evaluate(
     now: DateTime<Utc>,
     controls: &patchula_update::dashboard::Controls,
     found: Option<patchula_lookup::Advisories<'_>>,
-) -> Evaluated {
+) -> Evaluated<patchula_lookup::EvaluationError> {
     let first = eval.evaluate_with(dep, catalog, now, &BTreeSet::new(), found);
     let second = first.as_ref().ok().and_then(|p| {
         let (overrides, permits) = age_overrides(controls, dep, &p.held_back);

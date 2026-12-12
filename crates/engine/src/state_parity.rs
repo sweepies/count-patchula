@@ -9,7 +9,10 @@ use super::*;
 /// Every `CODE_VERSIONED` state the crate registers.
 fn states() -> std::collections::BTreeMap<&'static str, u32> {
     [
-        (extract::RepoConfig::NAMESPACE, extract::RepoConfig::VERSION),
+        (
+            repo_config::RepoConfig::NAMESPACE,
+            repo_config::RepoConfig::VERSION,
+        ),
         (
             extract::CachedExtraction::NAMESPACE,
             extract::CachedExtraction::VERSION,
@@ -23,8 +26,8 @@ fn states() -> std::collections::BTreeMap<&'static str, u32> {
             extract::FileExtraction::VERSION,
         ),
         (
-            extract::EvaluatedConfig::NAMESPACE,
-            extract::EvaluatedConfig::VERSION,
+            repo_config::EvaluatedConfig::NAMESPACE,
+            repo_config::EvaluatedConfig::VERSION,
         ),
         (catalogs::Saved::NAMESPACE, catalogs::Saved::VERSION),
         (controls::Controls::NAMESPACE, controls::Controls::VERSION),

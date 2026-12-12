@@ -96,7 +96,7 @@ date, nor that the proxy can serve it, until asked. The settle stage, after
 the second pass, evaluates every dependency on such a catalog as the
 evaluate stage and the report will, advisories and dashboard ticks
 included. Evaluation names each pending version whose date or existence a
-decision reads (`Evaluation::dates_wanted`): per update class, releases
+decision reads (`EvaluationError::NeedsDates`): per update class, releases
 newest first down to the first one past the wait, and older ones only for a
 lowest fix, a fallback when the declaration cannot be rewritten, or a hold
 no proposal supersedes. Those are dated, and the dependencies on catalogs

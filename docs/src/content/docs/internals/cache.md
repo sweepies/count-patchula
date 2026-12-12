@@ -229,6 +229,12 @@ is a shape that reads both ways: auto-merge history rows went from whole REST
 pull requests to the five fields its readers use, and each shape decodes as
 the other, so they stay at version 1.
 
+The `config` entry for a commit includes the result of checking imported
+modules for committed credentials. Its version covers the file roles and
+parsers used for those checks. The Count checks the modules before consulting
+`config-files`, so that entry depends only on how he hashes and evaluates
+the modules. A change to mise tool extraction invalidates neither entry.
+
 The states derived from a repository's files (`config`, `config-files`,
 `files`, `extract` and `extract-texts`) keep one row per repository, scoped
 by its name alone.
@@ -262,10 +268,10 @@ files and trees; over-include rather than miss, and batch cosmetic edits in
 listed files. Keep a derivation out of files that hold another state's
 `VERSION`, since such a file changes on every bump of that state: the engine's
 catalog lookups live in `catalogs.rs`, apart from the extraction and config
-states in `extract.rs` and `catalog-controls` in `controls.rs`, so an extraction,
+states in `extract.rs` and `repo_config.rs` and `catalog-controls` in `controls.rs`, so an extraction,
 config or control bump keeps every cached catalog. Keep it out of busy files
 too: what the extraction and config states store is derived in the engine's
-`extract.rs`, the update crate's `snapshot.rs` and `tooling/inputs.rs`, and the
+`extract.rs` and `repo_config.rs`, the update crate's `snapshot.rs` and `tooling/inputs.rs`, and the
 lockfile crate's `base.rs`, apart from the engine's `lib.rs`, the planner and
 the tooling warnings, so a change to those keeps every cached extraction.
 The parity test also scans every `impl State` in the workspace's non-test sources — `#[cfg(test)]` modules and `tests/`

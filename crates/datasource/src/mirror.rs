@@ -10,4 +10,4 @@ fn compact(body: &mut dyn std::io::Read) -> Result<Vec<u8>, CacheError> {
     serde_json::to_vec(&list).map_err(|_| CacheError::Document)
 }
 /// The representation every mirror document is stored under.
-pub const MISE_VERSIONS: Derived<CacheError> = Derived::new("mise-versions", 1, compact);
+pub const MISE_VERSIONS: Derived<CacheError> = Derived::new("mise-versions", 2, compact);

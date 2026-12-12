@@ -21,8 +21,8 @@ pub use patchula_http::{Network, Response, Transport};
 
 use governor::Governor;
 use patchula_cache::Cache;
-use patchula_config::settings::MAX_WRITE_BURST;
 use patchula_http::{Derived, conditional};
+use patchula_words::MAX_WRITE_BURST;
 use reqwest::{
     Method, Request, StatusCode, Url,
     header::{self, HeaderValue},

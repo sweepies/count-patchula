@@ -9,7 +9,7 @@ use patchula_report::{
 };
 use patchula_update::dashboard::Controls;
 use patchula_update::{
-    Evidence, Hold, Inventory, Lifecycle, Listing, Plan, RestoreOutcome, Settlement,
+    Evidence, Hold, Inventory, Lifecycle, Listing, Plan, Planning, RestoreOutcome, Settlement,
 };
 
 /// One run's write context: what every repository's pipeline shares. All of
@@ -178,17 +178,22 @@ impl Write<'_> {
         // the write path warns about later changes it.
         let evidence = Evidence::of(repo);
         let since = self.engine.last_run(&repo.repository).await?;
-        let mut plans = match self.plans(repo, &config, &dependencies, &snapshot, since) {
+        let planning = Planning {
+            evaluator: work
+                .evaluator
+                .take()
+                .expect("complete lookup prepared policy"),
+            dependencies: &dependencies,
+            snapshot: &snapshot,
+        };
+        let mut plans = match self.plans(repo, &planning, since) {
             Ok(plans) => plans,
             Err(failure) => {
                 failed(repo, failure);
                 return Ok(written);
             }
         };
-        if let Err(failure) = self
-            .maintenance(repo, &config, &snapshot, &dependencies, &mut plans, since)
-            .await?
-        {
+        if let Err(failure) = self.maintenance(repo, &planning, &mut plans, since).await? {
             failed(repo, failure);
             return Ok(written);
         }
@@ -211,16 +216,7 @@ impl Write<'_> {
         let mut listing = Listing::Rest;
         if let Some(inventory) = inventory {
             if let Err(failure) = self
-                .controls(
-                    repo,
-                    &config,
-                    &dependencies,
-                    &snapshot,
-                    &mut plans,
-                    &mut controls,
-                    inventory,
-                    since,
-                )
+                .controls(repo, &planning, &mut plans, &mut controls, inventory, since)
                 .await
             {
                 failed(repo, failure);
@@ -669,21 +665,11 @@ impl Write<'_> {
     fn plans(
         &self,
         repo: &Repository,
-        config: &Config,
-        dependencies: &[&Dependency],
-        snapshot: &patchula_update::Snapshot,
+        planning: &Planning<'_>,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> std::result::Result<Vec<Plan>, StepFailure> {
-        patchula_update::plan(
-            repo,
-            config,
-            dependencies,
-            snapshot,
-            self.allow_lockfile_pending,
-            since,
-            self.now,
-        )
-        .map_err(|e| StepFailure::Repo(e.to_string()))
+        patchula_update::plan(repo, planning, self.allow_lockfile_pending, since, self.now)
+            .map_err(|e| StepFailure::Repo(e.to_string()))
     }
 
     /// The lockfile-maintenance plan, when one is due. A planning failure
@@ -692,20 +678,11 @@ impl Write<'_> {
     async fn maintenance(
         &self,
         repo: &Repository,
-        config: &Config,
-        snapshot: &patchula_update::Snapshot,
-        dependencies: &[&Dependency],
+        planning: &Planning<'_>,
         plans: &mut Vec<Plan>,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<std::result::Result<(), StepFailure>> {
-        let planned = patchula_update::maintenance::maintenance(
-            repo,
-            config,
-            snapshot,
-            dependencies,
-            since,
-            self.now,
-        );
+        let planned = patchula_update::maintenance::maintenance(repo, planning, since, self.now);
         let mut maintenance = match planned {
             Ok(Some(maintenance)) => maintenance,
             Ok(None) => return Ok(Ok(())),
@@ -714,7 +691,7 @@ impl Write<'_> {
         patchula_update::maintenance::defer_completed_refresh(
             &self.engine.cache,
             &mut maintenance,
-            config,
+            planning.evaluator.config(),
             self.now,
         )
         .await?;
@@ -724,28 +701,23 @@ impl Write<'_> {
 
     /// Dashboard controls onto the plans, then the batch PR over the
     /// inventory's open owned pull requests.
-    #[allow(clippy::too_many_arguments)]
     async fn controls(
         &self,
         repo: &Repository,
-        config: &Config,
-        dependencies: &[&Dependency],
-        snapshot: &patchula_update::Snapshot,
+        planning: &Planning<'_>,
         plans: &mut Vec<Plan>,
         controls: &mut Controls,
         inventory: &Inventory,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> std::result::Result<(), StepFailure> {
-        controls.apply(plans, dependencies);
+        controls.apply(plans, planning.dependencies);
         let batched = patchula_http::site::scope(
             "batch",
             patchula_update::batch::apply(
                 &self.engine.github,
                 plans,
                 repo,
-                config,
-                dependencies,
-                snapshot,
+                planning,
                 inventory,
                 &controls.batch,
                 self.allow_lockfile_pending,

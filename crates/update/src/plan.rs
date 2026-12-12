@@ -9,13 +9,35 @@ use patchula_words::{Source, Update as UpdateKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The repository's evaluator, as lookup built it: its `actions.lock`
-/// workflows and every extracted dependency.
-fn evaluator(
+/// Policy and inputs shared by ordinary, batch and maintenance plans.
+pub struct Planning<'a> {
+    pub evaluator: patchula_lookup::Evaluator,
+    pub dependencies: &'a [&'a Dependency],
+    pub snapshot: &'a Snapshot,
+}
+
+impl<'a> Planning<'a> {
+    /// Prepare a repository that hasn't gone through lookup.
+    pub fn new(
+        config: &Config,
+        dependencies: &'a [&'a Dependency],
+        snapshot: &'a Snapshot,
+    ) -> Result<Self, PlanError> {
+        let evaluator = repository_evaluator(config, snapshot, dependencies.to_vec())
+            .map_err(PlanError::Lookup)?;
+        Ok(Self {
+            evaluator,
+            dependencies,
+            snapshot,
+        })
+    }
+}
+
+pub fn repository_evaluator(
     config: &Config,
     snapshot: &Snapshot,
     dependencies: Vec<&Dependency>,
-) -> Result<patchula_lookup::Evaluator, PlanError> {
+) -> patchula_lookup::Result<patchula_lookup::Evaluator> {
     patchula_lookup::Evaluator::new(
         config,
         patchula_lookup::Context {
@@ -23,8 +45,8 @@ fn evaluator(
             dependencies,
         },
     )
-    .map_err(PlanError::Lookup)
 }
+
 /// The workflow paths the snapshot's `actions.lock` lists, which the
 /// pinning decision reads; none when the file is absent or unreadable.
 pub fn actions_locked_workflows(snapshot: &Snapshot) -> BTreeSet<String> {
@@ -800,20 +822,22 @@ struct Item<'a> {
 
 pub fn plan(
     repo: &Repository,
-    config: &Config,
-    dependencies: &[&Dependency],
-    snapshot: &Snapshot,
+    planning: &Planning<'_>,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<Plan>, PlanError> {
+    let evaluator = &planning.evaluator;
+    let config = evaluator.config();
+    let dependencies = planning.dependencies;
+    let snapshot = planning.snapshot;
     each_branch(
         repo,
         config,
         dependencies,
         snapshot,
         allow_pending,
-        |evaluator, identity, branch, items| {
+        |identity, key, branch, items| {
             let mut plan = build(
                 repo,
                 config,
@@ -822,12 +846,12 @@ pub fn plan(
                 allow_pending,
                 since,
                 now,
-                identity,
+                key,
                 branch,
                 items,
                 Kind::Update,
             )?;
-            if let Some(group) = group_of(identity) {
+            if let BranchIdentity::Group { name: group, .. } = identity {
                 plan.members = Some(group_members(evaluator, dependencies, &group));
             }
             Ok(plan)
@@ -881,32 +905,8 @@ pub fn plan_controls(
     )
 }
 
-/// The fields [`Declaration::equivalent`] compares, as a key.
-///
-/// [`Declaration::equivalent`]: patchula_manager::Declaration::equivalent
-type Equivalence<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-fn equivalence<'a>(declared: &patchula_manager::Declaration<'a>) -> Equivalence<'a> {
-    (
-        declared.file,
-        declared.manager.as_str(),
-        declared.name,
-        declared.package,
-        declared.current,
-        declared.digest,
-        declared.registry,
-    )
-}
-
 /// Groups the reported updates into branches and names them, then calls
-/// `branch` with each one's evaluator, identity, branch name and items in
+/// `branch` with each one's identity, key, branch name and items in
 /// branch order, stopping at the first failure. [`plan`] and
 /// [`plan_controls`] both go through it, so the controls always name the
 /// branches the plans do.
@@ -916,14 +916,8 @@ fn each_branch<'a, T>(
     dependencies: &[&'a Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
-    mut branch: impl FnMut(
-        &patchula_lookup::Evaluator,
-        &str,
-        String,
-        &[Item<'a>],
-    ) -> Result<T, PlanError>,
+    mut branch: impl FnMut(BranchIdentity<'a>, &str, String, &[Item<'a>]) -> Result<T, PlanError>,
 ) -> Result<Vec<T>, PlanError> {
-    let evaluator = evaluator(config, snapshot, dependencies.to_vec())?;
     let mut package_names = PackageNames::new();
     for dep in dependencies {
         package_names
@@ -936,7 +930,7 @@ fn each_branch<'a, T>(
             ));
     }
     let inheritors = inheritors(dependencies);
-    // The extracted dependencies by the fields `Declaration::equivalent`
+    // The extracted dependencies by the fields `Declaration::match_key`
     // compares, in extraction order, so each reported dependency finds its
     // own without a scan of every extracted one.
     let mut declared_deps = std::collections::HashMap::<_, Vec<&Dependency>>::new();
@@ -945,24 +939,20 @@ fn each_branch<'a, T>(
         // root entry's update, whatever lookup proposed for it.
         if !matches!(dep.form, EditForm::Inherited { .. }) {
             declared_deps
-                .entry(equivalence(&dep.declaration()))
+                .entry(dep.declaration().match_key())
                 .or_default()
                 .push(dep);
         }
     }
-    let mut groups = BTreeMap::<String, (String, Vec<Item<'_>>)>::new();
+    let mut groups = BTreeMap::new();
     for file in &repo.package_files {
         for reported in &file.dependencies {
             let declared = crate::identity::declaration(&file.path, reported);
             let equivalent = declared_deps
-                .get(&equivalence(&declared))
+                .get(&declared.match_key())
                 .map_or(&[][..], Vec::as_slice);
             for update in &reported.updates {
-                for dep in equivalent
-                    .iter()
-                    .copied()
-                    .filter(|d| declared.equivalent(&d.declaration()))
-                {
+                for &dep in equivalent {
                     // One best proposal per occurrence and track avoids overlapping edits.
                     let track = |u: &Update| match u.update_type {
                         UpdateKind::Pin => "pin",
@@ -986,9 +976,9 @@ fn each_branch<'a, T>(
                         (!allow_pending).then_some(snapshot),
                     );
                     groups
-                        .entry(identity)
-                        .or_insert_with(|| (label, Vec::new()))
-                        .1
+                        .entry(identity.key())
+                        .or_insert_with(|| (identity, label, Vec::new()))
+                        .2
                         .push(Item {
                             dep,
                             update,
@@ -1004,11 +994,11 @@ fn each_branch<'a, T>(
         }
     }
     let mut labels = BTreeMap::<String, usize>::new();
-    for (label, _) in groups.values() {
+    for (_, label, _) in groups.values() {
         *labels.entry(label.clone()).or_default() += 1;
     }
     let mut named = Vec::new();
-    for (identity, (mut label, items)) in groups {
+    for (key, (identity, mut label, items)) in groups {
         let items = inheriting(superseding(items), &inheritors);
         if labels[&label] > 1 {
             let managers: BTreeSet<_> = items.iter().map(|i| manager_slug(i.dep)).collect();
@@ -1017,7 +1007,7 @@ fn each_branch<'a, T>(
                 managers.into_iter().collect::<Vec<_>>().join("-")
             );
         }
-        named.push((identity, label, items));
+        named.push((key, identity, label, items));
     }
     // Names that differ only in case or punctuation (`Sirupsen/logrus` and
     // `sirupsen/logrus`, groups `Linters` and `linters`) can still share a
@@ -1025,14 +1015,14 @@ fn each_branch<'a, T>(
     // short hash of its branch's identity, which depends on nothing else
     // the run reads, so the names stay the same from run to run.
     let mut counts = BTreeMap::<String, usize>::new();
-    for (_, label, _) in &named {
+    for (_, _, label, _) in &named {
         *counts.entry(label.clone()).or_default() += 1;
     }
     let mut names = BTreeSet::new();
     let mut out = Vec::new();
-    for (identity, mut label, items) in named {
+    for (key, identity, mut label, items) in named {
         if counts[&label] > 1 {
-            label = format!("{label}-{}", collision_suffix(&identity));
+            label = format!("{label}-{}", collision_suffix(&key));
         }
         let name = branch_name(&config.prs.branch, &label)?;
         // Only a hash collision, or a suffixed label equal to another
@@ -1040,17 +1030,52 @@ fn each_branch<'a, T>(
         if !names.insert(name.clone()) {
             return Err(PlanError::BranchCollision);
         }
-        out.push(branch(&evaluator, &identity, name, &items)?);
+        out.push(branch(identity, &key, name, &items)?);
     }
     Ok(out)
 }
 
-/// The group a plan identity names, when it is a group's.
-fn group_of(identity: &str) -> Option<String> {
-    serde_json::from_str::<(String, String, bool)>(identity)
-        .ok()
-        .filter(|(kind, _, _)| kind == "group")
-        .map(|(_, group, _)| group)
+/// The persisted key also fixes branch order and collision suffixes.
+#[derive(Debug, PartialEq, Eq)]
+enum BranchIdentity<'a> {
+    Pins,
+    Pin(Source, &'a str),
+    Group {
+        name: String,
+        major: bool,
+    },
+    Flake {
+        file: &'a str,
+        name: &'a str,
+    },
+    Dependency {
+        source: Source,
+        package: &'a str,
+        line: String,
+        registry: Option<&'a Registry>,
+    },
+}
+
+impl BranchIdentity<'_> {
+    fn key(&self) -> String {
+        match self {
+            Self::Pins => "pins".into(),
+            Self::Pin(source, package) => serde_json::to_string(&("pin", source, package)).unwrap(),
+            Self::Group { name, major } => serde_json::to_string(&("group", name, major)).unwrap(),
+            Self::Flake { file, name } => serde_json::to_string(&("flake", file, name)).unwrap(),
+            Self::Dependency {
+                source,
+                package,
+                line,
+                registry,
+            } => match registry {
+                Some(registry) => {
+                    serde_json::to_string(&("dependency", source, package, line, registry)).unwrap()
+                }
+                None => serde_json::to_string(&("dependency", source, package, line)).unwrap(),
+            },
+        }
+    }
 }
 
 /// Every declaration in `dependencies` that `group`'s rule takes, whatever
@@ -1696,14 +1721,14 @@ fn superseding(items: Vec<Item<'_>>) -> Vec<Item<'_>> {
 /// The branch an update belongs to, as its identity and name label. `snapshot`
 /// is `None` when lockfile-pending branches are allowed; otherwise a pin joins
 /// the shared pins branch only when its lockfile can be regenerated.
-fn branch_identity(
-    dep: &Dependency,
+fn branch_identity<'a>(
+    dep: &'a Dependency,
     reported: &patchula_report::Dependency,
     update: &Update,
     dependencies: &[&Dependency],
     package_names: &PackageNames,
     snapshot: Option<&Snapshot>,
-) -> (String, String) {
+) -> (BranchIdentity<'a>, String) {
     // Pins share one branch, except reference data: a pin branch of
     // its own lets it merge without waiting on unrelated pins, and
     // keeps it apart from that package's version upgrade. Like
@@ -1716,16 +1741,19 @@ fn branch_identity(
         && !reference_data
         && snapshot.is_none_or(|snapshot| contract::job(dep, update, &snapshot.paths).is_ok())
     {
-        ("pins".into(), "pin-dependencies".into())
+        (BranchIdentity::Pins, "pin-dependencies".into())
     } else if update.update_type == UpdateKind::Pin && reference_data {
         (
-            serde_json::json!(["pin", dep.source, dep.package]).to_string(),
+            BranchIdentity::Pin(dep.source, &dep.package),
             format!("pin-{}", package_slug(dep.bare_package())),
         )
     } else if let Some(group) = &update.group {
         let major = update.update_type == UpdateKind::Major;
         (
-            serde_json::json!(["group", group, major]).to_string(),
+            BranchIdentity::Group {
+                name: group.clone(),
+                major,
+            },
             format!("{}{}", if major { "major-" } else { "" }, slug(group)),
         )
     } else if dep.proposing().edits == Edits::Relock {
@@ -1739,72 +1767,65 @@ fn branch_identity(
             format!("{}--{}", slug(directory), slug(&dep.name))
         };
         (
-            serde_json::json!(["flake", dep.file, dep.name]).to_string(),
+            BranchIdentity::Flake {
+                file: &dep.file,
+                name: &dep.name,
+            },
             format!("nix-{name}"),
         )
     } else {
         let line = line(dep, reported, update);
-        (
-            // A package from its own registry is another branch than the public
-            // package of its name; a public package's identity names no registry.
-            match &dep.registry {
+        let label = {
+            // A mise tool is named without the options it passes to mise.
+            // Options that only change how it is installed are out of its
+            // identity too; any other option stays in it.
+            let named = package_slug(dep.bare_package());
+            let sharing = &package_names[&named];
+            // The same tool on another branch from the same source keeps
+            // its options in the name, or the two would share a branch name.
+            let package = if sharing.iter().any(|(source, package, registry)| {
+                *source == dep.source
+                    && *registry == dep.registry
+                    && package != dep.branch_package()
+            }) {
+                package_slug(&dep.package)
+            } else {
+                named
+            };
+            let manager = match &dep.registry {
+                _ if sharing.len() <= 1 => String::default(),
+                // The whole registry, path included: one host can serve several.
                 Some(registry) => {
-                    serde_json::json!([
-                        "dependency",
-                        dep.source,
-                        dep.branch_package(),
-                        line,
-                        registry
-                    ])
+                    format!(
+                        "{}-",
+                        slug(registry.recorded().trim_start_matches("https://"))
+                    )
                 }
-                None => serde_json::json!(["dependency", dep.source, dep.branch_package(), line]),
-            }
-            .to_string(),
-            {
-                // A mise tool is named without the options it passes to mise.
-                // Options that only change how it is installed are out of its
-                // identity too; any other option stays in it.
-                let named = package_slug(dep.bare_package());
-                let sharing = &package_names[&named];
-                // The same tool on another branch from the same source keeps
-                // its options in the name, or the two would share a branch name.
-                let package = if sharing.iter().any(|(source, package, registry)| {
-                    *source == dep.source
-                        && *registry == dep.registry
-                        && package != dep.branch_package()
-                }) {
-                    package_slug(&dep.package)
-                } else {
-                    named
-                };
-                let manager = match &dep.registry {
-                    _ if sharing.len() <= 1 => String::default(),
-                    // The whole registry, path included: one host can serve several.
-                    Some(registry) => {
-                        format!(
-                            "{}-",
-                            slug(registry.recorded().trim_start_matches("https://"))
-                        )
-                    }
-                    None => format!("{}-", manager_slug(dep)),
-                };
-                let variants: BTreeSet<_> = dependencies
-                    .iter()
-                    .filter(|d| {
-                        d.package == dep.package
-                            && d.source == dep.source
-                            && d.registry == dep.registry
-                    })
-                    .map(|d| d.current.split_once('-').map(|(_, v)| v))
-                    .collect();
-                let display = if variants.len() == 1 && line.contains(".x-") {
-                    line.split_once(".x-")
-                        .map_or_else(|| line.clone(), |(major, _)| format!("{major}.x"))
-                } else {
-                    line.clone()
-                };
-                format!("{manager}{package}-{display}")
+                None => format!("{}-", manager_slug(dep)),
+            };
+            let variants: BTreeSet<_> = dependencies
+                .iter()
+                .filter(|d| {
+                    d.package == dep.package && d.source == dep.source && d.registry == dep.registry
+                })
+                .map(|d| d.current.split_once('-').map(|(_, v)| v))
+                .collect();
+            let display = if variants.len() == 1 && line.contains(".x-") {
+                line.split_once(".x-")
+                    .map_or_else(|| line.clone(), |(major, _)| format!("{major}.x"))
+            } else {
+                line.clone()
+            };
+            format!("{manager}{package}-{display}")
+        };
+        (
+            BranchIdentity::Dependency {
+                source: dep.source,
+                package: dep.branch_package(),
+                line,
+                registry: dep.registry.as_ref(),
             },
+            label,
         )
     }
 }
@@ -1850,18 +1871,18 @@ fn line(dep: &Dependency, reported: &patchula_report::Dependency, update: &Updat
 /// The batch branch: the approved targets of every batched `items`, applied to
 /// the current extraction. Targets the base already satisfies are complete,
 /// and an item left with no change leaves the batch.
-#[allow(clippy::too_many_arguments)]
 pub fn batch_plan(
     repo: &Repository,
-    config: &Config,
-    dependencies: &[&Dependency],
-    snapshot: &Snapshot,
+    planning: &Planning<'_>,
     items: Vec<crate::batch::Item>,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Plan>, PlanError> {
-    let evaluator = evaluator(config, snapshot, dependencies.to_vec())?;
+    let evaluator = &planning.evaluator;
+    let config = evaluator.config();
+    let dependencies = planning.dependencies;
+    let snapshot = planning.snapshot;
     let targets: Vec<Change> = items.iter().flat_map(|i| i.targets.clone()).collect();
     let mut pending = Vec::new();
     for target in &targets {
@@ -1993,7 +2014,7 @@ pub fn batch_plan(
     let mut plan = build(
         repo,
         config,
-        &evaluator,
+        evaluator,
         snapshot,
         allow_pending,
         since,
@@ -2326,7 +2347,8 @@ mod frozen_bytes {
             };
             assert_eq!(branch, expected, "branch for {registry:?} {package}");
             assert_eq!(
-                identity_json, identity,
+                identity_json.key(),
+                identity,
                 "identity for {registry:?} {package}"
             );
             assert_eq!(
@@ -2562,7 +2584,7 @@ mod tests {
         )]);
         let (identity, branch) =
             branch_identity(&dep, &reported(), &update(), &[&dep], &names, None);
-        assert!(identity.contains("npm.acme.dev"), "{identity}");
+        assert!(identity.key().contains("npm.acme.dev"), "{identity:?}");
         assert!(branch.starts_with("npm-acme-dev-"), "{branch}");
 
         dep.registry = None;
@@ -2611,7 +2633,7 @@ mod tests {
             None,
         );
         assert_eq!(branch, "forgejo-org-tool-1.x");
-        assert!(identity.contains("os=linux"), "{identity}");
+        assert!(identity.key().contains("os=linux"), "{identity:?}");
 
         let macos = tool("forgejo:org/tool[os=macos]");
         let (_, apart) = branch_identity(
@@ -2655,8 +2677,10 @@ mod tests {
                     dep.registry.clone(),
                 ));
         }
-        let identity =
-            |dep: &Dependency| branch_identity(dep, &reported(), &update(), &both, &names, None);
+        let identity = |dep: &Dependency| {
+            let (id, label) = branch_identity(dep, &reported(), &update(), &both, &names, None);
+            (id.key(), label)
+        };
         assert_eq!(identity(&plain), identity(&options));
         assert_eq!(identity(&options).1, "rust-1.x");
     }

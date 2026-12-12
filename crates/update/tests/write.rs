@@ -131,9 +131,8 @@ fn make_plan(target: &str) -> (Plan, Snapshot) {
     let (config, repo, deps, snapshot) = setup(target, false);
     let plan = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -560,9 +559,8 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     repo.commit = Some("base2".into());
     let mut next = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -845,9 +843,8 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
         .dependencies;
     let first = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -863,9 +860,8 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     deps.reverse();
     let second = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -910,9 +906,8 @@ fn unsupported_lockfile_plans_skip_and_opt_in_marks_manifest_only_updates() {
     for allow in [false, true] {
         let p = plan(
             &repo,
-            &config,
-            &deps.iter().collect::<Vec<_>>(),
-            &snapshot,
+            &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+                .unwrap(),
             allow,
             None,
             chrono::Utc::now(),
@@ -1003,9 +998,8 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
     ];
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1062,9 +1056,12 @@ fn pnpm_and_yarn_locks_are_supported_and_never_pending() {
         for allow in [false, true] {
             let p = plan(
                 &repo,
-                &config,
-                &deps.iter().collect::<Vec<_>>(),
-                &snapshot,
+                &patchula_update::Planning::new(
+                    &config,
+                    &deps.iter().collect::<Vec<_>>(),
+                    &snapshot,
+                )
+                .unwrap(),
                 allow,
                 None,
                 chrono::Utc::now(),
@@ -1107,9 +1104,8 @@ fn consolidates_minor_patch_digest_pins_and_keeps_only_latest_major() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1232,9 +1228,8 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     deps.push(docker);
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1268,9 +1263,8 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     });
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -4291,9 +4285,8 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -4350,9 +4343,8 @@ async fn pin_title_respects_prefix_and_pin_rows_never_request_release_notes() {
     repo.package_files[0].dependencies[0].updates[0].update_type = UpdateKind::Pin;
     let mut plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5112,9 +5104,8 @@ async fn merged_pr_branch_can_be_reused_for_the_next_update_on_its_major_line() 
     r.updates[0].new_version = Some("22.1.0".into());
     let mut plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5146,9 +5137,8 @@ async fn titles_name_versions_and_branches_skip_registry_urls() {
     dep.updates[0].new_value = Some("==22.0.0".into());
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5242,9 +5232,8 @@ fn reference_data_pins_get_their_own_branch() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -6788,9 +6777,8 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
 
     let plans = plan(
         &report,
-        &config,
-        &deps.iter().collect::<Vec<_>>(),
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),

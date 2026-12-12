@@ -23,6 +23,8 @@ mod gitlabci;
 mod go;
 mod gradle;
 mod gradle_vars;
+mod hashing;
+pub use hashing::{hash, hash_json};
 pub mod helm;
 mod images;
 mod locked;
@@ -59,7 +61,6 @@ use patchula_config::{Config, PackageId, Registry};
 use patchula_report::{Scope, Warning};
 use patchula_words::{DependencyKind, Manager, Scheme, Source};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,7 +460,7 @@ impl Dependency {
 /// A dependency declaration's identity: the fields that say which declared
 /// package a report entry or a change belongs to, borrowed from whichever
 /// type holds them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Declaration<'a> {
     pub file: &'a str,
     pub manager: Manager,
@@ -474,7 +475,11 @@ pub struct Declaration<'a> {
     /// The registry the package is looked up in, when it is not the public one.
     pub registry: Option<&'a str>,
 }
-impl Declaration<'_> {
+/// A report row can omit its source. Join on every other declaration field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeclarationMatch<'a>(Declaration<'a>);
+
+impl<'a> Declaration<'a> {
     /// The declaration's key: the JSON of its fields, hashed. A missing
     /// source or registry serializes as `""`/absent, as the report and
     /// extracted recipes write it. The bytes are frozen: update identities
@@ -496,53 +501,19 @@ impl Declaration<'_> {
         }
         hash(parts.to_string().as_bytes())
     }
-    /// Whether `other` names the same extracted dependency. The datasource is
-    /// left out: a report entry's metadata may not state one, so the report
-    /// join does not compare it.
-    pub fn equivalent(&self, other: &Self) -> bool {
-        self.file == other.file
-            && self.manager == other.manager
-            && self.name == other.name
-            && self.package == other.package
-            && self.current == other.current
-            && self.digest == other.digest
-            && self.registry == other.registry
+    pub fn match_key(self) -> DeclarationMatch<'a> {
+        DeclarationMatch(Self {
+            source: None,
+            ..self
+        })
     }
 }
-/// The lowercase hex SHA-256 of `bytes`: what declaration keys, plan
-/// fingerprints and receipt hashes are made with.
 /// Whether `text` ends with `suffix`, an ASCII lowercase suffix, compared
 /// ASCII case-insensitively: `text.to_ascii_lowercase().ends_with(suffix)`
 /// without the copy.
 pub(crate) fn ends_with_lowercase(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len()
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
-}
-pub fn hash(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-/// [`hash`] of `value`'s JSON, streamed into the digest rather than built
-/// as one buffer: the same answer as hashing `serde_json::to_vec(value)`.
-pub fn hash_json<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
-    struct Sink(Sha256);
-    impl std::io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = std::io::BufWriter::with_capacity(1 << 16, Sink(Sha256::new()));
-    serde_json::to_writer(&mut writer, value)?;
-    let digest = writer
-        .into_inner()
-        .map_err(|e| serde_json::Error::io(e.into_error()))?;
-    Ok(hex(&digest.0.finalize()))
-}
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Extraction {

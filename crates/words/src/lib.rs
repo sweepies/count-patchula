@@ -7,6 +7,9 @@
 //! place can never drift from the word read in another.
 #![forbid(unsafe_code)]
 
+/// Upper bound for `github.writeBurst` in settings and the GitHub client.
+pub const MAX_WRITE_BURST: usize = 19;
+
 /// A word no variant of the enum answers to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unknown {

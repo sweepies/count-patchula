@@ -1,6 +1,6 @@
 //! Lazily dated catalogs evaluate exactly as eagerly dated ones. A source
 //! that dates one version per request (Go) lists every version pending;
-//! evaluation names the versions it reads (`Evaluation::dates_wanted`), the
+//! evaluation names the versions it reads (`EvaluationError::NeedsDates`), the
 //! caller dates those and evaluates again, as the engine's settle stage
 //! does. Each test checks the settled evaluation against the one an eager
 //! catalog gives, where every candidate version was dated up front, a
@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use patchula_datasource::{
     Advisory, Affected, Candidates, Catalog, Event, Published, Range, Version,
 };
-use patchula_lookup::{Evaluation, Evaluator, advisory_query};
+use patchula_lookup::{Evaluation, EvaluationResult, Evaluator, advisory_query};
 use patchula_manager::{Dependency, EditForm, Syntax};
 use patchula_versioning::Ecosystem;
 use patchula_words::{DependencyKind, Manager, Scheme, Source, Update};
@@ -116,7 +116,7 @@ fn settle(
     releases: &[(&str, Truth)],
     scheme: Ecosystem,
     candidates: &Candidates,
-    evaluate: &dyn Fn(&Catalog) -> Vec<Evaluation>,
+    evaluate: &dyn Fn(&Catalog) -> Vec<EvaluationResult>,
 ) -> (Catalog, usize, usize) {
     let truths: BTreeMap<&str, Truth> = releases.iter().copied().collect();
     let mut catalog = listed(releases, scheme);
@@ -125,7 +125,8 @@ fn settle(
     for round in 0.. {
         let wanted: BTreeSet<String> = evaluate(&catalog)
             .into_iter()
-            .flat_map(|evaluation| evaluation.dates_wanted)
+            .filter_map(Evaluation::dates_wanted)
+            .flatten()
             .collect();
         if wanted.is_empty() {
             return (catalog, requests, round);
@@ -167,7 +168,6 @@ fn settle(
 
 /// Everything of an evaluation the report reads, as JSON.
 fn reported(evaluation: &Evaluation) -> String {
-    assert!(evaluation.dates_wanted.is_empty());
     serde_json::json!({
         "updates": evaluation.updates,
         "heldBack": evaluation.held_back,
@@ -192,7 +192,7 @@ fn evaluate(
     catalog: &Catalog,
     overrides: &BTreeSet<(String, String)>,
     advisories: &Advisories,
-) -> Result<Evaluation, String> {
+) -> EvaluationResult {
     eval.evaluate_with(
         dep,
         catalog,
@@ -233,7 +233,7 @@ fn check_shared(
     let eager_catalog = eager(releases, scheme, &candidates);
     let (settled, requests, _) = settle(releases, scheme, &candidates, &|catalog| {
         deps.iter()
-            .filter_map(|dep| evaluate(eval, dep, catalog, overrides, advisories).ok())
+            .map(|dep| evaluate(eval, dep, catalog, overrides, advisories))
             .collect()
     });
     for dep in deps {
@@ -317,7 +317,7 @@ fn held_back_releases_are_dated_newest_first_and_stop_at_the_proposal() {
         &releases,
         Ecosystem::Go,
         &eval.candidates(&dep),
-        &|catalog| vec![evaluate(&eval, &dep, catalog, &BTreeSet::new(), &None).unwrap()],
+        &|catalog| vec![evaluate(&eval, &dep, catalog, &BTreeSet::new(), &None)],
     );
     let evaluation = evaluate(&eval, &dep, &settled, &BTreeSet::new(), &None).unwrap();
     assert_eq!(evaluation.updates[0].new_version.as_deref(), Some("v1.4.0"));
@@ -373,7 +373,15 @@ fn the_lowest_security_fix_is_dated_when_evaluation_asks() {
         &releases,
         Ecosystem::Go,
         &eval.candidates(&dep),
-        &|catalog| vec![evaluate(&eval, &dep, catalog, &BTreeSet::new(), &advisories).unwrap()],
+        &|catalog| {
+            vec![evaluate(
+                &eval,
+                &dep,
+                catalog,
+                &BTreeSet::new(),
+                &advisories,
+            )]
+        },
     );
     let evaluation = evaluate(&eval, &dep, &settled, &BTreeSet::new(), &advisories).unwrap();
     // 1.1.0 is no release, so 1.1.1 is the lowest fix (`security.apply`
@@ -442,7 +450,7 @@ fn dependencies_sharing_a_catalog_settle_together() {
     let (settled, _, _) = settle(&releases, Ecosystem::Go, &candidates, &|catalog| {
         [&low, &high]
             .into_iter()
-            .map(|dep| evaluate(&eval, dep, catalog, &BTreeSet::new(), &None).unwrap())
+            .map(|dep| evaluate(&eval, dep, catalog, &BTreeSet::new(), &None))
             .collect()
     });
     for dep in [&low, &high] {
@@ -517,15 +525,17 @@ fn a_transitive_fix_target_is_dated_first() {
             ("1.0.5", truth),
             ("1.0.0", Truth::Hours(900)),
         ];
-        let fix = |catalog: &Catalog| {
-            eval.transitive_fix(&dep, (&query, &found), Some(catalog), now())
-                .unwrap()
-        };
+        let fix =
+            |catalog: &Catalog| eval.transitive_fix(&dep, (&query, &found), Some(catalog), now());
         let expected = fix(&eager(&releases, Ecosystem::Npm, &Candidates::all()));
         let (settled, _, _) = settle(&releases, Ecosystem::Npm, &Candidates::all(), &|catalog| {
             vec![fix(catalog)]
         });
-        assert_eq!(reported(&fix(&settled)), reported(&expected), "{truth:?}");
+        assert_eq!(
+            reported(&fix(&settled).unwrap()),
+            reported(&expected.unwrap()),
+            "{truth:?}"
+        );
     }
 }
 

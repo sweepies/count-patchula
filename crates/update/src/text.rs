@@ -3,6 +3,13 @@
 //! `#123` into a backlink, so everything here ends up inert, in a code span, or
 //! in a code block.
 use chrono::{DateTime, Utc};
+
+/// The longest prefix of `text` within `limit` bytes that ends on a char
+/// boundary.
+pub(crate) fn truncate(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}
+
 pub use patchula_notes::inert;
 
 /// Failure text kept on a dashboard: a one-line summary, and the decisive
@@ -221,6 +228,17 @@ pub fn when_unix(seconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `truncate` never splits a character: the cut backs up to a boundary.
+    #[test]
+    fn truncate_cuts_on_a_character_boundary() {
+        assert_eq!(truncate("abcdef", 3), "abc");
+        // "aéb" is four bytes; a cut inside `é` backs up to before it.
+        assert_eq!(truncate("aéb", 2), "a");
+        assert_eq!(truncate("aéb", 3), "aé");
+        assert_eq!(truncate("aéb", 4), "aéb");
+        assert_eq!(truncate("short", 100), "short");
+    }
+
     use super::*;
 
     const CARGO_OUTPUT: &str = " mise by @jdx – installing 1 tool\nmise rust@1.99.0 info: downloading installer\n\

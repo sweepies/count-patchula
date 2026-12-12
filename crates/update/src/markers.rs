@@ -5,7 +5,7 @@
 //! comes from where he writes it, so text others wrote — which he preserves
 //! around his own sections — can invalidate a read but never be taken for
 //! his marker.
-use patchula_datasource::upstream::truncate;
+use crate::text::truncate;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// `<!-- patchula:` followed by his ownership JSON and ` -->`, closing his

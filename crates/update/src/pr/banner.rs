@@ -29,7 +29,7 @@ pub(crate) const IMAGE: &str = concat!(
 /// three quoted lines between the marker lines, ending in a blank line so
 /// the section's own text follows as its own block.
 pub(crate) fn banner(rebuild: Rebuild, base: &str) -> String {
-    let base = crate::text::code(patchula_datasource::upstream::truncate(base, 240));
+    let base = crate::text::code(crate::text::truncate(base, 240));
     let doing = match rebuild {
         Rebuild::Recheck => format!("Re-checking against {base}."),
         Rebuild::Lockfiles => format!("Rebuilding on {base} and regenerating its lockfiles."),
