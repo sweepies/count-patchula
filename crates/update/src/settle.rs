@@ -61,15 +61,19 @@ pub async fn settle(
         }
         acknowledged = state.acknowledge(client).await;
     }
-    // The one pull-request set the dashboard renders: the lifecycle's fresh
-    // REST view after a write, the inventory's on the receipts path.
-    let prs = match lifecycle.as_deref() {
-        Some(state) => state.dashboard_prs(),
-        None => inventory.pull_requests(&repo.repository),
+    if config.prs.dashboard && inventory.issues_disabled {
+        warnings.push("Skipped the dependency dashboard because GitHub Issues is disabled for this repository.".into());
+    }
+    let body = || {
+        // Use the lifecycle's fresh REST view after a write, the inventory's
+        // on the receipts path.
+        let prs = match lifecycle.as_deref() {
+            Some(state) => state.dashboard_prs(),
+            None => inventory.pull_requests(&repo.repository),
+        };
+        let history = crate::automerge::dashboard_history(inventory, prs, plans);
+        crate::dashboard::render(repo, plans, &history.open, &history.merged, recheck, server)
     };
-    let history = crate::automerge::dashboard_history(inventory, prs, plans);
-    let body =
-        crate::dashboard::render(repo, plans, &history.open, &history.merged, recheck, server);
     let dashboard = patchula_http::site::scope(
         "dashboard",
         crate::dashboard::reconcile(client, cache, repo, config, inventory, body),

@@ -374,6 +374,8 @@ pub struct Repository {
     /// REST `private`, GraphQL `isPrivate` and the discovery listings'
     /// `private`.
     pub private: bool,
+    /// GraphQL `hasIssuesEnabled`.
+    pub issues_enabled: bool,
     /// Every read answers 404 — the repository was deleted after the
     /// installation listed it, and the listings lag the deletion.
     pub deleted: bool,
@@ -443,6 +445,7 @@ impl Repository {
             installed: false,
             installation: None,
             private: false,
+            issues_enabled: true,
             deleted: false,
             default_branch: "main".into(),
             base: String::new(),
@@ -1585,6 +1588,7 @@ impl FakeGitHub {
                 "id" => json!(repo.node_id),
                 "nameWithOwner" => json!(name),
                 "isPrivate" => json!(repo.private),
+                "hasIssuesEnabled" => json!(repo.issues_enabled),
                 "autoMergeAllowed" => json!(repo.merge.auto_merge),
                 "squashMergeAllowed" => json!(repo.merge.squash),
                 "mergeCommitAllowed" => json!(repo.merge.merge_commit),

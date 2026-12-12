@@ -1124,7 +1124,7 @@ async fn a_new_release_alone_does_not_rewrite_an_unchanged_dashboard() {
                 "state":"OPEN","author":{"__typename":"Bot","login":"patchula"}}))
             .unwrap(),
         ]);
-        dashboard::reconcile(&github, &cache, &repo, &config, &inventory, body.clone())
+        dashboard::reconcile(&github, &cache, &repo, &config, &inventory, || body.clone())
             .await
             .unwrap();
         std::mem::take(&mut *fake.sent.lock().unwrap())

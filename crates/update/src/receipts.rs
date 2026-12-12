@@ -178,6 +178,8 @@ pub(crate) struct InventoryRepository {
     pub id: String,
     /// `Repository.isPrivate` — `Boolean!`; only the first page asks.
     pub is_private: Option<bool>,
+    /// `Repository.hasIssuesEnabled` is selected on the first page.
+    pub has_issues_enabled: Option<bool>,
     /// `Repository.autoMergeAllowed` — `Boolean!`.
     pub auto_merge_allowed: bool,
     /// `Repository.squashMergeAllowed` — `Boolean!`.
@@ -834,6 +836,8 @@ pub struct Inventory {
     pub closed: Page<ClosedNode>,
     /// The repository's open issues (`states: [OPEN]`).
     pub issues: Page<Issue>,
+    /// Only an explicit `hasIssuesEnabled: false` disables the dashboard.
+    pub issues_disabled: bool,
     /// The repository's merge settings.
     pub merge_settings: crate::automerge::Settings,
     /// The PRs this actor merged last, oldest first — the cached auto-merge
@@ -1130,6 +1134,7 @@ impl Inventory {
         };
         let repository_data = data.repository.unwrap_or_default();
         result.private = repository_data.is_private;
+        result.issues_disabled = repository_data.has_issues_enabled == Some(false);
         result.merge_settings = crate::automerge::Settings::from_graphql(&repository_data);
         let branch = DefaultBranch::read(repository_data.default_branch_ref);
         if let Head::Scan { name, oid } = head {
