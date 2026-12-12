@@ -256,116 +256,150 @@ fn globbed(pattern: &str) -> bool {
     pattern.contains(['*', '?', '['])
 }
 
-/// The TOML files in `tree` that `include` names for a config in
-/// `directory`, and why an entry cannot be followed faithfully. A literal
-/// file or directory must exist with the filesystem's own component-wise
-/// resolution. A glob is reproduced only when every `..` leads it.
+/// A task include compiled once for a fetch round. The candidate itself
+/// supplies its parent directories while the tree is still incomplete.
+pub struct TaskInclude {
+    directory: String,
+    entry: String,
+    glob: Option<TaskGlob>,
+}
+
+struct TaskGlob {
+    prefix: String,
+    matcher: globset::GlobMatcher,
+    below: globset::GlobMatcher,
+}
+
+impl TaskGlob {
+    fn new(directory: &str, entry: &str) -> Result<Self, String> {
+        // Only leading parents can be resolved before expanding a glob.
+        if Path::new(entry)
+            .components()
+            .skip_while(|part| matches!(part, Component::ParentDir | Component::CurDir))
+            .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err("a glob with `..` after a named folder".into());
+        }
+        let pattern =
+            join_lexical(directory, entry).ok_or_else(|| PathError::Leaves.to_string())?;
+        let literal = pattern.split(['*', '?', '[']).next().unwrap_or("");
+        let prefix = literal.rsplit_once('/').map_or("", |(prefix, _)| prefix);
+        let compile = |pattern: &str| {
+            globset::GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .map(|glob| glob.compile_matcher())
+                .map_err(|_| "a glob the Count does not read".to_owned())
+        };
+        Ok(Self {
+            prefix: prefix.to_owned(),
+            matcher: compile(&pattern)?,
+            // A directory matched by the glob is walked too.
+            below: compile(&format!("{pattern}/**"))?,
+        })
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        path.ends_with(".toml")
+            && (self.matcher.is_match(path) || self.below.is_match(path))
+            && !path.split('/').any(|part| part.starts_with('.'))
+            && !paths::walk_config(path)
+    }
+}
+
+impl TaskInclude {
+    pub fn new(directory: &str, entry: &str) -> Result<Self, String> {
+        if templated(entry) || entry.contains("://") || entry.contains("::") {
+            return Err("not a literal local path".into());
+        }
+        let glob = globbed(entry)
+            .then(|| TaskGlob::new(directory, entry))
+            .transpose()?;
+        Ok(Self {
+            directory: directory.into(),
+            entry: entry.into(),
+            glob,
+        })
+    }
+
+    /// Whether this single file is wanted, without enumerating its siblings.
+    pub fn matches(&self, tree: &impl Tree, path: &str) -> bool {
+        if let Some(glob) = &self.glob {
+            // A candidate below the literal prefix proves it is a directory.
+            return glob.matches(path);
+        }
+        let Ok(root) = join_tree(tree, &self.directory, &self.entry, Final::FileOrDir) else {
+            return false;
+        };
+        if root == path {
+            return path.ends_with(".toml");
+        }
+        walked_task(&root, path)
+    }
+}
+
+/// A directory walk skips configuration files and hidden components below
+/// the named directory. File tasks need no TOML classification.
+fn walked_task(root: &str, path: &str) -> bool {
+    paths::walked(root, path).is_some() && (!path.ends_with(".toml") || !paths::walk_config(path))
+}
+
+/// The TOML files in `tree` that `include` names and why an entry cannot
+/// be followed faithfully.
 pub fn included_files(
     tree: &impl Tree,
     directory: &str,
     include: &str,
 ) -> (Vec<String>, Option<String>) {
     let refuse = |why: String| (Vec::new(), Some(format!("{}: {why}", shown(include))));
-    if templated(include) || include.contains("://") || include.contains("::") {
-        return refuse("not a literal local path".into());
-    }
-    let has_glob = globbed(include);
-    // A leading `..` climbs from the configuration's own directory, whose
-    // components a Git tree holds as directories; one after a named
-    // component depends on what that component is.
-    let climbs_back = Path::new(include)
-        .components()
-        .skip_while(|component| matches!(component, Component::ParentDir | Component::CurDir))
-        .any(|component| matches!(component, Component::ParentDir));
-    if has_glob && climbs_back {
-        return refuse("a glob with `..` after a named folder".into());
-    }
-    if !has_glob {
-        return match join_tree(tree, directory, include, Final::FileOrDir) {
-            Ok(root) => {
-                let mut out = Vec::new();
-                if tree.kind(&root) == EntryKind::File {
-                    if root.ends_with(".toml") {
-                        out.push(root);
-                    }
-                } else {
-                    let hidden_root = root.split('/').any(|part| part.starts_with('.'));
-                    out.extend(
-                        tree.below(&root)
-                            .into_iter()
-                            .filter(|path| {
-                                path.ends_with(".toml")
-                                    && paths::walked(&root, path).is_some()
-                                    && (hidden_root
-                                        || !path.split('/').any(|part| part.starts_with('.')))
-                                    && !paths::walk_config(path)
-                            })
-                            .map(str::to_owned),
-                    );
-                    out.sort_by_key(|path| (path.matches('/').count(), path.clone()));
-                }
-                (out, None)
-            }
-            Err(why @ (PathError::Symlink(_) | PathError::Leaves)) => refuse(why.to_string()),
-            // mise's include glob simply matches nothing when a component is
-            // missing or a file where a directory would be; the inline tasks
-            // of the configuration still load.
-            Err(_) => (Vec::new(), None),
-        };
-    }
-    let Some(pattern) = join_lexical(directory, include) else {
-        return refuse(PathError::Leaves.to_string());
+    let entry = match TaskInclude::new(directory, include) {
+        Ok(entry) => entry,
+        Err(why) => return refuse(why),
     };
-    // Every literal component before the first glob must exist as a
-    // directory. After that the glob matches tree entries directly.
-    // The component holding the glob is matched, not checked.
-    let literal = pattern.split(['*', '?', '[']).next().unwrap_or("");
-    let prefix = literal.rsplit_once('/').map_or("", |(prefix, _)| prefix);
-    if !prefix.is_empty() {
+    if let Some(glob) = entry.glob {
+        // Only the complete folders before the first glob must exist.
         let mut check = String::new();
-        for part in prefix.split('/') {
-            check = if check.is_empty() {
-                part.to_owned()
-            } else {
-                format!("{check}/{part}")
-            };
+        for part in glob.prefix.split('/').filter(|part| !part.is_empty()) {
+            if !check.is_empty() {
+                check.push('/');
+            }
+            check.push_str(part);
             match tree.kind(&check) {
                 EntryKind::Dir => {}
                 EntryKind::Link => return refuse(PathError::Symlink(check).to_string()),
                 _ => return refuse(format!("{}, which is no directory", shown(&check))),
             }
         }
-    }
-    let Some(matcher) = globset::GlobBuilder::new(&pattern)
-        .literal_separator(true)
-        .build()
-        .ok()
-        .map(|glob| glob.compile_matcher())
-    else {
-        return refuse("a glob the Count does not read".into());
-    };
-    // A directory the glob matches is walked, as a named one is.
-    let below = globset::GlobBuilder::new(&format!("{pattern}/**"))
-        .literal_separator(true)
-        .build()
-        .ok()
-        .map(|glob| glob.compile_matcher());
-    // Every match lies below the literal folders the glob starts with.
-    (
-        tree.below(prefix)
+        let files = tree
+            .below(&glob.prefix)
             .into_iter()
-            .filter(|path| {
-                path.ends_with(".toml")
-                    && tree.kind(path) == EntryKind::File
-                    && (matcher.is_match(path)
-                        || below.as_ref().is_some_and(|below| below.is_match(path)))
-                    && !path.split('/').any(|part| part.starts_with('.'))
-                    && !paths::walk_config(path)
-            })
+            .filter(|path| glob.matches(path) && tree.kind(path) == EntryKind::File)
             .map(str::to_owned)
-            .collect(),
-        None,
-    )
+            .collect();
+        return (files, None);
+    }
+    match join_tree(tree, directory, include, Final::FileOrDir) {
+        Ok(root) => {
+            let mut out = Vec::new();
+            if tree.kind(&root) == EntryKind::File {
+                if root.ends_with(".toml") {
+                    out.push(root);
+                }
+            } else {
+                out.extend(
+                    tree.below(&root)
+                        .into_iter()
+                        .filter(|path| path.ends_with(".toml") && walked_task(&root, path))
+                        .map(str::to_owned),
+                );
+                out.sort_by_key(|path| (path.matches('/').count(), path.clone()));
+            }
+            (out, None)
+        }
+        Err(why @ (PathError::Symlink(_) | PathError::Leaves)) => refuse(why.to_string()),
+        // Missing components or a file in place of a directory match nothing.
+        Err(_) => (Vec::new(), None),
+    }
 }
 
 /// The task files a configuration rooted at `directory` reads from `tree`,
@@ -1008,13 +1042,11 @@ impl Layout {
                     shown(pattern)
                 ));
             }
+            // Resolve dot components and separators before matching either
+            // kind of entry against the repository's directory names.
+            let full = join_lexical(root, pattern).expect("relative path without parents");
             let mut candidates = BTreeSet::new();
             if pattern.contains('*') {
-                let full = if root.is_empty() {
-                    pattern.clone()
-                } else {
-                    format!("{root}/{pattern}")
-                };
                 let matcher = globset::GlobBuilder::new(&full)
                     .literal_separator(true)
                     .build()
@@ -1032,17 +1064,7 @@ impl Layout {
                         .map(str::to_owned),
                 );
             } else {
-                // `.` and `./x` name the root and `x`, as mise reads them.
-                let trimmed = pattern.trim_end_matches('/');
-                let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
-                let trimmed = if trimmed == "." { "" } else { trimmed };
-                candidates.insert(if root.is_empty() {
-                    trimmed.to_owned()
-                } else if trimmed.is_empty() {
-                    root.to_owned()
-                } else {
-                    format!("{root}/{trimmed}")
-                });
+                candidates.insert(full);
             }
             for candidate in candidates {
                 // Rebuild the path component by component: every prefix must
@@ -1136,14 +1158,7 @@ impl Layout {
             return Ok(());
         }
         let leaf = declaring.rsplit('/').next().unwrap_or(declaring);
-        if paths::lockfile_of(declaring)
-            .and_then(|lock| {
-                paths::LockName::parse(lock.rsplit('/').next().unwrap_or(&lock))
-                    .map(|name| name.env().is_some())
-            })
-            .unwrap_or(false)
-            || paths::local_config(leaf)
-        {
+        if paths::config_env(declaring).is_some() || paths::local_config(leaf) {
             return refuse(format!(
                 "{declaring} declares a monorepo root in a local or environment configuration, whose overlay the Count does not reproduce"
             ));
@@ -1270,29 +1285,25 @@ impl Layout {
                 .configs
                 .get(task_config)
                 .map_or("", |config| config.root.trim_end_matches('/'));
-            // A nearer configuration's template overrides a parent's. The
-            // path order breaks ties inside one directory deterministically.
-            let mut candidates: Vec<(&String, &BTreeMap<String, Template>)> = self
+            // Relocking a base lockfile runs without MISE_ENV. An environment
+            // lockfile sees that environment's overrides and the base layer.
+            let env = paths::config_env(task_config);
+            let mut candidates: Vec<_> = self
                 .templates
                 .iter()
-                .filter(|(path, _)| {
-                    self.configs.get(*path).is_some_and(|config| {
-                        let root = config.root.trim_end_matches('/');
-                        task_root == root
-                            || root.is_empty()
-                            || task_root.starts_with(&format!("{root}/"))
-                    })
+                .filter_map(|(path, templates)| {
+                    let own = paths::config_env(path);
+                    let root = &self.configs[path].root;
+                    (paths::tools_file(path)
+                        && own.is_none_or(|own| Some(own) == env)
+                        && Path::new(task_root).starts_with(root))
+                    .then_some(((root.len(), own.is_some()), path, templates))
                 })
                 .collect();
-            candidates.sort_by_key(|(path, _)| {
-                std::cmp::Reverse(
-                    self.configs
-                        .get(*path)
-                        .map_or(0, |config| config.root.len()),
-                )
-            });
+            // The closest directory wins, then the environment within it.
+            candidates.sort_by_key(|(priority, ..)| std::cmp::Reverse(*priority));
             for Extends { template, direct } in extends {
-                let Some((file, defined)) = candidates.iter().find_map(|(path, templates)| {
+                let Some((file, defined)) = candidates.iter().find_map(|(_, path, templates)| {
                     templates.get(template).map(|defined| (*path, defined))
                 }) else {
                     out.missing.insert(task_file.to_owned());
@@ -1785,6 +1796,24 @@ mod tests {
             layout
                 .monorepo_refusal("other/mise.toml")
                 .is_some_and(|why| why.contains("outside its config_roots"))
+        );
+    }
+
+    #[test]
+    fn dot_relative_globs_resolve_from_the_monorepo_root() {
+        let tree = tree_of(&[
+            (
+                "app/mise.toml",
+                "monorepo_root = true\n[monorepo]\nconfig_roots = [\"./packages/*\"]\nlockfile = true\n",
+            ),
+            ("app/packages/api/mise.toml", "[tools]\n"),
+        ]);
+        let layout = resolve(&tree);
+        let project = "app/packages/api/mise.toml";
+        assert_eq!(layout.monorepo_refusal(project), None);
+        assert_eq!(
+            layout.config_lockfile(project).as_deref(),
+            Some("app/mise.lock")
         );
     }
 

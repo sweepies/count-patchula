@@ -111,16 +111,6 @@ impl resolve::Tree for ProbeTree<'_> {
             kind => kind,
         }
     }
-    fn below(&self, dir: &str) -> Vec<&str> {
-        let mut out = self.files.below(dir);
-        if dir.is_empty() || self.extra.starts_with(&format!("{dir}/")) {
-            let at = out.partition_point(|path| *path < self.extra);
-            if out.get(at) != Some(&self.extra) {
-                out.insert(at, self.extra);
-            }
-        }
-        out
-    }
 }
 
 /// `locks` as a dependency records them: empty when the dependency's own
@@ -225,7 +215,16 @@ fn tasks_refusal<'a>(
     })
 }
 
-struct Reader<'a, 'b> {
+/// Where a tool was declared. Only the edit location uses pointer escaping.
+#[derive(Clone, Copy)]
+enum Declaration<'a> {
+    Tool,
+    Task(&'a str),
+    Template(&'a str),
+}
+
+struct Reader<'a, 'b, 'f> {
+    around: &'a Around<'f>,
     path: &'a str,
     text: &'a Lines<'b>,
     /// The file task header entry being read, whose offsets place its
@@ -236,13 +235,15 @@ struct Reader<'a, 'b> {
 }
 
 /// `role` is how mise reads the file (`Role`).
-pub(super) fn extract(
+fn extract(
+    around: &Around<'_>,
     path: &str,
     text: &Lines<'_>,
     role: Role<'_>,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<Dependency>, String> {
     let mut reader = Reader {
+        around,
         path,
         text,
         header: None,
@@ -255,7 +256,7 @@ pub(super) fn extract(
         // file holds no tasks.
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
-            reader.tools_where(tools, "", |name| {
+            reader.tools_where(tools, Declaration::Tool, |name| {
                 !shadowed.contains(&patchula_mise::lock_key(name))
             });
         }
@@ -270,7 +271,7 @@ pub(super) fn extract(
                     if let Some(start) = line[search..].find(version) {
                         let start = start + search;
                         reader.add(
-                            "",
+                            Declaration::Tool,
                             name,
                             version,
                             offset + start..offset + start + version.len(),
@@ -333,11 +334,16 @@ pub(super) fn extract(
                         .and_then(|merged| merged.as_table_like());
                     match (item.as_value(), item.as_table_like()) {
                         (Some(value @ Value::String(_)), _) => {
-                            reader.collect("/task", name, value, None);
+                            reader.collect(Declaration::Task("/task"), name, value, None);
                         }
                         (_, Some(table)) => {
                             if let Some(value) = table.get("version").and_then(|v| v.as_value()) {
-                                reader.collect("/task", name, value, options.or(Some(table)));
+                                reader.collect(
+                                    Declaration::Task("/task"),
+                                    name,
+                                    value,
+                                    options.or(Some(table)),
+                                );
                             }
                         }
                         _ => {}
@@ -361,7 +367,10 @@ pub(super) fn extract(
             // A task file holds tasks as top-level tables, written without the
             // `tasks.` prefix.
             for (task, item) in doc.iter() {
-                reader.task_tools(item, &format!("/{}", pointer_token(task)));
+                reader.task_tools(
+                    item,
+                    Declaration::Task(&format!("/{}", pointer_token(task))),
+                );
             }
         } else {
             if let Some(why) = doc
@@ -372,48 +381,48 @@ pub(super) fn extract(
                 return Err(format!("mise refuses this configuration: {why}"));
             }
             if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
-                reader.tools_in(tools, "");
+                reader.tools_in(tools, Declaration::Tool);
             }
             if let Some(tasks) = doc.get("tasks").and_then(|v| v.as_table_like()) {
                 for (task, item) in tasks.iter() {
-                    reader.task_tools(item, &format!("/tasks/{}", pointer_token(task)));
+                    reader.task_tools(
+                        item,
+                        Declaration::Task(&format!("/tasks/{}", pointer_token(task))),
+                    );
                 }
             }
             if let Some(templates) = doc.get("task_templates").and_then(|v| v.as_table_like()) {
                 for (template, item) in templates.iter() {
-                    reader.task_tools(
-                        item,
-                        &format!("/task_templates/{}", pointer_token(template)),
-                    );
+                    reader.task_tools(item, Declaration::Template(template));
                 }
             }
         }
     }
     Ok(reader.out)
 }
-impl Reader<'_, '_> {
-    fn task_tools(&mut self, task: &toml_edit::Item, prefix: &str) {
+impl Reader<'_, '_, '_> {
+    fn task_tools(&mut self, task: &toml_edit::Item, declaration: Declaration<'_>) {
         if let Some(tools) = task.get("tools").and_then(|v| v.as_table_like()) {
-            self.tools_in(tools, prefix);
+            self.tools_in(tools, declaration);
         }
     }
-    fn tools_in(&mut self, tools: &dyn toml_edit::TableLike, prefix: &str) {
-        self.tools_where(tools, prefix, |_| true);
+    fn tools_in(&mut self, tools: &dyn toml_edit::TableLike, declaration: Declaration<'_>) {
+        self.tools_where(tools, declaration, |_| true);
     }
     /// The entries of `tools` whose names `wanted` accepts.
     fn tools_where(
         &mut self,
         tools: &dyn toml_edit::TableLike,
-        prefix: &str,
+        declaration: Declaration<'_>,
         wanted: impl Fn(&str) -> bool,
     ) {
         for (name, item) in tools.iter().filter(|(name, _)| wanted(name)) {
             if let Some(value) = item.as_value() {
-                self.collect(prefix, name, value, None);
+                self.collect(declaration, name, value, None);
             } else if let Some(table) = item.as_table_like()
                 && let Some(value) = table.get("version").and_then(|v| v.as_value())
             {
-                self.collect(prefix, name, value, Some(table));
+                self.collect(declaration, name, value, Some(table));
             }
         }
     }
@@ -421,7 +430,7 @@ impl Reader<'_, '_> {
     /// tool's options.
     fn collect(
         &mut self,
-        prefix: &str,
+        declaration: Declaration<'_>,
         name: &str,
         value: &Value,
         entry: Option<&dyn toml_edit::TableLike>,
@@ -429,7 +438,7 @@ impl Reader<'_, '_> {
         match value {
             Value::String(v) => {
                 let span = value.span().expect("immutable parser retains spans");
-                self.add(prefix, name, v.value(), span, entry);
+                self.add(declaration, name, v.value(), span, entry);
             }
             Value::Array(values) => {
                 // mise lists a tool with the options of its first request, so
@@ -440,17 +449,17 @@ impl Reader<'_, '_> {
                     match value {
                         Value::InlineTable(table) => {
                             if let Some(version @ Value::String(_)) = table.get("version") {
-                                self.collect(prefix, name, version, listing);
+                                self.collect(declaration, name, version, listing);
                             }
                         }
-                        Value::String(_) => self.collect(prefix, name, value, listing),
+                        Value::String(_) => self.collect(declaration, name, value, listing),
                         _ => {}
                     }
                 }
             }
             Value::InlineTable(table) => {
                 if let Some(value) = table.get("version") {
-                    self.collect(prefix, name, value, Some(table));
+                    self.collect(declaration, name, value, Some(table));
                 }
             }
             _ => {}
@@ -458,7 +467,7 @@ impl Reader<'_, '_> {
     }
     fn add(
         &mut self,
-        prefix: &str,
+        declaration: Declaration<'_>,
         name: &str,
         version: &str,
         span: std::ops::Range<usize>,
@@ -479,7 +488,38 @@ impl Reader<'_, '_> {
         // when it installs, so the Count passes them along in brackets. A
         // task's tool is a runtime request to mise, whose table options it
         // layers with the [tools] entry's (see `TASK_OPTIONS`).
-        let task = !prefix.is_empty();
+        let task = !matches!(declaration, Declaration::Tool);
+        let key = patchula_mise::lock_key(name);
+        let around = self.around;
+        let mut contexts = Vec::new();
+        let mut refusal = None;
+        let mut locks = None;
+        let prefix = match declaration {
+            Declaration::Tool => String::new(),
+            Declaration::Task(prefix) => {
+                contexts.extend(around.layout.task_configs(path));
+                if contexts.is_empty() {
+                    contexts.push(path);
+                }
+                if around.templates.missing.contains(path) {
+                    refusal = Some("a task extends a template that is not defined, which the Count does not reproduce".to_owned());
+                }
+                prefix.to_owned()
+            }
+            Declaration::Template(template) => {
+                let id = (path.to_owned(), template.to_owned(), key.clone());
+                if let Some(used) = around.templates.uses.get(&id) {
+                    locks = Some(used.lockfiles.clone());
+                    contexts.extend(used.tasks.iter().map(String::as_str));
+                    refusal.clone_from(&used.refusal);
+                } else if around.templates.chained.contains(template) {
+                    refusal = Some("another task template extends this one, a chain the Count does not reproduce".to_owned());
+                } else {
+                    return;
+                }
+                format!("/task_templates/{}", pointer_token(template))
+            }
+        };
         let optioned = entry.is_some_and(|entry| entry.iter().any(|(key, _)| key != "version"));
         let (package, registry) = match entry.map(|entry| patchula_mise::bracketed(name, entry)) {
             _ if task && optioned => (
@@ -527,7 +567,7 @@ impl Reader<'_, '_> {
                         .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
                 }))
         .then(|| version.to_owned());
-        self.out.push(Dependency {
+        let mut dep = Dependency {
             cooldown: None,
             manager: Manager::Mise,
             file: path.into(),
@@ -551,10 +591,17 @@ impl Reader<'_, '_> {
             source: Source::Mise,
             scheme: Scheme::Loose,
             extract: None,
-            lockfiles: Vec::new(),
+            lockfiles: recorded_lockfiles(
+                path,
+                locks.unwrap_or_else(|| around.layout.lockfiles(path, &key)),
+            ),
             subpath: None,
             registry,
-        });
+        };
+        if let Some(reason) = redirected(&dep, &key, &contexts, around).or(refusal) {
+            dep.registry = origins::Named::Unusable(reason).registry();
+        }
+        self.out.push(dep);
     }
 }
 
@@ -756,16 +803,6 @@ const CORE_ENV: [(&str, Env); 3] = [
     ("rust", Env::Named(&["RUSTUP_*", "CARGO_HOME"])),
 ];
 
-/// The name mise knows a core tool by: `core:` is optional, and `nodejs`
-/// and `golang` name node and go.
-fn core_name(tool: &str) -> &str {
-    match tool.strip_prefix("core:").unwrap_or(tool) {
-        "nodejs" => "node",
-        "golang" => "go",
-        name => name,
-    }
-}
-
 /// `[settings]` keys that cannot change where a tool installs from.
 const PLAIN_SETTINGS: [&str; 43] = [
     "experimental",
@@ -822,17 +859,17 @@ const PLAIN_SETTINGS: [&str; 43] = [
 /// The backends `tool` can install with: its `backend:` prefix (`core` for
 /// `core:`), those mise's registry lists for a short name, `core` for a core
 /// tool it does not list, and every backend for any other name.
-fn backends(tool: &str) -> Vec<String> {
+fn backends(tool: &str, key: &str) -> Vec<String> {
     if let Some((backend, _)) = tool.split_once(':') {
         return vec![backend.to_owned()];
     }
-    let listed: Vec<String> = patchula_mise::backends(tool)
+    let listed: Vec<String> = patchula_mise::backends(key)
         .iter()
         .filter_map(|backend| backend.split_once(':').map(|(kind, _)| kind.to_owned()))
         .collect();
     if !listed.is_empty() {
         listed
-    } else if CORE_TOOLS.contains(&core_name(tool)) {
+    } else if CORE_TOOLS.contains(&key) {
         vec!["core".to_owned()]
     } else {
         // A name this registry snapshot lacks: mise may install it with any
@@ -1076,6 +1113,8 @@ pub(crate) struct Around<'f> {
     /// first asked for.
     configs: BTreeMap<&'f str, std::cell::OnceCell<Option<Document<&'f str>>>>,
     layout: resolve::Layout,
+    config_paths: Vec<&'f str>,
+    templates: resolve::Templates,
 }
 
 impl<'f> Around<'f> {
@@ -1084,13 +1123,18 @@ impl<'f> Around<'f> {
     fn of_configs(
         files: &'f Files,
         feeds: &'f crate::nuget::Feeds,
-        configs: &[&'f str],
         layout: resolve::Layout,
     ) -> Self {
         let mut around = Self {
             files,
             feeds,
             configs: BTreeMap::new(),
+            config_paths: files
+                .keys()
+                .map(String::as_str)
+                .filter(|path| paths::config_file(path))
+                .collect(),
+            templates: layout.templates(),
             layout,
         };
         let fragments: Vec<&str> = files
@@ -1098,7 +1142,8 @@ impl<'f> Around<'f> {
             .map(String::as_str)
             .filter(|path| around.included_anywhere(path))
             .collect();
-        around.configs = configs
+        around.configs = around
+            .config_paths
             .iter()
             .copied()
             .chain(fragments)
@@ -1169,16 +1214,16 @@ fn project_redirect(kind: &str, dir: &str, tool: &str, around: &Around<'_>) -> O
 /// own registry settings for a package backend fail the lookup. Options on
 /// the tool's own entry do not: they travel with the tool to mise.
 ///
-/// `template_tasks` are the configurations whose tasks extend the template
-/// that declares `dep`, when it is a template's tool: mise installs it for
-/// those tasks, so their contexts count as an inline task's own does.
+/// `contexts` are the configurations whose tasks request this tool, directly
+/// or through a template.
 fn redirected(
     dep: &Dependency,
-    configs: &[&str],
-    template_tasks: &[&str],
+    key: &str,
+    contexts: &[&str],
     around: &Around<'_>,
 ) -> Option<String> {
     let files = around.files;
+    let configs = &around.config_paths;
     // An unread config may include any file through `task_config`, from any
     // folder, so it may govern this one however far away it is.
     if let Some(config) = configs
@@ -1192,30 +1237,18 @@ fn redirected(
     // A tool in an included file is a tool of each configuration that
     // includes it, and every lockfile mise writes those configurations to
     // is regenerated.
-    let key = patchula_mise::lock_key(&dep.name);
     let fragment = around.included_anywhere(dep.file.as_str());
-    let including = around.including(dep.file.as_str(), &key);
-    let task_including: Vec<&str> = around.layout.task_configs(dep.file.as_str()).collect();
-    let task_file = !task_including.is_empty();
-    // The configurations whose tasks request the tool: a configuration's
-    // own inline task, each configuration that reads a task file, or each
-    // whose tasks extend the template that declares it.
-    let contexts: Vec<&str> = if fragment {
-        Vec::new()
-    } else if task_file {
-        task_including.clone()
-    } else if dep.location.pointer.starts_with("/tasks/") {
-        vec![dep.file.as_str()]
-    } else if dep.location.pointer.starts_with("/task_templates/") {
-        template_tasks.to_vec()
-    } else {
-        Vec::new()
-    };
+    let including = around.including(dep.file.as_str(), key);
+    let task_file = around
+        .layout
+        .task_configs(dep.file.as_str())
+        .next()
+        .is_some();
     // A monorepo form whose union the Count does not reproduce fails every
     // tool whose lockfile ownership it decides.
     let owners = std::iter::once(dep.file.as_str())
         .chain(including.iter().copied())
-        .chain(task_including.iter().copied());
+        .chain(contexts.iter().copied());
     for config in owners {
         if let Some(why) = around.layout.monorepo_refusal(config) {
             return Some(why);
@@ -1235,10 +1268,10 @@ fn redirected(
             return Some(why.clone());
         }
     }
-    let dirs = tool_dirs(dep, &including, &contexts);
+    let dirs = tool_dirs(dep, &including, contexts);
     let tool = patchula_mise::split(&dep.package).0;
-    let mut kinds = backends(tool);
-    kinds.push(format!("tool:{}", core_name(tool)));
+    let mut kinds = backends(tool, key);
+    kinds.push(format!("tool:{key}"));
     // A file mise never loads as configuration is in the mise manager's
     // hands only because a FileSet gives it there: no `mise install` reads
     // its tools with the repository's configuration, so no config's
@@ -1317,7 +1350,7 @@ fn redirected(
             task_dir.starts_with(paths::config_root(config).unwrap_or_default())
                 && std::iter::once(*config)
                     .chain(around.included(config))
-                    .any(|part| tools_options(around.config(part), tool))
+                    .any(|part| tools_options(around.config(part), key))
         })
     }) {
         return Some(TASK_OPTIONS.into());
@@ -1361,9 +1394,9 @@ fn governs(dirs: &[&str], config: &str) -> bool {
         .any(|dir| dir.starts_with(folder) || folder.starts_with(*dir))
 }
 
-/// Whether `config`'s `[tools]` gives `tool` (its name without options)
+/// Whether `config`'s `[tools]` gives the canonical tool `key`
 /// options: in brackets on the name, or beside the version in a table.
-fn tools_options(config: Option<&Document<&str>>, tool: &str) -> bool {
+fn tools_options(config: Option<&Document<&str>>, key: &str) -> bool {
     let Some(doc) = config else {
         return false;
     };
@@ -1372,7 +1405,7 @@ fn tools_options(config: Option<&Document<&str>>, tool: &str) -> bool {
         .and_then(|tools| tools.as_table_like())
         .into_iter()
         .flat_map(|tools| tools.iter())
-        .filter(|(name, _)| patchula_mise::split(name).0 == tool)
+        .filter(|(name, _)| patchula_mise::lock_key(name) == key)
         .any(|(name, item)| {
             name.contains('[')
                 || item.as_table_like().is_some_and(optioned)
@@ -1407,10 +1440,16 @@ impl crate::Ecosystem for Descriptor {
     fn more<'a>(&self, config: &Config, files: &'a Files) -> Option<PathPredicate<'a>> {
         let tree = FilesTree::new(files);
         let layout = resolve::resolve(&tree);
-        let includes: Vec<(String, Vec<String>)> = layout
+        let includes: Vec<_> = layout
             .configs()
-            .filter(|(path, _)| path.ends_with(".toml") && paths::tools_file(path))
-            .filter_map(|(_, layout)| Some((layout.root.clone(), layout.task_includes.clone()?)))
+            .filter(|(path, _)| paths::tools_file(path))
+            .flat_map(|(_, config)| {
+                config
+                    .task_includes
+                    .iter()
+                    .flatten()
+                    .filter_map(|entry| resolve::TaskInclude::new(&config.root, entry).ok())
+            })
             .collect();
         // The files configurations name in `include` are part of them, so
         // they are read whatever `exclude` leaves out, as the
@@ -1434,11 +1473,7 @@ impl crate::Ecosystem for Descriptor {
                             .is_ok_and(|target| target == path)
                     })
                 }) || (exclude.is_empty() || !exclude.matches(path))
-                    && includes.iter().any(|(root, named)| {
-                        resolve::task_files_of(&probe, root, Some(named))
-                            .0
-                            .contains(path)
-                    })
+                    && includes.iter().any(|entry| entry.matches(&probe, path))
             }) as PathPredicate<'a>
         })
     }
@@ -1485,7 +1520,7 @@ impl crate::Ecosystem for Descriptor {
         // are read wherever they are.
         let included: BTreeSet<String> =
             task_files.keys().chain(fragments.keys()).cloned().collect();
-        let mut resolved = Some(resolved);
+        let around = Around::of_configs(files, feeds, resolved);
         Ok(Prepared {
             also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
@@ -1494,100 +1529,12 @@ impl crate::Ecosystem for Descriptor {
                     (None, Some(_)) => Role::TaskFile,
                     (None, None) => Role::Named,
                 };
-                let result = extract(path, text, role, &mut out.skipped);
+                let result = extract(&around, path, text, role, &mut out.skipped);
                 file_result(out, path, result);
                 Ok(())
             })),
             finish: Some(Box::new(move |out| {
                 out.warnings.extend(unknown_includes.take());
-                let configs: Vec<&str> = files
-                    .keys()
-                    .filter(|path| paths::config_file(path))
-                    .map(String::as_str)
-                    .collect();
-                let around = Around::of_configs(
-                    files,
-                    feeds,
-                    &configs,
-                    resolved.take().expect("the mise finisher runs once"),
-                );
-                let resolve::Templates {
-                    uses,
-                    missing: missing_template_files,
-                    chained,
-                } = around.layout.templates();
-                // Template names as a dependency's pointer spells them.
-                let template_uses: BTreeMap<_, _> = uses
-                    .into_iter()
-                    .map(|((file, name, tool), used)| ((file, pointer_token(&name), tool), used))
-                    .collect();
-                let chain_targets: BTreeSet<String> =
-                    chained.iter().map(|name| pointer_token(name)).collect();
-                let mut unused_templates = BTreeSet::new();
-                for dep in out
-                    .dependencies
-                    .iter_mut()
-                    .filter(|d| d.manager == Manager::Mise && d.source == Source::Mise)
-                {
-                    let template = dep
-                        .location
-                        .pointer
-                        .strip_prefix("/task_templates/")
-                        .and_then(|rest| rest.split("/tools/").next());
-                    let mut template_tasks = Vec::new();
-                    if let Some(template) = template {
-                        let key = (
-                            dep.file.clone(),
-                            template.to_owned(),
-                            patchula_mise::lock_key(&dep.name),
-                        );
-                        if let Some(used) = template_uses.get(&key) {
-                            dep.lockfiles = recorded_lockfiles(&dep.file, used.lockfiles.clone());
-                            template_tasks.extend(used.tasks.iter().map(String::as_str));
-                            if let Some(why) = &used.refusal {
-                                dep.registry = origins::Named::Unusable(why.clone()).registry();
-                            }
-                        } else if chain_targets.contains(template) {
-                            // A task may reach these tools through the
-                            // template that extends this one.
-                            dep.registry = origins::Named::Unusable(
-                                "another task template extends this one, a chain the Count does not reproduce"
-                                    .to_owned(),
-                            )
-                            .registry();
-                        } else {
-                            unused_templates
-                                .insert((dep.file.clone(), dep.location.pointer.clone()));
-                        }
-                    } else {
-                        dep.lockfiles = recorded_lockfiles(
-                            &dep.file,
-                            around
-                                .layout
-                                .lockfiles(dep.file.as_str(), &patchula_mise::lock_key(&dep.name)),
-                        );
-                    }
-                    let task_tool = if paths::config_file(&dep.file) {
-                        dep.location.pointer.starts_with("/tasks/")
-                    } else {
-                        true
-                    };
-                    if task_tool && missing_template_files.contains(&dep.file) {
-                        dep.registry = origins::Named::Unusable(
-                            "a task extends a template that is not defined, which the Count does not reproduce"
-                                .to_owned(),
-                        )
-                        .registry();
-                    }
-                    // A redirect fails the lookup over whatever the entry
-                    // said.
-                    if let Some(reason) = redirected(dep, &configs, &template_tasks, &around) {
-                        dep.registry = origins::Named::Unusable(reason).registry();
-                    }
-                }
-                out.dependencies.retain(|dep| {
-                    !unused_templates.contains(&(dep.file.clone(), dep.location.pointer.clone()))
-                });
                 Ok(())
             })),
         })

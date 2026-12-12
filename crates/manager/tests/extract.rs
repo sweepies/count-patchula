@@ -2953,6 +2953,42 @@ fn mise_files(paths: &[&str]) -> patchula_config::Config {
     config
 }
 
+#[test]
+fn mise_fetch_matches_globs_and_directories_without_needing_sibling_files() {
+    let mut config = mise_files(&[]);
+    config.exclude = pats(&["tasks/build-skip.toml"]);
+    let files = read_files([(
+        "app/mise.toml".into(),
+        r#"[task_config]
+includes = ["../tasks/build-*.toml", "../scripts/", "../groups/*", "../one.toml"]
+"#
+        .into(),
+    )]);
+    let candidates = [
+        "tasks/build-api.toml",
+        "tasks/build-skip.toml",
+        "tasks/build-api.txt",
+        "tasks/unrelated.toml",
+        "scripts/release",
+        "scripts/.hidden",
+        "scripts/sub/test.toml",
+        "scripts/mise.toml",
+        "groups/api/check.toml",
+        "groups/api/check",
+        "one.toml",
+    ];
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&files, candidates),
+        [
+            "tasks/build-api.toml",
+            "scripts/release",
+            "scripts/sub/test.toml",
+            "groups/api/check.toml",
+            "one.toml"
+        ]
+    );
+}
+
 /// In a task file every top-level table is a task, whatever its name; a file no
 /// config includes is read as a config.
 #[test]
@@ -8154,6 +8190,75 @@ fn owned(rows: &[LockedRow<'_>]) -> Vec<Locked> {
             )
         })
         .collect()
+}
+
+#[test]
+fn mise_templates_use_the_environment_of_each_task_owner() {
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "22" }
+[task_templates.common]
+tools = { jq = "1.7" }
+[tasks.build]
+extends = "build/~base"
+"#,
+        ),
+        (
+            "mise.ci.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "24" }
+[tasks.test]
+extends = "build/~base"
+[tasks.lint]
+extends = "common"
+"#,
+        ),
+        (
+            "mise.beta.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "26" }
+[task_templates.common]
+tools = { jq = "1.8" }
+"#,
+        ),
+    ]);
+    assert_eq!(
+        found,
+        owned(&[
+            ("mise.ci.toml", "node", "24", &["mise.ci.lock"], None),
+            ("mise.toml", "jq", "1.7", &["mise.ci.lock"], None),
+            ("mise.toml", "node", "22", &["mise.lock"], None),
+        ])
+    );
+}
+
+#[test]
+fn mise_aliases_share_options_with_task_and_template_tools() {
+    let found = mise_locked(&[(
+        "mise.toml",
+        r#"
+[tools]
+nodejs = { version = "22", foo = "base" }
+"core:go" = { version = "1.23", foo = "base" }
+"dotnet-core[foo=base]" = "9"
+[task_templates.base]
+tools = { node = "24", dotnet = "10" }
+[tasks.build]
+extends = "base"
+tools = { golang = "1.24", jq = "1.7" }
+"#,
+    )]);
+    let refused: Vec<_> = found
+        .iter()
+        .filter(|row| row.4.is_some())
+        .map(|row| row.1.as_str())
+        .collect();
+    assert_eq!(refused, ["dotnet", "golang", "node"]);
 }
 
 /// A TOML task file two configurations include is read by mise run beside
