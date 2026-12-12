@@ -22,7 +22,7 @@ A cache is a directory. `Cache::open_dir` creates it and opens
 clones for lockfile tools go in `worktrees/` and the tool store in `tools/`,
 unless `PATCHULA_TOOLS_DIR` moves it. The package caches the tools share
 between runs go in `tool-caches/`, partitioned as
-[lockfiles](/guide/lockfiles/#tool-caches) describes: `public` for a run whose
+[lockfiles](/internals/tools/#tool-caches) describes: `public` for a run whose
 files are provably public-only, `installation-<hash>` for an installation's
 other runs, and `private-<hash of the entries' scopes>` for runs given operator
 credentials, with no read-only lower layer between them. Pruning is
@@ -395,7 +395,7 @@ the same access controls as other batch cache data.
 
 ## Registry credentials
 
-A response read with a [private registry](/guide/sources/#private-registries)
+A response read with a [private registry](/guide/private-registries/)
 entry's credentials is keyed by that entry's prefix and a one-way digest of its
 credentials as well as the request, so a read without the entry, with another
 one, or after its secret or account changes never sees it. The key never holds

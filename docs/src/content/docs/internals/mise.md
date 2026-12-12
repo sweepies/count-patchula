@@ -98,5 +98,5 @@ as `aqua:yarnpkg/berry` for Yarn or `pypi:poetry` for Poetry.
 4. Restore unrelated entries, unknown fields and `tool-stubs` from the
    committed bytes. Other managers ignore the sidecar files.
 
-See [tool caches](/guide/lockfiles/#tool-caches) for which downloads can be
+See [tool caches](/internals/tools/#tool-caches) for which downloads can be
 reused across runs.

@@ -132,19 +132,19 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 | Lockfile | Count Patchula |
 |---|---|
-| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; format v1 locks (`lockfileVersion: 1`, npm 6) are [refused](/guide/lockfiles/#what-is-refused); with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
+| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; format v1 locks (`lockfileVersion: 1`, npm 6) are [refused](/troubleshooting/lockfiles/#what-is-refused); with npm, git and forge dependencies are [refused](/troubleshooting/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube |
-| `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/guide/lockfiles/#what-is-refused) |
+| `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `bun.lock` | Bun |
 | `Cargo.lock`, `go.sum`, `.terraform.lock.hcl` | yes |
-| `uv.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
-| `poetry.lock` | no; Poetry can build packages and load plugins while it locks, so updates that would move one are skipped ([why](/guide/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
+| `uv.lock` | yes, without building; what needs a build is [refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `poetry.lock` | no; Poetry can build packages and load plugins while it locks, so updates that would move one are skipped ([why](/troubleshooting/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
 | `pdm.lock` | no; not read, and an update leaves it as it was ([why](/renovate/departures/#python-project-managers)) |
-| `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/guide/lockfiles/#what-is-refused) |
+| `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | yes, with `helm dependency update`; the chart archives it downloads are not kept |
-| `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/guide/lockfiles/#what-is-refused) |
-| `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/guide/lockfiles/#what-is-refused)) |
-| `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/guide/lockfiles/#what-is-refused) |
+| `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/troubleshooting/lockfiles/#what-is-refused)) |
+| `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `composer.lock` | yes |
 | `packages.lock.json` | no; updates that would move it are skipped, since `dotnet restore` runs MSBuild code |
 | `mise.lock`, `flake.lock`, `apm.lock.yaml` | yes |
@@ -179,7 +179,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
 | none, for OS packages in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |
 | JSONata managers, custom datasources | none |
-| `hostRules`, private registries | operator [`registries`](/guide/sources/#private-registries) with basic or bearer credentials, and [`mirrorOf`](/guide/sources/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
+| `hostRules`, private registries | operator [`registries`](/guide/private-registries/) with basic or bearer credentials, and [`mirrorOf`](/guide/private-registries/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
 | `registryUrls` and project registry settings | [Registry selection by ecosystem](#registry-selection). There is no equivalent to `npmrc` or `npmToken`. |
 | `postUpgradeTasks` | none, on purpose |
 | `gitAuthor` | none; commits are made through the API and signed by GitHub |
@@ -187,17 +187,17 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 ## Registry selection
 
-Keep credentials in [operator settings](/guide/sources/#private-registries).
+Keep credentials in [operator settings](/guide/private-registries/).
 The repository determines which registry a package uses.
 
 | Ecosystem | Where to configure it |
 |---|---|
-| [npm, Yarn and Bun](/guide/sources/#npm-yarn-and-bun) | `.npmrc`, `.yarnrc.yml` and `bunfig.toml` |
-| [Python](/guide/sources/#python) | The package’s recorded index in the project or workspace lock |
-| [RubyGems](/guide/sources/#rubygems) | A literal Gemfile source or `Gemfile.lock` remote |
-| [Composer](/guide/sources/#composer) | `composer.lock` and the ordered repositories in `composer.json` |
-| [NuGet](/guide/sources/#nuget) | Enabled v3 feeds and `packageSourceMapping` |
-| [Terraform](/guide/sources/#terraform) | The host in the provider or module address |
-| [Maven and Gradle](/guide/sources/#maven-and-gradle) | Supported public repositories only |
-| [Cargo](/guide/sources/#cargo) | Sparse alternate registries in Cargo configuration |
-| [Custom extractors](/guide/sources/#custom-extractors) | A `registry` template for supported sources |
+| [npm, Yarn and Bun](/ecosystems/javascript/#registry) | `.npmrc`, `.yarnrc.yml` and `bunfig.toml` |
+| [Python](/ecosystems/python/#registry) | The package’s recorded index in the project or workspace lock |
+| [RubyGems](/ecosystems/ruby/#registry) | A literal Gemfile source or `Gemfile.lock` remote |
+| [Composer](/ecosystems/php/#registry) | `composer.lock` and the ordered repositories in `composer.json` |
+| [NuGet](/ecosystems/dotnet/#registry) | Enabled v3 feeds and `packageSourceMapping` |
+| [Terraform](/ecosystems/terraform/#registry) | The host in the provider or module address |
+| [Maven and Gradle](/ecosystems/java/#registry) | Supported public repositories only |
+| [Cargo](/ecosystems/rust/#registry) | Sparse alternate registries in Cargo configuration |
+| [Custom extractors](/guide/extractors/#registry) | A `registry` template for supported sources |

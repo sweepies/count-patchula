@@ -3,7 +3,7 @@ title: "Branches and PRs"
 description: "Branch names, commits and PR bodies, what the Count owns in a description, closing PRs, limits, holds and repeat runs."
 ---
 A pull request contains one commit on a managed branch. Several updates
-can share that commit through a group, a shared declaration or a batch.
+can share that commit through a [group](/guide/grouping/), a [shared declaration](/guide/managers/#declarations-kept-at-a-root) or a [batch](/guide/batch/).
 See [limits and holds](#limits-and-holds) if an expected PR is missing.
 
 ## Branch names
@@ -16,7 +16,7 @@ dependency and the line it moves along:
 | a dependency on its 4.x line | `patchula/hono-4.x` |
 | a container variant | `patchula/python-3.x-slim` |
 | a group | `patchula/eslint`, and `patchula/major-eslint` for its majors |
-| a [Pkl package's repository](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies) | `patchula/jdx-hk`, and `patchula/major-jdx-hk` for its majors |
+| a [Pkl package's repository](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) | `patchula/jdx-hk`, and `patchula/major-jdx-hk` for its majors |
 | new pins and digests | `patchula/pin-dependencies` |
 | lockfile maintenance | `patchula/lock-file-maintenance` |
 | the batch | `patchula/batch` |
@@ -130,7 +130,7 @@ PR and delete the branch on his own.
 
 A tainted branch is not a failure. The report lists the branch and its PR as
 `tainted` with the reason, the repository's run still completes, and the
-server records no failure, so a [quiet sweep](/guide/server/#quiet-sweeps) can
+server records no failure, so a [quiet sweep](/server/events/#quiet-sweeps) can
 skip the repository once the callout is up. A branch he leaves alone for
 another reason, such as another account's PR open on it or a list of the
 repository's pull requests that did not read in full, is `protected` and

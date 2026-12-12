@@ -36,7 +36,7 @@ with read access and set up a GitHub App when you’re ready to publish.
 3. ### Get a token
 
    Use a signed-in GitHub CLI or set `PATCHULA_TOKEN` to a token that
-   can read the repository. Check the [token order](/guide/how-it-works/#tokens)
+   can read the repository. Check the [token order](/guide/local/#tokens)
    if you have several credentials configured.
 
 4. ### Preview the changes
@@ -59,7 +59,7 @@ with read access and set up a GitHub App when you’re ready to publish.
 
 5. ### Open pull requests
 
-   Use a [GitHub App installation token](/guide/server/#create-the-github-app)
+   Use a [GitHub App installation token](/server/app/)
    as `PATCHULA_TOKEN` so GitHub can sign the commits. Then run
 
    ```sh
@@ -79,7 +79,8 @@ webhooks. For scheduled runs in CI, use the [GitHub Action](/guide/github-action
 
 ## Where to go next
 
-- [Choose rules and groups](/guide/configuration/) or [migrate from Renovate](/renovate/migrating/).
+- [Find your ecosystem](/ecosystems/overview/) or [investigate a missing update](/troubleshooting/missing-updates/).
+- [Choose rules](/guide/rules/), [group updates](/guide/grouping/) or [migrate from Renovate](/renovate/migrating/).
 - [Review branches and PRs](/guide/pull-requests/) or [read the JSON report](/reference/report/).
 - [Apply changes locally](/guide/apply/) or [select them interactively](/guide/tui/).
 - [Set up with a coding agent](/installation/#agent-setup).

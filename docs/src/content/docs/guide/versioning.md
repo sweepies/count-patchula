@@ -107,7 +107,7 @@ update starts from is the locked one, not the range's floor.
 With no committed lockfile there is nothing to change, so a release inside the
 range is not an update. npm and Bun lockfiles have no such command: if you set
 `versions = "preserve"` for them, an in-range release is still left out, and
-only the [scheduled lockfile refresh](/guide/lockfiles/#lockfile-maintenance)
+only the [scheduled lockfile refresh](/guide/lockfile-maintenance/)
 moves the lock.
 
 To go back to pins everywhere, add a rule after the built-in one:

@@ -1,0 +1,128 @@
+---
+title: "Repository API"
+description: "Read the last observed state of public repositories from the GitHub App server."
+---
+
+A read-only JSON API shows what the Count last saw of each public repository
+he runs, for a dashboard to display. It needs no sign-in and answers any
+origin (`Access-Control-Allow-Origin: *`), so a page on another site can call
+it from the browser. Set `publicApi = false` to turn it off.
+
+`GET /api/v1/repositories` lists the repositories in name order:
+
+```json
+{
+  "repositories": [
+    {
+      "repository": "acme/my-app",
+      "ranAt": "2026-10-23T09:00:00+00:00",
+      "queued": null,
+      "status": "complete",
+      "reason": null,
+      "defaultBranch": "main",
+      "dependencies": 42,
+      "updates": 3,
+      "pullRequests": 2,
+      "dashboard": 7
+    }
+  ]
+}
+```
+
+`updates` counts dependencies with at least one update, `pullRequests` counts
+the Count's open PRs, and `dashboard` is the dependency dashboard's issue
+number. `status` is the last run's repository status — `complete`,
+`skipped`, `stale` or `error`, as in the [report](/reference/report/) — and
+`reason` says why a non-complete one ended that way. A repository that has
+not run yet has only `repository`, `ranAt: null` and `queued`. `queued` is
+`null`, or `{"at", "running"}` when work for the repository is waiting or in
+a batch.
+
+`GET /api/v1/repositories/{owner}/{repo}` returns everything from the last run:
+
+| Field | Meaning |
+|---|---|
+| `repository`, `ranAt`, `queued`, `status`, `reason`, `defaultBranch`, `dashboard` | as in the list |
+| `commit` | the default branch commit the run read |
+| `warnings` | the run's warnings |
+| `lookupFailures` | dependencies whose lookup failed, as in the [report](/reference/report/#lookup-failures) |
+| `packageFiles` | each package file's dependencies and their updates, as in the [report](/reference/report/) |
+| `branches` | each update branch the run planned: `branch`, `status`, `reason`, `message`, `baseCommit`, `commit`, `lockfilePending`, and the `files` it changes, without diffs |
+| `pullRequests` | the Count's open PRs as the run left them, newest first; `null` if GitHub would not list them |
+| `merged` | up to 20 PRs the Count merged himself: `number`, `title`, `url`, and `mergedAt` when GitHub recorded it |
+
+Each open PR has `number`, `url`, `branch`, `title`, `body`, `draft`, `labels`,
+`headSha`, `base`, `createdAt`, `updatedAt`, `mergeable`, `mergeableState`,
+`autoMerge`, and `action`: what the run did to it (`{"status", "reason"}`), or
+`null` if the run left it alone. GitHub works out `mergeable` and
+`mergeableState` in the background, so either can be `null`.
+
+The server doesn't read the PRs again to record them: it takes them from what
+the run read and wrote. A PR the run wrote shows GitHub's answer to that write,
+and one it left alone shows how GitHub showed it when the run started, so
+`mergeable`, `mergeableState`, `updatedAt` and checks-driven states can be a
+few seconds older than the end of the run. They are brought up to date by the
+repository's next run: one that a [trigger](/server/events/#what-starts-a-batch) starts (a
+closed PR or completed checks on one of his PRs, say, while that trigger is
+on) or the sweep. An edit no trigger covers waits for the sweep. A PR whose
+head branch the run deleted is gone, since GitHub closes it. Only when a
+repository's run can't name every open PR (a repository without a config, a
+repository whose run failed during its writes, or a branch with more open PRs
+or labels than one page holds) does the server list the open PRs from GitHub
+and read each one. A batch that fails as a whole records nothing, and the
+previous record stays.
+
+A dashboard that merges sends GitHub's
+`PUT /repos/{owner}/{repo}/pulls/{number}/merge` with its own token, passing
+`headSha` as `sha` so that GitHub refuses if the PR changed since the run.
+
+A public repository shows everything, including what lookups with [private
+registry](/guide/private-registries/) credentials found, as its
+dependency dashboard does. A repository that is private when it runs is stored
+without that: such a dependency keeps what the repository declares, but loses
+its `updates`, and its metadata's held-back releases, lookup evidence, tag
+digests and image checks, and does not count in `updates`. So if the repository
+later becomes public, the API does not show what its private-registry lookups
+found until it runs again as a public repository.
+
+Discovery and installation events decide which repositories are listed:
+
+- a sweep replaces each installation's list;
+- repositories added to or removed from an installation, and renamed or
+  transferred ones, come and go straight away (a rename or transfer drops the
+  old name at once);
+- an uninstalled installation's repositories go within a minute;
+- a run of a repository the server has not listed yet adds it once GitHub
+  confirms it is in the installation;
+- settings that no longer allow a repository hide it at once;
+- a webhook can hide a repository but never show it. GitHub can send
+  deliveries late and out of order, and a redelivery replays an old payload,
+  so a delivery saying a repository is private applies at once, while one
+  saying it is public (or adding it as public) makes the server read the
+  repository from GitHub, after answering the delivery. Until that read
+  answers public, the repository stays hidden, and if the read fails it stays
+  hidden until the next sweep. A delivery saying private for a repository the
+  server has not listed yet adds it hidden, so a run or sweep that read it as
+  public just before cannot show it afterwards;
+- a run can hide a repository but never show it, since a webhook may have
+  changed it during the run. The record reads the repository's visibility
+  from GitHub when it stores the run, so one made private during the run is
+  stored without what credentials found. A repository the run already saw
+  private skips that read: private stays private.
+
+These sources can disagree, so the server keeps, for each repository, when it
+last had evidence that the repository is private. Evidence of private always
+applies. Anything saying public (a sweep, or the read after a webhook) applies
+only if it started after that evidence: a sweep that began before a repository
+was made private, or a read sent before a "private" delivery arrived, leaves it
+hidden. A repository made private and public again within the same
+millisecond stays hidden until the next sweep or webhook.
+
+A private repository is never shown, and neither is one whose visibility the
+server could not read.
+
+The server records a repository after each run that writes: queued batches and
+`patchula remote run`, but not lookups or dry runs. A run never replaces one that
+started later. An unknown or hidden repository is a 404 with `errorKind`
+`unknown-repository`, and with the API off every request is a 404 with
+`errorKind` `disabled`.

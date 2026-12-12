@@ -1,0 +1,119 @@
+---
+title: "Webhooks and scheduling"
+description: "Trace events, retries and periodic sweeps through the server queue."
+---
+
+## What starts a batch
+
+| Trigger | What gets queued |
+|---|---|
+| Default-branch push or new installation | The affected repository or newly accessible repositories |
+| Dashboard or PR checkbox | A recheck, batch change, [take-back](/guide/pull-requests/#tainted-branches) or other selected action |
+| PR closure or completed checks | The repository that owns the Count’s PR |
+| Sweep schedule | Repositories due for a [sweep](#quiet-sweeps) |
+
+Use `triggers` to disable individual events. The server acknowledges and
+ignores its own events, disallowed repositories and unrelated events.
+Restarting resumes queued work without starting a sweep.
+
+**Completed checks.** The server identifies PRs from saved receipts.
+If the repository has no receipted PR it queries GitHub. A PR missing from
+an otherwise populated receipt set can wait for the next run. After a
+`prs.branch` change the old prefix applies until the new receipts are saved.
+
+**Rechecks.** The server can display a [rebasing banner](/guide/pull-requests/#the-rebasing-banner)
+as soon as it queues a click. The box stays ticked until the batch handles
+it. Active or waiting runs manage their own banners. Updates to the same
+PR take turns. On shutdown, pending acknowledgements get ten seconds to finish.
+
+## Webhook handling
+
+The server verifies `X-Hub-Signature-256` against the raw body before
+parsing JSON. Rejections include a JSON `error_kind`.
+
+| Response | Meaning |
+|---|---|
+| 202 | Delivery queued durably |
+| 400 | Signed but malformed payload |
+| 401 | Invalid signature |
+| 413 | Body over 2 MiB |
+| 503 | SQLite busy or server draining. The delivery ID remains eligible for retry. |
+
+Queued delivery IDs are deduplicated for seven days. For repository or
+organisation webhooks without an installation ID, the server looks up the
+installation and caches it for five minutes.
+
+### Recovering missed deliveries
+
+For the App’s own webhook the server checks
+[failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+at startup and every ten minutes. It requests redelivery if no attempt
+succeeded and the latest timed out, received no response or returned
+408, 429 or a 5xx. A retry must fail before another can be requested.
+Repository and organisation webhooks need separate recovery.
+
+The first pass reads up to 100,000 recent deliveries, newest first. Older
+gaps fall to the sweep. Subsequent passes resume from the saved position
+with five minutes of overlap. Rate limiting ends the pass. Errors are
+logged and retried on the next pass without blocking incoming webhooks.
+
+## The queue
+
+The server runs one batch per installation at a time. `workers` limits
+parallel installations (default 4). `concurrency` limits parallel repository
+scans within each batch. Lower `workers` on small hosts because each batch
+can launch its own lockfile tools.
+
+Pushes, checkbox actions and PR closures take priority over completed
+checks, then sweeps and discovery. Each repository keeps its highest
+priority. `coalescingMs` groups nearby events. Events during a run form
+one follow-up batch.
+
+### Retries and shutdown
+
+| Outcome | What happens next |
+|---|---|
+| Success | Clear the failure count and save [lookup inputs](/internals/cache/#watch-and-input-rows) with the completed queue entry. |
+| Error or crash | Retry only the failed repository. Delays double from one minute to one hour with a small per-repository offset. A new event can trigger an earlier run. |
+| State changed during the write | Report `stale` and requeue after a minute. After three consecutive requeues the next race counts as a failure. A concurrent error takes precedence. |
+| Shutdown | Stop accepting work, drain for `--shutdown-timeout-secs` (default 60) and requeue unfinished work without counting a failure. |
+
+Queue rows survive restarts. Give CLI jobs a separate cache because only
+one server can hold the cache lock.
+
+### How quickly changes appear
+
+The [poller](/internals/scheduler/) shares catalog and advisory checks
+across repositories. A queued run reads directly when confirmation is
+overdue. Remote runs and manual retries read live. If the poller stops,
+the server stops too.
+
+For releases with no age wait, allow up to `pollSecs` plus one sweep
+interval, two hours at the defaults. The server checks for fixes to known
+advisories on each sweep. Before publishing a cached target it checks the
+catalog live. A changed catalog triggers a rerun. A yanked or deprecated
+batch target holds the batch.
+
+## Quiet sweeps
+
+A scheduled sweep checks for missed webhooks. With the default `sweepCron`
+this happens hourly. Only a batch triggered solely by the sweep can skip
+unchanged work. A manual request, check callback, discovery or delivered
+event gets a full run.
+
+- **GitHub changed.** A batched GraphQL probe checks the head, managed
+  branches, PRs and dashboard against the last complete run. It also checks
+  relevant CI results for fallback merges. Unexpected changes trigger a run.
+- **An update is due.** The server considers release ages, schedule windows,
+  maintenance and hourly PR slots even if the repository hasn’t changed.
+- **Nothing changed.** The server can reuse the previous answer or rebuild
+  the report from cached inputs. Digest refreshes and discovery still cost
+  requests. A missing config needs only a check for a newly added file.
+- **The probe can’t answer.** Two consecutive failures for a repository
+  trigger a full run. When the installation has less than half its GraphQL
+  budget left, probing pauses until reset and sweeps rely on saved answers.
+
+A default-branch push normally triggers a run as soon as `patchula.pkl`
+appears. With `triggers.push` disabled or a missed delivery, discovery
+depends on the next successful sweep. See [quiet sweep checks](/internals/engine/#quiet-sweeps)
+for the reuse criteria.

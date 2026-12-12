@@ -29,7 +29,7 @@ missing, and behaviour that changes their pull requests. The
 - **The Count:** A Pkl package and the other dependencies its GitHub repository ships, such as the `hk` mise tool and hk's Pkl package, share the group `owner/repo` and the branch `patchula/jdx-hk`, unless something sets a group for them; `group = ""` keeps them apart
 - **Why:** The package describes the tool's configuration at the tool's version, so moving one without the other breaks the build
 
-See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies).
+See [Pkl](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies).
 
 ### Default excluded paths {#default-exclude}
 
@@ -96,7 +96,7 @@ See [Pkl](/guide/managers/#pkl-packages-move-with-their-repositorys-other-depend
 ### Registry credentials are operator settings {#registry-credentials}
 
 - **Renovate:** `hostRules` in the repository config, with secrets encrypted for the app or passed in by the self-hosted runner
-- **The Count:** [`registries`](/guide/sources/#private-registries) in the operator settings file, keyed by URL prefix, with secrets from environment variables or files. A repository config cannot name a credential or a host to send one to — and a repository that commits one anyway, as an explicit credential setting a tool or lookup reads (auth keys in `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `composer.json`, `nuget.config`, `poetry.toml`, `pyproject.toml` or `.cargo/config`, or a user **and** password in a field that names a registry URL), is refused outright as hygiene: no lookups, no branches. Credentials cover registry reads, version lookups and image manifest and SBOM reads alike, for the sources that take a registry URL. Lockfile tools get an entry's credentials only when it sets `tools = true`, and any repository given them can fetch through them by naming that registry
+- **The Count:** [`registries`](/guide/private-registries/) in the operator settings file, keyed by URL prefix, with secrets from environment variables or files. A repository config cannot name a credential or a host to send one to — and a repository that commits one anyway, as an explicit credential setting a tool or lookup reads (auth keys in `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `composer.json`, `nuget.config`, `poetry.toml`, `pyproject.toml` or `.cargo/config`, or a user **and** password in a field that names a registry URL), is refused outright as hygiene: no lookups, no branches. Credentials cover registry reads, version lookups and image manifest and SBOM reads alike, for the sources that take a registry URL. Lockfile tools get an entry's credentials only when it sets `tools = true`, and any repository given them can fetch through them by naming that registry
 - **Why:** One server serves many organisations, and a repository config can point a dependency at any URL
 
 ### Packages come from their lockfile {#lockfile-registries}
@@ -137,7 +137,7 @@ See [GitHub Actions](/guide/github-actions/).
 
 - **Renovate:** Reads every `pom.xml` its patterns match, including archetype templates under `src/main/resources/` and Maven Invoker tests under `src/it/`; `config:recommended` leaves out only paths with a `test` or `tests` folder
 - **The Count:** A `pom.xml` under `src/<set>/resources/` or a test source set (`src/test/`, `src/it/`, any set named for tests) is neither updated nor read for repositories, unless a `<module>` or a parent's `<relativePath>` (by default `../pom.xml`) names it
-- **Why:** Such a POM is a template or a fixture that Maven never builds, and a repository it declares would otherwise fail every Maven lookup of the real build. See [Maven and Gradle](/guide/managers/#maven-and-gradle)
+- **Why:** Such a POM is a template or a fixture that Maven never builds, and a repository it declares would otherwise fail every Maven lookup of the real build. See [Maven and Gradle](/ecosystems/java/)
 
 ### mise tools {#mise-backends}
 
@@ -145,7 +145,7 @@ See [GitHub Actions](/guide/github-actions/).
 - **The Count:** Asks the pinned mise to list each tool (`mise ls-remote --json --prerelease`) in a sandbox, and reports the tool's own name as its package with the source `mise`
 - **Why:** Every backend mise can list works, with mise's own registry and version rules
 
-Rules and branch names use the tool's name: `jq`, not `jqlang/jq`, and `patchula/jq-1.x`. A tool's options travel with it in brackets, so its package is `rust[profile="minimal"]` for `rust = { version = "1.100.0", profile = "minimal" }`; a rule's `packages` selects it by the bare name, `rust`. `asdf:` and `vfox:` tools, and registry names that only have a plugin backend, are refused with a warning, because their plugins are code from the repository being read. See [mise lookups](/guide/sources/#mise-lookups).
+Rules and branch names use the tool's name: `jq`, not `jqlang/jq`, and `patchula/jq-1.x`. A tool's options travel with it in brackets, so its package is `rust[profile="minimal"]` for `rust = { version = "1.100.0", profile = "minimal" }`; a rule's `packages` selects it by the bare name, `rust`. `asdf:` and `vfox:` tools, and registry names that only have a plugin backend, are refused with a warning, because their plugins are code from the repository being read. See [mise lookups](/guide/mise/#mise-lookups).
 
 As a GitHub App, the Count hands mise a read-only token scoped to the repository being read, not the installation's token. A tool released from another private repository the App can read, such as `github:your-org/internal-cli`, is not found from a different repository, where Renovate's installation token would list it.
 
@@ -155,7 +155,7 @@ As a GitHub App, the Count hands mise a read-only token scoped to the repository
 - **The Count:** A tool whose installer a mise configuration's `[env]` or `[settings]` may send to another registry, index or proxy (`NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `pypi.registry_url`, `CARGO_REGISTRY_DEFAULT`, `GOPROXY` and the like) fails its lookup, and `mise lock` never relocks it; the configuration's other tools are updated as usual
 - **Why:** Looking the tool up on the public registry could propose someone else's package of the same name (dependency confusion), and the Count does not read the sources a mise configuration names for its installers
 
-See [package backends](/guide/sources/#package-backends-and-the-projects-settings).
+See [package backends](/guide/mise/#package-backends-and-the-projects-settings).
 
 ### Local mise configurations are not read {#mise-local-configs}
 
@@ -169,7 +169,7 @@ See [package backends](/guide/sources/#package-backends-and-the-projects-setting
 - **The Count:** `nix` is on by default; it reads `flake.lock` beside a `flake.nix` and resolves each input with `nix flake prefetch`
 - **Why:** Locking runs no repository code, so there is no reason to keep it opt-in
 
-See [Nix](/guide/managers/#nix).
+See [Nix](/ecosystems/nix/).
 
 ### Generated Flux bundles move as one piece {#flux-bundles}
 
@@ -177,7 +177,7 @@ See [Nix](/guide/managers/#nix).
 - **The Count:** The images in a generated bundle never update on their own, security fixes included; only a new Flux release moves them, by regenerating the bundle. A bundle that `flux install --export` at its own release doesn't reproduce is blocked rather than regenerated
 - **Why:** A controller from a newer release can need CRDs the old bundle doesn't serve, and the header doesn't record install options such as `--registry`, which a regeneration would silently drop
 
-See [generated Flux bundles](/guide/managers/#flux-bundles).
+See [generated Flux bundles](/ecosystems/containers/#flux-bundles).
 
 ### Copier templates are reported, not applied {#copier-templates}
 
@@ -185,7 +185,7 @@ See [generated Flux bundles](/guide/managers/#flux-bundles).
 - **The Count:** Reports the new tag and opens no PR. Copier runs only on your own working tree, with your own `copier`, when you ask for it in the TUI or with `patchula apply --copier`, and never with `--trust`
 - **Why:** Applying a template runs the template author's code at a new, unreviewed version; on the server that code would run next to the installation token and other repositories
 
-The Count never bumps `_commit` on its own either, since the next `copier update` would diff from the wrong base. See [Copier](/guide/managers/#copier).
+The Count never bumps `_commit` on its own either, since the next `copier update` would diff from the wrong base. See [Copier](/ecosystems/developer-tools/#copier).
 
 ### A 24-hour release-age wait {#minimum-release-age}
 
@@ -242,7 +242,7 @@ See [tooling warnings](/guide/auto-merge/#tooling-warnings).
 ### Tool versions in action inputs are not updated {#version-inputs}
 
 - **Renovate:** Reads the version inputs of a built-in list of about 85 actions, such as `node-version` on `actions/setup-node` and `version` on `jdx/mise-action`, and updates them
-- **The Count:** Reads no action's inputs. Each literal `version`, `*-version` or `*_version` input is [listed as skipped](/guide/managers/#version-inputs) with what to do instead: keep the version in `.tool-versions` or the tool's own version file and pass that file to the action's version-file input
+- **The Count:** Reads no action's inputs. Each literal `version`, `*-version` or `*_version` input is [listed as skipped](/ecosystems/github-actions/#version-inputs) with what to do instead: keep the version in `.tool-versions` or the tool's own version file and pass that file to the action's version-file input
 - **Why:** What an input means is up to each action, and a hard-coded list covers some actions and silently misses the rest. A version file is one place the Count already keeps current, shared with local development
 
 ### No new step-level SHA pins in locked workflows {#actions-lock-pinning}
@@ -251,7 +251,7 @@ See [tooling warnings](/guide/auto-merge/#tooling-warnings).
 - **The Count:** In a workflow `.github/workflows/actions.lock` lists, he adds no *new* SHA pin to a step's `uses:` — the lockfile records the commit itself, so `gh actions-lock` would treat his pin as something to unpin. An existing pin still moves with its update, `jobs.<id>.uses` reusable workflows still pin, and workflows the lockfile does not list pin as before
 - **Why:** Two tools writing the same line disagree about who owns the ref; the lockfile is the pin
 
-See [actions.lock](/guide/managers/#github-actions).
+See [actions.lock](/ecosystems/github-actions/).
 
 ### Commit pins are named by their commit's tag {#action-pin-names}
 
@@ -259,7 +259,7 @@ See [actions.lock](/guide/managers/#github-actions).
 - **The Count:** Names the pin by the tag its commit carries in the tag catalog, matching the comment with or without its `v`. When the commit carries another release than the comment names, the comment is stale: the pin is that release, with a warning, and the next update rewrites the comment. Only when no version tag points at the pin's commit does a differing comment tag move the pin to that tag
 - **Why:** The commit is what runs. Moving a pin back to an older comment's tag would downgrade what the workflow runs because a comment was not updated
 
-See [GitHub Actions](/guide/managers/#github-actions).
+See [GitHub Actions](/ecosystems/github-actions/).
 
 ### Monorepo action tags {#monorepo-action-tags}
 
@@ -267,7 +267,7 @@ See [GitHub Actions](/guide/managers/#github-actions).
 - **The Count:** Follows the action's own prefixed tags when its pin's commit carries one, keeping updates within that prefix and the comment in the form it was written, `# v1.3.1` or `# deploy/v1.3.1`. Dependabot reads the prefix from the pinned commit's tag the same way
 - **Why:** Each action in such a repository is released on its own, and the repository's other tags are not its versions
 
-See [GitHub Actions](/guide/managers/#github-actions).
+See [GitHub Actions](/ecosystems/github-actions/).
 
 ### Reference data merges itself {#reference-data}
 
@@ -298,13 +298,13 @@ See [container image rebuilds](/guide/security/#container-image-rebuilds).
 ### aube for npm, pnpm and Yarn Classic {#node-lockfile-engine}
 
 - **Renovate:** Regenerates npm, pnpm and Yarn locks with npm, pnpm and Yarn, using npm 6 for a format v1 `package-lock.json`
-- **The Count:** Regenerates `aube-lock.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `npm-shrinkwrap.json` and Yarn Classic `yarn.lock` with aube; `lockfiles.npmEngine = "npm"` restores native npm for npm lockfiles. Berry `yarn.lock` stays with Yarn. A format v1 npm lock (`lockfileVersion: 1`) is [refused](/guide/lockfiles/#what-is-refused); upgrade it with `npm install --package-lock-only`
-- **Why:** Lockfile updates are 10 to 30 times faster; [why aube](/guide/lockfiles/#why-aube-for-npm-pnpm-and-yarn-classic) lists how its output differs from each tool's
+- **The Count:** Regenerates `aube-lock.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `npm-shrinkwrap.json` and Yarn Classic `yarn.lock` with aube; `lockfiles.npmEngine = "npm"` restores native npm for npm lockfiles. Berry `yarn.lock` stays with Yarn. A format v1 npm lock (`lockfileVersion: 1`) is [refused](/troubleshooting/lockfiles/#what-is-refused); upgrade it with `npm install --package-lock-only`
+- **Why:** Lockfile updates are 10 to 30 times faster; [why aube](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic) lists how its output differs from each tool's
 
 ### Lockfiles that need repository or package code are refused {#refused-lockfiles}
 
 - **Renovate:** Runs each lockfile tool as the tool runs, so regenerating a lock may run code from the repository and its dependencies: `bundle lock` evaluates the Gemfile and gemspecs, `dotnet restore` evaluates MSBuild projects and package targets, uv, Poetry, PDM and pipenv build source distributions and path dependencies for their metadata, PDM runs lock hooks, and npm and Yarn pack git dependencies, running their scripts
-- **The Count:** Never runs code a repository or one of its packages chose. An update whose lock cannot be regenerated without it is skipped with the reason, and lockfile maintenance is held the same way: `packages.lock.json`, `Pipfile.lock` and `poetry.lock` are never regenerated (Poetry can build packages and load plugins while it locks; uv, which locks without building, keeps a Python lock current); npm (native) and Yarn Berry locks are refused when a manifest, override, catalog or the lock names a git, forge or `exec:` source; uv locks without building, a `pylock.toml` only when uv exported it, and Bundler only from a Gemfile the Count renders, with `gemspec`, `path:`, `git:` and other forms he does not render refused. See [what is refused](/guide/lockfiles/#what-is-refused)
+- **The Count:** Never runs code a repository or one of its packages chose. An update whose lock cannot be regenerated without it is skipped with the reason, and lockfile maintenance is held the same way: `packages.lock.json`, `Pipfile.lock` and `poetry.lock` are never regenerated (Poetry can build packages and load plugins while it locks; uv, which locks without building, keeps a Python lock current); npm (native) and Yarn Berry locks are refused when a manifest, override, catalog or the lock names a git, forge or `exec:` source; uv locks without building, a `pylock.toml` only when uv exported it, and Bundler only from a Gemfile the Count renders, with `gemspec`, `path:`, `git:` and other forms he does not render refused. See [what is refused](/troubleshooting/lockfiles/#what-is-refused)
 - **Why:** The Count runs as one user for every repository, with its credentials and cache; code one repository's dependency runs there reaches all of them. See the [threat model](/internals/threat-model/)
 
 ### Binary lockfiles and chart archives {#binary-lockfiles}
@@ -331,4 +331,4 @@ installation token on the App server, the token the run was given for the
 CLI and the GitHub Action, as Renovate hands its token to tools — and
 reaches github.com only. An action the token cannot read, such as a
 private one, holds the update with the reason rather than publishing a
-lock that drops it. See [actions.lock](/guide/managers/#github-actions).
+lock that drops it. See [actions.lock](/ecosystems/github-actions/).

@@ -59,43 +59,13 @@ logs can change between releases.
 Use `patchula lookup` to report updates or `patchula run` to publish them
 in one batch. The [GitHub App server](/guide/server/) runs the same engine
 on a schedule and in response to webhooks. Use
-[`patchula remote`](/guide/server/#run-from-your-machine) to start a batch
+[`patchula remote`](/server/remote/) to start a batch
 on the server from your machine.
 
 ### Tokens
 
-`run` and `lookup` take the first of these that is set and not empty:
-
-1. `PATCHULA_TOKEN`
-2. `GITHUB_TOKEN`
-3. `GH_TOKEN`
-4. the token of a GitHub CLI signed in with `gh auth login`, read with
-   `gh auth token --hostname github.com`
-
-For GitHub API access the Count asks `gh` for github.com regardless of its
-default host. If `gh` is not installed, is not signed in, fails, or
-does not answer within 10 seconds, he carries on without it and the error
-names all four sources. The token is never printed or logged.
+See [how the Count finds a GitHub token](/guide/local/#tokens) for local commands.
 
 ## Working tree or GitHub
 
-| Command | Files read | Where changes go |
-|---|---|---|
-| `patchula lookup` | Current working tree | Report only |
-| `patchula apply` or `patchula tui` | Current working tree | Local files |
-| `patchula lookup acme/my-app` | Default branch on GitHub | Report only |
-| `patchula run` | Default branch of the checkout’s GitHub repository | GitHub |
-| `patchula run --dry-run` | Same GitHub branch as `run` | Preview only |
-| `patchula run --dry-run --dir .` | Local directory with `patchula.pkl` | Preview only |
-
-Without a repository argument, `run` uses the checkout’s `origin` or its only
-remote. To include uncommitted changes, use a working-tree command. For
-`lookup`, [`apply`](/guide/apply/) and [`tui`](/guide/tui/), see
-[local config discovery](/guide/configuration/#where-the-config-lives) if you
-haven’t created a config yet.
-
-Local scans include tracked files and untracked files that Git doesn’t
-ignore. Outside a checkout the Count reads the directory except for `.git`.
-Your `exclude` rules still apply, and lookups still contact registries.
-Reports identify the checkout as `local/<directory name>`. For names that
-aren’t valid repository names the Count uses the SHA-256 of the name instead.
+Use `lookup` to inspect local changes or `run --dry-run` to preview a run against GitHub. The [command table](/guide/local/#working-tree-or-github) lists what each command reads and writes.

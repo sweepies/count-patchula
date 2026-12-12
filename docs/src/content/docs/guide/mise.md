@@ -154,18 +154,101 @@ or a table with `version`, `path`, `prefix` or `ref` for each task tool.
 A list can invalidate the file task’s entire tool set or the containing TOML
 file. A malformed TOML header can stop mise from loading any tasks.
 
+## mise lookups
+
+The Count runs `mise ls-remote --json --prerelease <tool>` using his
+[pinned mise](/internals/tools/#the-tool-store). The bundled registry
+snapshot maps short names to backends. The running binary supplies versions,
+release dates and links when the backend knows them.
+
+Use a short name like `jq` or a backend such as `aqua`, `github`, `gitlab`,
+`forgejo`, `packslip`, `npm`, `pypi`, `cargo`, `go`, `gem`, `dotnet`, `conda`,
+`spm` or `core`. Packslip accepts `owner/repo`, `github.com/owner/repo`,
+a nested tool path or a publisher’s domain. See [which file changes](#which-file-changes) and [how to find the lockfile](#find-the-lockfile).
+
+- **Options.** A tool’s table options or bracketed options travel with the
+  lookup, including `api_url` and `version_list_url`. Each declaration has
+  its own options. An array uses the first version’s options for listing.
+- **Release policy.** [Prerelease rules](/guide/lookup-policy/) apply to
+  versions marked as prereleases even when the version looks stable.
+  Versions without dates, including some `go:` releases, have no age wait.
+  The Count skips versions he cannot order and reports unclassifiable pins.
+- **Node LTS.** A separate `mise ls-remote node lts` supplies the LTS line.
+  If it fails or returns nothing, only LTS users see the problem.
+- **Release notes.** When the listing lacks a release URL, the Count can
+  find the upstream repository through npm, PyPI or crates.io. Without
+  a repository there are no notes.
+- **Caching.** Listings last an hour per tool, options, mirror and access
+  scope. Public data can be shared. A private repository’s own releases
+  and uncertain sources such as tools with options stay repository-scoped.
+  A manual retry or failed lookup triggers a fresh request.
+
+The [mise runner](/internals/mise/) uses a clean environment, safe mode and
+no plugin backends. It installs nothing during lookup. Tool options can
+change where requests go, including requests carrying the GitHub token.
+With App credentials the Count uses a read-only token for the requesting
+repository. With a personal token, mise receives that token. Review
+[credential handling](/internals/mise/#check-arguments-and-credentials)
+before enabling custom endpoints.
+
+### Package backends and the project's settings
+
+A lookup runs without the project’s configuration. If that configuration
+could send an install to another registry, index or proxy, the Count
+refuses the affected lookup. Otherwise he could propose a public package
+with the same name. Maintenance leaves that tool’s lock entry in place.
+
+| Backend | Settings and variables to check |
+|---|---|
+| `pypi`, `pipx` | Python backend settings such as `pypi.registry_url`, `PIP_*`, `UV_*`, `PIPX_*` |
+| `cargo` | `cargo.registry_name`, `CARGO_*` including alternate registry indexes |
+| `gem` | `GEM_*`, `GEMRC`. The installer runs outside Bundler. |
+| `dotnet` | `NUGET_*`, `DOTNET_*` and non-default NuGet feeds in, above or below the tool directory |
+| `go` | `GO*`, including `GOPROXY`. `[settings.go]` also affects core Go. |
+| `spm` | `GIT_*` |
+| Core Python and Ruby | Build definitions and roots (`PYTHON_BUILD_DEFINITIONS`, `PYTHON_BUILD_ROOT` and the Ruby equivalents) |
+| Core Rust | `RUSTUP_*` and `CARGO_HOME` |
+| `npm` | Registry variables, scoped registries and npm settings other than `package_manager` |
+
+These checks include aliases and short names such as `aws-cdk` that resolve
+to a package backend. The backend’s own `[settings]` table and variables
+that select its user configuration directory can also affect lookup.
+An unknown backend can read any variable, so any `[env]` entry can block it.
+
+**npm installers.** Embedded aube can see registry variables when mise
+exports them to a task or activated shell. Check `NPM_CONFIG_REGISTRY`,
+`npm_config_registry` and scoped keys such as `"npm_config_@scope:registry"`
+even if npm is a fallback. External npm, pnpm, Bun and `aube_cli` installers
+also see `NPM_CONFIG_*`, `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
+`BUN_*` and user config locations (`HOME`, `USERPROFILE`, `APPDATA`,
+`XDG_CONFIG_HOME`). Choosing an installer alone doesn’t redirect a tool.
+
+**Project files.** In mise 2026.12.0 these installers generally run globally
+or in the tool’s own directory. The project’s `.npmrc`, `.yarnrc.yml`,
+`bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and `.cargo/config.toml`
+therefore don’t redirect mise tools. NuGet feeds are the exception above.
+The same files can still affect dependencies handled by other managers.
+
+**If all tools fail**, check for unreadable configurations, unsupported
+tables (`[plugins]`, `[tool_alias]`, `[secrets]`), `MISE_*` variables,
+`_.file`, `_.source` or settings such as `override_config_filenames`,
+`disable_backends` and `use_versions_host`. Hooks, skills, task settings,
+lockfile settings and supported [includes and templates](#include-tools-or-tasks)
+can coexist with updates. A fragment’s environment applies wherever it is
+included.
+
 ## Why did the update stop?
 
 | Symptom | What to check |
 |---|---|
 | Tool skipped | For `http:` set `version_list_url`. For `s3:` supply a listing URL or `version_prefix`, optionally per platform. A Git-ref install that lists only `HEAD` has no release versions. |
-| One lookup fails | Check the tool’s backend, options and [registry settings](/guide/sources/#package-backends-and-the-projects-settings). The Count refuses a public fallback if the project could use a different registry. |
+| One lookup fails | Check the tool’s backend, options and [registry settings](#package-backends-and-the-projects-settings). The Count refuses a public fallback if the project could use a different registry. |
 | Several tools fail together | Check the named include, unsupported settings, task headers and monorepo roots. A `.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` can change which files mise loads. |
 | A lock fails | Check for duplicate aliases, invalid platforms, task files outside the root or a missing sidecar. [Lock verification](/internals/mise/#verify-the-result) lists the checks. |
 
 ### Options and branch names
 
-Table options and bracketed options go to [mise lookups](/guide/sources/#mise-lookups).
+Table options and bracketed options go to [mise lookups](#mise-lookups).
 Use one form per declaration. Installation-only options (`os`, `depends`,
 `postinstall`, `lazy`, `lazy_bins` and Rust’s `profile`, `components`, `targets`
 and `mr_boxington`) can share a PR with the plain tool. For example,
@@ -176,7 +259,7 @@ by keeping those options in their names.
 
 ## Lockfile maintenance
 
-[Maintenance](/guide/lockfiles/#lockfile-maintenance) refreshes declared
+[Maintenance](/guide/lockfile-maintenance/) refreshes declared
 entries and preserves orphaned entries and tools whose sources cannot be
 reproduced. For `npm:` and `pipx:` tools, commit the corresponding sidecar
 directory alongside the lock. An update replaces the old version’s graph

@@ -49,7 +49,7 @@ For [lockfile-only fixes](/guide/lockfiles/#lockfile-only-packages) the
 Count chooses the lowest non-breaking version that fixes the most advisories.
 If a dependent’s range excludes it or only a breaking release fixes the
 issue, update the dependent first. Other transitive updates arrive through
-a direct dependency or [lockfile maintenance](/guide/lockfiles/#lockfile-maintenance).
+a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).
 
 To report these vulnerabilities without proposing fixes, select
 `kinds { "transitive" }` and set `apply { active = false }`.
@@ -131,7 +131,7 @@ Hub images, manifests and blobs addressed by digest are read from
 `mirror.gcr.io`, Google's mirror of Docker Hub, so they don't count against
 Docker Hub's anonymous pull limit. When the mirror lacks a digest or answers
 with other bytes, Docker Hub is asked. The mirror is never used for an image
-that an operator [registry entry](/guide/sources/#private-registries) covers.
+that an operator [registry entry](/guide/private-registries/) covers.
 The Count never downloads image layers.
 
 **What is asked.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages

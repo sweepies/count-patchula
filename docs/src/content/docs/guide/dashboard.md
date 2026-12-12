@@ -14,11 +14,11 @@ his own issue by its author and hidden marker.
 | Check whether auto-merge is appropriate | [Tooling warnings](/guide/auto-merge/#tooling-warnings) and affected PRs |
 | Investigate missing image evidence | [Image checks](/guide/security/#container-image-rebuilds) and the reason a comparison failed |
 | Track work | Open PRs, updates in the [batch](/guide/batch/) and merged PRs |
-| Find out why a PR hasn’t opened | Pending updates grouped by release age, cooldown, schedule, PR limits or another hold |
-| Find updates that need a manual edit | [Copier templates](/guide/managers/#copier), blocked version constraints and skipped declarations with file and line |
+| [Find out why a PR hasn’t opened](/troubleshooting/pull-requests/) | Pending updates grouped by release age, cooldown, schedule, PR limits or another hold |
+| Find updates that need a manual edit | [Copier templates](/ecosystems/developer-tools/#copier), blocked version constraints and skipped declarations with file and line |
 | Restore a target | **Updates you closed** |
-| Diagnose a lookup | Errors, stale results and warnings matched by package and source. Each retry covers one manager, package and source across files. |
-| Check discovery | Report warnings and detected dependencies grouped by manager and file |
+| [Diagnose a lookup](/troubleshooting/failed-lookups/) | Errors, stale results and warnings matched by package and source. Each retry covers one manager, package and source across files. |
+| [Check discovery](/troubleshooting/missing-updates/) | Report warnings and detected dependencies grouped by manager and file |
 
 The vulnerability summary lists up to five files per package and version.
 Expand the details for the advisories. Silenced tooling and image warnings
@@ -30,7 +30,7 @@ and unmatched package warnings stay in the report section.
 A checkbox cannot waive a committed [Cargo cooldown](/guide/lookup-policy/#cargos-cooldown). The dashboard names the config and eligibility time. Once the
 cooldown expires, a remaining release-age wait has a checkbox again.
 
-For tool failures, expand the error for up to ten lines starting at the
+For [lockfile failures](/troubleshooting/lockfiles/), expand the error for up to ten lines starting at the
 first error. See the CLI log or JSON report for the captured output.
 
 ## Checkboxes

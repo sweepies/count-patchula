@@ -343,7 +343,7 @@ unchanged heads retain mergeability from the inventory.
 The view excludes closed and merged PRs and deleted branches. An incomplete
 lookup can still supply a complete inventory. When no reliable view remains,
 the server lists the PRs directly. Draft status, timestamps, mergeability
-and merge state in this view serve the [repository API](/guide/server/#repository-api).
+and merge state in this view serve the [repository API](/server/api/).
 
 ## Tests and measurements
 
