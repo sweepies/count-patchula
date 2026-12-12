@@ -88,12 +88,16 @@ patchula run --dry-run --dir .
 ```
 
 For a config already on GitHub, use `patchula run --dry-run acme/my-app`
-with your repository name. Both previews show planned branches and diffs
-without writing to GitHub. A pending lockfile is generated on the live run.
+with your repository name. Both previews show planned branches and
+manifest diffs without writing to GitHub. For example, an update to
+`package.json` might appear as a single file.
 
 ```text
-planned  patchula/npm-lodash-4.x        1 file, lockfile pending
+planned  patchula/lodash-4.x  1 file
 ```
+
+The live run also regenerates any required [lockfiles](/guide/lockfiles/)
+before opening the PR. Those changes won’t appear in the dry-run diff.
 
 ### Open pull requests
 

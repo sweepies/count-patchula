@@ -128,24 +128,25 @@ win: `mise.toml` and `.tool-versions` entries for the relevant tool,
 highest of the pin and `go.mod`'s `go`/`toolchain` lines for Go. Repository
 tasks, environment blocks and hooks are never loaded. A run reads and checks
 only the pins of the tools it runs, so a malformed pin for another tool fails
-only the lockfiles that tool regenerates. Otherwise the runner's pinned
-defaults apply:
+only the lockfiles that tool regenerates. When the repository leaves a
+tool unpinned, the runner uses the version in
+[`defaults.toml`](https://github.com/sweepies/count-patchula/blob/main/crates/tools/src/lockfiles/defaults.toml).
 
 | Tool | Default |
 |---|---|
-| Node | 26.13.0 |
-| aube | 2.9.0 |
-| Yarn | 4.18.1 (Berry) |
-| Bun | 1.4.4 |
-| Rust | 1.100.0 |
-| Go | 1.27.3 |
-| Terraform | 1.17.1 |
-| Python, uv | 3.15.2, 0.13.12 |
+| Node | 26.14.0 |
+| aube | 2.11.2 |
+| Yarn | 4.19.0 (Berry) |
+| Bun | 1.4.5 |
+| Rust | 1.100.1 |
+| Go | 1.27.4 |
+| Terraform | 1.17.3 |
+| Python, uv | 3.15.2, 0.13.13 |
 | Helm | 4.3.2 |
 | Pkl | 0.33.1 |
-| Ruby | 4.0.9 |
+| Ruby | 4.0.10 |
 | PHP, Composer | 8.5.8, 2.10.3 |
-| APM | 0.35.0 |
+| APM | 0.38.1 |
 | gh-actions-lock | 0.5.1 |
 
 ## Running the tools
