@@ -197,7 +197,8 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
             source: Source::Maven,
             scheme: Scheme::Maven,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
         });
     }
@@ -209,11 +210,35 @@ pub(crate) fn settings_file(path: &str) -> bool {
     crate::ends_with_lowercase(crate::roles::leaf(path), "settings.xml")
 }
 
+/// Whether `path` is a build POM by its name: a `pom.xml` outside a source
+/// set's resources and outside a test source set, where a POM is a template,
+/// such as an archetype's, or a test fixture, never part of the build. One
+/// there that a `<module>` or a parent's `<relativePath>` names is still the
+/// build's; `referenced` finds it.
+pub(crate) fn build_pom(path: &str) -> bool {
+    crate::roles::leaf(path) == "pom.xml" && !fixture_pom(path)
+}
+
+/// Whether `path` is under `src/<set>/resources/` for any set, or under a
+/// test source set: `src/test/`, `src/it/` (the Maven Invoker Plugin's
+/// integration tests), or any set named for tests (`testFixtures`,
+/// `integrationTest`, `integration-test`). A project that only lives in a
+/// folder named `src` is not.
+fn fixture_pom(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.windows(3).any(|window| {
+        let [src, set, next] = window else {
+            return false;
+        };
+        let tests = *set == "it" || crate::gradle::test_set(set);
+        *src == "src" && (tests || *next == "resources")
+    })
+}
+
 /// Whether `path` is a file the Count reads for Maven repositories by its
 /// name; POMs other files name are found by `referenced`.
 pub(crate) fn repository_file(path: &str) -> bool {
-    let leaf = crate::roles::leaf(path);
-    leaf == "pom.xml"
+    build_pom(path)
         || settings_file(path)
         || path == ".mvn/maven.config"
         || path.ends_with("/.mvn/maven.config")
@@ -308,7 +333,8 @@ fn file_option(word: &str) -> Option<(&'static str, Option<&str>)> {
 
 /// The files Maven reads that the Count only learns of from other files:
 /// POMs `.mvn/maven.config` (`-f`), a `<module>`, a `<subproject>` or a
-/// parent's `<relativePath>` names, and settings `-s` names, each with the
+/// parent's `<relativePath>` names (`../pom.xml` when a parent has none), and
+/// settings `-s` names, each with the
 /// file naming it, the paths it can be, and whether it must exist. A parent
 /// POM that is not in the repository is fetched from a repository instead,
 /// so it need not.
@@ -345,6 +371,19 @@ pub(crate) fn referenced(files: &Files) -> Vec<(String, Vec<String>, bool)> {
         };
         if document.root_element().tag_name().name() != "project" {
             continue;
+        }
+        // A parent without a `<relativePath>` is looked for at Maven's
+        // default, `../pom.xml`, which need not exist.
+        let parent = document
+            .root_element()
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "parent");
+        if parent.is_some_and(|parent| {
+            !parent
+                .children()
+                .any(|n| n.is_element() && n.tag_name().name() == "relativePath")
+        }) {
+            out.push((path.clone(), pom_at(path, "../pom.xml"), false));
         }
         for node in document.descendants().filter(|n| n.is_element()) {
             let parent = node.parent_element().map(|p| p.tag_name().name());
@@ -446,7 +485,7 @@ pub(crate) fn private_repositories(files: &Files) -> Option<crate::origins::Repo
                 Named::parse(url, &crate::gradle::MAVEN_PUBLIC) == Named::Public
             });
             if !public {
-                let reason = match url.as_deref().map(crate::redacted) {
+                let reason = match url.as_deref().map(patchula_mise::redacted) {
                     Some(url) => format!("a {name} in {path} at {url}"),
                     None => format!("a {name} in {path}"),
                 };
@@ -467,7 +506,7 @@ impl crate::Ecosystem for Descriptor {
         Proposing::BASE
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        crate::roles::leaf(path) == "pom.xml"
+        build_pom(path)
     }
     fn more<'a>(&self, _config: &Config, files: &'a Files) -> Option<crate::PathPredicate<'a>> {
         let referenced: std::collections::BTreeSet<String> = referenced(files)
@@ -482,11 +521,20 @@ impl crate::Ecosystem for Descriptor {
         files: &'a Files,
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
-        Ok(Prepared::per_file(extract).with_finish(move |out| {
+        // A template or test `pom.xml` that the build names as a module or
+        // parent is one of its POMs after all.
+        let named: BTreeSet<String> = referenced(files)
+            .into_iter()
+            .flat_map(|(_, targets, _)| targets)
+            .filter(|target| crate::roles::leaf(target) == "pom.xml" && fixture_pom(target))
+            .collect();
+        let mut prepared = Prepared::per_file(extract).with_finish(move |out| {
             if let Some(repositories) = private_repositories(files) {
                 repositories.apply(Manager::Maven, out);
             }
             Ok(())
-        }))
+        });
+        prepared.also = Some(Box::new(move |path: &str| named.contains(path)));
+        Ok(prepared)
     }
 }

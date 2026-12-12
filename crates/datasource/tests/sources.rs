@@ -26,7 +26,7 @@ impl Transport for Steps {
 fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> Response {
     Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
-        body: body.as_bytes().to_vec(),
+        body: body.as_bytes().to_vec().into(),
         headers: headers
             .iter()
             .map(|(k, v)| {
@@ -108,8 +108,8 @@ async fn nuget_versions_take_dates_and_flags_from_the_registration() {
             .unwrap()
     };
     assert_eq!(
-        at("13.0.2").published_at.as_deref(),
-        Some("2024-03-01T00:00:00Z")
+        at("13.0.2").published_at,
+        patchula_datasource::Published::parse("2024-03-01T00:00:00Z")
     );
     assert!(!at("13.0.2").yanked && !at("13.0.2").deprecated);
     // Unlisted is yanked; a deprecation object marks deprecated.
@@ -230,7 +230,10 @@ async fn nuget_reads_every_registration_page() {
         .find(|v| v.version == "6.0.5")
         .unwrap();
     assert!(patch.yanked && !patch.unchecked);
-    assert_eq!(patch.published_at.as_deref(), Some("2024-07-01T00:00:00Z"));
+    assert_eq!(
+        patch.published_at,
+        patchula_datasource::Published::parse("2024-07-01T00:00:00Z")
+    );
     assert!(catalog.versions.iter().all(|v| !v.unchecked));
     assert!(steps.0.lock().unwrap().is_empty());
 }
@@ -291,13 +294,13 @@ async fn maven_reads_versions_and_dates_each_from_its_pom() {
     let versions: Vec<_> = catalog
         .versions
         .iter()
-        .map(|v| (v.version.as_str(), v.published_at.as_deref()))
+        .map(|v| (v.version.as_str(), v.published_at.map(|at| at.to_string())))
         .collect();
     assert_eq!(
         versions,
         [
-            ("2.0.0", Some("2025-01-01T00:00:00Z")),
-            ("1.0.0", Some("2024-01-02T00:00:00Z")),
+            ("2.0.0", Some("2025-01-01T00:00:00Z".to_owned())),
+            ("1.0.0", Some("2024-01-02T00:00:00Z".to_owned())),
         ]
     );
     // Everything else defaults to Maven Central; a POM without
@@ -377,8 +380,8 @@ async fn maven_dates_every_version_once_and_retries_failures() {
     let failed = at(&catalog, "3.3.1").unwrap();
     assert!(failed.unchecked && failed.published_at.is_none());
     assert_eq!(
-        at(&catalog, "3.0.0").unwrap().published_at.as_deref(),
-        Some("2025-01-01T00:00:00Z")
+        at(&catalog, "3.0.0").unwrap().published_at,
+        patchula_datasource::Published::parse("2025-01-01T00:00:00Z")
     );
     let catalog = sources.lookup(&id).await.unwrap();
     let retried = at(&catalog, "3.3.1").unwrap();
@@ -438,8 +441,8 @@ async fn maven_dates_only_candidates_and_a_throttled_pom_stays_unchecked() {
     };
     let catalog = sources.lookup(&id).await.unwrap();
     assert_eq!(
-        at(&catalog, "1.2.4").published_at.as_deref(),
-        Some("2025-01-01T00:00:00Z")
+        at(&catalog, "1.2.4").published_at,
+        patchula_datasource::Published::parse("2025-01-01T00:00:00Z")
     );
     let throttled = at(&catalog, "2.0.0");
     assert!(throttled.unchecked && throttled.published_at.is_none());
@@ -518,8 +521,8 @@ async fn maven_reads_poms_through_the_mirror_that_serves_the_metadata() {
         .await
         .unwrap();
     assert_eq!(
-        catalog.versions[0].published_at.as_deref(),
-        Some("2025-01-01T00:00:00Z")
+        catalog.versions[0].published_at,
+        patchula_datasource::Published::parse("2025-01-01T00:00:00Z")
     );
     assert!(steps.0.lock().unwrap().is_empty());
 }
@@ -602,8 +605,8 @@ async fn nuget_skips_registration_pages_below_the_candidates() {
     let patch = at("6.0.1");
     assert!(patch.yanked && patch.deprecated && !patch.unchecked);
     assert_eq!(
-        at("7.0.0").published_at.as_deref(),
-        Some("2025-01-01T00:00:00Z")
+        at("7.0.0").published_at,
+        patchula_datasource::Published::parse("2025-01-01T00:00:00Z")
     );
     assert!(!at("7.0.0").yanked);
     assert!(
@@ -638,13 +641,13 @@ async fn rubygems_prefers_the_ruby_platforms_date() {
     let versions: Vec<_> = catalog
         .versions
         .iter()
-        .map(|v| (v.version.as_str(), v.published_at.as_deref()))
+        .map(|v| (v.version.as_str(), v.published_at.map(|at| at.to_string())))
         .collect();
     assert_eq!(
         versions,
         [
-            ("8.0.0", Some("2024-01-01T00:00:00Z")),
-            ("7.2.0", Some("2023-01-01T00:00:00Z")),
+            ("8.0.0", Some("2024-01-01T00:00:00Z".to_owned())),
+            ("7.2.0", Some("2023-01-01T00:00:00Z".to_owned())),
         ]
     );
     assert!(steps.0.lock().unwrap().is_empty());

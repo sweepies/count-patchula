@@ -41,7 +41,8 @@ fn package(
         source: Source::Nuget,
         scheme: Scheme::Nuget,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     }
 }
@@ -302,7 +303,8 @@ fn sdk(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, String> {
         source,
         scheme: Scheme::Loose,
         extract,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     }])
 }
@@ -464,7 +466,7 @@ fn package_source(value: &str, protocol: Option<&str>) -> Named {
     match named {
         Named::Url(_) if !v3 => Named::Unusable(format!(
             "the NuGet v2 feed {}, which the Count does not read",
-            crate::redacted(value)
+            patchula_mise::redacted(value)
         )),
         Named::Unusable(value) => Named::Unusable(format!(
             "the package source {value}, which the Count cannot read"

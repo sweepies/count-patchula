@@ -323,12 +323,81 @@ async fn saved_extractions_do_not_accumulate_per_commit() {
     fake.github.seed_files("main", "fourth", &files, vec![]);
     let last = run().await.unwrap();
     assert_eq!(last.repositories[0].commit.as_deref(), Some("fourth"));
-    for name in ["config", "config-files", "extract", "files"] {
+    for name in [
+        "config",
+        "config-files",
+        "extract",
+        "extract-texts",
+        "files",
+    ] {
         let rows = cache.state_rows(name).await.unwrap();
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
     }
     let extract = cache.state_rows("extract").await.unwrap();
     assert!(extract[0].1 < 64 * 1024, "{extract:?}");
+    check_transcript();
+}
+
+/// A lookup saves the texts only planning reads beside its extraction, and
+/// a later dry run plans from them as a cold one does. A run that finds
+/// the texts row missing extracts again rather than plan without them.
+#[tokio::test]
+async fn a_run_plans_from_the_texts_a_lookup_saved() {
+    let fake = sandbox(base_files(), None, vec![]);
+    let directory = tempfile::tempdir().unwrap();
+    let engine = |cache: Cache| {
+        Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false)
+    };
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let planned = |report: &Report| {
+        assert_eq!(report.repositories[0].status, Status::Complete);
+        let branches = &report.actions.as_ref().unwrap().branches;
+        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert!(
+            branches[0].files[0].diff.contains("\"fixture\": \"2.0.0\""),
+            "{:?}",
+            branches[0].files
+        );
+        serde_json::to_value(branches).unwrap()
+    };
+    let cold_cache = Cache::open(directory.path().join("cold.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let cold = planned(
+        &engine(cold_cache)
+            .run(options(), true, false)
+            .await
+            .unwrap(),
+    );
+
+    let cache = Cache::open(directory.path().join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let looked = engine(cache.clone()).lookup(options()).await.unwrap();
+    assert_eq!(looked.repositories[0].status, Status::Complete);
+    assert_eq!(cache.state_rows("extract-texts").await.unwrap().len(), 1);
+    let warm = engine(cache.clone())
+        .run(options(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(warm.stats.as_ref().unwrap().extraction_hits, 1);
+    assert_eq!(planned(&warm), cold);
+
+    let copy = cache
+        .copy_without(&directory.path().join("copy.sqlite"), &["extract-texts"])
+        .await
+        .unwrap();
+    let rerun = engine(copy.clone())
+        .run(options(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(planned(&rerun), cold);
+    assert_eq!(copy.state_rows("extract-texts").await.unwrap().len(), 1);
     check_transcript();
 }
 
@@ -1968,6 +2037,20 @@ async fn human_authored_dashboard_checkboxes_never_request_branch_work() {
     assert_eq!(fake.state().repo().issues.len(), 2);
     check_transcript();
 }
+/// The paths a checkout's `git checkout` names in its NUL-separated
+/// pathspec file.
+fn pathspecs(args: &[String]) -> Vec<String> {
+    let file = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--pathspec-from-file="))
+        .expect("a checkout names its paths in a file");
+    std::fs::read(file)
+        .unwrap()
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8(path.to_vec()).unwrap())
+        .collect()
+}
 impl patchula_process::Executor for FailTools {
     fn run(
         &self,
@@ -2053,7 +2136,7 @@ impl patchula_process::Executor for ActionsTools {
             if spec.args.iter().any(|s| s == "uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
+            if spec.program == std::path::Path::new("git") {
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = std::path::Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -2072,14 +2155,14 @@ impl patchula_process::Executor for ActionsTools {
                         .collect::<String>()
                         .into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = std::path::Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let target = root.join(path);
                         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                         std::fs::write(target, &self.files[path]).unwrap();
@@ -3405,7 +3488,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
         let quiet = engine
             .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert!(quiet.is_empty(), "fails={fails}: {quiet:?}");
         if !fails {
             let at = at + chrono::Duration::minutes(2);
@@ -3418,7 +3502,8 @@ async fn a_server_banner_comes_down_when_the_pr_closes_mid_run_or_the_repository
             let quiet = engine
                 .sweep_quiet(&["demo/sandbox".into()], at + chrono::Duration::minutes(1))
                 .await
-                .unwrap();
+                .unwrap()
+                .repositories;
             assert_eq!(quiet.len(), 1, "{quiet:?}");
         }
     }
@@ -3496,7 +3581,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     let repositories = vec!["demo/sandbox".to_owned()];
     let quiet = |at| engine.sweep_quiet(&repositories, at);
     let later = now + chrono::Duration::minutes(5);
-    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    assert_eq!(quiet(later).await.unwrap().repositories.len(), 1);
     // A repository-wide re-check rebuilds without a banner; stopped at its
     // PR's fresh read, it leaves the stored answer as it was.
     tick_dashboard(&fake, "recheck");
@@ -3507,7 +3592,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     )
     .await;
     assert!(stopped.is_err(), "the plain run was not stopped");
-    assert_eq!(quiet(later).await.unwrap().len(), 1);
+    assert_eq!(quiet(later).await.unwrap().repositories.len(), 1);
     // A ticked PR: stopped right after its banner went up, the banner
     // stays, and so does nothing the sweep could skip it with.
     {
@@ -3533,7 +3618,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
             .unwrap()
             .contains(REBASING)
     );
-    assert!(quiet(later).await.unwrap().is_empty());
+    assert!(quiet(later).await.unwrap().repositories.is_empty());
     check_transcript();
 }
 
@@ -4705,7 +4790,7 @@ impl patchula_process::Executor for Tools {
             if spec.args.iter().any(|s| s == "uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
+            if spec.program == std::path::Path::new("git") {
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = std::path::Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -4724,14 +4809,14 @@ impl patchula_process::Executor for Tools {
                         .collect::<String>()
                         .into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = std::path::Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let target = root.join(path);
                         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                         std::fs::write(target, &self.clone_files(&spec)[path]).unwrap();
@@ -5479,6 +5564,16 @@ fn history_reads<'a>(
 }
 
 /// The `refUpdates` every `updateRefs` mutation among `requests` sent.
+/// Move the head of every open pull request on `branch` to `sha`, as
+/// GitHub does when someone pushes to the branch outside `updateRefs`.
+fn follow_head(repo: &mut github::Repository, branch: &str, sha: &str) {
+    for pr in repo.prs.values_mut() {
+        if pr["state"] == "open" && pr["head"]["ref"] == branch {
+            pr["head"]["sha"] = json!(sha);
+        }
+    }
+}
+
 fn ref_updates(requests: &[(String, String, Value)]) -> Vec<Value> {
     requests
         .iter()
@@ -5553,6 +5648,342 @@ async fn rewrite_after(
     (fake, report, requests, branch, tip, tree)
 }
 
+/// A branch someone took from the Count is tainted, which is no failure:
+/// its PR gets the callout in one write, a repeat run writes nothing at
+/// all, and once the branch is his again his next body write drops the
+/// callout. A branch protected for another reason still fails the run.
+#[tokio::test(start_paused = true)]
+async fn a_tainted_branch_is_marked_once_and_unmarked_once_handed_back() {
+    let fake = sandbox(base_files(), None, vec![]);
+    let engine = Engine::with_transport(
+        "offline-installation",
+        Cache::open(":memory:", Default::default()).await.unwrap(),
+        4,
+        fake.clone(),
+    )
+    .unwrap()
+    .with_versions_host(false);
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let run = || async { engine.run(options(), false, false).await.unwrap() };
+    let first = run().await;
+    let actions = first.actions.as_ref().unwrap();
+    assert_eq!(actions.branches[0].status, BranchStatus::Created);
+    let branch = actions.branches[0].branch.clone();
+    let tip = actions.branches[0].commit.clone().unwrap();
+    let number = actions
+        .pull_requests
+        .iter()
+        .find(|pr| pr.branch == branch)
+        .and_then(|pr| pr.number)
+        .unwrap();
+    let body = || {
+        fake.state().repo().prs[&number]["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let callouts = |text: &str| text.matches("<!-- patchula-tainted:").count();
+    let pr_writes = || {
+        fake.github
+            .writes()
+            .iter()
+            .filter(|(path, _)| *path == format!("/repos/demo/sandbox/pulls/{number}"))
+            .count()
+    };
+    assert_eq!(callouts(&body()), 0);
+    let untainted = body();
+
+    // Someone pushes a commit of their own onto his branch.
+    {
+        let mut state = fake.state();
+        let repo = state.repo_mut();
+        let tree = repo.commits[&tip]["tree"]["sha"].clone();
+        repo.commits.insert(
+            "human".into(),
+            json!({"sha":"human","tree":{"sha":tree},"message":"a human edit",
+                   "actor":"octocat","committer_login":"octocat",
+                   "parents":[{"sha":tip}],"verification":{"verified":false}}),
+        );
+        repo.refs
+            .insert(format!("refs/heads/{branch}"), "human".into());
+        follow_head(repo, &branch, "human");
+    }
+    let before = pr_writes();
+    let second = run().await;
+    let actions = second.actions.as_ref().unwrap();
+    assert_eq!(
+        actions.branches[0].status,
+        BranchStatus::Tainted,
+        "{actions:?}"
+    );
+    assert_eq!(
+        second.repositories[0].status,
+        Status::Complete,
+        "{second:?}"
+    );
+    let pr = actions
+        .pull_requests
+        .iter()
+        .find(|pr| pr.branch == branch)
+        .unwrap();
+    assert_eq!(
+        pr.status,
+        patchula_report::PullRequestStatus::Tainted,
+        "{pr:?}"
+    );
+    assert_eq!(pr.number, Some(number));
+    assert_eq!(pr_writes(), before + 1);
+    assert_eq!(callouts(&body()), 1);
+    assert_eq!(
+        fake.state().repo().refs[&format!("refs/heads/{branch}")],
+        "human"
+    );
+
+    // Still tainted: nothing is written at all.
+    let writes = fake.github.writes().len();
+    let third = run().await;
+    assert_eq!(
+        third.actions.as_ref().unwrap().branches[0].status,
+        BranchStatus::Tainted
+    );
+    assert_eq!(third.repositories[0].status, Status::Complete);
+    let wrote = fake.github.writes().split_off(writes);
+    assert!(wrote.is_empty(), "a repeat run wrote: {wrote:?}");
+    assert_eq!(callouts(&body()), 1);
+
+    // Handed back: the human commit is gone, and the callout goes with
+    // his next body write.
+    {
+        let mut state = fake.state();
+        let repo = state.repo_mut();
+        repo.refs
+            .insert(format!("refs/heads/{branch}"), tip.clone());
+        follow_head(repo, &branch, &tip);
+    }
+    let fourth = run().await;
+    let actions = fourth.actions.as_ref().unwrap();
+    assert_eq!(
+        actions.branches[0].status,
+        BranchStatus::Unchanged,
+        "{actions:?}"
+    );
+    assert_eq!(callouts(&body()), 0);
+    assert_eq!(body(), untainted);
+
+    // Another account's PR on his branch is not his to mark: the branch
+    // is protected, and that still fails the run.
+    fake.state().repo_mut().prs.get_mut(&number).unwrap()["user"]["login"] = json!("octocat");
+    let fifth = run().await;
+    assert_eq!(
+        fifth.actions.as_ref().unwrap().branches[0].status,
+        BranchStatus::Protected
+    );
+    assert_eq!(fifth.repositories[0].status, Status::Error);
+    check_transcript();
+}
+
+/// Push a commit `sha` of someone else's on top of `parent` onto `branch`.
+fn push_foreign(repo: &mut github::Repository, branch: &str, parent: &str, sha: &str) {
+    let tree = repo.commits[parent]["tree"]["sha"].clone();
+    repo.commits.insert(
+        sha.into(),
+        json!({"sha":sha,"tree":{"sha":tree},"message":"a human edit",
+               "actor":"octocat","committer_login":"octocat",
+               "parents":[{"sha":parent}],"verification":{"verified":false}}),
+    );
+    repo.refs.insert(format!("refs/heads/{branch}"), sha.into());
+    follow_head(repo, branch, sha);
+}
+
+/// Ticking the box in a tainted branch's callout hands the branch back:
+/// the next run writes it as his own fresh commit on the base, leased on
+/// the head the callout was ticked for, and the callout goes with the
+/// rewrite. An unticked box changes nothing. A tick for a head the branch
+/// has since left behind is no consent to discard what was pushed after
+/// it: the branch stays as it is and the callout comes back with its box
+/// clear, whether the push came before the run or between its read of the
+/// branch and its ref update.
+#[tokio::test(start_paused = true)]
+async fn a_ticked_callout_takes_the_branch_back_over_the_head_it_names() {
+    use github::Matcher;
+    let fake = sandbox(base_files(), None, vec![]);
+    let engine = Engine::with_transport(
+        "offline-installation",
+        Cache::open(":memory:", Default::default()).await.unwrap(),
+        4,
+        fake.clone(),
+    )
+    .unwrap()
+    .with_versions_host(false);
+    let options = || Options {
+        repositories: vec!["demo/sandbox".into()],
+        ..Default::default()
+    };
+    let run = || async { engine.run(options(), false, false).await.unwrap() };
+    let first = run().await;
+    let actions = first.actions.as_ref().unwrap();
+    assert_eq!(actions.branches[0].status, BranchStatus::Created);
+    let branch = actions.branches[0].branch.clone();
+    let tip = actions.branches[0].commit.clone().unwrap();
+    let number = actions
+        .pull_requests
+        .iter()
+        .find(|pr| pr.branch == branch)
+        .and_then(|pr| pr.number)
+        .unwrap();
+    let body = || {
+        fake.state().repo().prs[&number]["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let untainted = body();
+    let head = || fake.state().repo().refs[&format!("refs/heads/{branch}")].clone();
+    let take_back = "<!-- patchula-take-back -->";
+    let ticked = || {
+        body()
+            .lines()
+            .any(|l| l.ends_with(take_back) && l.starts_with("- [x]"))
+    };
+    let status = |report: &Report| report.actions.as_ref().unwrap().branches[0].status;
+
+    // Someone pushes onto his branch: tainted, the callout goes up.
+    push_foreign(fake.state().repo_mut(), &branch, &tip, "human");
+    let second = run().await;
+    assert_eq!(status(&second), BranchStatus::Tainted, "{second:?}");
+    assert_eq!(body().matches(take_back).count(), 1);
+    assert!(!ticked());
+
+    // Unticked, nothing happens.
+    let writes = fake.github.writes().len();
+    assert_eq!(status(&run().await), BranchStatus::Tainted);
+    let wrote = fake.github.writes().split_off(writes);
+    assert!(wrote.is_empty(), "an unticked run wrote: {wrote:?}");
+    assert_eq!(head(), "human");
+
+    // Ticked, then someone pushes again before the run: the tick was for
+    // the head before, so the branch keeps the new push, nothing is sent
+    // to the ref, and the callout comes back unticked.
+    tick_pr(&fake, number, take_back);
+    assert!(ticked());
+    push_foreign(fake.state().repo_mut(), &branch, "human", "human2");
+    fake.clear_log();
+    let third = run().await;
+    assert_eq!(status(&third), BranchStatus::Tainted, "{third:?}");
+    assert_eq!(third.repositories[0].status, Status::Complete);
+    assert!(ref_updates(&fake.log()).is_empty());
+    assert_eq!(head(), "human2");
+    assert_eq!(body().matches(take_back).count(), 1);
+    assert!(!ticked());
+
+    // Ticked for that head, and someone pushes between the run's read of
+    // the branch and its ref update: the lease on the ticked head refuses
+    // the write, the push stands, and the callout comes back unticked.
+    tick_pr(&fake, number, take_back);
+    {
+        let branch = branch.clone();
+        fake.github
+            .on(Matcher::Graphql("updateRefs"))
+            .times(1)
+            .mutate(move |state, _| push_foreign(state.repo_mut(), &branch, "human2", "human3"));
+    }
+    fake.clear_log();
+    let fourth = run().await;
+    assert_eq!(status(&fourth), BranchStatus::Tainted, "{fourth:?}");
+    assert_eq!(fourth.repositories[0].status, Status::Complete);
+    assert_eq!(ref_updates(&fake.log())[0]["beforeOid"], "human2");
+    assert_eq!(head(), "human3");
+    assert_eq!(body().matches(take_back).count(), 1);
+    assert!(!ticked());
+
+    // An obsolete PR's ticked "close anyway" box, left over once the update
+    // is wanted again, promised to keep the branch: it never takes it back.
+    // The callout comes back for the current reason with its box clear.
+    {
+        let mut state = fake.state();
+        let pr = state.repo_mut().prs.get_mut(&number).unwrap();
+        let text = pr["body"].as_str().unwrap().replace(
+            "<!-- patchula-tainted:commits@",
+            "<!-- patchula-tainted:obsolete@",
+        );
+        pr["body"] = json!(text);
+    }
+    tick_pr(&fake, number, take_back);
+    assert!(ticked());
+    fake.clear_log();
+    let obsolete = run().await;
+    assert_eq!(status(&obsolete), BranchStatus::Tainted, "{obsolete:?}");
+    assert!(ref_updates(&fake.log()).is_empty());
+    assert_eq!(head(), "human3");
+    assert!(
+        !body().contains("<!-- patchula-tainted:obsolete@"),
+        "{}",
+        body()
+    );
+    assert!(!ticked());
+
+    // Ticked, then unticked while the run builds the rewrite: the tick is
+    // read again right before the ref moves, so nothing is sent.
+    tick_pr(&fake, number, take_back);
+    fake.github
+        .on(Matcher::Route {
+            method: reqwest::Method::POST,
+            path: "/repos/demo/sandbox/git/commits".into(),
+        })
+        .times(1)
+        .mutate(move |state, _| {
+            let pr = state.repo_mut().prs.get_mut(&number).unwrap();
+            let text = pr["body"].as_str().unwrap().replace("- [x]", "- [ ]");
+            pr["body"] = json!(text);
+        });
+    fake.clear_log();
+    let unticked = run().await;
+    assert_eq!(status(&unticked), BranchStatus::Tainted, "{unticked:?}");
+    assert_eq!(unticked.repositories[0].status, Status::Complete);
+    assert!(
+        fake.log()
+            .iter()
+            .any(|(m, p, _)| m == "POST" && p == "/repos/demo/sandbox/git/commits"),
+        "the rewrite was built"
+    );
+    assert!(ref_updates(&fake.log()).is_empty());
+    assert_eq!(head(), "human3");
+    assert!(!ticked());
+
+    // Ticked for the head it stands at: rebuilt from scratch on the base,
+    // leased on that head, the foreign commits gone and the body fresh.
+    tick_pr(&fake, number, take_back);
+    fake.clear_log();
+    let fifth = run().await;
+    let action = &fifth.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Updated, "{action:?}");
+    assert_eq!(fifth.repositories[0].status, Status::Complete);
+    assert_eq!(ref_updates(&fake.log())[0]["beforeOid"], "human3");
+    let taken = head();
+    assert_eq!(action.commit.as_deref(), Some(taken.as_str()));
+    {
+        let state = fake.state();
+        let repo = state.repo();
+        assert_eq!(
+            repo.commits[&taken]["parents"][0]["sha"],
+            repo.base.as_str()
+        );
+    }
+    assert!(!body().contains(take_back), "{}", body());
+    assert!(!body().contains("<!-- patchula-tainted:"), "{}", body());
+    assert_eq!(body(), untainted);
+
+    // His again: a repeat run writes nothing.
+    let writes = fake.github.writes().len();
+    assert_eq!(status(&run().await), BranchStatus::Unchanged);
+    let wrote = fake.github.writes().split_off(writes);
+    assert!(wrote.is_empty(), "a repeat run wrote: {wrote:?}");
+    check_transcript();
+}
+
 /// A branch whose write receipt names this identity and the inventory's
 /// tip is rewritten without reading its ref, tip, history or tree, and the
 /// ref update stays leased on that tip.
@@ -5594,6 +6025,7 @@ async fn a_branch_the_receipt_cannot_vouch_for_takes_the_full_check() {
         );
         repo.refs
             .insert(format!("refs/heads/{branch}"), "human".into());
+        follow_head(repo, branch, "human");
     };
     let mut keep = Vec::new();
     for (name, fresh, between) in [
@@ -5624,9 +6056,10 @@ async fn a_branch_the_receipt_cannot_vouch_for_takes_the_full_check() {
         );
         let action = &report.actions.as_ref().unwrap().branches[0];
         match name {
-            // The pushed commit is not his: the branch is left alone.
+            // The pushed commit is not his: the branch is tainted and left
+            // alone.
             "pushed" => {
-                assert_eq!(action.status, BranchStatus::Protected, "{name}: {action:?}");
+                assert_eq!(action.status, BranchStatus::Tainted, "{name}: {action:?}");
                 assert!(ref_updates(&requests).is_empty(), "{name}");
             }
             _ => {
@@ -5640,9 +6073,9 @@ async fn a_branch_the_receipt_cannot_vouch_for_takes_the_full_check() {
 
 /// A push after the inventory read and before the ref update is refused by
 /// the lease on the receipted tip. The branch is read again: a head that is
-/// not provably his leaves the branch protected, exactly as the full check
-/// would have; a head still his moved under the run, which ends stale for a
-/// rerun.
+/// not provably his leaves the branch tainted, exactly as the full check
+/// would have, and the run complete; a head still his moved under the run,
+/// which ends stale for a rerun.
 #[tokio::test(start_paused = true)]
 async fn a_push_after_the_inventory_is_refused_by_the_lease() {
     use github::Matcher;
@@ -5672,6 +6105,7 @@ async fn a_push_after_the_inventory_is_refused_by_the_lease() {
                         repo.commits.insert("pushed".into(), pushed);
                         repo.refs
                             .insert(format!("refs/heads/{branch}"), "pushed".into());
+                        follow_head(repo, &branch, "pushed");
                     });
             })
             .await;
@@ -5697,13 +6131,10 @@ async fn a_push_after_the_inventory_is_refused_by_the_lease() {
         let action = &report.actions.as_ref().unwrap().branches[0];
         let repository = &report.repositories[0];
         if human {
-            // The same outcome as a protected branch from the full check.
-            assert_eq!(action.status, BranchStatus::Protected, "{action:?}");
-            assert_eq!(
-                repository.reason.as_deref(),
-                Some("one or more branch actions failed or were protected; inspect actions"),
-                "{repository:?}"
-            );
+            // The same outcome as a tainted branch from the full check,
+            // which is no failure.
+            assert_eq!(action.status, BranchStatus::Tainted, "{action:?}");
+            assert_eq!(repository.status, Status::Complete, "{repository:?}");
         } else {
             assert_eq!(action.status, BranchStatus::Stale, "{action:?}");
             assert_eq!(repository.status, Status::Stale, "{repository:?}");

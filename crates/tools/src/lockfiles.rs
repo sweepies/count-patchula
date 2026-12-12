@@ -99,7 +99,7 @@ pub struct Runner {
     executor: Arc<dyn Executor>,
     mise_data: PathBuf,
     /// The mise every tool runs through, found or installed on first use.
-    mise: Arc<patchula_mise::Binary>,
+    mise: Arc<patchula_mise_run::Binary>,
     rustup: PathBuf,
     rustup_home: PathBuf,
     /// Fetches the Gradle wrapper checksum; injectable for offline tests.
@@ -164,7 +164,7 @@ impl Runner {
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
         let mise_data = tools::tools_dir(&cache);
         let store = mise_data.clone();
-        let mise = Arc::new(patchula_mise::Binary::new(Box::new(move || {
+        let mise = Arc::new(patchula_mise_run::Binary::new(Box::new(move || {
             let store = store.clone();
             Box::pin(async move { tools::bootstrap_mise(&store).await })
         })));
@@ -213,9 +213,9 @@ impl Runner {
     }
     /// Version lookups through the pinned mise, in this runner's tool store and
     /// through its executor.
-    pub fn mise_lookup(&self) -> Arc<patchula_mise::Lookup> {
+    pub fn mise_lookup(&self) -> Arc<patchula_mise_run::Lookup> {
         let version = default_version("mise").expect("embedded defaults pin mise");
-        Arc::new(patchula_mise::Lookup::new(
+        Arc::new(patchula_mise_run::Lookup::new(
             self.executor.clone(),
             self.mise.clone(),
             self.mise_data.clone(),
@@ -345,7 +345,7 @@ impl Runner {
         // checked, as the engine's are not.
         for (path, text) in baseline
             .iter()
-            .map(|(path, blob)| (path, blob.content.as_str()))
+            .map(|(path, blob)| (path, blob.content.as_ref()))
             .chain(
                 work.edits
                     .iter()
@@ -456,7 +456,7 @@ impl Runner {
         for path in all {
             let before = baseline.get(&path);
             let after = generated.get(&path);
-            if before.map(|b| &b.content) == after {
+            if before.map(|b| &*b.content) == after.map(String::as_str) {
                 continue;
             }
             // A Flux bundle job rewrites the one bundle it names.
@@ -469,7 +469,7 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected file {path}").into());
             }
-            if patchula_manager::mise_lockfile(&path)
+            if patchula_mise::paths::lockfile(&path)
                 && !work
                     .jobs
                     .iter()
@@ -477,7 +477,7 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected mise lockfile {path}").into());
             }
-            if patchula_manager::mise_sidecar(&path) && !sidecars.contains(&path) {
+            if patchula_mise::paths::sidecar(&path) && !sidecars.contains(&path) {
                 return Err(format!("tool modified unexpected mise sidecar {path}").into());
             }
             files.insert(

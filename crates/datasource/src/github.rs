@@ -57,7 +57,7 @@ fn compact_release_head(
     >(body)?)
 }
 pub(crate) const GITHUB_RELEASE_HEAD: patchula_http::Derived<serde_json::Error> =
-    patchula_http::Derived::new("github-release-head", 19, compact_release_head);
+    patchula_http::Derived::new("github-release-head", 27, compact_release_head);
 
 /// The newest release's identity on a release source; a change refetches
 /// history. `None` records a source with no releases.
@@ -70,7 +70,7 @@ pub(crate) struct SourceHeadScope {
 }
 impl State for SourceHead {
     const NAMESPACE: &'static str = "source-head";
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 28;
     // Code-versioned: the stored fingerprint holds the newest release's
     // fields as this build picks them, an entry built by code that picked
     // differently must not compare equal.
@@ -87,7 +87,7 @@ pub(crate) struct TagCatalogScope {
 }
 impl State for TagCatalog {
     const NAMESPACE: &'static str = "tag-catalog";
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 28;
     // Code-versioned: the fingerprint in the key names the refs, not the
     // catalog this build's peel-and-map code derived from them.
     const CODE_VERSIONED: bool = true;
@@ -103,7 +103,7 @@ pub(crate) struct TagObjectScope {
 }
 impl State for TagObject {
     const NAMESPACE: &'static str = "tag-object";
-    const VERSION: u32 = 20;
+    const VERSION: u32 = 28;
     // Code-versioned: the stored version is this build's decode of the
     // object the scope's sha names.
     const CODE_VERSIONED: bool = true;
@@ -333,32 +333,40 @@ impl Client {
                 .map(Version::from)
                 .collect(),
             dist_tags: BTreeMap::new(),
+            ..Default::default()
         })
     }
 
     async fn github_tags(&self, package: &str) -> Result<Catalog> {
         // Releases can be published after their tags. Revalidate release history
         // independently of the immutable object/namespace caches on every run.
-        let releases = self
-            .api_release_catalogs(&[package.to_owned()])
-            .await?
-            .remove(package)
-            .ok_or(Error::Invalid)??;
-        // Unlike a cursor connection, matching-refs returns the namespace in
-        // one read. Hydrate new/retargeted refs through bounded parallel object
-        // queries. This also notices changes below the newest tag.
-        let mut refs: Vec<Value> = self
-            .github
-            .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
-                false
-            })
-            .await?;
-        // Some repositories return an empty matching-refs namespace even while
-        // the tags API exposes version tags. Do not cache that partial view as
-        // a complete version catalog. Both APIs supply immutable object SHAs.
-        if refs.is_empty() {
-            refs = self
+        // Release dates are merged only at the end, so the release read goes
+        // out beside the tag namespace read.
+        let releases = async {
+            self.api_release_catalogs(&[package.to_owned()])
+                .await?
+                .remove(package)
+                .ok_or(Error::Invalid)?
+        };
+        let refs = async {
+            // Unlike a cursor connection, matching-refs returns the namespace
+            // in one read. Hydrate new/retargeted refs through bounded
+            // parallel object queries. This also notices changes below the
+            // newest tag.
+            let refs: Vec<Value> = self
                 .github
+                .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
+                    false
+                })
+                .await?;
+            if !refs.is_empty() {
+                return Ok(refs);
+            }
+            // Some repositories return an empty matching-refs namespace even
+            // while the tags API exposes version tags. Do not cache that
+            // partial view as a complete version catalog. Both APIs supply
+            // immutable object SHAs.
+            self.github
                 .rest_pages(&format!("repos/{package}/tags?per_page=100"), |_| false)
                 .await?
                 .into_iter()
@@ -373,8 +381,13 @@ impl Client {
                         "object": {"sha": sha, "type": "commit"},
                     }))
                 })
-                .collect::<Result<_>>()?;
-        }
+                .collect::<Result<Vec<Value>>>()
+        };
+        // A failed release read is reported ahead of a failed tag read, as
+        // when the two ran in turn.
+        let (releases, refs) = tokio::join!(releases, refs);
+        let releases = releases?;
+        let refs = refs?;
         let identity: Vec<_> = refs
             .iter()
             .map(|reference| (&reference["ref"], &reference["object"]["sha"]))
@@ -490,6 +503,7 @@ impl Client {
         let catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
+            ..Default::default()
         };
         let saved = TagCatalog(catalog);
         self.cache.set_state(&catalog_scope, &saved).await?;
@@ -624,6 +638,8 @@ impl Client {
     }
     /// Resolve moving refs separately: tags may be retargeted without a new head
     /// and branches such as main are not version releases. Conditional every run.
+    /// A ref the repository does not have is [`Error::RefNotFound`], as the
+    /// GraphQL lookup in [`Self::fresh_tag_digests`] reports it.
     pub async fn digest(&self, package: &str, reference: &str) -> Result<String> {
         if reference.is_empty() || reference.contains(['?', '#']) {
             return Err(Error::Invalid);
@@ -637,7 +653,12 @@ impl Client {
             .map_err(|_| Error::Invalid)?
             .pop_if_empty()
             .push(reference);
-        let response = self.github.get(url.as_str()).await?;
+        let response = match self.github.get(url.as_str()).await {
+            Err(patchula_github::Error::Status(422)) => {
+                return Err(Error::RefNotFound(reference.to_owned()));
+            }
+            response => response?,
+        };
         let json: Value = serde_json::from_slice(&response.body)?;
         json["sha"]
             .as_str()
@@ -646,15 +667,18 @@ impl Client {
             .ok_or(Error::Invalid)
     }
 }
+/// `tags` dated by the releases of the same name. A release whose date did
+/// not parse leaves its tag unchecked too.
 fn with_release_dates(mut tags: Catalog, releases: &Catalog) -> Catalog {
-    let dates: BTreeMap<_, _> = releases
+    let dates: BTreeMap<&str, _> = releases
         .versions
         .iter()
-        .map(|v| (v.version.as_str(), &v.published_at))
+        .map(|v| (&*v.version, (v.published_at, v.unchecked)))
         .collect();
     for tag in &mut tags.versions {
-        if let Some(date) = dates.get(tag.version.as_str()) {
-            tag.published_at.clone_from(*date);
+        if let Some(&(published_at, unchecked)) = dates.get(&*tag.version) {
+            tag.published_at = published_at;
+            tag.unchecked |= unchecked;
         }
     }
     tags
@@ -785,7 +809,7 @@ mod tests {
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
                         headers: Default::default(),
-                        body: serde_json::to_vec(&body).unwrap(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
                         stale: None,
                     })
                 })
@@ -854,18 +878,16 @@ mod tests {
                     .iter()
                     .find(|v| v.version == "v1.0.0")
                     .unwrap()
-                    .published_at
-                    .as_deref(),
-                Some(date)
+                    .published_at,
+                crate::Published::parse(date)
             );
             assert_eq!(
                 tags.versions
                     .iter()
                     .find(|v| v.version == "v2.0.0")
                     .unwrap()
-                    .published_at
-                    .as_deref(),
-                Some("2026-10-11T00:00:00Z")
+                    .published_at,
+                crate::Published::parse("2026-10-11T00:00:00Z")
             );
             assert_eq!(
                 tags.versions
@@ -930,7 +952,7 @@ mod tests {
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
                         headers: Default::default(),
-                        body: serde_json::to_vec(&body).unwrap(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
                         stale: None,
                     })
                 })
@@ -966,15 +988,18 @@ mod tests {
         hydrated.sort();
         assert_eq!(hydrated, [sha(1), sha(3)]);
         let lightweight = find("v2.0.0");
-        assert_eq!(lightweight.digest, Some(sha(2)));
+        assert_eq!(lightweight.digest.as_deref(), Some(sha(2).as_str()));
         assert_eq!(lightweight.published_at, None);
         assert!(!lightweight.unchecked);
         for (name, object) in [("v1.0.0", 1), ("v2.1.0", 3)] {
             let annotated = find(name);
-            assert_eq!(annotated.digest, Some(format!("c{}", &sha(object)[1..])));
             assert_eq!(
-                annotated.published_at.as_deref(),
-                Some("2026-10-10T00:00:00Z")
+                annotated.digest.as_deref(),
+                Some(format!("c{}", &sha(object)[1..]).as_str())
+            );
+            assert_eq!(
+                annotated.published_at,
+                crate::Published::parse("2026-10-10T00:00:00Z")
             );
         }
     }
@@ -1011,7 +1036,7 @@ mod tests {
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
                         headers: Default::default(),
-                        body: serde_json::to_vec(&body).unwrap(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
                         stale: None,
                     })
                 })
@@ -1048,6 +1073,62 @@ mod tests {
         }
     }
 
+    /// GitHub's commit endpoint answers 422 for a ref the repository does
+    /// not have. Read directly, or as the fallback of a GraphQL batch that
+    /// failed, that is a missing ref, as the batch reports one.
+    #[tokio::test]
+    async fn a_missing_ref_is_not_found_on_either_path() {
+        use patchula_http::{Exchange, Response, Transport};
+        struct Missing;
+        impl Transport for Missing {
+            fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+                Box::pin(async move {
+                    let (status, body) = match request.url().path() {
+                        "/repos/example/tool/commits/7.0.6" => (
+                            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                            json!({"message":"No commit found for SHA: 7.0.6"}),
+                        ),
+                        "/graphql" => (
+                            reqwest::StatusCode::OK,
+                            json!({"errors":[{"message":"unavailable"}]}),
+                        ),
+                        path => panic!("unexpected request {path}"),
+                    };
+                    Ok(Response {
+                        status,
+                        headers: Default::default(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
+                        stale: None,
+                    })
+                })
+            }
+        }
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let transport = Arc::new(Missing);
+        let github = patchula_github::Client::with_transport(
+            "offline",
+            cache.clone(),
+            Default::default(),
+            transport.clone(),
+        )
+        .unwrap();
+        let client = Client::new(
+            github,
+            crate::cached(cache.clone(), transport, 2).unwrap(),
+            cache,
+        );
+        let error = client.digest("example/tool", "7.0.6").await.unwrap_err();
+        assert_eq!(error.kind(), LookupErrorKind::NotFound, "{error}");
+        let key = ("example/tool".to_owned(), "7.0.6".to_owned());
+        let digests = client
+            .fresh_tag_digests(&BTreeSet::from([key.clone()]))
+            .await;
+        assert_eq!(
+            digests[&key].as_ref().unwrap_err().kind,
+            LookupErrorKind::NotFound
+        );
+    }
+
     /// A cold release batch that fails as a whole asks each package on its
     /// own, so one bad package fails alone; a name that is not `owner/repo`
     /// fails alone without failing the batch.
@@ -1074,7 +1155,7 @@ mod tests {
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
                         headers: Default::default(),
-                        body: serde_json::to_vec(&body).unwrap(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
                         stale: None,
                     })
                 })
@@ -1150,7 +1231,7 @@ mod tests {
                             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
                                 .unwrap();
                         if body["query"].as_str().unwrap().contains("releases(") {
-                            return Ok(Response { status: reqwest::StatusCode::OK, headers: Default::default(), body: serde_json::to_vec(&json!({"data":{"r0":{"releases":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})).unwrap(), stale: None });
+                            return Ok(Response { status: reqwest::StatusCode::OK, headers: Default::default(), body: serde_json::to_vec(&json!({"data":{"r0":{"releases":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})).unwrap().into(), stale: None });
                         }
                         assert!(body["query"].as_str().unwrap().contains("object(oid:$s0)"));
                         let targets: Vec<_> = body["variables"]
@@ -1172,7 +1253,7 @@ mod tests {
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
                         headers: Default::default(),
-                        body: serde_json::to_vec(&body).unwrap(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
                         stale: None,
                     })
                 })
@@ -1245,8 +1326,9 @@ mod tests {
                 .iter()
                 .find(|v| v.version == "v1.0.0")
                 .unwrap()
-                .digest,
-            Some(format!("{:040x}", 9999))
+                .digest
+                .as_deref(),
+            Some(format!("{:040x}", 9999).as_str())
         );
         transport.step.store(3, Ordering::SeqCst);
         let deleted = client

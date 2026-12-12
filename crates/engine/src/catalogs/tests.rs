@@ -1,4 +1,5 @@
 use super::*;
+use crate::controls::Controls;
 use patchula_http::{Exchange, Response};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -41,7 +42,7 @@ impl Transport for Registry {
                 ]
                 .into_iter()
                 .collect(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -191,7 +192,7 @@ impl Transport for Upstream {
                 )]
                 .into_iter()
                 .collect(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -630,20 +631,23 @@ async fn a_failed_plan_keeps_the_saved_controls() {
     assert!(
         patchula_update::plan(
             &work.report,
-            work.config.as_ref().unwrap(),
-            &work
-                .dependencies
-                .iter()
-                .map(|dep| dep.dependency.clone())
-                .collect::<Vec<_>>(),
-            &work.snapshot,
+            &patchula_update::Planning::new(
+                work.config.as_ref().unwrap(),
+                &work
+                    .dependencies
+                    .iter()
+                    .map(|dep| &dep.dependency)
+                    .collect::<Vec<_>>(),
+                &work.snapshot
+            )
+            .unwrap(),
             false,
             None,
             now(),
         )
         .is_err()
     );
-    engine.save_catalog_controls(&[work], now()).await.unwrap();
+    engine.save_catalog_controls(&[work]).await.unwrap();
     let kept = engine
         .cache
         .state::<Controls>(&engine.credential_scope("demo/app"))
@@ -709,6 +713,7 @@ async fn a_rule_error_reuses_no_catalog_and_the_evaluation_reports_it() {
     let catalog = Catalog {
         versions: Vec::new(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let Err(error) = work
         .evaluator
@@ -830,6 +835,7 @@ fn vias_follow_promoted_dependencies() {
             },
             evaluation: Evaluation::default(),
             via: Vec::new(),
+            sboms_fixed: false,
         }
     };
     let mut work = vec![
@@ -883,6 +889,7 @@ fn a_public_listing_with_options_is_fetched_for_a_repository_that_wrote_them() {
             },
             evaluation: Evaluation::default(),
             via: Vec::new(),
+            sboms_fixed: false,
         }
     };
     const PLAIN: &str = "github:acme/tool";
@@ -948,4 +955,193 @@ async fn a_view_serves_only_lookups_its_candidates_cover() {
             usize::from(!reused)
         );
     }
+}
+
+/// A catalog read for a floor drops the releases below it, both in the run
+/// and in the view it stores; a lookup with a lower floor is not covered by
+/// that view, so it reads the catalog whole again.
+#[tokio::test]
+async fn a_view_keeps_only_releases_its_candidates_read() {
+    use patchula_datasource::Candidates;
+    let registry = Arc::new(Registry::default());
+    let engine = engine(memory().await, registry.clone(), "offline");
+    let key = key("fixture");
+    let after =
+        |floor: &str| Candidates::after(patchula_words::Scheme::Semver, Source::Npm, floor, false);
+    let versions = |catalog: &Catalog| -> Vec<String> {
+        catalog.versions.iter().map(|v| v.version.clone()).collect()
+    };
+    for (candidates, kept) in [
+        (after("1.5.0"), vec!["2.0.0"]),
+        (after("1.5.0"), vec!["2.0.0"]),
+        (after("1.0.0"), vec!["2.0.0", "1.0.0"]),
+    ] {
+        let crate::catalogs::Aged { catalogs, .. } = engine
+            .age_catalogs(
+                BTreeSet::from([key.clone()]),
+                &BTreeMap::from([(key.clone(), 24)]),
+                &BTreeSet::new(),
+                &MiseVias::new(),
+                &CatalogCandidates::from([(key.clone(), candidates)]),
+                now(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(versions(catalogs[&key].as_ref().unwrap()), kept);
+        let view = engine.stored_view(&key).await.unwrap().unwrap();
+        assert_eq!(versions(&view.catalog), kept);
+    }
+    assert_eq!(registry.requests.load(Ordering::SeqCst), 2);
+}
+
+/// Forge tag catalogs run in their own fan-out; registry keys don't.
+#[test]
+fn forge_tag_catalogs_are_chained() {
+    let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
+    assert!(chained(&key(Source::GithubTags, "actions/checkout")));
+    assert!(chained(&key(Source::GithubReleases, "cli/cli")));
+    assert!(chained(&key(Source::ForgeTags, "codeberg.org/o/r")));
+    assert!(!chained(&key(Source::Npm, "a")));
+    assert!(!chained(&key(Source::Crates, "serde")));
+}
+
+/// A saved view round-trips through the cache as postcard: every field of
+/// every release, the dist-tags and each kind of candidates come back as
+/// written. A row written under another version, or bytes that are not one
+/// postcard `Saved` (a JSON row, another shape), are a miss.
+#[tokio::test]
+async fn a_saved_view_round_trips_as_postcard_and_fails_closed() {
+    use patchula_datasource::{Candidates, Version};
+    use patchula_words::Scheme;
+    let catalog = Catalog {
+        versions: vec![
+            Version {
+                version: "3.0.0-rc.1".into(),
+                published_at: patchula_datasource::Published::parse("2026-10-14T13:00:00Z"),
+                digest: Some(("sha256:".to_owned() + &"a".repeat(64)).into()),
+                deprecated: false,
+                yanked: false,
+                prerelease: true,
+                unchecked: false,
+                pending: false,
+            },
+            Version {
+                version: "2.0.0".into(),
+                published_at: patchula_datasource::Published::parse("2026-01-01T00:00:00.123Z"),
+                digest: None,
+                deprecated: true,
+                yanked: true,
+                prerelease: false,
+                unchecked: false,
+                pending: false,
+            },
+            Version::unchecked("1.0.0".into()),
+            Version::new("latest".into()),
+            Version::new("é-ünïcode".into()),
+        ],
+        dist_tags: BTreeMap::from([
+            ("latest".into(), "2.0.0".into()),
+            ("next".into(), "3.0.0-rc.1".into()),
+        ]),
+        ..Default::default()
+    };
+    let saved = |candidates: Candidates| Saved {
+        fetched_at: -1_700_000_000_123,
+        catalog: std::borrow::Cow::Owned(catalog.clone()),
+        credentialed: true,
+        candidates,
+        urls: BTreeSet::from([
+            "https://registry.npmjs.org/fixture".into(),
+            "https://registry.npmjs.org/-/v1/fixture?page=2".into(),
+        ]),
+    };
+    let json = |saved: &Saved<'_>| serde_json::to_value(saved).unwrap();
+    let cache = memory().await;
+    let scope = public_scope(&key("fixture"));
+    for candidates in [
+        Candidates::all(),
+        Candidates::versions(),
+        Candidates::after(Scheme::Semver, Source::Npm, "1.0.0", true),
+        Candidates::after(Scheme::Pep440, Source::Pypi, "1.0", false),
+        Candidates::after(Scheme::Docker, Source::Docker, "1.25-alpine", false),
+    ] {
+        let written = saved(candidates);
+        cache.set_state(&scope, &written).await.unwrap();
+        let read = cache
+            .state::<Saved<'static>>(&scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(read.catalog, std::borrow::Cow::Owned(_)));
+        assert_eq!(json(&read), json(&written));
+    }
+
+    /// The real view's shape under another version: a different key.
+    #[derive(Serialize, Deserialize)]
+    struct Stale(Saved<'static>);
+    impl State for Stale {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION - 1;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        const BINARY: bool = true;
+        type Scope = CatalogScope;
+    }
+    /// The real view's key with JSON bytes.
+    #[derive(Serialize, Deserialize)]
+    struct Json(Saved<'static>);
+    impl State for Json {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        type Scope = CatalogScope;
+    }
+    /// The real view's key with another shape's postcard bytes.
+    #[derive(Serialize, Deserialize)]
+    struct Shape {
+        fetched_at: i64,
+        credentialed: bool,
+    }
+    impl State for Shape {
+        const NAMESPACE: &'static str = Saved::NAMESPACE;
+        const VERSION: u32 = Saved::VERSION;
+        const CODE_VERSIONED: bool = true;
+        const COMPRESSED: bool = true;
+        const BINARY: bool = true;
+        type Scope = CatalogScope;
+    }
+    let miss = |cache: Cache| async move {
+        cache
+            .state::<Saved<'static>>(&public_scope(&key("fixture")))
+            .await
+            .unwrap()
+            .is_none()
+    };
+    let cache = memory().await;
+    cache
+        .set_state(&scope, &Stale(saved(Candidates::all())))
+        .await
+        .unwrap();
+    assert!(cache.state::<Stale>(&scope).await.unwrap().is_some());
+    assert!(miss(cache).await);
+    let cache = memory().await;
+    cache
+        .set_state(&scope, &Json(saved(Candidates::all())))
+        .await
+        .unwrap();
+    assert!(miss(cache).await);
+    let cache = memory().await;
+    cache
+        .set_state(
+            &scope,
+            &Shape {
+                fetched_at: 1,
+                credentialed: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(miss(cache).await);
 }

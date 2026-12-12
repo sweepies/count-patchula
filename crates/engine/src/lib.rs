@@ -1,11 +1,14 @@
 //! Batch lookup and branch-writing engine shared by the CLI and the server.
 #![forbid(unsafe_code)]
 mod catalogs;
+mod controls;
+mod extract;
 mod inputs;
 mod lookup;
 mod overrides;
 mod poll;
 mod probe;
+mod repo_config;
 mod report;
 pub mod repository;
 pub mod settings;
@@ -13,11 +16,14 @@ pub mod settings;
 mod state_parity;
 mod sweep;
 mod write;
+pub use sweep::Quiet;
 #[cfg(feature = "testing")]
 pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 #[cfg(feature = "testing")]
 pub use write::{recheck_changes, rechecked};
 
+use catalogs::{CatalogCandidates, Catalogs, LookupKey, MiseVias};
+use extract::Extracted;
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
 use patchula_config::{Config, PackageId, PklPackage};
@@ -33,6 +39,7 @@ use patchula_report::{
 use patchula_words::{
     DependencyKind, LookupErrorKind, Recheck, ResolutionKind, Source, Update as UpdateKind,
 };
+use repo_config::schema_hash;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -139,9 +146,19 @@ pub struct Engine {
     /// so adding, removing or rotating an entry misses every view read
     /// before, as the HTTP cache misses the responses keyed by the entry.
     registry_scope: String,
+    /// One digest of every operator registry entry as it routes reads: its
+    /// scope, the public registry it mirrors and whether lockfile tools get
+    /// it. The quiet sweep's stored answer is kept under it, since a mirror
+    /// added, moved or dropped sends the same reads elsewhere without
+    /// changing any entry's scope.
+    registry_routes: String,
     /// Set on the server: runs serve catalogs whose watch row the poller
     /// confirmed within its bound from the store.
     watch: Option<Watch>,
+    /// A digest of the operator settings a lookup reads beyond the
+    /// registry entries (`http` and `github`), for the quiet sweep's stored
+    /// answer: empty for an engine not built from settings.
+    settings_digest: String,
     /// When the sweep's probe may query again, in Unix milliseconds, after
     /// it found the GraphQL budget under half: runs come first.
     probe_resume: std::sync::atomic::AtomicI64,
@@ -177,6 +194,15 @@ pub struct Ran {
     pub visibility: BTreeMap<String, bool>,
 }
 /// The inputs of each repository in `work` that ended complete.
+/// The lookup stages' report, which `lookup_work_at` returns without rows,
+/// with its rows. A `run` attaches `actions` after the writes and validates
+/// again; a repository that raced here is `stale` before that section
+/// exists.
+fn with_rows(mut report: Report, rows: Vec<Repository>) -> Result<Report> {
+    report.repositories = rows;
+    report.validate_before_actions()?;
+    Ok(report)
+}
 fn settled(work: &mut [Work]) -> Settled {
     work.iter_mut()
         .filter(|w| w.report.status == Status::Complete)
@@ -212,10 +238,10 @@ struct Work {
     /// ends the run complete settles them.
     inputs: Option<Vec<patchula_cache::watch::Input>>,
     /// The catalog keys the lookup served from a stored view rather than
-    /// reading them this run, each with the content hash of the catalog it
-    /// evaluated; the write reads the catalog of every version it writes
-    /// from one of them again first.
-    reused: BTreeMap<LookupKey, Arc<str>>,
+    /// reading them this run, each with the catalog it evaluated; the write
+    /// reads the catalog of every version it writes from one of them again
+    /// first, and only then hashes the evaluated one.
+    reused: BTreeMap<LookupKey, Arc<write::Evaluated>>,
     /// The catalogs, as [`inputs::catalog_key`]s, an earlier run's pre-write
     /// re-read found changed: the lookup reads them live, and a complete
     /// run forgets them.
@@ -224,6 +250,10 @@ struct Work {
     /// fresh, not from a registry's quota fallback: only then does a
     /// complete run forget them.
     forced_read: bool,
+    /// The second pass reads one of the repository's catalogs live
+    /// whenever the lookup reused it: a vulnerable dependency's, or a
+    /// forge action's whose tags are its pins.
+    second_pass: bool,
     /// The digest keys the repository's own dependencies asked for: all its
     /// report reads, and the digests its inputs list.
     digest_reads: DigestReads,
@@ -283,6 +313,7 @@ impl Work {
             reused: BTreeMap::new(),
             forced_catalogs: BTreeSet::new(),
             forced_read: false,
+            second_pass: false,
             digest_reads: DigestReads::default(),
             observed: None,
         }
@@ -314,6 +345,10 @@ struct Dep {
     /// For a package only a lockfile records, the direct dependencies that
     /// pull it in.
     via: Vec<String>,
+    /// Every SBOM the report read for it is fixed by its image digest: an
+    /// attestation inside the content-addressed index, or an index with no
+    /// manifest for the platform. Set by the report; false until then.
+    sboms_fixed: bool,
 }
 impl Dep {
     fn new(dependency: Dependency) -> Self {
@@ -322,6 +357,7 @@ impl Dep {
             needs: Needs::default(),
             evaluation: Evaluation::default(),
             via: Vec::new(),
+            sboms_fixed: false,
         }
     }
 }
@@ -358,8 +394,17 @@ struct Needs {
 /// report assembly.
 #[derive(Default)]
 struct Lookups {
-    /// The batch's catalogs, keyed by versions-host flag and package.
-    catalogs: Catalogs,
+    /// The batch's catalogs, keyed by versions-host flag and package; a
+    /// write keeps the reused ones it may hash.
+    catalogs: lookup::SharedCatalogs,
+    /// The catalogs with pending versions (`Version::pending`) as the
+    /// settle stage dated them for evaluation, or why it could not. Hashes
+    /// and stored views keep the listed form in `catalogs`.
+    dated: lookup::SharedCatalogs,
+    /// The keys a release-date request failed for while settling: their
+    /// input rows carry no content, so a later run evaluates them again
+    /// rather than standing on a listing that never saw the failure.
+    undated: BTreeSet<LookupKey>,
     /// When each catalog was fetched, and whether it was reused.
     evidence: catalogs::Evidence,
     credentialed: BTreeSet<LookupKey>,
@@ -396,6 +441,11 @@ struct Lookups {
     osv_failure: Option<String>,
 }
 impl Lookups {
+    /// The catalog evaluation reads for `key`: as the settle stage dated
+    /// it, else as listed.
+    fn evaluated(&self, key: &LookupKey) -> Option<&lookup::SharedCatalog> {
+        self.dated.get(key).or_else(|| self.catalogs.get(key))
+    }
     /// The commit read for git ref `key`, as a report whose repository asked
     /// for `reads` sees it: nothing for a key it did not ask for, whatever
     /// the batch's prefetch or another repository read. Test builds log the
@@ -475,53 +525,10 @@ fn image_side(
         })
         .collect()
 }
-/// An extraction with the snapshot of the files it read.
-#[derive(Serialize, Deserialize)]
-struct Extracted {
-    extraction: Extraction,
-    snapshot: patchula_update::Snapshot,
-}
-// The repository-derived states below each keep one row per repository,
-// holding the key the value answers for: a read under another key misses
-// and a write replaces the row. Only the newest is ever read again — the
-// scan and the sweep both ask about the head the run read — so a
-// repository's rows stay one per state however many commits it sees.
-// Reading the value still takes that key, as it did when the key was the
-// scope: the commit comes from a head read under the run's own credential.
-/// A repository's extraction at `commit` under the config `config_hash`
-/// names.
-#[derive(Serialize, Deserialize)]
-struct CachedExtraction {
-    commit: String,
-    config_hash: String,
-    extracted: Extracted,
-}
 #[derive(Serialize, Deserialize)]
 struct LastRun(i64);
 #[derive(Serialize, Deserialize)]
 struct BranchHint(String);
-/// A repository's config at `commit`, `None` when it has none.
-#[derive(Serialize, Deserialize)]
-struct RepoConfig {
-    commit: String,
-    schema_hash: String,
-    config: Option<Config>,
-}
-/// The extraction of the files `files_hash` names under the config
-/// `config_hash` names.
-#[derive(Serialize, Deserialize)]
-struct FileExtraction {
-    files_hash: String,
-    config_hash: String,
-    extraction: Extraction,
-}
-/// The config the modules `files_hash` names evaluate to.
-#[derive(Serialize, Deserialize)]
-struct EvaluatedConfig {
-    files_hash: String,
-    schema_hash: String,
-    config: Config,
-}
 /// Every held-back target `held` names for the dependency `key`: the
 /// summary version and each blocked release in its class, as `(version,
 /// update kind, target)`.
@@ -569,16 +576,6 @@ struct LookupHintScope {
     schema_hash: String,
     credential_scope: String,
 }
-/// The config schema's hash, which config-derived state is keyed by.
-fn schema_hash() -> String {
-    patchula_manager::hash(patchula_config::SCHEMA.as_bytes())
-}
-/// The scope of a repository's one row of a repository-derived state.
-fn repository_scope(repository: &str) -> patchula_cache::RepositoryScope {
-    patchula_cache::RepositoryScope {
-        repository: repository.into(),
-    }
-}
 impl State for LastRun {
     const NAMESPACE: &'static str = "last-run";
     const VERSION: u32 = 1;
@@ -600,39 +597,6 @@ impl State for BranchHint {
     // default-branch guess costs one re-read of the authoritative branch.
     type Scope = CredentialScope;
 }
-impl State for RepoConfig {
-    const NAMESPACE: &'static str = "config";
-    const VERSION: u32 = 72;
-    const CODE_VERSIONED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-impl State for CachedExtraction {
-    const NAMESPACE: &'static str = "extract";
-    const VERSION: u32 = 75;
-    const CODE_VERSIONED: bool = true;
-    // The snapshot keeps the text of every file with a dependency, which
-    // in a large repository runs to megabytes of JSON.
-    const COMPRESSED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-impl State for FileExtraction {
-    const NAMESPACE: &'static str = "files";
-    const VERSION: u32 = 75;
-    const CODE_VERSIONED: bool = true;
-    const COMPRESSED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-impl State for EvaluatedConfig {
-    const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 72;
-    const CODE_VERSIONED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-type Entry = model::TreeEntry;
-
-/// A catalog: whether the versions host may stand in, the package, and whom
-/// a mise listing is made for (`Run` for every other source).
-type LookupKey = (bool, PackageId, MiseAccess);
 /// An image digest to resolve: the image and its reference.
 type DigestKey = (String, String);
 /// A package whose digest, image or SBOM read carried credentials, so the
@@ -653,27 +617,6 @@ impl Sent {
             Self::Git(dep.package.clone())
         }
     }
-}
-/// The repository each scoped mise key is looked up for: one that asked for
-/// it. A `Public` key's token is scoped to it, so it is never the repository
-/// the tool is released from.
-type MiseVias = BTreeMap<LookupKey, MiseRepository>;
-/// The versions each key's lookup describes; a key without an entry
-/// describes every version.
-type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
-type Catalogs = BTreeMap<LookupKey, std::result::Result<patchula_datasource::Catalog, Failure>>;
-/// What each key's catalog lookup sent.
-type Sends = BTreeMap<LookupKey, patchula_http::Sent>;
-/// Whether `key` is a forge tag catalog: a tag listing followed by serial
-/// date pages, the longest chain in the lookup stage. These run in their own
-/// fan-out beside the registry reads, so they start with the stage instead
-/// of queueing behind hundreds of single-request reads on other hosts, and
-/// a batch with many of them never holds registry reads back either.
-fn chained((_, id, _): &LookupKey) -> bool {
-    matches!(
-        id.source,
-        Source::GithubTags | Source::GithubReleases | Source::ForgeTags
-    )
 }
 #[allow(dead_code)]
 mod repository_head {
@@ -848,6 +791,13 @@ impl Engine {
             .collect();
         registries.sort_unstable();
         let registry_scope = patchula_manager::hash(&serde_json::to_vec(&registries)?);
+        let mut routes: Vec<(&str, Option<&str>, bool)> = http_options
+            .credentials
+            .iter()
+            .map(|entry| (entry.scope(), entry.mirror_of(), entry.tools()))
+            .collect();
+        routes.sort_unstable();
+        let registry_routes = patchula_manager::hash(&serde_json::to_vec(&routes)?);
         http_options.rules = patchula_datasource::registry_rules(&http_options);
         let http = Cached::with_options(cache.clone(), transport, http_options)
             .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -868,7 +818,9 @@ impl Engine {
             advertised_server: None,
             progress: Arc::new(()),
             registry_scope,
+            registry_routes,
             watch: None,
+            settings_digest: String::new(),
             probe_resume: std::sync::atomic::AtomicI64::new(0),
         };
         engine.look_up_mise_tools_with_runner();
@@ -968,6 +920,8 @@ impl Engine {
         )?
         .with_recheck(recheck);
         engine.advisories = true;
+        engine.settings_digest =
+            patchula_manager::hash(&serde_json::to_vec(&(&settings.http, &settings.github))?);
         Ok(engine)
     }
     /// The repository `repo`'s mise lookups are made for; none for a local
@@ -1010,29 +964,6 @@ impl Engine {
         }
         (enabled, id, self.mise_access(repo, dep))
     }
-    /// The catalog for `key`, and what the requests made for it sent.
-    async fn lookup_key(
-        sources: &Sources,
-        key: &LookupKey,
-        vias: &MiseVias,
-        candidates: &CatalogCandidates,
-    ) -> (
-        std::result::Result<patchula_datasource::Catalog, Failure>,
-        patchula_http::Sent,
-    ) {
-        let (result, sent) =
-            // Boxed: lookups are large futures, and the run holds many.
-            patchula_http::tracked(Box::pin(
-                sources
-                    .clone()
-                    .with_versions_host(key.0)
-                    .with_mise_access(key.2.clone(), vias.get(key).cloned())
-                    .with_candidates(candidates.get(key).cloned().unwrap_or_default())
-                    .lookup(&key.1),
-            ))
-            .await;
-        (result.map_err(Failure::from), sent)
-    }
     pub async fn lookup(&self, options: Options) -> Result<Report> {
         self.lookup_at(options, chrono::Utc::now()).await
     }
@@ -1041,9 +972,11 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Report> {
-        self.lookup_work_at(options, now, false, false)
-            .await
-            .map(|(report, _)| report)
+        let (report, work) = self
+            .lookup_work_at(options, now, false, false, false)
+            .await?;
+        // Nothing reads the work after: its rows move into the report.
+        with_rows(report, work.into_iter().map(|w| w.report).collect())
     }
     pub async fn run(
         &self,
@@ -1087,7 +1020,10 @@ impl Engine {
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(Report, Settled)> {
-        let (report, mut work) = self.lookup_work_at(options, now, false, true).await?;
+        let (report, mut work) = self
+            .lookup_work_at(options, now, false, true, false)
+            .await?;
+        let report = with_rows(report, work.iter().map(|w| w.report.clone()).collect())?;
         Ok((report, settled(&mut work)))
     }
     /// A run; `record` builds what each complete repository read, which is
@@ -1106,7 +1042,10 @@ impl Engine {
             ));
         }
         let started = Instant::now();
-        let (mut report, work) = self.lookup_work_at(options, now, !dry_run, record).await?;
+        let (report, work) = self
+            .lookup_work_at(options, now, !dry_run, record, true)
+            .await?;
+        let mut report = with_rows(report, work.iter().map(|w| w.report.clone()).collect())?;
         let write_started = Instant::now();
         let before = self.github.stats().await;
         // Each `Work` carries its own report row, so the write pairs them by
@@ -1246,12 +1185,20 @@ impl Engine {
             .await?;
         Ok(())
     }
+    /// The lookup stages: the report, its rows left in the work for the
+    /// caller to copy or move with [`with_rows`], and the work. `plans`
+    /// keeps every dependency file's text for a run, dry or not, to plan
+    /// its edits from, keeps the reused catalogs the write re-reads, and
+    /// hashes each row for the sweep; a lookup reads a cached extraction
+    /// without the planning texts, and drops a fresh one's after the scan,
+    /// keeping only those lookup itself reads.
     async fn lookup_work_at(
         &self,
         options: Options,
         now: chrono::DateTime<chrono::Utc>,
         read_controls: bool,
         record: bool,
+        plans: bool,
     ) -> Result<(Report, Vec<Work>)> {
         if options.config.is_some() && options.config_dir.is_some() {
             return Err(Error::Configuration(
@@ -1277,18 +1224,24 @@ impl Engine {
         let discovery = self.discover(&options).await?;
         let discovery_time = micros(started);
         drop(phase);
-        let scanned = self
-            .scan_all(&discovery, &options, read_controls, sent)
+        let mut scanned = self
+            .scan_all(&discovery, &options, read_controls, plans, sent)
             .await?;
+        if !plans {
+            for work in &mut scanned.work {
+                work.snapshot.keep_read_texts(&[]);
+            }
+        }
         let extraction_time = scanned.extraction;
         #[cfg(not(feature = "testing"))]
         let tail = self
-            .lookup_tail(&discovery, scanned, now, sent, record)
+            .lookup_tail(&discovery, scanned, now, sent, record, plans)
             .await?;
         #[cfg(feature = "testing")]
         let tail = {
             let (tail, reads) =
-                inputs::logged(self.lookup_tail(&discovery, scanned, now, sent, record)).await;
+                inputs::logged(self.lookup_tail(&discovery, scanned, now, sent, record, plans))
+                    .await;
             let tail = tail?;
             // The completeness guard: each read a lookup stage sent to a
             // source is one of some repository's inputs. Every repository
@@ -1301,13 +1254,20 @@ impl Engine {
             );
             tail
         };
-        let lookups = tail.lookups;
-        let work = tail.work;
+        let mut work = tail.work;
+        if plans {
+            // A run's sweep replays this stage against its stored answer:
+            // hash each row now, before the write path adds its tooling and
+            // warnings.
+            for work in &mut work {
+                work.lookup_hash = sweep::hash(&mut work.report)?;
+            }
+        }
         let after_g = self.github.stats().await;
         let after_h = self.http.stats();
         let report = Report {
             schema_version: SCHEMA_VERSION,
-            repositories: work.iter().map(|w| w.report.clone()).collect(),
+            repositories: Vec::new(),
             actions: None,
             stats: Some(patchula_report::Stats {
                 requests: after_g.requests + after_h.requests
@@ -1318,9 +1278,9 @@ impl Engine {
                     - before_h.not_modified,
                 cache_hits: after_h.cache_hits - before_h.cache_hits + after_g.not_modified
                     - before_g.not_modified
-                    + lookups.evidence.values().filter(|e| e.reused).count() as u64,
+                    + tail.reused,
                 extraction_hits: self.extraction_hits.load(Ordering::Relaxed) - before_hits,
-                lookups: lookups.catalogs.len() as u64,
+                lookups: tail.catalogs,
                 phase_micros: BTreeMap::from([
                     ("discovery".into(), discovery_time),
                     ("extraction".into(), extraction_time),
@@ -1332,241 +1292,7 @@ impl Engine {
                 ]),
             }),
         };
-        // A `run` attaches `actions` after the writes and validates again;
-        // a repository that raced here is `stale` before that section exists.
-        report.validate_before_actions()?;
         Ok((report, work))
-    }
-
-    /// The catalogs for `keys`, and what each key's lookup sent. A Pkl
-    /// package's catalog is its repository's release catalog narrowed to
-    /// its own tags, so each repository is fetched once, in the release
-    /// batches, however many of its packages the run holds:
-    /// `apple/pkl-pantry` publishes dozens. A pinned Pkl key (see
-    /// [`patchula_config::pkl_pinned_name`]) finds its repository through
-    /// its declared version's metadata when its name does not give it, and
-    /// keeps only the releases its host serves, each with its checksum.
-    async fn catalogs(
-        &self,
-        keys: BTreeSet<LookupKey>,
-        sources: &Sources,
-        vias: &MiseVias,
-        candidates: &CatalogCandidates,
-    ) -> (Catalogs, Sends) {
-        /// Pkl metadata lookups run this many at once.
-        const PKL_FAN_OUT: usize = 32;
-        let (pkl, mut keys): (BTreeSet<_>, BTreeSet<_>) = keys
-            .into_iter()
-            // A Pkl key with a registry (a templated extractor can attach
-            // one) is no public repository's: it goes to the client, which
-            // refuses it, and is never read from public GitHub.
-            .partition(|(_, id, _)| id.source == Source::Pkl && id.is_public());
-        let merge = |into: &mut patchula_http::Sent, sent: &patchula_http::Sent| {
-            into.credentials |= sent.credentials;
-            into.urls.extend(sent.urls.iter().cloned());
-        };
-        // Each key's package, the version a pinned key starts from, and its
-        // release stream, with what finding the stream sent.
-        let streams = stream::iter(pkl)
-            .map(|key| async move {
-                let (package, declared) = match patchula_config::pkl_pinned(&key.1.name) {
-                    Some((package, version)) => (package.to_owned(), Some(version.to_owned())),
-                    None => (key.1.name.clone(), None),
-                };
-                let (stream, sent) = match (PklPackage::parse(&package), &declared) {
-                    (Some(stream), _) => (Ok(stream), patchula_http::Sent::default()),
-                    (None, Some(version)) => {
-                        let (stream, sent) = patchula_http::tracked(Box::pin(
-                            sources.pkl_released(&package, version),
-                        ))
-                        .await;
-                        (stream.map_err(Failure::from), sent)
-                    }
-                    (None, None) => (
-                        Err(Failure::from(patchula_datasource::Error::Invalid)),
-                        patchula_http::Sent::default(),
-                    ),
-                };
-                (key, package, declared, stream, sent)
-            })
-            .buffer_unordered(PKL_FAN_OUT)
-            .collect::<Vec<_>>()
-            .await;
-        // Repository keys only Pkl packages asked for, dropped from the answer.
-        let mut borrowed = BTreeSet::new();
-        let packages: Vec<_> = streams
-            .into_iter()
-            .map(|(key, package, declared, stream, sent)| {
-                let stream = stream.map(|stream| {
-                    let repository = (
-                        key.0,
-                        PackageId::public(Source::GithubReleases, &stream.repository),
-                        MiseAccess::Run,
-                    );
-                    if keys.insert(repository.clone()) {
-                        borrowed.insert(repository.clone());
-                    }
-                    (repository, stream)
-                });
-                (key, package, declared, stream, sent)
-            })
-            .collect();
-        let (mut results, mut sends) = self.fetch_catalogs(keys, sources, vias, candidates).await;
-        // A borrowed repository's fetch stands in for its packages' progress.
-        self.progress
-            .advance(packages.len().saturating_sub(borrowed.len()));
-        let (fetched, sent_for) = (&results, &sends);
-        let derived = stream::iter(packages)
-            .map(|(key, package, declared, stream, mut sent)| async move {
-                let narrowed = stream.and_then(|(repository, stream)| {
-                    if let Some(fetch) = sent_for.get(&repository) {
-                        merge(&mut sent, fetch);
-                    }
-                    match fetched.get(&repository) {
-                        Some(Ok(releases)) => {
-                            Ok(patchula_datasource::pkl_catalog(&stream, releases.clone()))
-                        }
-                        Some(Err(failure)) => Err(failure.clone()),
-                        None => Err(Failure::from(patchula_datasource::Error::Invalid)),
-                    }
-                });
-                let result = match (narrowed, declared) {
-                    (Ok(releases), Some(declared)) => {
-                        let client = sources
-                            .clone()
-                            .with_candidates(candidates.get(&key).cloned().unwrap_or_default());
-                        let (served, checked) = patchula_http::tracked(Box::pin(
-                            client.pkl_served(&package, &declared, releases),
-                        ))
-                        .await;
-                        merge(&mut sent, &checked);
-                        served.map_err(Failure::from)
-                    }
-                    (narrowed, _) => narrowed,
-                };
-                (key, result, sent)
-            })
-            .buffer_unordered(PKL_FAN_OUT)
-            .collect::<Vec<_>>()
-            .await;
-        for (key, result, sent) in derived {
-            sends.insert(key.clone(), sent);
-            results.insert(key, result);
-        }
-        for repository in &borrowed {
-            results.remove(repository);
-            sends.remove(repository);
-        }
-        (results, sends)
-    }
-    /// The catalogs for `keys` as their sources answer, and what each key's
-    /// lookup sent.
-    async fn fetch_catalogs(
-        &self,
-        keys: BTreeSet<LookupKey>,
-        sources: &Sources,
-        vias: &MiseVias,
-        candidates: &CatalogCandidates,
-    ) -> (Catalogs, Sends) {
-        /// Packages one release-catalog batch asks for.
-        const RELEASES_PER_BATCH: usize = 16;
-        /// Concurrent release-catalog batch reads.
-        const RELEASES_FAN_OUT: usize = 16;
-        /// Concurrent per-package lookups inside a failed batch.
-        const FALLBACK_FAN_OUT: usize = 16;
-        /// Independent catalog lookups run this many at once.
-        const LOOKUP_FAN_OUT: usize = 100;
-        /// Forge tag catalogs run this many at once, beside the others:
-        /// enough to keep a forge's request slots busy while chains wait on
-        /// their date pages.
-        const CHAIN_FAN_OUT: usize = 32;
-        let (releases, others): (Vec<_>, Vec<_>) = keys
-            .into_iter()
-            .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
-        let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
-        let mut groups = Vec::new();
-        for enabled in [true, false] {
-            let packages: Vec<_> = releases
-                .iter()
-                .filter(|(host, _, _)| *host == enabled)
-                .map(|(_, id, _)| id.name.clone())
-                .collect();
-            groups.extend(
-                packages
-                    .chunks(RELEASES_PER_BATCH)
-                    .map(|chunk| (enabled, chunk.to_vec())),
-            );
-        }
-        let batched = stream::iter(groups)
-            .map(|(enabled, packages)| async move {
-                let client = sources.clone().with_versions_host(enabled);
-                let count = packages.len();
-                let (batch, sent) =
-                    patchula_http::tracked(Box::pin(client.release_catalogs(&packages))).await;
-                let catalogs: Vec<(
-                    LookupKey,
-                    (std::result::Result<_, Failure>, patchula_http::Sent),
-                )> = match batch {
-                    Ok(results) => results
-                        .into_iter()
-                        .map(|(package, result)| {
-                            (
-                                (
-                                    enabled,
-                                    PackageId::public(Source::GithubReleases, package),
-                                    MiseAccess::Run,
-                                ),
-                                (result.map_err(Failure::from), sent.clone()),
-                            )
-                        })
-                        .collect(),
-                    Err(_) => {
-                        stream::iter(packages)
-                            .map(|package| async move {
-                                let key = (
-                                    enabled,
-                                    PackageId::public(Source::GithubReleases, package),
-                                    MiseAccess::Run,
-                                );
-                                let result =
-                                    Self::lookup_key(sources, &key, vias, candidates).await;
-                                (key, result)
-                            })
-                            .buffer_unordered(FALLBACK_FAN_OUT)
-                            .collect()
-                            .await
-                    }
-                };
-                self.progress.advance(count);
-                catalogs
-            })
-            .buffer_unordered(RELEASES_FAN_OUT)
-            .collect::<Vec<_>>();
-        let lookup = |key: LookupKey| async move {
-            let result = Self::lookup_key(sources, &key, vias, candidates).await;
-            self.progress.advance(1);
-            (key, result)
-        };
-        let chains = stream::iter(chains)
-            .map(lookup)
-            .buffer_unordered(CHAIN_FAN_OUT)
-            .collect::<Vec<_>>();
-        let others = stream::iter(others)
-            .map(lookup)
-            .buffer_unordered(LOOKUP_FAN_OUT)
-            .collect::<Vec<_>>();
-        let (groups, chains, others) = tokio::join!(batched, chains, others);
-        let mut results = Catalogs::new();
-        let mut sends = Sends::new();
-        for (key, (result, sent)) in chains
-            .into_iter()
-            .chain(others)
-            .chain(groups.into_iter().flatten())
-        {
-            sends.insert(key.clone(), sent);
-            results.insert(key, result);
-        }
-        (results, sends)
     }
     async fn repositories(&self) -> Result<Vec<String>> {
         // One unreadable entry fails the listing: a silently skipped
@@ -1580,52 +1306,14 @@ impl Engine {
         };
         Ok(repos.into_iter().map(|repo| repo.full_name).collect())
     }
-    async fn tree(&self, repo: &str, sha: &str) -> Result<Vec<Entry>> {
-        // A tree named by SHA cannot change; a cached answer needs no
-        // revalidation, and a later full write reads the same tree from it.
-        Ok(self.github.tree(repo, sha).await?)
-    }
-    /// The repository view for `entries`: the shared selection-and-reading
-    /// engine, its blob reads answered by GitHub batches — one `blobs`
-    /// call per selection and per round of the include chain.
-    async fn repository_view(
+    /// The scan of `repo` at its default branch's head; `texts` keeps the
+    /// texts planning reads.
+    async fn scan(
         &self,
         repo: &str,
-        entries: Vec<Entry>,
-        config: &Config,
-    ) -> Result<repository::View> {
-        let listing = repository::Listing {
-            entries: entries
-                .into_iter()
-                .filter(|entry| entry.kind == "blob")
-                .map(|entry| repository::Entry {
-                    path: entry.path,
-                    sha: Some(entry.sha),
-                    mode: entry.mode,
-                    size: entry.size,
-                })
-                .collect(),
-            hidden: Vec::new(),
-        };
-        let scanner = Scanner::new(config).map_err(Error::Invalid)?;
-        let mut source = Remote {
-            client: &self.github,
-            repo,
-        };
-        repository::view(&mut source, listing, &scanner, config).await
-    }
-    async fn file(&self, repo: &str, sha: &str) -> Result<String> {
-        String::from_utf8(self.blob(repo, sha).await?)
-            .map_err(|_| Error::Invalid("selected file is not UTF-8".into()))
-    }
-    async fn blob(&self, repo: &str, sha: &str) -> Result<Vec<u8>> {
-        self.github
-            .blobs(repo, &[sha.to_owned()])
-            .await?
-            .remove(sha)
-            .ok_or_else(|| Error::Invalid("blob missing from the batch".into()))
-    }
-    async fn scan(&self, repo: &str, override_config: Option<&Config>) -> Result<Work> {
+        override_config: Option<&Config>,
+        texts: bool,
+    ) -> Result<Work> {
         let hint_scope = self.credential_scope(repo);
         let hint = self
             .cache
@@ -1691,22 +1379,32 @@ impl Engine {
                 tree: tree_sha,
                 private,
             },
+            texts,
         )
         .await
     }
     /// The scan of `repo` at a head already read: a server run's comes
     /// from its inventory, so the scan sends no head request of its own.
+    /// `texts` keeps the texts planning reads.
     async fn scan_at(
         &self,
         repo: &str,
         override_config: Option<&Config>,
         head: ScanHead,
+        texts: bool,
     ) -> Result<Work> {
         let mut report = repo_report(repo, Status::Complete, None);
         report.default_branch = Some(head.branch);
         report.commit = Some(head.commit.clone());
         let mut work = self
-            .extract(repo, override_config, report, head.commit, &head.tree)
+            .extract(
+                repo,
+                override_config,
+                report,
+                head.commit,
+                &head.tree,
+                texts,
+            )
             .await?;
         work.private = head.private;
         Ok(work)
@@ -1775,79 +1473,6 @@ impl Engine {
         report.default_branch = Some("local".into());
         Ok(Work::from_extraction(report, config, cached))
     }
-    /// The extraction of `view` with the snapshot it was read from, or the
-    /// view's refusal.
-    async fn extract_view(
-        &self,
-        repo: &str,
-        scanner: Scanner,
-        view: repository::View,
-        config_hash: String,
-    ) -> Result<std::result::Result<Extracted, String>> {
-        let repository::View {
-            paths,
-            files,
-            blobs,
-            unsupported,
-            warnings,
-            refusal,
-        } = view;
-        if let Some(reason) = refusal {
-            return Ok(Err(reason));
-        }
-        let mut extraction = self
-            .extract_files(repo, scanner, files, config_hash)
-            .await?;
-        extraction.skipped.extend(unsupported);
-        extraction.warnings.extend(warnings);
-        let mut snapshot = patchula_update::Snapshot {
-            paths,
-            files: blobs,
-            blobs: BTreeMap::new(),
-            public_only: extraction.public_only.clone(),
-            cargo_cooldowns: extraction.cargo_cooldowns.clone(),
-        };
-        snapshot.keep_read_texts(&extraction.dependencies);
-        Ok(Ok(Extracted {
-            extraction,
-            snapshot,
-        }))
-    }
-    /// The extraction of `files` under the config `config_hash` names.
-    /// Extraction is a function of the config and the files it reads, so a
-    /// checkout or commit that leaves those as they were, whatever else it
-    /// changes, reuses the earlier result without scanning. Unlike a
-    /// commit, the same files recur across releases, so the key carries the
-    /// version as well as the namespace. The repository keeps the newest
-    /// files' extraction only.
-    async fn extract_files(
-        &self,
-        repo: &str,
-        scanner: Scanner,
-        files: patchula_manager::Files,
-        config_hash: String,
-    ) -> Result<Extraction> {
-        let scope = repository_scope(repo);
-        let files_hash = patchula_manager::hash_json(&files)?;
-        if let Some(saved) = self.cache.state::<FileExtraction>(&scope).await?
-            && saved.files_hash == files_hash
-            && saved.config_hash == config_hash
-        {
-            self.extraction_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(saved.extraction);
-        }
-        let extraction = tokio::task::spawn_blocking(move || scanner.extract(&files))
-            .await
-            .map_err(|e| Error::Invalid(e.to_string()))?
-            .map_err(Error::Invalid)?;
-        let saved = FileExtraction {
-            files_hash,
-            config_hash,
-            extraction,
-        };
-        self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.extraction)
-    }
     async fn head(&self, repo: &str, branch: &str) -> Result<model::BranchHead> {
         let mut url = self
             .github
@@ -1859,211 +1484,6 @@ impl Engine {
             .pop_if_empty()
             .push(branch);
         Ok(self.github.get_fresh(url.as_str()).await?)
-    }
-    async fn extract(
-        &self,
-        repo: &str,
-        override_config: Option<&Config>,
-        mut report: Repository,
-        commit: String,
-        tree_sha: &str,
-    ) -> Result<Work> {
-        let mut tree = None;
-        let config = if let Some(config) = override_config {
-            Some(config.clone())
-        } else {
-            if let Some(config) = self.saved_config(repo, &commit).await? {
-                config
-            } else {
-                let entries = self.tree(repo, tree_sha).await?;
-                let path = Some(patchula_config::CONFIG_PATH).filter(|p| {
-                    entries
-                        .iter()
-                        .any(|entry| entry.path == *p && entry.kind == "blob")
-                });
-                let saved = RepoConfig {
-                    commit: commit.clone(),
-                    schema_hash: schema_hash(),
-                    config: if let Some(path) = path {
-                        Some(self.config(repo, path, &entries).await?)
-                    } else {
-                        None
-                    },
-                };
-                self.cache
-                    .set_state(&repository_scope(repo), &saved)
-                    .await?;
-                tree = Some(entries);
-                saved.config
-            }
-        };
-        let Some(config) = config else {
-            report.status = Status::Skipped;
-            report.reason = Some(NO_CONFIG.into());
-            return Ok(Work::empty(report, None));
-        };
-        let config_hash = patchula_manager::hash(&serde_json::to_vec(&config)?);
-        let cached: Extracted =
-            if let Some(cached) = self.saved_extraction(repo, &commit, &config_hash).await? {
-                self.extraction_hits.fetch_add(1, Ordering::Relaxed);
-                cached
-            } else {
-                let scanner = Scanner::new(&config).map_err(Error::Invalid)?;
-                let entries = if let Some(tree) = tree {
-                    tree
-                } else {
-                    self.tree(repo, tree_sha).await?
-                };
-                let view = self.repository_view(repo, entries, &config).await?;
-                let cached = match self
-                    .extract_view(repo, scanner, view, config_hash.clone())
-                    .await?
-                {
-                    Ok(cached) => cached,
-                    Err(reason) => {
-                        report.status = Status::Error;
-                        report.reason = Some(reason);
-                        return Ok(Work::empty(report, Some(config)));
-                    }
-                };
-                let saved = CachedExtraction {
-                    commit,
-                    config_hash,
-                    extracted: cached,
-                };
-                self.cache
-                    .set_state(&repository_scope(repo), &saved)
-                    .await?;
-                saved.extracted
-            };
-        Ok(Work::from_extraction(report, config, cached))
-    }
-    /// The repository's saved config at `commit`: `Some(None)` when it has
-    /// none, `None` when no config is saved for that commit.
-    async fn saved_config(&self, repo: &str, commit: &str) -> Result<Option<Option<Config>>> {
-        Ok(self
-            .cache
-            .state::<RepoConfig>(&repository_scope(repo))
-            .await?
-            .filter(|saved| saved.commit == commit && saved.schema_hash == schema_hash())
-            .map(|saved| saved.config))
-    }
-    /// The repository's saved extraction at `commit` under the config
-    /// `config_hash` names.
-    async fn saved_extraction(
-        &self,
-        repo: &str,
-        commit: &str,
-        config_hash: &str,
-    ) -> Result<Option<Extracted>> {
-        Ok(self
-            .cache
-            .state::<CachedExtraction>(&repository_scope(repo))
-            .await?
-            .filter(|saved| saved.commit == commit && saved.config_hash == config_hash)
-            .map(|saved| saved.extracted))
-    }
-    async fn config(&self, repo: &str, path: &str, entries: &[Entry]) -> Result<Config> {
-        // The config's local-module closure is the config crate's walk; the
-        // module texts it asks for come from the tree's blobs.
-        // Symlinks are never read, as in the view: a linked config module
-        // is missing here, not fetched as the link's target text. A config
-        // reads a few modules, so each is found in the tree as asked rather
-        // than indexing every path.
-        let mut read = |module: &str| {
-            let sha = entries
-                .iter()
-                .find(|entry| {
-                    entry.path == module
-                        && entry.kind == "blob"
-                        && entry.mode != repository::SYMLINK_MODE
-                })
-                .map(|entry| entry.sha.as_str());
-            async move {
-                match sha {
-                    Some(sha) => self
-                        .file(repo, sha)
-                        .await
-                        .map(Some)
-                        .map_err(|error| error.to_string()),
-                    None => Ok(None),
-                }
-            }
-        };
-        let modules = patchula_config::import_files(
-            path,
-            patchula_config::SCHEMA_NAME,
-            patchula_config::SCHEMA,
-            &mut read,
-        )
-        .await
-        .map_err(Error::Invalid)?;
-        let files: BTreeMap<String, String> = modules
-            .into_iter()
-            .map(|(path, text)| (format!("/repo/{path}"), text))
-            .collect();
-        for (path, text) in &files {
-            let path = path.strip_prefix("/repo/").unwrap_or(path);
-            if let Some(kind) = patchula_manager::committed_credentials(path, text) {
-                return Err(Error::Invalid(patchula_manager::credential_reason(
-                    path, &kind,
-                )));
-            }
-        }
-        let path = format!("/repo/{path}");
-        // Evaluation is a function of the modules read, so the same modules
-        // on another commit reuse it. CODE_VERSIONED covers the decoding and
-        // validation the schema text does not.
-        let scope = repository_scope(repo);
-        let files_hash = patchula_manager::hash_json(&(&path, &files))?;
-        if let Some(saved) = self.cache.state::<EvaluatedConfig>(&scope).await?
-            && saved.files_hash == files_hash
-            && saved.schema_hash == schema_hash()
-        {
-            return Ok(saved.config);
-        }
-        let config = tokio::task::spawn_blocking(move || {
-            patchula_config::load_files(&path, files).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| Error::Invalid(e.to_string()))?
-        .map_err(Error::Invalid)?;
-        let saved = EvaluatedConfig {
-            files_hash,
-            schema_hash: schema_hash(),
-            config,
-        };
-        self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.config)
-    }
-}
-/// The remote side of a repository view: each read is one `blobs` batch
-/// over the round's entries, answered in their order.
-struct Remote<'a> {
-    client: &'a Github,
-    repo: &'a str,
-}
-
-impl repository::Source for Remote<'_> {
-    async fn read(&mut self, entries: &[repository::Entry]) -> repository::Contents {
-        // Sizes let the client read large blobs raw and bound its batches.
-        let items: Vec<(String, Option<u64>)> = entries
-            .iter()
-            .filter_map(|entry| entry.sha.clone().map(|sha| (sha, entry.size)))
-            .collect();
-        let contents = self.client.blobs_sized(self.repo, &items).await?;
-        let mut out = Vec::with_capacity(entries.len());
-        let mut missing = false;
-        for entry in entries {
-            match contents.get(entry.sha.as_deref().unwrap_or_default()) {
-                Some(bytes) => out.push(Ok(bytes.clone())),
-                None => missing = true,
-            }
-        }
-        if missing {
-            return Err(Error::Invalid("blob missing from the batch".into()));
-        }
-        Ok(out)
     }
 }
 /// `Runner::flake_prefetch` as the datasource's `Flakes`: the tool crate
@@ -2196,17 +1616,6 @@ mod tests {
     use super::*;
     use patchula_http::{Exchange, Transport};
 
-    /// Forge tag catalogs run in their own fan-out; registry keys don't.
-    #[test]
-    fn forge_tag_catalogs_are_chained() {
-        let key = |source, name: &str| (false, PackageId::public(source, name), MiseAccess::Run);
-        assert!(chained(&key(Source::GithubTags, "actions/checkout")));
-        assert!(chained(&key(Source::GithubReleases, "cli/cli")));
-        assert!(chained(&key(Source::ForgeTags, "codeberg.org/o/r")));
-        assert!(!chained(&key(Source::Npm, "a")));
-        assert!(!chained(&key(Source::Crates, "serde")));
-    }
-
     struct Never;
     impl Transport for Never {
         fn send(&self, _: reqwest::Request) -> Exchange<'_> {
@@ -2329,7 +1738,7 @@ mod tests {
                 Ok(patchula_http::Response {
                     status: reqwest::StatusCode::OK,
                     headers: reqwest::header::HeaderMap::new(),
-                    body: b"{}".to_vec(),
+                    body: b"{}".to_vec().into(),
                     stale: None,
                 })
             })
@@ -2370,55 +1779,136 @@ mod tests {
         assert!(two_writes(12).await < std::time::Duration::from_secs(1));
     }
 
-    /// An extraction one release writes is read by the next: the
-    /// namespace carries the guarded version and no build stamp. One
-    /// written under the previous version — what the parity guard's bump
-    /// produces — is missed.
+    /// A read-only lookup keeps no dependency file's text, only the texts
+    /// lookup reads (`actions.lock` and its workflows), and reports and
+    /// plans the controls a run's lookup does; a dry run keeps every text
+    /// and still diffs the manifest.
     #[tokio::test]
-    async fn a_saved_extraction_survives_a_release() {
-        #[derive(Serialize, Deserialize)]
-        struct OldFiles(Extraction);
-        impl State for OldFiles {
-            const NAMESPACE: &'static str = "files";
-            const VERSION: u32 = FileExtraction::VERSION - 1;
-            type Scope = patchula_cache::RepositoryScope;
+    async fn a_lookup_drops_dependency_texts_a_run_plans_from() {
+        struct Npm;
+        impl Transport for Npm {
+            fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+                let npm = request.url().host_str() == Some("registry.npmjs.org");
+                Box::pin(async move {
+                    let body = serde_json::json!({
+                        "dist-tags": {"latest": "2.0.0"},
+                        "versions": {"1.0.0": {}, "2.0.0": {}},
+                    });
+                    Ok(patchula_http::Response {
+                        status: if npm {
+                            reqwest::StatusCode::OK
+                        } else {
+                            reqwest::StatusCode::NOT_FOUND
+                        },
+                        headers: Default::default(),
+                        body: if npm {
+                            serde_json::to_vec(&body).unwrap().into()
+                        } else {
+                            Default::default()
+                        },
+                        stale: None,
+                    })
+                })
+            }
         }
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cache.sqlite");
-        let scope = repository_scope("a/b");
-        let cache = Cache::open(&path, patchula_cache::Options::default())
+        const WORKFLOW: &str = ".github/workflows/ci.yml";
+        const LOCK: &str = patchula_manager::roles::ACTIONS_LOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        for (path, text) in [
+            (
+                "patchula.pkl",
+                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\n",
+            ),
+            (
+                "package.json",
+                "{\n  \"dependencies\": {\"fixture\": \"1.0.0\"}\n}\n",
+            ),
+            (
+                WORKFLOW,
+                "name: ci\non: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4.3.0\n",
+            ),
+            (
+                LOCK,
+                "version: 'v0.0.3'\nworkflows:\n    '.github/workflows/ci.yml':\n        - 'actions/checkout@v4.3.0'\n",
+            ),
+        ] {
+            let path = tree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let engine = Engine::with_transport(
+            "offline",
+            Cache::open(":memory:", Default::default()).await.unwrap(),
+            4,
+            Arc::new(Npm),
+        )
+        .unwrap()
+        .with_versions_host(false);
+        let options = || Options {
+            local: Some(tree.clone()),
+            ..Options::default()
+        };
+        let now: chrono::DateTime<chrono::Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
+        let (_, mut looked) = engine
+            .lookup_work_at(options(), now, false, false, false)
             .await
             .unwrap();
-        cache
-            .set_state(
-                &scope,
-                &FileExtraction {
-                    files_hash: "f".into(),
-                    config_hash: "c".into(),
-                    extraction: Extraction {
-                        warnings: vec![Warning::new(Scope::Run, "current")],
-                        ..Extraction::default()
-                    },
-                },
-            )
+        let (_, mut planned) = engine
+            .lookup_work_at(options(), now, false, false, true)
             .await
             .unwrap();
-        cache
-            .set_state(&scope, &OldFiles(Extraction::default()))
-            .await
-            .unwrap();
-        drop(cache);
-        let next = Cache::open(&path, patchula_cache::Options::default())
-            .await
-            .unwrap();
-        let saved = next
-            .state::<FileExtraction>(&scope)
-            .await
-            .unwrap()
-            .expect("the current version's entry is read back");
+        let (looked, planned) = (looked.remove(0), planned.remove(0));
         assert_eq!(
-            saved.extraction.warnings,
-            [Warning::new(Scope::Run, "current")]
+            looked.report.status,
+            Status::Complete,
+            "{:?}",
+            looked.report
+        );
+
+        let texts = |work: &Work| work.snapshot.files.keys().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(
+            texts(&looked),
+            BTreeSet::from([LOCK.to_owned(), WORKFLOW.to_owned()])
+        );
+        assert!(looked.snapshot.blobs.contains_key("package.json"));
+        assert!(texts(&planned).contains("package.json"));
+        for work in [&looked, &planned] {
+            assert_eq!(
+                patchula_update::actions_locked_workflows(&work.snapshot),
+                BTreeSet::from([WORKFLOW.to_owned()])
+            );
+        }
+        assert_eq!(looked.report, planned.report);
+        let controls = |work: &Work| {
+            let dependencies: Vec<&Dependency> = work
+                .dependencies
+                .iter()
+                .map(|dep| &dep.dependency)
+                .collect();
+            patchula_update::plan_controls(
+                &work.report,
+                work.config.as_ref().unwrap(),
+                &dependencies,
+                &work.snapshot,
+                false,
+            )
+            .unwrap()
+        };
+        let looked_controls = controls(&looked);
+        assert!(!looked_controls.is_empty());
+        assert_eq!(looked_controls, controls(&planned));
+
+        let dry = engine.run_at(options(), true, false, now).await.unwrap();
+        let branches = &dry.actions.unwrap().branches;
+        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert_eq!(branches[0].files[0].path, "package.json");
+        assert!(
+            branches[0].files[0]
+                .diff
+                .contains("+  \"dependencies\": {\"fixture\": \"2.0.0\"}"),
+            "{:?}",
+            branches[0].files[0]
         );
     }
 }

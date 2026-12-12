@@ -4,14 +4,14 @@
 //! returns its updates to individual PRs.
 use crate::error::PlanError;
 use crate::markers;
-use crate::{Change, Inventory, Plan, Snapshot, pull_requests};
+use crate::{Change, Inventory, Plan, Planning, pull_requests};
 use futures_util::stream::{self, StreamExt};
-use patchula_config::{Config, Registry};
+use patchula_config::Registry;
 use patchula_github::{
     Client,
     model::{GitCommit, TreeEntry},
 };
-use patchula_manager::Dependency;
+
 use patchula_report::Repository;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -321,16 +321,14 @@ pub async fn apply(
     client: &Client,
     plans: &mut Vec<Plan>,
     repository: &Repository,
-    config: &Config,
-    dependencies: &[Dependency],
-    snapshot: &Snapshot,
+    planning: &Planning<'_>,
     inventory: &Inventory,
     dashboard_batch: &BTreeSet<String>,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<BTreeSet<String>, PlanError> {
-    let name = crate::branch_name(&config.prs.branch, LABEL)?;
+    let name = crate::branch_name(&planning.evaluator.config().prs.branch, LABEL)?;
     let prs = inventory.pull_requests(&repository.repository);
     let mut items = items(
         &prs,
@@ -460,9 +458,7 @@ pub async fn apply(
     apply_items(
         plans,
         repository,
-        config,
-        dependencies,
-        snapshot,
+        planning,
         items,
         allow_pending,
         since,
@@ -470,28 +466,17 @@ pub async fn apply(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_items(
     plans: &mut Vec<Plan>,
     repository: &Repository,
-    config: &Config,
-    dependencies: &[Dependency],
-    snapshot: &Snapshot,
+    planning: &Planning<'_>,
     items: Vec<Item>,
     allow_pending: bool,
     since: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<BTreeSet<String>, PlanError> {
-    let Some(plan) = crate::plan::batch_plan(
-        repository,
-        config,
-        dependencies,
-        snapshot,
-        items,
-        allow_pending,
-        since,
-        now,
-    )?
+    let Some(plan) =
+        crate::plan::batch_plan(repository, planning, items, allow_pending, since, now)?
     else {
         return Ok(BTreeSet::new());
     };
@@ -548,6 +533,8 @@ pub(crate) fn render(items: &[Item]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Snapshot;
+    use patchula_manager::Dependency;
     use serde_json::json;
 
     fn change(package: &str, value: &str) -> Change {
@@ -876,7 +863,8 @@ mod tests {
             source: patchula_words::Source::Npm,
             scheme: patchula_words::Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
         };
         let repository: Repository = serde_json::from_value(json!({
@@ -921,9 +909,7 @@ mod tests {
         let error = apply_items(
             &mut plans,
             &repository,
-            &config,
-            &[dep],
-            &snapshot,
+            &Planning::new(&config, &[&dep], &snapshot).unwrap(),
             items,
             true,
             None,

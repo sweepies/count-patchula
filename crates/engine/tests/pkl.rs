@@ -290,7 +290,7 @@ async fn a_pkl_package_with_a_registry_is_refused_not_read_publicly() {
                 Ok(Response {
                     status: reqwest::StatusCode::NOT_FOUND,
                     headers: Default::default(),
-                    body: Vec::new(),
+                    body: Default::default(),
                     stale: None,
                 })
             })

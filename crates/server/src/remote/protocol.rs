@@ -68,8 +68,12 @@ pub struct RejectBody {
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum JobStatus {
     Running,
-    Complete { report: patchula_report::Report },
-    Failed { error: String },
+    Complete {
+        report: std::sync::Arc<patchula_report::Report>,
+    },
+    Failed {
+        error: String,
+    },
 }
 
 /// Why a status body could not be read.
@@ -92,7 +96,7 @@ impl JobStatus {
                 let bytes =
                     serde_json::to_vec(&value["report"]).map_err(|_| StatusError::Unknown)?;
                 Ok(Self::Complete {
-                    report: patchula_report::Report::from_json(&bytes)?,
+                    report: std::sync::Arc::new(patchula_report::Report::from_json(&bytes)?),
                 })
             }
             Some("failed") => Ok(Self::Failed {
@@ -164,7 +168,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(JobStatus::Complete {
-                report: report.clone(),
+                report: std::sync::Arc::new(report.clone()),
             })
             .unwrap(),
             json!({"status": "complete", "report": report})

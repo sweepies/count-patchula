@@ -580,7 +580,7 @@ impl Runner {
         let base = context
             .baseline
             .get(&join(context.directory, lock))
-            .map(|file| file.content.as_str());
+            .map(|file| file.content.as_ref());
         if let Some(base) = base
             && without_timestamp(base).is_some_and(|base| Some(base) == without_timestamp(written))
         {

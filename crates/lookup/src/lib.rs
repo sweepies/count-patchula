@@ -1,12 +1,14 @@
 //! Ordered repository policy evaluated over looked-up, batch-shared catalogs.
 #![forbid(unsafe_code)]
 mod advisories;
+mod catalog;
 pub use advisories::{advisory_query, affects, fixes, report_advisories};
 pub mod images;
+mod pins;
 mod repository;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use patchula_config::{Config, Filter, Policy};
-use patchula_datasource::{Candidates, Catalog, Version};
+use patchula_datasource::{Candidates, Catalog, Published, Version};
 use patchula_manager::{Dependency, Range, ShortTags, Written};
 use patchula_report::{HeldBack, ReleaseAge, Update as Proposal, UpdatePolicy};
 use patchula_versioning::{Ecosystem, Parsed};
@@ -38,7 +40,55 @@ pub struct Evaluation {
     /// without catalog evidence, when evaluation scanned every release and
     /// read every class's policy; `None` leaves the caller to ask.
     pub lookup_evidence: Option<patchula_report::LookupEvidence>,
+    /// For a commit pin with a version comment, the tag its commit was
+    /// named by in the catalog, as the catalog spells it: the engine checks
+    /// the pin against that tag's commit. `None` when evaluation named no
+    /// tag, and for a pin without a comment, which its tag names by
+    /// definition.
+    pub current_tag: Option<String>,
+    /// What evaluation found wrong without failing, such as a version
+    /// comment that names another release than its pin.
+    pub warnings: Vec<String>,
 }
+
+/// Evaluation either finishes, needs another round of release dates, or fails.
+/// Only a finished evaluation can carry proposals or evidence.
+pub type EvaluationResult = std::result::Result<Evaluation, EvaluationError>;
+
+impl Evaluation {
+    /// The settle pass combines requests across evaluations. A policy
+    /// failure needs no dates and is reported by the final pass.
+    pub fn dates_wanted(result: EvaluationResult) -> Option<std::collections::BTreeSet<String>> {
+        match result {
+            Err(EvaluationError::NeedsDates(versions)) => Some(versions),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EvaluationError {
+    NeedsDates(std::collections::BTreeSet<String>),
+    Invalid(String),
+}
+
+impl From<String> for EvaluationError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl std::fmt::Display for EvaluationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsDates(_) => f.write_str(
+                "release dates the policy reads were not all read, so nothing is proposed",
+            ),
+            Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NotProposed {
     pub version: String,
@@ -63,6 +113,10 @@ pub struct Evaluator {
     groups: repository::Groups,
     /// `dep.extract` patterns, compiled once per distinct pattern.
     extractors: std::sync::Mutex<std::collections::BTreeMap<String, Result<Regex>>>,
+    /// The update policies proposals carry, one shared value per distinct
+    /// effective policy: a repository's rules give its many proposals a
+    /// few policies.
+    policies: std::sync::Mutex<Vec<std::sync::Arc<UpdatePolicy>>>,
 }
 /// The advisories affecting a dependency's current version, with the query
 /// that found them.
@@ -178,6 +232,72 @@ impl Evaluator {
         cache.insert(pattern.to_owned(), compiled.clone());
         compiled.map(Some)
     }
+    /// A proposal under `policy`, carrying the shared value of its update
+    /// policy.
+    fn proposal(
+        &self,
+        value: Option<String>,
+        version: Option<String>,
+        digest: Option<String>,
+        update: Update,
+        policy: &Policy,
+    ) -> Proposal {
+        Proposal {
+            new_value: value,
+            new_version: version,
+            new_digest: digest,
+            update_type: update,
+            group: policy.group.clone().filter(|g| !g.is_empty()),
+            policy: Some(self.update_policy(policy)),
+            release_age: None,
+            fixes: Vec::new(),
+            image: None,
+            cooldown: None,
+        }
+    }
+    /// The shared update policy `policy` gives a proposal, made on first
+    /// use.
+    fn update_policy(&self, policy: &Policy) -> std::sync::Arc<UpdatePolicy> {
+        let same = |shared: &UpdatePolicy| {
+            let UpdatePolicy {
+                versions,
+                channel,
+                wait_hours,
+                windows,
+                merge,
+                labels,
+                commit_prefix,
+                release_notes,
+                body_notes,
+            } = shared;
+            *versions == Some(policy.versions)
+                && *channel == Some(policy.channel)
+                && *wait_hours == policy.wait_hours
+                && *windows == policy.windows
+                && *merge == policy.merge
+                && *labels == policy.labels
+                && *commit_prefix == policy.commit_prefix
+                && *release_notes == policy.release_notes
+                && *body_notes == policy.body_notes
+        };
+        let mut policies = self.policies.lock().expect("update policies");
+        if let Some(shared) = policies.iter().find(|shared| same(shared)) {
+            return shared.clone();
+        }
+        let shared = std::sync::Arc::new(UpdatePolicy {
+            versions: Some(policy.versions),
+            channel: Some(policy.channel),
+            wait_hours: policy.wait_hours,
+            windows: policy.windows.clone(),
+            merge: policy.merge,
+            labels: policy.labels.clone(),
+            commit_prefix: policy.commit_prefix.clone(),
+            release_notes: policy.release_notes,
+            body_notes: policy.body_notes.clone(),
+        });
+        policies.push(shared.clone());
+        shared
+    }
     pub fn lookup_evidence(
         &self,
         dep: &Dependency,
@@ -211,12 +331,17 @@ impl Evaluator {
             catalog: None,
         })
     }
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn new(config: &Config, context: Context<'_>) -> Result<Self> {
         let mut evaluator = Self {
             config: config.clone(),
             locked_workflows: context.locked_workflows,
             groups: Default::default(),
             extractors: Default::default(),
+            policies: Default::default(),
         };
         let groups = repository::Groups::collect(context.dependencies, |dep, kind| {
             evaluator
@@ -293,10 +418,7 @@ impl Evaluator {
         // A commit pin without a version comment is looked up to find the
         // tag at its commit.
         if dep.proposing().unversioned.looked_up {
-            return unnamed_pin(dep)
-                || Ecosystem::Loose
-                    .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-                    .is_ok();
+            return unnamed_pin(dep) || Ecosystem::Loose.parse(ref_version(dep)).is_ok();
         }
         true
     }
@@ -345,9 +467,7 @@ impl Evaluator {
         dep.proposing().pin.commit
             && dep.source == Source::ForgeTags
             && !(dep.digest.is_some() && dep.resolved.is_none())
-            && Ecosystem::Loose
-                .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-                .is_ok()
+            && Ecosystem::Loose.parse(ref_version(dep)).is_ok()
             && self.digest_policy_applies(dep)
     }
     /// The policy for one update of `dep`: defaults, then rules, then the
@@ -431,27 +551,15 @@ impl Evaluator {
         });
         Ok(effective)
     }
-    /// Whether a dependency gets no new pin: a step-level action whose
-    /// workflow is one `actions.lock` lists, so the owner's plain `gh
-    /// actions-lock` would unpin what the Count pinned (the lock does not
-    /// cover `jobs.<id>.uses`, so reusable workflows keep pinning), or an
-    /// image whose form has no digest field its tool reads. An existing
-    /// pin still moves with its update.
+    /// Whether a step-level action gets no new SHA pin: its workflow is
+    /// one `actions.lock` lists, so the owner's plain `gh actions-lock`
+    /// would unpin what the Count pinned. An existing pin still moves
+    /// with its update, and the lock does not cover `jobs.<id>.uses`,
+    /// so reusable workflows keep pinning.
     fn pin_suppressed(&self, dep: &Dependency) -> bool {
         dep.digest.is_none()
-            && (dep.kind == DependencyKind::Action && self.locked_workflows.contains(&dep.file)
-                || dep.form.unpinnable().is_some())
-    }
-    /// Why `dep` is not pinned to the digest its policy asks for: its form
-    /// has no digest field the tool reading it would read.
-    pub fn unpinnable<'d>(&self, dep: &'d Dependency) -> Option<&'d str> {
-        let reason = dep.form.unpinnable()?;
-        (dep.digest.is_none()
-            && !self.ignored(dep)
-            && self
-                .effective(dep, Update::Pin)
-                .is_ok_and(|effective| effective.policy.active && effective.digest))
-        .then_some(reason)
+            && dep.kind == DependencyKind::Action
+            && self.locked_workflows.contains(&dep.file)
     }
     /// Whether a proposal for `dep` needs the target's digest: when digests
     /// are on for it, or always for a checksum the declaration pins.
@@ -488,7 +596,7 @@ impl Evaluator {
         {
             return Ok(false);
         }
-        let secured = proposal(None, None, None, Update::Digest, &effective.policy);
+        let secured = self.proposal(None, None, None, Update::Digest, &effective.policy);
         update.policy = secured.policy;
         update.group = secured.group;
         Ok(true)
@@ -531,7 +639,7 @@ impl Evaluator {
         let Some((update, effective)) = self.digest_effective(dep)? else {
             return Ok(None);
         };
-        Ok(Some(proposal(
+        Ok(Some(self.proposal(
             dep.resolved.clone().or_else(|| Some(dep.current.clone())),
             dep.resolved.clone(),
             Some(new_digest.into()),
@@ -551,6 +659,14 @@ impl Evaluator {
         if dep.proposing().pin.commit
             && let Some(catalog) = catalog
         {
+            // The digest is the tag's the pin is named by, which may not be
+            // the comment's (`pins::name`): the edit writes the comment for
+            // it, so a stale one is corrected by the move.
+            if let Some(comment) = dep.resolved.as_deref()
+                && let Ok(Some(named)) = pins::name(dep, catalog)
+            {
+                proposal.new_value = Some(named.written(Some(comment), &named.tag));
+            }
             let mut target = dep.clone();
             target.digest = Some(new_digest.into());
             if let Some(version) = self.resolved_current_version(&target, catalog)? {
@@ -600,9 +716,13 @@ impl Evaluator {
     /// strictest effective wait the rules give the repository's crates.io
     /// dependencies, over every update class. A rule error is the error,
     /// named for its dependency, never a wait of 0.
-    pub fn lockfile_wait_hours(&self, deps: &[Dependency]) -> Result<u32> {
+    pub fn lockfile_wait_hours(&self, deps: &[&Dependency]) -> Result<u32> {
         let mut strictest = 0;
-        for dep in deps.iter().filter(|dep| dep.source == Source::Crates) {
+        for dep in deps
+            .iter()
+            .copied()
+            .filter(|dep| dep.source == Source::Crates)
+        {
             for kind in Update::ALL.iter().copied() {
                 let effective = self
                     .effective(dep, kind)
@@ -644,7 +764,7 @@ impl Evaluator {
         advisories: Advisories<'_>,
         catalog: Option<&Catalog>,
         now: DateTime<Utc>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         let (query, found) = advisories;
         if !dep.proposing().lock.transitive_movable || self.ignored(dep) {
             return Ok(Evaluation::default());
@@ -688,15 +808,20 @@ impl Evaluator {
                 .iter()
                 .find(|version| version.version == target)
         });
+        if let Some(version) = released.filter(|version| version.pending) {
+            return Err(EvaluationError::NeedsDates(
+                [version.version.clone()].into(),
+            ));
+        }
         // The fix answers to `security.apply`'s wait as a direct target does
         // to its own, so the proposal and Cargo's `deny` agree instead of the
         // branch failing each run until the fix ages.
         let wait = effective.policy.wait_hours;
         if wait > 0
             && let Some(version) = released
-            && let Some(published_at) = version.published_at.as_deref()
+            && let Some(published) = version.published_at
         {
-            let published = published(version, published_at)?;
+            let published = published.at();
             let until = eligible_at(published, wait);
             if until > now {
                 return Ok(Evaluation {
@@ -714,18 +839,15 @@ impl Evaluator {
                 });
             }
         }
-        let mut update = proposal(None, Some(target.clone()), None, kind, &effective.policy);
+        let mut update = self.proposal(None, Some(target.clone()), None, kind, &effective.policy);
         update.fixes = fixes;
         // The runner moves the transitive package by Cargo's own resolve:
         // `allow` waives the check for every crate the resolve touches, so
         // the fix is marked only when the catalog dates its target inside
         // the repository's cooldown, like the direct-fix paths. A target
         // the catalog cannot date is denied like any other release.
-        update.cooldown = inside_cooldown(
-            dep,
-            released.and_then(|version| version.published_at.as_deref()),
-            now,
-        );
+        update.cooldown =
+            inside_cooldown(dep, released.and_then(|version| version.published_at), now);
         Ok(Evaluation {
             updates: vec![update],
             ..Default::default()
@@ -740,7 +862,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         advisories: Option<Advisories<'_>>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         // Parsed once: `fixes` is asked about every candidate version.
         let fix_index =
             advisories.map(|(query, found)| crate::advisories::Fixes::new(dep, query, found));
@@ -761,7 +883,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         self.evaluate_fixing(dep, catalog, now, overrides, fixes)
     }
     /// [`Self::evaluate_with`], with `fixes` naming the advisories each
@@ -773,7 +895,7 @@ impl Evaluator {
         now: DateTime<Utc>,
         overrides: &std::collections::BTreeSet<(String, String)>,
         fixes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Evaluation> {
+    ) -> EvaluationResult {
         let proposing = dep.proposing();
         if self.ignored(dep) {
             return Ok(Evaluation::default());
@@ -784,641 +906,96 @@ impl Evaluator {
         if dep.kind == DependencyKind::Transitive {
             return Ok(Evaluation::default());
         }
-        // A commit pin without a version comment is evaluated as the tag
-        // its commit carries, as if its comment named that tag; the edit
-        // then writes the comment.
-        if unnamed_pin(dep) {
-            let tag = pinned_tag(dep, catalog)?;
-            let named = Dependency {
-                current: tag.clone(),
-                resolved: Some(tag),
-                ..dep.clone()
+        // A commit pin is evaluated as the tag its commit carries, within
+        // the tag family the pin's releases are tagged in (`pins::name`);
+        // the edit writes its version comment.
+        if proposing.pin.commit && dep.digest.is_some() {
+            return match pins::name(dep, catalog)? {
+                Some(named) => self.evaluate_named(dep, &named, catalog, now, overrides, fixes),
+                None => Ok(Evaluation {
+                    current_tag: dep.resolved.clone(),
+                    ..self.evaluate_catalog(dep, catalog, now, overrides, fixes)?
+                }),
             };
-            return self.evaluate_fixing(&named, catalog, now, overrides, fixes);
         }
-        let scheme = Ecosystem::of(dep.scheme, dep.source);
-        let mut held_back = Vec::new();
-        let mut not_proposed = Vec::new();
-        // Releases held because their source could not be asked for a date.
-        let mut unread: Vec<(String, Update)> = Vec::new();
-        let mut eligible = |version: &Version,
-                            selected: &str,
-                            kind: Update,
-                            effective: &Effective<'_>|
-         -> Result<bool> {
-            if effective.policy.channel == ReleaseChannel::Lts {
-                let lts = catalog
-                    .dist_tags
-                    .get("lts")
-                    .and_then(|v| scheme.parse(v).ok())
-                    .ok_or_else(|| "catalog has no LTS channel evidence".to_owned())?;
-                if !scheme
-                    .parse(selected)
-                    .is_ok_and(|v| v.0.major == lts.0.major)
-                {
-                    return Ok(false);
-                }
-            }
-            // The gate chooses proposals; it never removes extracted/current releases.
-            // A dashboard tick narrows the wait to a committed cooldown's:
-            // what the repository commits, the Count cannot waive.
-            let gated = overrides.contains(&(selected.into(), kind.to_string()));
-            let wait = if gated {
-                effective.floor.as_ref().map_or(0, |(_, c)| c.hours)
-            } else {
-                effective.policy.wait_hours
-            };
-            // An unchecked release's date is unknown, not absent: it waits
-            // until a lookup reads it, never skips the wait.
-            if version.unchecked && wait > 0 {
-                unread.push((selected.into(), kind));
-                return Ok(false);
-            }
-            let Some(published_at) = version.published_at.as_deref().filter(|_| wait > 0) else {
-                return Ok(true);
-            };
-            let published = published(version, published_at)?;
-            let until = eligible_at(published, wait);
-            if until <= now {
-                return Ok(true);
-            }
-            held_back.push(HeldBack {
-                version: selected.into(),
-                versions: vec![selected.into()],
-                update_type: kind,
-                published_at: timestamp(published),
-                eligible_at: timestamp(until),
-                target_eligible_at: Some(timestamp(until)),
-                // A hold reports the cooldown only when the floor decides
-                // the wait: always once ticked, otherwise when the cooldown
-                // is the longer of the two.
-                cooldown: effective
-                    .floor
-                    .as_ref()
-                    .filter(|(rules, cooldown)| gated || cooldown.hours >= *rules)
-                    .map(|(_, cooldown)| patchula_report::Cooldown {
-                        hours: cooldown.hours,
-                        file: cooldown.file.clone(),
-                    }),
-            });
-            Ok(false)
+        self.evaluate_catalog(dep, catalog, now, overrides, fixes)
+    }
+    /// [`Self::evaluate_catalog`] of the commit pin `dep` as `named`, the
+    /// tag its commit carries: over that tag's family, with each proposal
+    /// naming its target tag as the catalog spells it and writing the
+    /// comment as the pin's own is spelled.
+    fn evaluate_named(
+        &self,
+        dep: &Dependency,
+        named: &pins::Named,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> EvaluationResult {
+        let target = Dependency {
+            current: named.tag.clone(),
+            resolved: Some(named.tag.clone()),
+            ..dep.clone()
         };
-        // A flake input follows whatever its reference resolves to now, so its
-        // only update is a new locked revision, dated by that commit.
-        if dep.source == Source::Nix {
-            let effective = self.effective(dep, Update::Digest)?;
-            let Some((version, digest)) = catalog
-                .versions
-                .first()
-                .and_then(|v| Some((v, v.digest.clone()?)))
-                .filter(|(_, digest)| {
-                    effective.policy.active && dep.digest.as_deref() != Some(digest)
-                })
-            else {
-                return Ok(Evaluation::default());
-            };
-            if !eligible(version, &digest, Update::Digest, &effective)? {
-                return Ok(Evaluation {
-                    updates: Vec::new(),
-                    held_back,
-                    ..Default::default()
-                });
-            }
-            let mut update = proposal(None, None, Some(digest), Update::Digest, &effective.policy);
-            update.release_age = release_age(version, now);
-            return Ok(Evaluation {
-                updates: vec![update],
-                held_back,
-                ..Default::default()
-            });
-        }
-        let extractor = self.extractor(dep)?;
-        let normalize =
-            |text: &str| -> Option<String> { extracted(extractor.as_ref(), text).map(Into::into) };
-        let resolved = self.resolved_current_version(dep, catalog)?;
-        let current = resolved
-            .as_deref()
-            .or(dep.resolved.as_deref())
-            .unwrap_or(&dep.current);
-        let current = normalize(current).unwrap_or_else(|| current.into());
-        // Dist-tags and mise's latest are intentionally floating values. Exact
-        // policy can pin them without pretending a resolved version was known.
-        let latest = if dep.kind == DependencyKind::Tool && dep.current == "latest" {
-            self.latest_target(dep, catalog, scheme, &normalize)?
-        } else {
-            None
-        };
-        let tag_target = catalog
-            .dist_tags
-            .get(&dep.current)
-            .and_then(|v| normalize(v))
-            .or(latest);
-        if let Some(target) = tag_target {
-            let effective = self.effective(dep, Update::Pin)?;
-            if effective.policy.active
-                && effective.policy.versions == VersionPolicy::Exact
-                && permitted_matches(effective.permitted, scheme, &target)?
-            {
-                let ceiling = scheme.parse(&target).map_err(|e| e.to_string())?;
-                let mut candidates: Vec<_> = catalog
-                    .versions
-                    .iter()
-                    .filter(|v| !v.yanked && !v.deprecated)
-                    .filter_map(|v| {
-                        Some((
-                            v,
-                            normalize(&v.version)?,
-                            scheme.parse(&normalize(&v.version)?).ok()?,
-                        ))
-                    })
-                    .filter(|(v, _, p)| {
-                        scheme.order(p, &ceiling) != Ordering::Greater
-                            && (!prerelease(p, v) || !ceiling.0.pre.is_empty())
-                    })
-                    .collect();
-                candidates.sort_by(|a, b| candidate_order(scheme, &b.2, b.0, &a.2, a.0));
-                let mut selected = None;
-                for (version, value, _) in candidates {
-                    if !permitted_matches(effective.permitted, scheme, &value)? {
-                        continue;
-                    }
-                    if eligible(version, &value, Update::Pin, &effective)? {
-                        selected = Some((version, value));
-                        break;
-                    }
-                }
-                let Some((version, target)) = selected else {
-                    return Ok(Evaluation {
-                        updates: Vec::new(),
-                        held_back: summarize(held_back, scheme),
-                        resolved_current: Some(resolved),
-                        ..Default::default()
-                    });
-                };
-                let mut update = proposal(
-                    Some(
-                        scheme
-                            .new_range(&dep.current, &target, VersionPolicy::Exact)
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    Some(target),
-                    None,
-                    Update::Pin,
-                    &effective.policy,
-                );
-                update.release_age = release_age(version, now);
-                return Ok(Evaluation {
-                    updates: vec![update],
-                    held_back: summarize(held_back, scheme),
-                    resolved_current: Some(resolved),
-                    ..Default::default()
-                });
-            }
-            return Ok(Evaluation {
-                resolved_current: Some(resolved),
-                ..Default::default()
-            });
-        }
-        let baseline = scheme
-            .parse(&current)
-            .ok()
-            .or_else(|| scheme.floor(&dep.current, &current));
-        // Branch and opaque refs are preserved. Their digest is proposed through
-        // digest_proposal after the engine resolves that same ref.
-        if baseline.is_none() && (proposing.unversioned.opaque || scheme == Ecosystem::Docker) {
-            return Ok(Evaluation {
-                resolved_current: Some(resolved),
-                ..Default::default()
-            });
-        }
-        let baseline = baseline
-            .or_else(|| {
-                catalog
-                    .dist_tags
-                    .get(&dep.current)
-                    .and_then(|v| scheme.parse(v).ok())
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{}: cannot classify current value {}",
-                    dep.name, dep.current
-                )
-            })?;
-        // The current version is a prerelease by its syntax, or because its
-        // source marks it one.
-        let current_prerelease = !baseline.0.pre.is_empty()
-            || catalog.versions.iter().any(|v| {
-                v.prerelease && normalize(&v.version).as_deref() == Some(current.as_str())
-            });
-        let policies = [Update::Major, Update::Minor, Update::Patch, Update::Pin]
-            .into_iter()
-            .map(|kind| self.effective(dep, kind).map(|effective| (kind, effective)))
-            .collect::<Result<Vec<_>>>()?;
-        let pinned = &policies
+        let family = named.view.as_ref().unwrap_or(catalog);
+        let prefix = &named.prefix;
+        // The dashboard overrides name the catalog's tags, as the held
+        // releases this evaluation reports do; the family's lack the prefix.
+        let overrides = overrides
             .iter()
-            .find(|(kind, _)| *kind == Update::Pin)
-            .expect("Pin is among the policies")
-            .1;
-        let secured = policies
-            .iter()
-            .cloned()
-            .map(|(kind, effective)| (kind, self.secured(effective)))
-            .collect::<Vec<_>>();
-        // The lowest fix answers to neither `permitted` nor `channel`.
-        let unfiltered = secured
-            .iter()
-            .cloned()
-            .map(|(kind, mut effective)| {
-                effective.permitted = None;
-                effective.policy.channel = patchula_words::ReleaseChannel::Stable;
-                (kind, effective)
-            })
-            .collect::<Vec<_>>();
-        let mut fix_candidates: Vec<(Parsed, &Version, String, Update, usize)> = Vec::new();
-        let mut best: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> =
-            Vec::with_capacity(3);
-        // Eligible releases a track's best displaced, kept in case its declaration
-        // cannot be rewritten for the best one.
-        let mut alternates: Vec<(Parsed, &Version, String, Update, &Effective<'_>)> = Vec::new();
-        // `lookup_evidence`'s rejected releases, gathered in the same pass:
-        // it compares against the declared current version, not `baseline`.
-        let evidence_baseline = scheme
-            .parse(dep.resolved.as_deref().unwrap_or(&dep.current))
-            .ok();
-        let mut rejected = Vec::new();
-        for version in &catalog.versions {
-            if version.yanked || version.deprecated {
-                if let Some(value) = extracted(extractor.as_ref(), &version.version)
-                    && let Some(baseline) = &evidence_baseline
-                    && scheme
-                        .parse(value)
-                        .is_ok_and(|v| scheme.order(&v, baseline).is_gt())
-                {
-                    rejected.push(rejected_version(version, value));
-                }
-                continue;
-            }
-            let Some(normalized) = normalize(&version.version) else {
-                continue;
-            };
-            let Ok(parsed) = scheme.parse(&normalized) else {
-                continue;
-            };
-            if scheme.order(&parsed, &baseline) != Ordering::Greater {
-                continue;
-            }
-            // Only Actions float a short tag such as v4 along its release line;
-            // an APM tag names one release.
-            if proposing.short_tags == ShortTags::Floating
-                && numeric_fields(&dep.current).is_some_and(|n| n < 3)
-                && numeric_prefix(&dep.current, &normalized)
-            {
-                // The same floating alias changes only its digest. Emitting a
-                // patch/minor as well duplicates that update and can invent a
-                // zero-filled baseline when no full tag matches the pinned SHA.
-                continue;
-            }
-            if !scheme.same_release_line(
-                &baseline,
-                baseline.2.as_deref().unwrap_or(&dep.current),
-                &parsed,
-                &normalized,
-            ) {
-                continue;
-            }
-            let kind = if scheme == Ecosystem::Npm
-                && scheme.parse(&dep.current).is_err()
-                && pinned.policy.versions == VersionPolicy::Exact
-                && scheme.matches(&dep.current, &parsed).unwrap_or(false)
-            {
-                Update::Pin
-            } else {
-                scheme.classify(&baseline, &parsed)
-            };
-            let fixed = fixes(&normalized).len();
-            if fixed > 0 && self.config.security.lowest_fix {
-                fix_candidates.push((parsed.clone(), version, normalized.clone(), kind, fixed));
-            }
-            let effective = &if fixed == 0 { &policies } else { &secured }
-                .iter()
-                .find(|(update, _)| *update == kind)
-                .expect("version classification")
-                .1;
-            if !effective.policy.active
-                || !permitted_matches(effective.permitted, scheme, &normalized)?
-            {
-                continue;
-            }
-            if proposing.range == Range::Support
-                && effective.policy.versions == VersionPolicy::Preserve
-            {
-                // A supported runtime interval is not an installed-version
-                // pin. Widening its ceiling needs compatibility evidence.
-                continue;
-            }
-            // Prereleases require a prerelease current or a permitted filter
-            // that asks for them; one that only narrows or excludes does not.
-            if prerelease(&parsed, version)
-                && !current_prerelease
-                && !asks_for_prerelease(effective.permitted, scheme, &normalized, &parsed)
-            {
-                continue;
-            }
-            if !eligible(version, &normalized, kind, effective)? {
-                continue;
-            }
-            if let Some(existing) = best
-                .iter_mut()
-                .find(|(p, _, _, k, _)| same_track(&baseline, (p, *k), (&parsed, kind)))
-            {
-                let candidate = (parsed, version, normalized, kind, effective);
-                if candidate_order(scheme, &candidate.0, version, &existing.0, existing.1).is_gt() {
-                    alternates.push(std::mem::replace(existing, candidate));
-                } else {
-                    alternates.push(candidate);
-                }
-            } else {
-                best.push((parsed, version, normalized, kind, effective));
-            }
-        }
-        // When no proposal fixes as much as some release could, also propose
-        // the lowest release that fixes the most.
-        let covered = best
-            .iter()
-            .map(|(_, _, normalized, _, _)| fixes(normalized).len())
-            .max()
-            .unwrap_or(0);
-        if fix_candidates.iter().any(|c| c.4 > covered) {
-            fix_candidates.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| scheme.order(&a.0, &b.0)));
-            for (parsed, version, normalized, kind, _) in fix_candidates {
-                let effective = &unfiltered
-                    .iter()
-                    .find(|(update, _)| *update == kind)
-                    .expect("version classification")
-                    .1;
-                if !effective.policy.active
-                    || (prerelease(&parsed, version) && !current_prerelease)
-                    || (proposing.range == Range::Support
-                        && effective.policy.versions == VersionPolicy::Preserve)
-                {
-                    continue;
-                }
-                if eligible(version, &normalized, kind, effective)? {
-                    best.push((parsed, version, normalized, kind, effective));
-                    break;
-                }
-            }
-        }
-        let mut result = Vec::with_capacity(best.len() + 1);
-        // Each track's best release, then the lower ones it displaced, newest first.
-        let chains: Vec<Vec<_>> = best
-            .into_iter()
-            .map(|top| {
-                let mut lower: Vec<_> = alternates
-                    .iter()
-                    .filter(|alt| same_track(&baseline, (&top.0, top.3), (&alt.0, alt.3)))
-                    .filter(|alt| candidate_order(scheme, &alt.0, alt.1, &top.0, top.1).is_lt())
-                    .cloned()
-                    .collect();
-                lower.sort_by(|a, b| candidate_order(scheme, &b.0, b.1, &a.0, a.1));
-                std::iter::once(top).chain(lower).collect()
+            .filter_map(|(version, kind)| {
+                Some((
+                    version.strip_prefix(prefix.as_str())?.to_owned(),
+                    kind.clone(),
+                ))
             })
             .collect();
-        'tracks: for chain in chains {
-            let mut reported = false;
-            for (_, version, normalized, kind, effective) in chain {
-                let new_value = match proposing.written {
-                    Written::TagAtPrecision => action_value(&dep.current, &version.version),
-                    Written::VersionAtPrecision => action_value(&dep.current, &normalized),
-                    Written::Tag => version.version.clone(),
-                    Written::Range => {
-                        let value = if proposing.range == Range::Peer
-                            && effective.policy.versions == VersionPolicy::Widen
-                        {
-                            if scheme
-                                .matches(
-                                    &dep.current,
-                                    &scheme.parse(&normalized).map_err(|e| e.to_string())?,
-                                )
-                                .unwrap_or(false)
-                            {
-                                dep.current.clone()
-                            } else {
-                                let target =
-                                    scheme.parse(&normalized).map_err(|e| e.to_string())?;
-                                let minor = if target.0.major == 0 {
-                                    target.0.minor
-                                } else {
-                                    0
-                                };
-                                let patch = if target.0.major == 0 && minor == 0 {
-                                    target.0.patch
-                                } else {
-                                    0
-                                };
-                                format!(
-                                    "{} || ^{}.{}.{}",
-                                    dep.current, target.0.major, minor, patch
-                                )
-                            }
-                        } else if proposing.keeps_satisfied
-                            && scheme
-                                .matches(
-                                    &dep.current,
-                                    &scheme.parse(&normalized).map_err(|e| e.to_string())?,
-                                )
-                                .unwrap_or(false)
-                        {
-                            dep.current.clone()
-                        } else {
-                            match scheme.new_range(
-                                &dep.current,
-                                &normalized,
-                                effective.policy.versions,
-                            ) {
-                                Ok(value) => value,
-                                // The lookup worked; the declaration is what cannot be edited.
-                                Err(patchula_versioning::Error::Compound(_)) => {
-                                    // Report the newest release once, then try the older
-                                    // ones the same track displaced.
-                                    if !reported {
-                                        reported = true;
-                                        not_proposed.push(NotProposed {
-                                    version: normalized,
-                                    reason: format!(
-                                        "the constraint `{}` cannot be rewritten to allow it without guessing",
-                                        dep.current
-                                    ),
-                                });
-                                    }
-                                    continue;
-                                }
-                                Err(e) => return Err(e.to_string()),
-                            }
-                        };
-                        // Preserve aliases and packageManager identity via extraction
-                        // location metadata, while current/newValue describe the version.
-                        value
-                    }
-                };
-                // A release the declared range already allows leaves the manifest
-                // alone. With a committed lockfile it still moves the lock to the
-                // target; without one there is nothing to change.
-                let in_range = new_value == dep.current;
-                let lock_only = in_range
-                    && proposing.lock.locked(dep.resolved.as_deref()).is_some()
-                    && effective.policy.versions != VersionPolicy::Exact;
-                if in_range
-                    && !lock_only
-                    && (proposing.lock.keeps_ranges
-                        || matches!(scheme, Ecosystem::Maven | Ecosystem::Nuget)
-                        || proposing.runtime_toolchain)
-                {
-                    // Lockfile maintenance is a separate, explicitly enabled operation.
-                    continue 'tracks;
-                }
-                let mut update = proposal(
-                    (!lock_only).then_some(new_value),
-                    Some(normalized),
-                    if (effective.digest || proposing.pin.checksum) && proposing.pin.from_catalog {
-                        version.digest.clone()
-                    } else {
-                        None
-                    },
-                    kind,
-                    &effective.policy,
-                );
-                update.release_age = release_age(version, now);
-                update.fixes = fixes(update.new_version.as_deref().unwrap_or_default());
-                // A fix inside the repository's cooldown was held by nothing;
-                // the report names the hold it bypassed so the lockfile run
-                // lets Cargo take it.
-                update.cooldown = inside_cooldown(dep, version.published_at.as_deref(), now);
-                result.push(update);
-                break;
+        let mut evaluation = self.evaluate_catalog(&target, family, now, &overrides, fixes)?;
+        for update in &mut evaluation.updates {
+            if let Some(version) = &mut update.new_version {
+                version.insert_str(0, prefix);
+            }
+            if let Some(value) = &mut update.new_value {
+                *value = named.written(dep.resolved.as_deref(), value);
             }
         }
-        if scheme == Ecosystem::Npm
-            && pinned.policy.versions == VersionPolicy::Exact
-            && scheme.parse(&dep.current).is_err()
-        {
-            // Pin a range even when its highest satisfying release is unchanged.
-            let plain = pinned;
-            let secure = self.secured(plain.clone());
-            // A declared value that is not an npm range at all is an
-            // evaluation error, before the candidates are looked at.
-            scheme
-                .satisfies(&dep.current, "0.0.0")
-                .map_err(|e| e.to_string())?;
-            let mut selected: Option<(&Version, Parsed, &Effective<'_>)> = None;
-            for v in &catalog.versions {
-                let effective = if fixes(&v.version).is_empty() {
-                    plain
-                } else {
-                    &secure
-                };
-                if !effective.policy.active
-                    || v.deprecated
-                    || v.yanked
-                    || !permitted_matches(effective.permitted, scheme, &v.version)?
-                {
-                    continue;
-                }
-                let Ok(parsed) = scheme.parse(&v.version) else {
-                    continue;
-                };
-                if !scheme
-                    .satisfies(&dep.current, &v.version)
-                    .map_err(|e| e.to_string())?
-                {
-                    continue;
-                }
-                if dep.resolved.as_deref() != Some(v.version.as_str())
-                    && !eligible(v, &v.version, Update::Pin, effective)?
-                {
-                    continue;
-                }
-                if selected.as_ref().is_none_or(|(previous, p, _)| {
-                    candidate_order(scheme, &parsed, v, p, previous).is_gt()
-                }) {
-                    selected = Some((v, parsed, effective));
-                }
-            }
-            if let Some((v, _, effective)) = selected {
-                let value = scheme
-                    .new_range(&dep.current, &v.version, VersionPolicy::Exact)
-                    .map_err(|e| e.to_string())?;
-                if !result
-                    .iter()
-                    .any(|p| p.new_version.as_deref() == Some(&v.version))
-                {
-                    let mut update = proposal(
-                        Some(value),
-                        Some(v.version.clone()),
-                        None,
-                        Update::Pin,
-                        &effective.policy,
-                    );
-                    update.release_age = release_age(v, now);
-                    update.fixes = fixes(&v.version);
-                    update.cooldown = inside_cooldown(dep, v.published_at.as_deref(), now);
-                    result.push(update);
-                }
+        // Every release the evaluation names is the catalog's tag, so held
+        // and refused releases match what an update to them would name.
+        for held in &mut evaluation.held_back {
+            for version in std::iter::once(&mut held.version).chain(&mut held.versions) {
+                version.insert_str(0, prefix);
             }
         }
-        result.sort();
-        result.dedup();
-        // Only report releases newer than the eligible proposal of their class.
-        held_back.retain(|held| !superseded(scheme, &result, &held.version, held.update_type));
-        held_back.sort();
-        held_back.dedup();
-        // Likewise for releases held because their date could not be read.
-        not_proposed.extend(
-            unread
-                .into_iter()
-                .filter(|(version, kind)| !superseded(scheme, &result, version, *kind))
-                .map(|(version, _)| NotProposed {
-                    version,
-                    reason: "the registry did not answer for its release date, so it waits until a later lookup reads one".into(),
-                }),
-        );
-        not_proposed.sort();
-        not_proposed.dedup();
-        // The report's lookup evidence, from the releases and class policies
-        // read above. A digest rule that fails leaves it to the report, which
-        // warns about the error as `lookup_evidence` does.
-        let lookup_evidence = self.effective(dep, Update::Digest).ok().map(|digest| {
-            let disabled_updates = Update::ALL
-                .iter()
-                .copied()
-                .filter(|kind| {
-                    let effective = match kind {
-                        Update::Digest => &digest,
-                        _ => {
-                            &policies
-                                .iter()
-                                .find(|(update, _)| update == kind)
-                                .expect("every other class is among the policies")
-                                .1
-                        }
-                    };
-                    !effective.policy.active || (*kind == Update::Digest && !effective.digest)
-                })
-                .collect();
-            patchula_report::LookupEvidence {
-                evaluated_at: timestamp(now),
-                disabled_updates,
-                rejected: sorted_rejected(rejected),
-                catalog: None,
+        for skipped in &mut evaluation.not_proposed {
+            skipped.version.insert_str(0, prefix);
+        }
+        if let Some(evidence) = &mut evaluation.lookup_evidence {
+            for rejected in &mut evidence.rejected {
+                rejected.version.insert_str(0, prefix);
             }
-        });
-        Ok(Evaluation {
-            updates: result,
-            held_back: summarize(held_back, scheme),
-            not_proposed,
-            resolved_current: Some(resolved),
-            lookup_evidence,
-        })
+        }
+        if let Some(Some(current)) = &mut evaluation.resolved_current {
+            current.insert_str(0, prefix);
+        }
+        evaluation.current_tag = dep
+            .resolved
+            .as_ref()
+            .map(|_| format!("{prefix}{}", named.tag));
+        evaluation.warnings.extend(named.warnings.iter().cloned());
+        Ok(evaluation)
+    }
+    /// [`Self::evaluate_fixing`] past the checks that apply to every
+    /// dependency, of `dep` as named.
+    fn evaluate_catalog(
+        &self,
+        dep: &Dependency,
+        catalog: &Catalog,
+        now: DateTime<Utc>,
+        overrides: &std::collections::BTreeSet<(String, String)>,
+        fixes: &dyn Fn(&str) -> Vec<String>,
+    ) -> EvaluationResult {
+        catalog::Scan::new(self, dep, catalog, now, overrides, fixes).evaluate()
     }
     /// Resolve an extracted version to its source identity without applying
     /// proposal filters. mise lists versions without tag prefixes; the
@@ -1467,13 +1044,17 @@ impl Evaluator {
     ) -> Result<Option<String>> {
         if dep.proposing().runtime_toolchain {
             let scheme = Ecosystem::of(dep.scheme, dep.source);
+            // A range that does not parse matches nothing.
+            let Ok(range) = scheme.requirement(&dep.current) else {
+                return Ok(None);
+            };
             return Ok(catalog
                 .versions
                 .iter()
                 .filter(|v| !v.yanked && !v.deprecated)
                 .filter_map(|v| Some((scheme.parse(&v.version).ok()?, &v.version)))
                 .filter(|(parsed, _)| {
-                    parsed.0.pre.is_empty() && scheme.matches(&dep.current, parsed).unwrap_or(false)
+                    parsed.0.pre.is_empty() && range.matches(parsed).unwrap_or(false)
                 })
                 .max_by(|(a, av), (b, bv)| scheme.order(a, b).then_with(|| av.cmp(bv)))
                 .map(|(_, version)| version.trim_start_matches('v').into()));
@@ -1491,12 +1072,12 @@ impl Evaluator {
         if n >= 3 {
             return Ok(Some(current.into()));
         }
-        let digest = dep.digest.as_ref().or_else(|| {
+        let digest = dep.digest.as_deref().or_else(|| {
             catalog
                 .versions
                 .iter()
                 .find(|v| v.version == current)
-                .and_then(|v| v.digest.as_ref())
+                .and_then(|v| v.digest.as_deref())
         });
         Ok(catalog
             .versions
@@ -1504,7 +1085,7 @@ impl Evaluator {
             .filter(|v| {
                 numeric_fields(&v.version).is_some_and(|n| n == 3)
                     && numeric_prefix(current, &v.version)
-                    && digest.is_some_and(|d| v.digest.as_ref() == Some(d))
+                    && digest.is_some_and(|d| v.digest.as_deref() == Some(d))
             })
             .filter_map(|v| Some((Ecosystem::Loose.parse(&v.version).ok()?, &v.version)))
             .max_by(|(a, av), (b, bv)| Ecosystem::Loose.order(a, b).then_with(|| av.cmp(bv)))
@@ -1535,16 +1116,17 @@ fn floor_text(scheme: Ecosystem, declared: &str, current: &str) -> Option<(Strin
 /// anything else inside the cooldown is held back, not proposed.
 fn inside_cooldown(
     dep: &Dependency,
-    published_at: Option<&str>,
+    published_at: Option<Published>,
     now: DateTime<Utc>,
-) -> Option<patchula_report::Cooldown> {
+) -> Option<Box<patchula_report::Cooldown>> {
     let cooldown = dep.cooldown.as_ref()?;
-    let inside = published_at
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .is_some_and(|published| eligible_at(published.with_timezone(&Utc), cooldown.hours) > now);
-    inside.then(|| patchula_report::Cooldown {
-        hours: cooldown.hours,
-        file: cooldown.file.clone(),
+    let inside =
+        published_at.is_some_and(|published| eligible_at(published.at(), cooldown.hours) > now);
+    inside.then(|| {
+        Box::new(patchula_report::Cooldown {
+            hours: cooldown.hours,
+            file: cooldown.file.clone(),
+        })
     })
 }
 fn summarize(mut releases: Vec<HeldBack>, scheme: Ecosystem) -> Vec<HeldBack> {
@@ -1681,36 +1263,6 @@ fn permitted_matches(permitted: Option<&Filter>, scheme: Ecosystem, text: &str) 
         None => Ok(true),
     }
 }
-fn proposal(
-    value: Option<String>,
-    version: Option<String>,
-    digest: Option<String>,
-    update: Update,
-    policy: &Policy,
-) -> Proposal {
-    Proposal {
-        new_value: value,
-        new_version: version,
-        new_digest: digest,
-        update_type: update,
-        group: policy.group.clone().filter(|g| !g.is_empty()),
-        policy: Some(UpdatePolicy {
-            versions: Some(policy.versions),
-            channel: Some(policy.channel),
-            wait_hours: policy.wait_hours,
-            windows: policy.windows.clone(),
-            merge: policy.merge,
-            labels: policy.labels.clone(),
-            commit_prefix: policy.commit_prefix.clone(),
-            release_notes: policy.release_notes,
-            body_notes: policy.body_notes.clone(),
-        }),
-        release_age: None,
-        fixes: Vec::new(),
-        image: None,
-        cooldown: None,
-    }
-}
 fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
@@ -1727,20 +1279,11 @@ fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> 
         _ => false,
     }
 }
-/// When `version` was published, from its `published_at` timestamp.
-fn published(version: &Version, published_at: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(published_at)
-        .map(|v| v.with_timezone(&Utc))
-        .map_err(|_| format!("{}: invalid release timestamp", version.version))
-}
 fn release_age(version: &Version, now: DateTime<Utc>) -> Option<ReleaseAge> {
-    version
-        .published_at
-        .as_ref()
-        .map(|published_at| ReleaseAge {
-            published_at: published_at.clone(),
-            evaluated_at: timestamp(now),
-        })
+    version.published_at.map(|published_at| ReleaseAge {
+        published_at: published_at.to_string(),
+        evaluated_at: timestamp(now),
+    })
 }
 
 // SemVer precedence deliberately ignores build metadata. Break equal-precedence
@@ -1762,6 +1305,17 @@ fn candidate_order(
     })
 }
 
+/// The version text of `dep`'s ref, its version comment when it has one.
+/// A commit pin's comment may name a monorepo tag (`deploy/v1.2.3`), whose
+/// version follows the last `/` and which the pin's catalog confirms; a ref
+/// spelled so may be a branch, so only a pin's text is split.
+fn ref_version(dep: &Dependency) -> &str {
+    let current = dep.resolved.as_deref().unwrap_or(&dep.current);
+    match current.rsplit_once('/') {
+        Some((_, version)) if dep.digest.is_some() => version,
+        _ => current,
+    }
+}
 /// A commit pin with no version comment: which release it is can only be
 /// read from the tags pointing at its commit.
 pub fn unnamed_pin(dep: &Dependency) -> bool {
@@ -1915,6 +1469,7 @@ impl Evaluator {
         overrides: &std::collections::BTreeSet<(String, String)>,
     ) -> Result<Evaluation> {
         self.evaluate_with(dep, catalog, now, overrides, None)
+            .map_err(|error| error.to_string())
     }
 }
 #[cfg(test)]
@@ -1946,9 +1501,11 @@ mod tests {
                     yanked: *yanked,
                     prerelease: false,
                     unchecked: false,
+                    pending: false,
                 })
                 .collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -2278,6 +1835,7 @@ mod tests {
                 })
                 .collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         };
         let other = "b".repeat(40);
         let releases = tagged(&[
@@ -2303,31 +1861,258 @@ mod tests {
         );
     }
 
-    /// An image whose form has no digest field its tool reads is never
-    /// pinned, and says why while its policy asks for a pin.
+    /// A commit pin is named by the tag its commit carries, whatever the
+    /// comment's spelling: proposals name their target tag as the catalog
+    /// spells it, and write the comment as the pin's own is spelled. A
+    /// monorepo action follows its directory's own tags.
     #[test]
-    fn an_image_with_no_digest_field_it_reads_is_not_pinned() {
+    fn a_commit_pin_is_named_by_the_tag_at_its_commit() {
+        let (pin, newer, other) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
         let eval = Evaluator::new(&config(""), Context::default()).unwrap();
-        let dep = patchula_manager::Dependency {
-            form: patchula_manager::EditForm::Image {
-                syntax: patchula_manager::Syntax::Yaml,
-                digest_pointer: Some("/0/image/digest".into()),
-                digest_field: patchula_manager::DigestField::Unread("no chart".into()),
-                comment: false,
-            },
+        let pinned = |comment: Option<&str>, subpath: Option<&str>| patchula_manager::Dependency {
+            form: patchula_manager::EditForm::Scalar(patchula_manager::Syntax::Yaml),
+            name: "acme/tool".into(),
+            package: "acme/tool".into(),
+            current: comment.unwrap_or(&pin).into(),
+            resolved: comment.map(Into::into),
+            digest: Some(pin.clone()),
+            subpath: subpath.map(Into::into),
             ..patchula_manager::testing::dependency(
-                Manager::HelmValues,
-                DependencyKind::ContainerImage,
-                Source::Docker,
+                Manager::GithubActions,
+                DependencyKind::Action,
+                Source::GithubTags,
             )
         };
-        assert!(!eval.digest_policy_applies(&dep));
-        assert_eq!(eval.unpinnable(&dep), Some("no chart"));
-        let off = Evaluator::new(
-            &config("rules { new Rule { apply { digest = false } } }"),
-            Context::default(),
-        )
-        .unwrap();
-        assert_eq!(off.unpinnable(&dep), None);
+        let tagged = |tags: &[(&str, &str)]| Catalog {
+            versions: tags
+                .iter()
+                .map(|(version, sha)| Version {
+                    digest: Some((*sha).into()),
+                    ..Version::new((*version).into())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let evaluate = |dep: &Dependency, catalog: &Catalog| {
+            eval.evaluate_at(dep, catalog, Utc::now()).unwrap()
+        };
+        let proposes = |evaluation: &Evaluation, version: &str, value: &str| {
+            evaluation.updates.iter().any(|u| {
+                u.new_version.as_deref() == Some(version) && u.new_value.as_deref() == Some(value)
+            })
+        };
+
+        // `# 7.0.6` on the commit of `v7.0.6`.
+        let releases = tagged(&[("v7.0.6", &pin), ("v7.0.7", &newer)]);
+        let named = evaluate(&pinned(Some("7.0.6"), None), &releases);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.6"));
+        assert!(proposes(&named, "v7.0.7", "7.0.7"), "{:?}", named.updates);
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+
+        // `# v2.40.0` on the commit an annotated `2.40.0` peels to.
+        let releases = tagged(&[("2.40.0", &pin), ("2.41.0", &newer)]);
+        let named = evaluate(&pinned(Some("v2.40.0"), None), &releases);
+        assert_eq!(named.current_tag.as_deref(), Some("2.40.0"));
+        assert!(proposes(&named, "2.41.0", "v2.41.0"), "{:?}", named.updates);
+
+        // A monorepo action follows its directory's tags, and only them.
+        let monorepo = tagged(&[
+            ("deploy/v1.3.1", &pin),
+            ("deploy/v1.3.2", &newer),
+            ("notify/v9.0.0", &newer),
+            ("v5.0.0", &other),
+        ]);
+        let short = evaluate(&pinned(Some("v1.3.1"), Some("actions/deploy")), &monorepo);
+        assert_eq!(short.current_tag.as_deref(), Some("deploy/v1.3.1"));
+        assert!(
+            proposes(&short, "deploy/v1.3.2", "v1.3.2"),
+            "{:?}",
+            short.updates
+        );
+        assert_eq!(short.updates.len(), 1, "{:?}", short.updates);
+        let full = evaluate(
+            &pinned(Some("deploy/v1.3.1"), Some("actions/deploy")),
+            &monorepo,
+        );
+        assert_eq!(full.current_tag.as_deref(), Some("deploy/v1.3.1"));
+        assert!(
+            proposes(&full, "deploy/v1.3.2", "deploy/v1.3.2"),
+            "{:?}",
+            full.updates
+        );
+        let unnamed = evaluate(&pinned(None, Some("actions/deploy")), &monorepo);
+        assert!(
+            proposes(&unnamed, "deploy/v1.3.2", "deploy/v1.3.2"),
+            "{:?}",
+            unnamed.updates
+        );
+
+        // A commit carrying another release than the comment names is that
+        // release, with a warning.
+        let stale = tagged(&[("v7.0.6", &other), ("v7.0.8", &pin), ("v7.0.9", &newer)]);
+        let named = evaluate(&pinned(Some("v7.0.6"), None), &stale);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.8"));
+        assert!(proposes(&named, "v7.0.9", "v7.0.9"), "{:?}", named.updates);
+        assert_eq!(named.warnings.len(), 1);
+
+        // A comment whose tag moved off the commit names that tag, which the
+        // digest check moves the pin to; so does a floating tag that moved
+        // on along its release line.
+        let moved = tagged(&[("v7.0.6", &other)]);
+        let named = evaluate(&pinned(Some("7.0.6"), None), &moved);
+        assert_eq!(named.current_tag.as_deref(), Some("v7.0.6"));
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+        let floating = tagged(&[("v4", &newer), ("v4.2.0", &newer), ("v4.1.0", &pin)]);
+        let named = evaluate(&pinned(Some("v4"), None), &floating);
+        assert_eq!(named.current_tag.as_deref(), Some("v4"));
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+
+        // A comment naming no tag, on a commit no version tag points at, is
+        // an evaluation error, which the engine reports as a warning.
+        let Err(error) = eval.evaluate_at(&pinned(Some("v9.9.9"), None), &moved, Utc::now()) else {
+            panic!("a comment naming no tag must not evaluate");
+        };
+        assert!(error.contains("v9.9.9"), "{error}");
+    }
+
+    fn monorepo_pin(comment: &str, commit: &str, source: Source) -> patchula_manager::Dependency {
+        patchula_manager::Dependency {
+            form: patchula_manager::EditForm::Scalar(patchula_manager::Syntax::Yaml),
+            name: "acme/shared".into(),
+            package: "acme/shared".into(),
+            current: comment.into(),
+            resolved: Some(comment.into()),
+            digest: Some(commit.into()),
+            subpath: Some("actions/deploy".into()),
+            ..patchula_manager::testing::dependency(
+                Manager::GithubActions,
+                DependencyKind::Action,
+                source,
+            )
+        }
+    }
+
+    fn tagged(tags: &[(&str, &str)]) -> Catalog {
+        Catalog {
+            versions: tags
+                .iter()
+                .map(|(version, sha)| Version {
+                    digest: Some((*sha).into()),
+                    ..Version::new((*version).into())
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A forge action pinned with a monorepo tag comment needs its catalog,
+    /// which alone gives its digests, as a plain comment's pin does.
+    #[test]
+    fn a_forge_pin_with_a_monorepo_comment_needs_its_catalog() {
+        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
+        for comment in ["v1.3.1", "deploy/v1.3.1"] {
+            let pin = monorepo_pin(comment, &"a".repeat(40), Source::ForgeTags);
+            assert!(eval.needs_forge_catalog(&pin), "{comment}");
+            assert!(eval.needs_lookup(&pin), "{comment}");
+        }
+        // An unpinned ref spelled so may be a branch.
+        let mut branch = monorepo_pin("deploy/v1.3.1", "", Source::ForgeTags);
+        branch.digest = None;
+        assert!(!eval.needs_forge_catalog(&branch));
+    }
+
+    /// A monorepo pin's held release names the tag an update to it would,
+    /// so the dashboard's tick on it matches and lifts the wait.
+    #[test]
+    fn a_ticked_held_monorepo_release_is_honoured() {
+        let (pin, newer) = ("a".repeat(40), "b".repeat(40));
+        let mut cfg = config("");
+        cfg.defaults.wait_hours = 24;
+        let eval = Evaluator::new(&cfg, Context::default()).unwrap();
+        let now = Utc::now();
+        let mut catalog = tagged(&[("deploy/v1.3.1", &pin), ("deploy/v1.3.2", &newer)]);
+        catalog.versions[1].published_at = Published::from_datetime(now - Duration::hours(1));
+        let dep = monorepo_pin("v1.3.1", &pin, Source::GithubTags);
+
+        let held = eval
+            .evaluate_with(&dep, &catalog, now, &Default::default(), None)
+            .unwrap();
+        assert!(held.updates.is_empty(), "{:?}", held.updates);
+        assert_eq!(held.held_back.len(), 1);
+        assert_eq!(held.held_back[0].version, "deploy/v1.3.2");
+
+        let ticked = std::collections::BTreeSet::from([(
+            held.held_back[0].version.clone(),
+            held.held_back[0].update_type.as_str().to_owned(),
+        )]);
+        let released = eval
+            .evaluate_with(&dep, &catalog, now, &ticked, None)
+            .unwrap();
+        let update = released.updates.first().expect("the tick lifts the wait");
+        assert_eq!(update.new_version, Some(held.held_back[0].version.clone()));
+        assert_eq!(update.new_value.as_deref(), Some("v1.3.2"));
+    }
+
+    /// A comment whose prefix names no tags follows the tag its commit
+    /// carries, with a warning, and the update drops the stale prefix; with
+    /// no version tag at the commit it is an error.
+    #[test]
+    fn a_comment_naming_an_untagged_family_follows_the_commit() {
+        let (pin, newer) = ("a".repeat(40), "b".repeat(40));
+        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
+        let mut dep = monorepo_pin("ghost/v1.3.1", &pin, Source::GithubTags);
+        dep.subpath = None;
+        let catalog = tagged(&[("v1.3.1", &pin), ("v1.3.2", &newer)]);
+        let named = eval.evaluate_at(&dep, &catalog, Utc::now()).unwrap();
+        assert_eq!(named.current_tag.as_deref(), Some("v1.3.1"));
+        assert_eq!(named.warnings.len(), 1, "{:?}", named.warnings);
+        assert!(named.warnings[0].contains("ghost/"), "{:?}", named.warnings);
+        assert!(
+            named
+                .updates
+                .iter()
+                .any(|u| u.new_version.as_deref() == Some("v1.3.2")
+                    && u.new_value.as_deref() == Some("v1.3.2")),
+            "{:?}",
+            named.updates
+        );
+
+        let untagged = tagged(&[("v1.3.2", &newer)]);
+        assert!(eval.evaluate_at(&dep, &untagged, Utc::now()).is_err());
+    }
+
+    /// A pin whose tag moved writes the comment for the tag it is named by:
+    /// a stale comment is corrected by the move, a fitting one kept as
+    /// spelled.
+    #[test]
+    fn a_digest_move_writes_the_comment_for_the_named_tag() {
+        let (pin, moved, other) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let eval = Evaluator::new(&config(""), Context::default()).unwrap();
+        let pinned = |comment: &str| patchula_manager::Dependency {
+            subpath: None,
+            ..monorepo_pin(comment, &pin, Source::GithubTags)
+        };
+        let stale = tagged(&[("v7.0.6", &other), ("v7.0.8", &pin)]);
+        let dep = pinned("v7.0.6");
+        assert_eq!(
+            eval.evaluate_at(&dep, &stale, Utc::now())
+                .unwrap()
+                .current_tag
+                .as_deref(),
+            Some("v7.0.8")
+        );
+        let proposal = eval
+            .digest_proposal_with_catalog(&dep, &moved, Some(&stale))
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.new_value.as_deref(), Some("v7.0.8"));
+        assert_eq!(proposal.new_digest.as_deref(), Some(moved.as_str()));
+
+        let fitting = tagged(&[("v7.0.6", &pin)]);
+        let proposal = eval
+            .digest_proposal_with_catalog(&pinned("7.0.6"), &moved, Some(&fitting))
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.new_value.as_deref(), Some("7.0.6"));
     }
 }

@@ -80,7 +80,7 @@ impl Transport for Vary {
                 return Ok(Response {
                     status: reqwest::StatusCode::NOT_MODIFIED,
                     headers,
-                    body: Vec::new(),
+                    body: Default::default(),
                     stale: None,
                 });
             }
@@ -95,7 +95,7 @@ impl Transport for Vary {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers,
-                body: b"{\"ok\":true}".to_vec(),
+                body: b"{\"ok\":true}".to_vec().into(),
                 stale: None,
             })
         })
@@ -150,7 +150,7 @@ impl Transport for Counted {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers,
-                body: b"{\"content\":\"aGk=\"}".to_vec(),
+                body: b"{\"content\":\"aGk=\"}".to_vec().into(),
                 stale: None,
             })
         })
@@ -236,7 +236,7 @@ impl Transport for Blobs {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::new(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -326,7 +326,7 @@ impl Transport for Batches {
             Ok(Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers: reqwest::header::HeaderMap::new(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -463,7 +463,7 @@ impl Transport for Large {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::new(),
-                body,
+                body: body.into(),
                 stale: None,
             })
         })
@@ -691,7 +691,7 @@ impl Transport for Concurrent {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::new(),
-                body: b"{\"data\":{\"ok\":true}}".to_vec(),
+                body: b"{\"data\":{\"ok\":true}}".to_vec().into(),
                 stale: None,
             })
         })
@@ -870,7 +870,7 @@ impl Transport for Json {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::new(),
-                body,
+                body: body.into(),
                 stale: None,
             })
         })

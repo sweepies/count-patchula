@@ -2,10 +2,8 @@
 title: "Terminal UI"
 description: "Browse a lookup in the terminal with patchula tui: updates, held-back releases, dependencies and warnings. Pick updates to apply locally."
 ---
-`patchula tui` runs a lookup and lets you browse the result: every update, the
-releases held back by the release-age wait, every dependency found, template
-updates, warnings and the run's stats. Run it in a checkout with no repository named and you
-can pick updates and have the Count write them into its files.
+Use `patchula tui` to review updates, holds and warnings. In a local
+checkout you can select changes and write them to your files.
 
 ```sh
 patchula tui acme/my-app      # browse a GitHub repository
@@ -52,7 +50,7 @@ published 2026-09-24T19:36:54Z
 | 1 Updates | every proposed update, with the selected one's package, versions, digest and publication date below |
 | 2 Held back | releases still inside the release-age wait, with when each becomes eligible |
 | 3 Dependencies | everything the Count found, with current and resolved versions and how many updates each has |
-| 4 Templates | template updates the Count reports but never edits, such as a [Copier](/guide/managers/#copier) template's new tag |
+| 4 Templates | template updates the Count reports but never edits, such as a [Copier](/ecosystems/developer-tools/#copier) template's new tag |
 | 5 Warnings | lookup and extraction warnings |
 | 6 Stats | counts per manager, requests, cache hits and the time each phase took |
 

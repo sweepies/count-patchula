@@ -9,7 +9,7 @@ use patchula_report::{BranchStatus, Repository};
 use patchula_words::Recheck;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[allow(dead_code)]
 mod inventory {
@@ -803,6 +803,26 @@ impl DefaultBranch {
         }
     }
 }
+/// The walked refs by name ([`Inventory::by_name`]), borrowed from the
+/// inventory.
+struct Refs<'a>(HashMap<&'a str, &'a InventoryRef>);
+impl<'a> Refs<'a> {
+    /// The walked ref named `branch`.
+    fn get(&self, branch: &str) -> Option<&'a InventoryRef> {
+        self.0.get(branch).copied()
+    }
+    /// Whether the walk returned a ref named `branch`.
+    fn contains(&self, branch: &str) -> bool {
+        self.0.contains_key(branch)
+    }
+    /// The commit the walked ref named `branch` points at.
+    fn tip(&self, branch: &str) -> Option<&'a str> {
+        match &self.get(branch)?.target {
+            Some(RefTarget::Commit(commit)) => Some(commit.oid.as_str()),
+            _ => None,
+        }
+    }
+}
 /// Fresh control and branch state shared by lookup, dashboard and write receipts.
 #[derive(Default, Debug)]
 pub struct Inventory {
@@ -875,42 +895,43 @@ impl Inventory {
         pulls.sort_by_key(|p| std::cmp::Reverse(p.pr.number));
         pulls
     }
-    /// The commit the walked ref named `branch` points at.
-    fn tip(&self, branch: &str) -> Option<&str> {
-        self.refs
-            .items
-            .iter()
-            .flatten()
-            .find(|r| r.name == branch)
-            .and_then(|r| match &r.target {
-                Some(RefTarget::Commit(commit)) => Some(commit.oid.as_str()),
-                _ => None,
-            })
-    }
-    /// Whether the walk returned a ref named `branch`.
-    fn has_ref(&self, branch: &str) -> bool {
-        self.refs.items.iter().flatten().any(|r| r.name == branch)
+    /// The walked refs by name, built once for a pass that looks up many
+    /// branches. A name the walk returned twice keeps its first ref.
+    fn by_name(&self) -> Refs<'_> {
+        let mut refs = HashMap::with_capacity(self.refs.items.len());
+        for r in self.refs.items.iter().flatten() {
+            refs.entry(r.name.as_str()).or_insert(r);
+        }
+        Refs(refs)
     }
     /// The write receipts' branches a narrowed walk did not return: renamed
     /// out of the prefix (GitHub's rename keeps an open pull request on it)
     /// or deleted. Always empty for a walk that covered every branch.
-    fn missing_written<'a>(&'a self, receipts: &'a Receipts) -> impl Iterator<Item = &'a str> {
+    fn missing_written<'a>(
+        &'a self,
+        refs: &'a Refs<'a>,
+        receipts: &'a Receipts,
+    ) -> impl Iterator<Item = &'a str> {
         receipts
             .writes
             .keys()
             .filter(|_| self.ref_filter.is_some())
-            .filter(|branch| !self.has_ref(branch))
+            .filter(|branch| !refs.contains(branch))
             .map(String::as_str)
     }
     /// The closed receipts' branches a narrowed walk did not return that
     /// an earlier walk since the verdict did: they may have been renamed
     /// out of the prefix since.
-    fn missing_closed<'a>(&'a self, receipts: &'a Receipts) -> impl Iterator<Item = &'a str> {
+    fn missing_closed<'a>(
+        &'a self,
+        refs: &'a Refs<'a>,
+        receipts: &'a Receipts,
+    ) -> impl Iterator<Item = &'a str> {
         receipts
             .closed
             .keys()
             .filter(|_| self.ref_filter.is_some())
-            .filter(|branch| self.seen.contains(*branch) && !self.has_ref(branch))
+            .filter(|branch| self.seen.contains(*branch) && !refs.contains(branch))
             .map(String::as_str)
     }
     /// The names of the walked refs under `prefix`.
@@ -978,9 +999,11 @@ impl Inventory {
     /// definition both the receipts path and the full write path use.
     fn gap(&self, receipts: &Receipts) -> Option<Gap> {
         if !self.refs.complete {
-            Some(Gap::IncompleteRefs)
-        } else if self.missing_written(receipts).next().is_some()
-            || self.missing_closed(receipts).next().is_some()
+            return Some(Gap::IncompleteRefs);
+        }
+        let refs = self.by_name();
+        if self.missing_written(&refs, receipts).next().is_some()
+            || self.missing_closed(&refs, receipts).next().is_some()
         {
             Some(Gap::ReceiptedBranchMissing)
         } else if !self.unsettled.is_empty() {
@@ -1633,6 +1656,7 @@ impl crate::write::Receipted {
         else {
             return Ok(Self::default());
         };
+        let refs = inventory.by_name();
         let proofs = receipts
             .writes
             .into_iter()
@@ -1642,12 +1666,7 @@ impl crate::write::Receipted {
             // ownership.
             .filter(|(branch, _)| !inventory.unsettled.contains(branch))
             .filter_map(|(branch, receipt)| {
-                let tip = inventory
-                    .refs
-                    .items
-                    .iter()
-                    .flatten()
-                    .find(|r| r.name == branch)?;
+                let tip = refs.get(&branch)?;
                 let Some(RefTarget::Commit(commit)) = &tip.target else {
                     return None;
                 };
@@ -1676,6 +1695,7 @@ pub async fn restore_inventory(
     recheck: Recheck,
     server: Option<&str>,
     inventory: &Inventory,
+    evidence: &crate::Evidence,
 ) -> Result<RestoreOutcome, Error> {
     let stored = cache
         .state::<Receipts>(&receipts_scope(&repository.repository, &config.prs.branch))
@@ -1708,6 +1728,7 @@ pub async fn restore_inventory(
     }
     let actor = inventory.actor.as_str();
     let refs = &inventory.refs;
+    let by_name = inventory.by_name();
     let closed = &inventory.closed;
     // An unreadable ref node hides a branch and its pull requests: what the
     // walk cannot name it must not settle around.
@@ -1736,11 +1757,14 @@ pub async fn restore_inventory(
     // `missing-head` fails the restore on its own — take the full write
     // path, which lists every open pull request and branch over REST
     // exactly as an unfiltered run would.
-    if inventory.missing_written(&receipts).any(|branch| {
-        !plans.iter().any(|plan| {
-            plan.action().status == BranchStatus::Planned && plan.action().branch == branch
+    if inventory
+        .missing_written(&by_name, &receipts)
+        .any(|branch| {
+            !plans.iter().any(|plan| {
+                plan.action().status == BranchStatus::Planned && plan.action().branch == branch
+            })
         })
-    }) {
+    {
         return Ok(not_restored(
             repository,
             plans,
@@ -1761,6 +1785,28 @@ pub async fn restore_inventory(
                     && (name.starts_with(&config.prs.branch)
                         || crate::trailers::version(&c.message)))
     });
+    // An obsolete PR of his that the full path would act on — closing it,
+    // or, on a branch with history that is not his, marking it tainted —
+    // until it shows that callout. Closure decides on the same evidence,
+    // so a PR whose dependencies are uncertain holds nothing up.
+    let unmarked = inventory
+        .pull_requests(&repository.repository)
+        .iter()
+        .filter(|p| !desired.contains(crate::pull_requests::branch(&p.pr)))
+        .filter(|p| {
+            !crate::markers::ownership_marker(crate::pull_requests::body(&p.pr))
+                .is_some_and(|m| controls.batched.contains(&m.update))
+        })
+        .filter(|p| evidence.certain(&crate::Depends::of_tracked(p)).is_some())
+        .any(|p| {
+            // Marked and unticked for the head it stands at, it settles as
+            // it is; anything else needs the full write path.
+            !crate::pr::taint::shown(crate::pull_requests::body(&p.pr)).is_some_and(|shown| {
+                shown.taint == crate::pr::taint::Taint::Obsolete
+                    && shown.head == p.pr.head.sha
+                    && !shown.ticked
+            })
+        });
     // The open PRs of his the full write path could not close this run:
     // those on a branch a plan wants. They all count against
     // `prs.concurrent` whatever else the lifecycle does.
@@ -1774,6 +1820,7 @@ pub async fn restore_inventory(
     };
     let held = Held {
         inventory,
+        refs: &by_name,
         open: (gap.is_none() && !receipts.held.is_empty()).then(|| inventory.listed_pulls()),
         kept,
         controls,
@@ -1800,7 +1847,7 @@ pub async fn restore_inventory(
         } else if let Some(receipt) = receipts.held.get(&plan.action().branch) {
             restore_held(receipt, &held, plan, config, recheck, server)
         } else {
-            restore_write(&receipts, refs, actor, plan, config, recheck, server)
+            restore_write(&receipts, &by_name, actor, plan, config, recheck, server)
         };
         match result {
             Ok(()) => {
@@ -1812,6 +1859,7 @@ pub async fn restore_inventory(
         }
     }
     let complete = !obsolete
+        && !unmarked
         && !bannered
         && gap.is_none()
         && inventory.closed.complete
@@ -1819,7 +1867,7 @@ pub async fn restore_inventory(
             .iter()
             .all(|p| p.action().status != BranchStatus::Planned);
     tracing::debug!(target: "patchula_update::receipts", repo = %repository.repository,
-        restored, complete, obsolete, bannered, unsettled = inventory.unsettled.len(), "write receipts restored");
+        restored, complete, obsolete, unmarked, bannered, unsettled = inventory.unsettled.len(), "write receipts restored");
     Ok(if complete {
         // An unfiltered walk just verified every claim these receipts
         // make against live data. When the walk ran unfiltered because
@@ -1896,6 +1944,8 @@ async fn record_verified(
 /// dashboard's controls.
 struct Held<'a> {
     inventory: &'a Inventory,
+    /// The inventory's refs by name.
+    refs: &'a Refs<'a>,
     /// Every open pull request the listing would return; `None` when the
     /// inventory cannot stand in for it.
     open: Option<Vec<crate::pull_requests::Tracked>>,
@@ -1933,7 +1983,7 @@ fn restore_held(
         return Err("intent-changed");
     }
     let open = held.open.as_ref().ok_or("inventory-incomplete")?;
-    if held.inventory.tip(&plan.action().branch) != receipt.tip.as_deref() {
+    if held.refs.tip(&plan.action().branch) != receipt.tip.as_deref() {
         return Err("head-oid-changed");
     }
     if open.iter().any(|p| {
@@ -2001,7 +2051,7 @@ fn restore_closed(
 
 fn restore_write(
     receipts: &Receipts,
-    refs: &Page<InventoryRef>,
+    refs: &Refs<'_>,
     actor: &str,
     plan: &mut Plan,
     config: &Config,
@@ -2018,12 +2068,7 @@ fn restore_write(
     if receipt.intent != intent(plan, config, recheck, server) {
         return Err("intent-changed");
     }
-    let r = refs
-        .items
-        .iter()
-        .flatten()
-        .find(|r| r.name == plan.action().branch)
-        .ok_or("missing-head")?;
+    let r = refs.get(&plan.action().branch).ok_or("missing-head")?;
     let Some(RefTarget::Commit(commit)) = &r.target else {
         return Err("head-oid-changed");
     };
@@ -2106,6 +2151,7 @@ pub async fn save_receipts(
     // admission, so the lifecycle names no suppressor for it: the receipt
     // the restore just verified carries over.
     let stored = cache.state::<Receipts>(&scope).await?.unwrap_or_default();
+    let refs = inventory.by_name();
     let mut receipts = Receipts::default();
     for plan in plans {
         if plan.held(&crate::plan::Hold::ClosedByOwner)
@@ -2130,7 +2176,7 @@ pub async fn save_receipts(
                 HeldReceipt {
                     actor: lifecycle.actor().into(),
                     intent: intent(plan, config, lifecycle.recheck, lifecycle.server.as_deref()),
-                    tip: inventory.tip(&plan.action().branch).map(str::to_owned),
+                    tip: refs.tip(&plan.action().branch).map(str::to_owned),
                 },
             );
         }

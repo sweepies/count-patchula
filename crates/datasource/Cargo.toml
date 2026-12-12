@@ -16,6 +16,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 cvss = "3.0.0"
 libyaml-safer = "0.3.0"
 patchula-mise = { path = "../mise" }
+patchula-mise-run = { path = "../mise-run" }
 reqwest.workspace = true
 patchula-cache = { path = "../cache" }
 patchula-config = { path = "../config" }
@@ -23,6 +24,8 @@ patchula-github = { path = "../github" }
 patchula-http = { path = "../http" }
 patchula-words = { path = "../words" }
 patchula-versioning = { path = "../versioning" }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+psl = "2.1.276"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.1"

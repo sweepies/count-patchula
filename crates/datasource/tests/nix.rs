@@ -80,8 +80,8 @@ async fn a_flake_reference_resolves_to_its_locked_revision() {
         assert_eq!(version.version, "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504");
         assert_eq!(version.digest.as_deref(), Some(version.version.as_str()));
         assert_eq!(
-            version.published_at.as_deref(),
-            Some("2026-10-23T16:35:39Z")
+            version.published_at,
+            patchula_datasource::Published::parse("2026-10-23T16:35:39Z")
         );
     }
     assert_eq!(flakes.calls.lock().unwrap().len(), 1);

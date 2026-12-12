@@ -430,7 +430,7 @@ impl patchula_http::Transport for InventoryPages {
             Ok(patchula_http::Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: serde_json::to_vec(&value).unwrap(),
+                body: serde_json::to_vec(&value).unwrap().into(),
                 stale: None,
             })
         })
@@ -1082,7 +1082,7 @@ impl patchula_http::Transport for DashboardIssue {
             Ok(patchula_http::Response {
                 status: reqwest::StatusCode::OK,
                 headers: Default::default(),
-                body: serde_json::to_vec(&answer).unwrap(),
+                body: serde_json::to_vec(&answer).unwrap().into(),
                 stale: None,
             })
         })

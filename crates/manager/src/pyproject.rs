@@ -46,7 +46,7 @@ type LockIndex = std::collections::HashMap<String, Option<String>>;
 fn lock_index(text: &str) -> Result<LockIndex, String> {
     let lock = Document::parse(text).map_err(|e| toml_error(text, &e))?;
     let mut index = LockIndex::new();
-    // uv, Poetry and PDM list `[[package]]`; a PEP 751 `pylock.toml` lists
+    // uv and Poetry list `[[package]]`; a PEP 751 `pylock.toml` lists
     // `[[packages]]`.
     for package in ["package", "packages"]
         .into_iter()
@@ -143,7 +143,8 @@ impl Scan<'_, '_> {
                 source: Source::Pypi,
                 scheme: Scheme::Pep440,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         }
@@ -201,7 +202,8 @@ impl Scan<'_, '_> {
                 source: Source::Pypi,
                 scheme: Scheme::Poetry,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         }
@@ -348,7 +350,8 @@ fn python_version(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     }]
 }

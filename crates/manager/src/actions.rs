@@ -9,6 +9,29 @@ pub(crate) fn version_comment(value: &str) -> bool {
     VERSION.is_match(value)
 }
 
+/// A version comment on an action pin: a version, or a monorepo tag that
+/// prefixes one with its component's name (`deploy/v1.2.3`), as
+/// release-please and changesets tag each package of a repository.
+pub(crate) fn tag_comment(value: &str) -> bool {
+    let version = match value.rsplit_once('/') {
+        Some((prefix, version)) => {
+            if prefix.is_empty()
+                || !prefix.split('/').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                })
+            {
+                return false;
+            }
+            version
+        }
+        None => value,
+    };
+    version_comment(version)
+}
+
 /// Forgejo's documented default `DEFAULT_ACTIONS_URL`. Gitea defaults to
 /// GitHub, so only files under `.forgejo/` resolve bare refs here.
 const FORGEJO_ACTIONS: &str = "data.forgejo.org";
@@ -377,6 +400,7 @@ impl Workflow<'_, '_> {
         let (start, end) = self.located(at)?;
         let raw = &text[start..end];
         let image = kind == DependencyKind::ContainerImage || reference.starts_with("docker://");
+        let mut subpath = None;
         let (name, package, source, current, digest, resolved) = if image {
             let value = reference.strip_prefix("docker://").unwrap_or(reference);
             let (value, digest) = value
@@ -400,16 +424,19 @@ impl Workflow<'_, '_> {
             let Some((name, reference)) = reference.split_once('@') else {
                 return Ok(());
             };
-            let Some((name, package, source)) = repository(name, bare) else {
+            let Some((name, package, source, path)) = repository(name, bare) else {
                 return Ok(());
             };
+            // Only an action's directory names a component whose own tags
+            // it may release under; a reusable workflow's path is a file.
+            subpath = path.filter(|_| kind == DependencyKind::Action);
             let digest = commit_hash(reference).then(|| reference.to_owned());
             let comment = raw
                 .split_once(" #")
                 .map(|(_, c)| c.trim())
                 .and_then(|c| c.split_whitespace().next());
             let version = if digest.is_some() {
-                comment.filter(|v| version_comment(v))
+                comment.filter(|v| tag_comment(v))
             } else {
                 Some(reference)
             };
@@ -446,8 +473,7 @@ impl Workflow<'_, '_> {
             form: if image {
                 EditForm::Image {
                     syntax: Syntax::Yaml,
-                    digest_pointer: None,
-                    digest_field: DigestField::Existing,
+                    digest: DigestField::Reference,
                     comment: true,
                 }
             } else {
@@ -462,18 +488,19 @@ impl Workflow<'_, '_> {
             source,
             scheme: if image { Scheme::Docker } else { Scheme::Loose },
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath,
             registry: None,
         });
         Ok(())
     }
 }
 
-/// The name, lookup package and source of an action repository. A URL names
-/// its host; a bare `owner/repo` resolves on GitHub, or on `bare` where the
-/// runner's documented default action host is another forge. Hosts without a
-/// supported tag API are skipped.
-fn repository(name: &str, bare: Option<&str>) -> Option<(String, String, Source)> {
+/// The name, lookup package, source and path inside the repository of an
+/// action. A URL names its host; a bare `owner/repo` resolves on GitHub, or
+/// on `bare` where the runner's documented default action host is another
+/// forge. Hosts without a supported tag API are skipped.
+fn repository(name: &str, bare: Option<&str>) -> Option<(String, String, Source, Option<String>)> {
     let (host, path) = match name
         .strip_prefix("https://")
         .or_else(|| name.strip_prefix("http://"))
@@ -490,12 +517,24 @@ fn repository(name: &str, bare: Option<&str>) -> Option<(String, String, Source)
         parts.next().filter(|p| !p.is_empty())?,
         parts.next().filter(|p| !p.is_empty())?
     );
+    let path = parts
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    let path = (!path.is_empty()).then_some(path);
     match (host.as_deref(), bare) {
-        (Some("github.com"), _) | (None, None) => Some((repo.clone(), repo, Source::GithubTags)),
-        (None, Some(bare)) => Some((repo.clone(), format!("{bare}/{repo}"), Source::ForgeTags)),
+        (Some("github.com"), _) | (None, None) => {
+            Some((repo.clone(), repo, Source::GithubTags, path))
+        }
+        (None, Some(bare)) => Some((
+            repo.clone(),
+            format!("{bare}/{repo}"),
+            Source::ForgeTags,
+            path,
+        )),
         (Some(host), _) => crate::gitea_host(host).then(|| {
             let package = format!("{host}/{repo}");
-            (package.clone(), package, Source::ForgeTags)
+            (package.clone(), package, Source::ForgeTags, path)
         }),
     }
 }
@@ -591,7 +630,8 @@ impl Workflow<'_, '_> {
             source: Source::GithubRunners,
             scheme: Scheme::Loose,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
         });
     }
@@ -636,13 +676,15 @@ pub fn replacement(
     if let Some(comment) = comment {
         result.push_str(" #");
         let old = comment.split_whitespace().next().unwrap_or("");
-        if version_comment(old) && (dep.digest.is_none() || dep.resolved.as_deref() == Some(old)) {
+        if (version_comment(old) && dep.digest.is_none())
+            || (tag_comment(old) && dep.resolved.as_deref() == Some(old))
+        {
             let lead = comment.len() - comment.trim_start().len();
             result.push_str(&comment[..lead]);
             result.push_str(value);
             result.push_str(&comment[lead + old.len()..]);
         } else if digest.is_some()
-            && (dep.digest.is_none() || (dep.resolved.is_none() && version_comment(value)))
+            && (dep.digest.is_none() || (dep.resolved.is_none() && tag_comment(value)))
         {
             let lead = comment.len() - comment.trim_start().len();
             result.push_str(&comment[..lead]);
@@ -653,7 +695,7 @@ pub fn replacement(
             result.push_str(comment);
         }
     } else if digest.is_some()
-        && (dep.resolved.is_some() || version_comment(value))
+        && (dep.resolved.is_some() || tag_comment(value))
         && ends_line(text, dep.location.end)
     {
         let suffix = result.split_off(result.trim_end_matches([' ', '\t', '\r']).len());

@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SCHEMA_VERSION: u32 = 10;
-/// The `actions` object's own version: 3 added `stale` pull request actions
+/// The `actions` object's own version: 4 added `tainted` branch and pull
+/// request actions, which are not failures; 3 added `stale` pull request actions
 /// for publish races a rerun retries; 2 gave branches and pull requests
 /// their own statuses, with `stale` for branches.
-pub const ACTIONS_SCHEMA_VERSION: u32 = 3;
+pub const ACTIONS_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -78,8 +79,14 @@ patchula_words::words!(
     /// The default branch changed or moved since extraction, so nothing
     /// was written; a rerun retries it.
     Stale => "stale",
-    /// Left alone because it holds work that is not the Count's.
+    /// Left alone because it is not provably the Count's to write: another
+    /// account's pull request is open on it, or the pull requests it
+    /// depends on could not all be read.
     Protected => "protected",
+    /// Taken from the Count: its history holds commits that are not his
+    /// verified commits, or was replaced so he cannot recognise it. He
+    /// stops managing it and says so on its pull request; not a failure.
+    Tainted => "tainted",
     Error => "error",
 });
 
@@ -98,7 +105,11 @@ patchula_words::words!(
     /// The repository changed under the run, so the action's write did not
     /// happen; a rerun retries it.
     Stale => "stale",
+    /// Not the Count's to write or close.
     Protected => "protected",
+    /// On a tainted branch: the Count stopped managing it and marked its
+    /// body once; not a failure.
+    Tainted => "tainted",
     Error => "error",
 });
 
@@ -492,22 +503,24 @@ pub struct Update {
     /// See [`UpdateKind`].
     pub update_type: UpdateKind,
     pub group: Option<String>,
-    /// Lookup metadata.
+    /// Lookup metadata. Updates under the same effective policy share one
+    /// value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<UpdatePolicy>,
+    pub policy: Option<std::sync::Arc<UpdatePolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_age: Option<ReleaseAge>,
     /// IDs of the current version's advisories that the target no longer has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<String>,
-    /// The comparison of a pinned image's old and new SBOMs.
+    /// The comparison of a pinned image's old and new SBOMs, boxed: few
+    /// updates have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<ImageCheck>,
+    pub image: Option<Box<ImageCheck>>,
     /// The committed Cargo cooldown the target may sit inside: set only on
     /// a security fix the cooldown did not hold, so the lockfile run knows
     /// its Cargo must be told to allow too-new releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cooldown: Option<Cooldown>,
+    pub cooldown: Option<Box<Cooldown>>,
 }
 
 patchula_words::words!(
@@ -683,6 +696,7 @@ impl Report {
                 if matches!(
                     pr.status,
                     PullRequestStatus::Protected
+                        | PullRequestStatus::Tainted
                         | PullRequestStatus::Error
                         | PullRequestStatus::Stale
                         | PullRequestStatus::Skipped
@@ -712,11 +726,12 @@ impl Report {
                     BranchStatus::Skipped
                         | BranchStatus::Stale
                         | BranchStatus::Protected
+                        | BranchStatus::Tainted
                         | BranchStatus::Error
                 ) && action.reason.as_ref().is_none_or(String::is_empty)
                 {
                     return Err(Error::Invalid(
-                        "skipped/protected/error action needs a reason".into(),
+                        "skipped/protected/tainted/error action needs a reason".into(),
                     ));
                 }
                 if actions.dry_run
@@ -924,6 +939,7 @@ mod tests {
         assert!(Report::from_json(report("stale", "closed").as_bytes()).is_ok());
         assert!(Report::from_json(report("closed", "closed").as_bytes()).is_err());
         assert!(Report::from_json(report("stale", "stale").as_bytes()).is_ok());
+        assert!(Report::from_json(report("tainted", "tainted").as_bytes()).is_ok());
         assert!(Report::from_json(report("deleted", "rebased").as_bytes()).is_err());
     }
 
@@ -1056,7 +1072,7 @@ mod tests {
             hours: 336,
             file: ".cargo/config.toml".into(),
         };
-        assert_eq!(dep.updates[0].cooldown, Some(cooldown.clone()));
+        assert_eq!(dep.updates[0].cooldown, Some(Box::new(cooldown.clone())));
         assert_eq!(
             dep.metadata.as_ref().unwrap().held_back[0].cooldown,
             Some(cooldown)
@@ -1173,9 +1189,9 @@ mod tests {
         });
         let parse = |v: &serde_json::Value| Report::from_json(&serde_json::to_vec(v).unwrap());
         parse(&value).unwrap();
-        value["actions"]["schemaVersion"] = serde_json::json!(4);
+        value["actions"]["schemaVersion"] = serde_json::json!(5);
         assert!(parse(&value).is_err());
-        value["actions"]["schemaVersion"] = serde_json::json!(3);
+        value["actions"]["schemaVersion"] = serde_json::json!(4);
         value["actions"]["branches"][0]["commit"] = serde_json::json!("unexpected-write");
         assert!(parse(&value).is_err());
         value["actions"]["branches"][0]["commit"] = serde_json::Value::Null;

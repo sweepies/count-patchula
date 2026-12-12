@@ -1,134 +1,118 @@
 ---
 title: Getting started
-description: Take one repository from nothing to its first update pull requests.
+description: Set up the GitHub App server, opt in your first repository and follow updates on the dashboard.
 ---
 
-import { Aside, CardGrid, LinkCard, Steps } from "@astrojs/starlight/components";
+import { LinkButton, Steps } from "@astrojs/starlight/components";
 
-This page takes one repository to its first update pull requests. You need a
-GitHub token and [mise](https://mise.jdx.dev).
+**We recommend running the Count as a GitHub App server.** When you tick
+a box on a pull request or the dependency dashboard, GitHub tells the
+Count straight away. He queues the work and can start it before the next
+scheduled run.
 
-The fastest way is to give a coding agent in your repository this prompt:
+One server can look after all your repositories. It renews its own GitHub
+tokens, keeps lockfile tools and caches warm, and shares release and
+advisory checks across repositories.
 
-```text wrap
-Fetch https://raw.githubusercontent.com/sweepies/count-patchula/main/docs/agent-setup.md and follow its instructions to set up Count Patchula for this repository.
-```
+<LinkButton href="/guide/server/" icon="right-arrow">Set up the GitHub App server</LinkButton>
 
-The agent checks for a Renovate config to migrate, asks how you want to run the
-Count, and sets him up. It asks before each decision and never asks for
-secrets. The steps below do the same by hand.
-
-An agent reading these docs can start from
-[llms.txt](https://count-patchula.sweepy.dev/llms.txt), which lists every page.
-Each page is also served as Markdown to a request with `Accept: text/markdown`,
-or at its URL followed by `index.md`.
-
-<Steps>
-
-1. ### Install patchula
-
-   ```sh
-   mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
-   patchula --version
-   ```
-
-   mise verifies the download against the release's signed manifest. Other
-   options are under [installation](/installation/).
-
-2. ### Add a config
-
-   The Count only visits repositories that invite him. Commit a `patchula.pkl`
-   at the repository root:
-
-   ```pkl
-   // patchula.pkl
-   amends "PatchulaConfig.pkl"
-   ```
-
-   That is a complete config; everything comes from the schema's defaults: every
-   manager, exact pins (ranges kept for Cargo, `pyproject.toml`, Bundler and
-   Composer, whose lockfiles hold the version; npm and Bun
-   stay exact), digest pins for actions and images, a 24-hour release-age wait,
-   one PR per update (a Pkl package shares one with its repository's other
-   dependencies) with at most ten ordinary ones open at once (security fixes
-   are not held back by that limit), a dependency dashboard issue, and no
-   auto-merge except for reference data such as CA bundles.
-
-   <Aside type="tip">
-   You don't need to commit `PatchulaConfig.pkl`; the Count supplies it. Vendor
-   it for editor completion, and check the config locally:
-
-   ```sh
-   patchula config schema > PatchulaConfig.pkl
-   patchula config check .
-   ```
-   </Aside>
-
-3. ### Get a token
-
-   Export `PATCHULA_TOKEN` (or `GITHUB_TOKEN` or `GH_TOKEN`). With none set,
-   the Count uses a signed-in [GitHub CLI](/guide/how-it-works/#tokens)'s token.
-
-   - `lookup` and dry runs need any token that can read the repository.
-   - Real runs need a GitHub App installation token so GitHub signs the
-     commits; the [App's permissions](/guide/server/#create-the-github-app) are
-     listed with the server.
-
-   The [GitHub App server](/guide/server/) can mint installation tokens itself.
-
-4. ### Look before you leap
-
-   ```sh
-   patchula lookup --json acme/my-app > report.json
-   patchula run --dry-run acme/my-app
-   ```
-
-   `lookup` lists each repository's updates, known vulnerabilities, failed
-   lookups and notices, with the counts first; `--json` writes the
-   [JSON report](/reference/report/) instead. `run --dry-run` prints the
-   branches and diffs it would publish, without touching GitHub.
-
-   `-v` adds request counts and phase timings.
-
-5. ### Run it
-
-   ```sh
-   patchula run acme/my-app
-   ```
-
-   The first run opens one PR per update (a Pkl package shares one with its
-   repository's other dependencies), up to ten ordinary ones at once (security
-   fixes are exempt from that limit), and a Dependency Dashboard issue that lists
-   the rest. Lockfiles are regenerated with the real tools,
-   which mise installs on first use. A repeat run on an unchanged repository
-   costs one GraphQL query.
-
-   With no repository named, `run` uses this checkout's GitHub repository,
-   while `lookup` reads the working tree; see [working tree or
-   GitHub](/guide/how-it-works/#working-tree-or-github).
-
-   To have the updates written into your checkout instead of opened as PRs, run
-   [`patchula apply`](/guide/apply/) there, or pick them one by one in the
-   [terminal UI](/guide/tui/).
-
-   To run him on a schedule, use the [GitHub Action](/guide/github-actions/).
-
-</Steps>
+Already have a server? [Add your repository](#add-a-config).
+Want to see a diff before you deploy? [Try the CLI](#try-the-cli).
 
 ## Run him as a server
 
-The recommended way to run the Count is the [GitHub App
-server](/guide/server/). It keeps caches warm, batches many repositories
-together, and acts on webhooks, so a ticked checkbox is handled straight away
-rather than at the next scheduled run. It idles most of the time, so
-usage-billed hosts such as [Railway](/guide/server/#hosting-on-railway) are
-cheap.
+<Steps>
+
+1. ### Connect GitHub
+
+   [Create the App](/server/app/) and install it on one repository to
+   start. [Configure its credentials](/server/settings/), then
+   [deploy the server](/server/deployment/) with a public HTTPS webhook
+   URL and persistent storage. The container includes the Count and
+   installs the tools it needs. You can do this without a local CLI.
+
+2. ### Add a config
+
+   Check that the App can access the repository and the server allows it.
+   Create `patchula.pkl` at the repository root.
+
+   ```pkl
+   amends "PatchulaConfig.pkl"
+   ```
+
+   That is a complete config. Commit it to the default branch when you’re
+   ready for the Count to open pull requests. The push triggers a run.
+   If the repository already has this file, the Count can start as soon
+   as the App has access.
+
+3. ### Check the dashboard
+
+   Open **Count Patchula’s dependency dashboard** in the repository’s
+   issues. Look for open PRs, pending updates and lookup failures. The
+   [defaults](/guide/configuration/#defaults) include a 24-hour wait for
+   ordinary releases, so a first run can finish without opening a PR.
+
+   Tick **Re-check this repository** to request another run. If the box
+   stays ticked, check [webhook delivery and the queue](/server/events/).
+
+</Steps>
+
+To add another repository, give the App access, check the server’s
+[allowlists](/server/settings/) and commit the config there too.
+
+## Try the CLI
+
+### Install patchula
+
+For a one-off preview, [install the CLI](/installation/) with [mise](https://mise.jdx.dev).
+
+```sh
+mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
+patchula --version
+```
+
+### Get a token
+
+Sign in with the GitHub CLI or set `PATCHULA_TOKEN` to a token with read
+access. See [token order](/guide/local/#tokens) if you have several
+credentials configured.
+
+### Preview the changes
+
+Save the [config above](#add-a-config) in your checkout. You can check it
+and preview the changes before committing it.
+
+```sh
+patchula config check .
+patchula run --dry-run --dir .
+```
+
+For a config already on GitHub, use `patchula run --dry-run acme/my-app`
+with your repository name. Both previews show planned branches and
+manifest diffs without writing to GitHub. For example, an update to
+`package.json` might appear as a single file.
+
+```text
+planned  patchula/lodash-4.x  1 file
+```
+
+The live run also regenerates any required [lockfiles](/guide/lockfiles/)
+before opening the PR. Those changes won’t appear in the dry-run diff.
+
+### Open pull requests
+
+With the server running, push the config to the default branch. You can
+also [start a server run from your terminal](/server/remote/).
+
+For a one-off run without a server, set `PATCHULA_TOKEN` to a
+[GitHub App installation token](/server/app/) so GitHub can sign the
+commits, then run `patchula run acme/my-app`. For scheduled runs on a
+CI runner, use the [GitHub Action](/guide/github-actions/).
 
 ## Where to go next
 
-<CardGrid>
-  <LinkCard title="Configuration" href="/guide/configuration/" description="Rules, groups, schedules and limits." />
-  <LinkCard title="Branches and PRs" href="/guide/pull-requests/" description="What the Count writes and the checkboxes he reads." />
-  <LinkCard title="Coming from Renovate" href="/renovate/compatibility/" description="If you are switching." />
-  <LinkCard title="GitHub App server" href="/guide/server/" description="Run him continuously from webhooks." />
-</CardGrid>
+- [Find your ecosystem](/ecosystems/overview/) or [investigate a missing update](/troubleshooting/missing-updates/).
+- [Choose rules](/guide/rules/), [group updates](/guide/grouping/) or [migrate from Renovate](/renovate/migrating/).
+- [Review branches and PRs](/guide/pull-requests/) or [read the JSON report](/reference/report/).
+- [Apply changes locally](/guide/apply/) or [select them interactively](/guide/tui/).
+- [Set up with a coding agent](/installation/#agent-setup).

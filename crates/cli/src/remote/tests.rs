@@ -160,7 +160,7 @@ impl Transport for Fake {
             Ok(Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers: reqwest::header::HeaderMap::new(),
-                body: serde_json::to_vec(&value).unwrap(),
+                body: serde_json::to_vec(&value).unwrap().into(),
                 stale: None,
             })
         })
@@ -474,7 +474,8 @@ async fn remote_login_and_logout_infer_checkout_server_and_failed_login_does_not
                         status: reqwest::StatusCode::OK,
                         headers: reqwest::header::HeaderMap::new(),
                         body: serde_json::to_vec(&json!({"error": "device_flow_disabled"}))
-                            .unwrap(),
+                            .unwrap()
+                            .into(),
                         stale: None,
                     })
                 });
@@ -632,7 +633,7 @@ async fn discover_checks_github_app_before_contacting_advertised_host_and_caps_p
                 Ok(Response {
                     status: reqwest::StatusCode::from_u16(status).unwrap(),
                     headers: reqwest::header::HeaderMap::new(),
-                    body: serde_json::to_vec(&value).unwrap(),
+                    body: serde_json::to_vec(&value).unwrap().into(),
                     stale: None,
                 })
             })
@@ -860,7 +861,7 @@ impl Transport for RunFake {
             Ok(Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers: reqwest::header::HeaderMap::new(),
-                body: serde_json::to_vec(&value).unwrap(),
+                body: serde_json::to_vec(&value).unwrap().into(),
                 stale: None,
             })
         })

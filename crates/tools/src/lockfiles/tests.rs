@@ -14,13 +14,16 @@ async fn prepare_one(runner: &Runner, plan: &mut Plan, snapshot: &mut Snapshot, 
     patchula_update::lock_all(runner, std::slice::from_mut(plan), snapshot, config, &|| {}).await;
 }
 
-/// `job()` over a snapshot's path set, as callers hold it.
+/// The one job `job()` gives over a snapshot's path set, as callers hold
+/// it, if any.
 fn job(
     dep: &patchula_manager::Dependency,
     update: &Update,
     snapshot: &Snapshot,
 ) -> Result<Option<Job>, String> {
-    contract::job(dep, update, &snapshot.paths)
+    let mut jobs = contract::job(dep, update, &snapshot.paths)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
 }
 
 /// `validate_targets` for a plan's work, as callers held it; it reads no
@@ -213,16 +216,13 @@ impl Executor for Fixture {
             if store_command(&spec.args) == Some("install") {
                 return Ok(Vec::new());
             }
-            self.calls.lock().unwrap().push(spec.args.clone());
+            self.calls.lock().unwrap().push(command_line(&spec));
             self.envs.lock().unwrap().push(spec.env.clone());
             if store_command(&spec.args) == Some("uninstall") {
                 return Ok(Vec::new());
             }
-            if spec.args.iter().any(|s| s == "git") {
-                assert!(
-                    spec.env
-                        .contains_key(std::ffi::OsStr::new("GIT_CONFIG_VALUE_0"))
-                );
+            if is_git(&spec) {
+                assert_git_guards(&spec);
                 if let Some(i) = spec.args.iter().position(|s| s == "init") {
                     let path = Path::new(&spec.args[i + 2]);
                     std::fs::create_dir_all(path).unwrap();
@@ -249,14 +249,14 @@ impl Executor for Fixture {
                         .expect("a listed blob");
                     return Ok(content.clone().into_bytes());
                 }
-                if let Some(i) = spec.args.iter().position(|s| s == "checkout") {
+                if spec.args.iter().any(|s| s == "checkout") {
                     let root = Path::new(
                         spec.args
                             .iter()
                             .find_map(|s| s.strip_prefix("--work-tree="))
                             .unwrap(),
                     );
-                    for path in &spec.args[i + 3..] {
+                    for path in &pathspecs(&spec.args) {
                         let content = if self.tamper {
                             format!("{}x", self.files[path])
                         } else {
@@ -608,9 +608,7 @@ async fn real_apm_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     // A manifest with no dependencies leaves the lock as APM wrote it.
     assert_already_current(&p);
@@ -642,7 +640,7 @@ fn assert_already_current(p: &Plan) {
 #[tokio::test]
 async fn apm_locks_use_the_lock_only_command() {
     let manifest = "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - owner/repo#v1.0.0\n";
-    for (lock, refresh, error) in [
+    for (lock, is_refresh, error) in [
         ("lockfile_version: '1'\n", true, false),
         ("lockfile_version: '1'\n", false, false),
         ("fixture deterministic lock\n", false, true),
@@ -656,10 +654,8 @@ async fn apm_locks_use_the_lock_only_command() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
-        if !refresh {
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
+        if !is_refresh {
             p = Draft::from(p)
                 .update()
                 .content("apm.yml", manifest.replace("v1.0.0", "v1.1.0"))
@@ -667,7 +663,7 @@ async fn apm_locks_use_the_lock_only_command() {
         }
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let calls = executor.calls.lock().unwrap();
-        let expected: &[&str] = if refresh {
+        let expected: &[&str] = if is_refresh {
             &["apm", "lock", "--update"]
         } else {
             &["apm", "lock"]
@@ -815,7 +811,7 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -823,6 +819,14 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
         public_only: Default::default(),
     }
 }
+fn refresh(
+    config: &Config,
+    snapshot: &Snapshot,
+) -> Result<Option<Plan>, patchula_update::PlanError> {
+    let planning = patchula_update::Planning::new(config, &[], snapshot)?;
+    maintenance(&repo(), &planning, None, monday())
+}
+
 fn monday() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T01:00:00Z".parse().unwrap()
 }
@@ -854,9 +858,7 @@ async fn a_credentialed_tool_failure_shows_no_output() {
     let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap();
@@ -911,7 +913,7 @@ impl Executor for Overlap {
         use std::sync::atomic::Ordering;
         let target = self.target;
         Box::pin(async move {
-            let tool = !spec.args.iter().any(|arg| arg == "git");
+            let tool = !is_git(&spec);
             if tool {
                 let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
                 self.most.fetch_max(now, Ordering::SeqCst);
@@ -960,11 +962,7 @@ async fn plans_regenerate_lockfiles_side_by_side() {
     let snapshot = snapshot(&files);
     let config = config();
     let mut plans: Vec<_> = (0..3)
-        .map(|_| {
-            maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap()
-        })
+        .map(|_| refresh(&config, &snapshot).unwrap().unwrap())
         .collect();
     let finished = std::sync::atomic::AtomicUsize::new(0);
     patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {
@@ -1012,9 +1010,7 @@ async fn committed_registry_credentials_stop_the_run_before_any_tool() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let ran_bun = executor
             .calls
@@ -1046,9 +1042,7 @@ async fn tool_failure_is_reported_without_api_writes_or_partial_scratch_files() 
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -1104,9 +1098,7 @@ async fn all_tools_are_targeted_scrubbed_and_versions_are_read_without_loading_r
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     let cargo = draft
         .lock_jobs_mut()
@@ -1177,6 +1169,71 @@ fn run_tree(cwd: &Path) -> PathBuf {
 
 /// The mise tool specifications and the command of one recorded invocation.
 /// `install` or `uninstall` for a command that changes the tool store.
+/// Whether `spec` is one of the checkout's Git runs.
+fn is_git(spec: &CommandSpec) -> bool {
+    spec.program == Path::new(super::process::GIT)
+}
+/// `spec` as a recorded call: a Git run's arguments behind `git`, as on a
+/// command line, and any other run's arguments alone.
+fn command_line(spec: &CommandSpec) -> Vec<String> {
+    let mut call = spec.args.clone();
+    if is_git(spec) {
+        call.insert(0, "git".into());
+    }
+    call
+}
+/// Every guard a checkout's Git run carries: the sandbox environment with
+/// Git's own configuration and transports shut, hooks and credential
+/// helpers off, and the token only in the per-run header.
+fn assert_git_guards(spec: &CommandSpec) {
+    let env = |key: &str| {
+        spec.env
+            .get(std::ffi::OsStr::new(key))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    assert_eq!(env("GIT_ALLOW_PROTOCOL").as_deref(), Some("https"));
+    assert_eq!(env("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
+    assert_eq!(env("GIT_CONFIG_GLOBAL").as_deref(), Some("/dev/null"));
+    assert_eq!(env("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+    assert_eq!(env("PATH").as_deref(), Some("/usr/local/bin:/usr/bin:/bin"));
+    assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("1"));
+    assert_eq!(
+        env("GIT_CONFIG_KEY_0").as_deref(),
+        Some("http.https://github.com/.extraheader")
+    );
+    assert!(env("GIT_CONFIG_VALUE_0").is_some());
+    assert!(
+        spec.secrets
+            .iter()
+            .any(|secret| secret.starts_with("Authorization: Basic "))
+    );
+    for flag in [
+        "core.hooksPath=/dev/null",
+        "credential.helper=",
+        "core.autocrlf=false",
+    ] {
+        let at = spec.args.iter().position(|arg| arg == flag);
+        assert!(
+            at.is_some_and(|at| at > 0 && spec.args[at - 1] == "-c"),
+            "{flag} missing from {:?}",
+            spec.args
+        );
+    }
+}
+/// The paths a `git checkout` run names in its NUL-separated pathspec file.
+fn pathspecs(args: &[String]) -> Vec<String> {
+    let file = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--pathspec-from-file="))
+        .expect("a checkout names its paths in a file");
+    assert!(args.iter().any(|arg| arg == "--pathspec-file-nul"));
+    std::fs::read(file)
+        .unwrap()
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8(path.to_vec()).unwrap())
+        .collect()
+}
 fn store_command(args: &[String]) -> Option<&str> {
     match args.get(1).map(String::as_str) {
         Some(command @ ("install" | "uninstall")) => Some(command),
@@ -1222,9 +1279,7 @@ async fn node_lockfiles_use_aube_yarn_and_bun_by_lockfile_format() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1276,9 +1331,7 @@ async fn the_npm_engine_setting_restores_native_npm_for_npm_locks() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config_with("npmEngine = \"npm\"");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1376,9 +1429,7 @@ async fn an_unchanged_lockfile_after_a_manifest_edit_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -1418,9 +1469,7 @@ async fn a_manifest_edit_outside_the_dependencies_leaves_the_lock_alone() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -1450,9 +1499,7 @@ async fn aube_lock_yaml_is_regenerated_in_place_beside_other_lockfiles() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p).update().build();
         assert_eq!(p.lock_jobs().len(), 1, "{locks:?}");
         assert_eq!(p.lock_jobs()[0].ecosystem, Ecosystem::Node);
@@ -1494,9 +1541,7 @@ async fn aube_lock_yaml_creation_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
@@ -1526,9 +1571,7 @@ async fn maintenance_refreshes_node_lockfiles_within_the_manifest_ranges() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config_with("npmEngine = \"npm\"");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     assert!(p.is_maintenance());
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1628,9 +1671,7 @@ async fn real_tools_produce_deterministic_lockfiles_from_local_offline_fixtures(
             let runner = test_runner(temp.path(), executor);
             let mut snapshot = snapshot(&files);
             let config = config();
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             assert!(p.lock_jobs().iter().all(|j| j.ecosystem == ecosystem));
             prepare_one(&runner, &mut p, &mut snapshot, &config).await;
             match lock {
@@ -1706,9 +1747,7 @@ async fn real_aube_rewrites_pnpm_npm_and_yarn_classic_locks_in_place() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p).update().build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         // An already-current lock is skipped; that still proves the engine choice.
@@ -1756,9 +1795,7 @@ async fn real_aube_regenerates_a_stale_aube_lock_that_aube_ci_accepts() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content(
@@ -1847,7 +1884,11 @@ impl Executor for LocalCheckout {
         mut spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
         Box::pin(async move {
-            self.calls.lock().unwrap().push(spec.args.clone());
+            let mut call = command_line(&spec);
+            if spec.args.iter().any(|arg| arg == "checkout") {
+                call.extend(pathspecs(&spec.args));
+            }
+            self.calls.lock().unwrap().push(call);
             for arg in &mut spec.args {
                 if arg == "https://github.com/demo/app.git" {
                     *arg = format!("file://{}", self.source.display());
@@ -1862,6 +1903,91 @@ impl Executor for LocalCheckout {
         })
     }
 }
+/// One real `git checkout` takes every path, however many and however
+/// named: a name that looks like an option, a glob, pathspec magic or a
+/// line break is that file and no other.
+#[tokio::test]
+async fn real_git_checks_out_every_path_literally_in_one_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let driver = temp.path().join("driver");
+    let tree = temp.path().join("tree");
+    std::fs::create_dir_all(&driver).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    let runner = Runner::new(temp.path().join("cache"), "offline-installation");
+    let git = async |args: &[&str]| {
+        let mut spec = runner.git_command(&driver);
+        spec.args
+            .extend(["-C".to_owned(), source.to_string_lossy().into_owned()]);
+        spec.args.extend(args.iter().map(|arg| (*arg).to_owned()));
+        String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
+    };
+    std::fs::create_dir_all(&source).unwrap();
+    git(&["init", "-q"]).await;
+    let mut wanted: Vec<String> = [
+        "-dash.toml",
+        "--work-tree=elsewhere",
+        "prod[1].toml",
+        "*.json",
+        ":(glob)magic",
+        "with space/file.txt",
+        "tab\tname",
+        "line\nbreak",
+        "ünïcode.txt",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    wanted.extend((0..100).map(|n| format!("many/{n}.txt")));
+    for path in &wanted {
+        write(&source, path, path).unwrap();
+    }
+    // Files a pattern reading of the names above would also take.
+    for path in ["a.json", "prod1.toml", "magic"] {
+        write(&source, path, "unwanted").unwrap();
+    }
+    git(&["add", "--all"]).await;
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+    ])
+    .await;
+    let base = git(&["rev-parse", "HEAD"]).await;
+    let executor = Arc::new(LocalCheckout {
+        source: source.clone(),
+        calls: Mutex::new(Vec::new()),
+    });
+    let runner = runner.with_executor(executor.clone());
+    runner
+        .checkout_paths(
+            &driver,
+            &source.join(".git"),
+            base.trim(),
+            &tree,
+            wanted.iter(),
+        )
+        .await
+        .unwrap();
+    for path in &wanted {
+        assert_eq!(std::fs::read_to_string(tree.join(path)).unwrap(), *path);
+    }
+    for path in ["a.json", "prod1.toml", "magic", "elsewhere"] {
+        assert!(!tree.join(path).exists(), "{path} was checked out");
+    }
+    let calls = executor.calls.lock().unwrap();
+    let checkouts: Vec<_> = calls
+        .iter()
+        .filter(|call| call.iter().any(|arg| arg == "checkout"))
+        .collect();
+    assert_eq!(checkouts.len(), 1, "{calls:?}");
+}
+
 #[tokio::test]
 async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() {
     let temp = tempfile::tempdir().unwrap();
@@ -1870,8 +1996,7 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
     std::fs::create_dir_all(&driver).unwrap();
     let runner = Runner::new(temp.path().join("cache"), "offline-installation");
     async fn git(runner: &Runner, driver: &Path, args: Vec<String>) -> String {
-        let mut spec = runner.command(driver).await.unwrap();
-        spec.args.extend(["exec".into(), "--".into(), "git".into()]);
+        let mut spec = runner.git_command(driver);
         spec.args.extend(args);
         String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
     }
@@ -1919,9 +2044,14 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
         let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo, &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = maintenance(
+            &repo,
+            &patchula_update::Planning::new(&config, &[], &snapshot).unwrap(),
+            None,
+            monday(),
+        )
+        .unwrap()
+        .unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
         assert!(p.contents()["Cargo.lock"].contains(version));
@@ -2010,9 +2140,7 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
         let runner = test_runner(temp.path(), executor);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft.lock_jobs_mut()[0].scope = Scope::Package {
             package: package.into(),
@@ -2077,7 +2205,7 @@ impl Executor for CargoFixture {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         Box::pin(async move {
@@ -2249,7 +2377,7 @@ async fn cargo_jobs_address_the_lock_as_it_stands() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         };
         runner
@@ -2294,7 +2422,7 @@ impl Executor for CargoEnv {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         Box::pin(async move {
@@ -2357,9 +2485,7 @@ async fn cargo_gets_credentialed_registries_from_the_environment() {
     let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let envs = executor.envs.lock().unwrap();
@@ -2444,9 +2570,7 @@ async fn a_linked_or_large_cargo_configuration_is_read_or_fails_the_job() {
         let runner = test_runner(temp.path(), executor.clone()).with_registries(&[entry]);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let envs = executor.envs.lock().unwrap();
         if works {
@@ -2490,9 +2614,7 @@ async fn cargo_lock_adds_a_semver_incompatible_entry_then_pins_the_target() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft.lock_jobs_mut()[0].scope = Scope::Package {
         package: "base64".into(),
@@ -2554,9 +2676,7 @@ fn provider_lock_drift_is_rejected_before_publication() {
     ]);
     let config = config();
     let snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .change(patchula_update::Change {
             registry: None,
@@ -2602,7 +2722,7 @@ impl Executor for MiseFixture {
         &self,
         spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "git") {
+        if is_git(&spec) {
             return self.git.run(spec);
         }
         // The first run clears an unproven install of the pinned mise and
@@ -2633,10 +2753,65 @@ impl Executor for MiseFixture {
             );
             let work =
                 Path::new(&spec.args[spec.args.iter().position(|arg| arg == "--cd").unwrap() + 1]);
-            let text = std::fs::read_to_string(work.join("mise.toml")).unwrap();
-            self.tomls.lock().unwrap().push(text.clone());
-            assert!(!text.contains("tasks") && !text.contains("env") && !text.contains("hooks"));
-            let mut lock = std::fs::read_to_string(work.join("mise.lock")).unwrap();
+            // mise runs in safe mode, in a tree of the Count's own writing:
+            // the configuration beside it holds allowlisted sections alone.
+            // Always safe mode, never a trusted tree.
+            assert_eq!(spec.env[std::ffi::OsStr::new("MISE_SAFE")], "1");
+            assert!(
+                !spec
+                    .env
+                    .contains_key(std::ffi::OsStr::new("MISE_TRUSTED_CONFIG_PATHS"))
+            );
+            let ceiling = Path::new(&spec.env[std::ffi::OsStr::new("MISE_CEILING_PATHS")]);
+            assert!(work.starts_with(ceiling.join("repo")), "{}", work.display());
+            for key in ["MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE"] {
+                assert_eq!(
+                    std::fs::read_to_string(&spec.env[std::ffi::OsStr::new(key)]).unwrap(),
+                    ""
+                );
+            }
+            let text = [".mise.toml", "mise.toml", ".config/mise.toml"]
+                .iter()
+                .find_map(|name| std::fs::read_to_string(work.join(name)).ok())
+                .unwrap();
+            // Every file of the tree the Count wrote, lockfiles and
+            // sidecars aside, in path order.
+            let tree =
+                Path::new(&spec.env[std::ffi::OsStr::new("MISE_CEILING_PATHS")]).join("repo");
+            let written: String = collect(&tree)
+                .unwrap()
+                .into_iter()
+                .filter(|(path, _)| {
+                    !path.ends_with(".lock") && !patchula_mise::paths::sidecar(path)
+                })
+                .map(|(_, text)| text)
+                .collect();
+            self.tomls.lock().unwrap().push(written);
+            let doc: toml_edit::DocumentMut = text.parse().unwrap();
+            for (key, item) in doc.iter() {
+                assert!(
+                    ["tools", "monorepo_root", "monorepo", "task_config", "tasks"].contains(&key),
+                    "{text}"
+                );
+                if key == "tasks" {
+                    for (_, task) in item.as_table_like().unwrap().iter() {
+                        let keys: Vec<&str> = task
+                            .as_table_like()
+                            .unwrap()
+                            .iter()
+                            .map(|(key, _)| key)
+                            .collect();
+                        assert_eq!(keys, ["tools"], "{text}");
+                    }
+                }
+            }
+            // The lockfile beside the configuration mise runs for, in the
+            // configured directory or its `.config`.
+            let lock_at = [work.join("mise.lock"), work.join(".config/mise.lock")]
+                .into_iter()
+                .find(|path| path.exists())
+                .unwrap();
+            let mut lock = std::fs::read_to_string(&lock_at).unwrap();
             if self.fault == "failure" {
                 return Err(Failure::Io("offline fixture failure".into()));
             }
@@ -2647,8 +2822,11 @@ impl Executor for MiseFixture {
             // mise 2026.12 keeps the old version's entry beside the new one
             // when it relocks one tool of some backends.
             if self.fault == "keep-old" {
-                let old = &committed[committed.find("[[tools.node]]").unwrap()
-                    ..committed.find("[[tools.bun]]").unwrap()];
+                let start = committed.find("[[tools.node]]").unwrap();
+                let end = committed[start + 2..]
+                    .find("\n[[")
+                    .map_or(committed.len(), |at| start + 2 + at + 1);
+                let old = &committed[start..end];
                 lock = lock.replacen("[[tools.node]]", &format!("{old}[[tools.node]]"), 1);
             }
             // An older mise writes back an entry without a field it does not
@@ -2722,10 +2900,11 @@ impl Executor for MiseFixture {
             // An npm tool keeps its dependency graph in a sidecar beside the
             // lockfile: mise writes the new version's and removes the old.
             if lock.contains("aube = ") {
-                let locks = if work.ends_with(".config") {
-                    work.join("mise/locks")
+                let beside = lock_at.parent().unwrap();
+                let locks = if beside.ends_with(".config") {
+                    beside.join("mise/locks")
                 } else {
-                    work.join(".mise/locks")
+                    beside.join(".mise/locks")
                 };
                 // Only the selected tool's sidecar comes along.
                 assert!(!locks.join("npm-other").exists());
@@ -2763,7 +2942,7 @@ impl Executor for MiseFixture {
                     std::fs::write(stray.join("aube-lock.yaml"), "stray\n").unwrap();
                 }
             }
-            std::fs::write(work.join("mise.lock"), lock).unwrap();
+            std::fs::write(&lock_at, lock).unwrap();
             Ok(Vec::new())
         })
     }
@@ -2772,14 +2951,7 @@ impl Executor for MiseFixture {
 #[tokio::test]
 async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manifest() {
     for manifest in ["mise.toml", ".mise.toml"] {
-        for fault in [
-            "",
-            "unrelated",
-            "platform",
-            "stale",
-            "specifiers",
-            "failure",
-        ] {
+        for fault in ["", "platform", "stale", "specifiers", "failure"] {
             let old = "[tools]\nnode='22.0.0'\nbun='1.4.3'\n[env]\nUNTRUSTED='no'\n[tasks.untrusted]\nrun='false'\n";
             let files = BTreeMap::from([
                 (manifest.into(), old.into()),
@@ -2813,9 +2985,7 @@ async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manife
             };
             let job = job(&dep, &update, &snapshot).unwrap().unwrap();
             assert_eq!(job.ecosystem, Ecosystem::Mise);
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![job])
@@ -2839,7 +3009,8 @@ async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manife
                 // The run went through the shared tool path, which records
                 // the pinned mise as proven.
                 assert!(
-                    runner.installed(&[(patchula_mise::PACKAGE.into(), default_version("mise"))])
+                    runner
+                        .installed(&[(patchula_mise_run::PACKAGE.into(), default_version("mise"))])
                 );
             } else {
                 assert_eq!(
@@ -2907,9 +3078,7 @@ async fn mise_lock_leaves_tool_versions_out() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let tomls = executor.tomls.lock().unwrap().clone();
@@ -2954,9 +3123,7 @@ async fn mise_update(
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -3052,9 +3219,7 @@ async fn mise_skills_update(
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -3252,10 +3417,11 @@ async fn mise_lock_keeps_the_committed_bytes_of_entries_it_did_not_change() {
 }
 
 /// A change mise makes beyond the selected tool holds the update: another
-/// tool's entry changed, added or removed, or the lockfile's own metadata.
+/// tool's entry added, or the lockfile's own metadata. Another tool's
+/// committed entry never reaches mise, so mise cannot change or remove it.
 #[tokio::test]
 async fn mise_lock_holds_changes_the_update_did_not_ask_for() {
-    for fault in ["unrelated", "add-unrelated", "remove-unrelated", "metadata"] {
+    for fault in ["add-unrelated", "metadata"] {
         let (p, _) = mise_update(
             "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n",
             include_str!("fixtures/mise.lock"),
@@ -3278,14 +3444,18 @@ async fn mise_lock_holds_changes_the_update_did_not_ask_for() {
 /// still hands mise the manifest's spelling.
 #[tokio::test]
 async fn mise_lock_finds_a_tool_under_the_name_mise_records() {
-    for (declared, recorded) in [
-        ("github:acme/tool[bin=tool]", "\"github:acme/tool\""),
-        ("nodejs", "node"),
-        ("core:node", "node"),
+    for (declared, recorded, backend) in [
+        (
+            "github:acme/tool[bin=tool]",
+            "\"github:acme/tool\"",
+            "github:acme/tool",
+        ),
+        ("nodejs", "node", "core:node"),
+        ("core:node", "node", "core:node"),
     ] {
         let lock = include_str!("fixtures/mise.lock").replace(
             "[[tools.node]]\nversion = \"22.0.0\"\nbackend = \"core:node\"\nspecifiers = [\"22.0.0\"]\n[tools.node.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n[tools.node.\"platforms.macos-arm64\"]\nurl = \"https://example.invalid/node/22.0.0/macos.tar.gz\"\nchecksum = \"sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n",
-            &format!("[[tools.{recorded}]]\nversion = \"22.0.0\"\nbackend = \"core:node\"\nspecifiers = [\"22.0.0\"]\n[tools.{recorded}.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n"),
+            &format!("[[tools.{recorded}]]\nversion = \"22.0.0\"\nbackend = \"{backend}\"\nspecifiers = [\"22.0.0\"]\n[tools.{recorded}.\"platforms.linux-x64\"]\nurl = \"https://example.invalid/node/22.0.0/linux.tar.gz\"\nchecksum = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n"),
         );
         let (p, calls) = mise_update(
             &format!("[tools]\n\"{declared}\" = '22.0.0'\nbun = '1.4.3'\n"),
@@ -3379,9 +3549,7 @@ async fn mise_lock_maintenance_follows_recorded_names_and_keeps_unchanged_bytes(
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let calls = executor.calls.lock().unwrap();
@@ -3452,9 +3620,7 @@ async fn mise_lock_refuses_tools_a_lookup_would_refuse() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(
             p.action().status,
@@ -3513,9 +3679,7 @@ async fn mise_lock_updates_a_tool_that_records_no_platforms() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -3559,483 +3723,11 @@ impl Executor for ConfigSpy {
     }
 }
 
-/// Records, for each `mise lock`, the variables that send it to a followed
-/// source and the `.netrc` it is handed.
-struct SourceSpy {
-    inner: Arc<MiseFixture>,
-    runs: Mutex<Vec<SourceRun>>,
-}
-/// The source variables one `mise lock` saw, and its `.netrc`.
-type SourceRun = (BTreeMap<String, String>, Option<String>);
-impl Executor for SourceSpy {
-    fn run(
-        &self,
-        spec: CommandSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        if spec.args.iter().any(|arg| arg == "--cd") {
-            let env: BTreeMap<String, String> = spec
-                .env
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.to_string_lossy().into_owned(),
-                        value.to_string_lossy().into_owned(),
-                    )
-                })
-                .filter(|(key, _)| {
-                    key.starts_with("MISE_PYPI")
-                        || key.starts_with("UV_")
-                        || key.starts_with("GO")
-                        || key.starts_with("CARGO_REGISTR")
-                        || key.contains("NETRC")
-                })
-                .collect();
-            let netrc = env
-                .get("MISE_NETRC_FILE")
-                .map(|path| std::fs::read_to_string(path).unwrap());
-            self.runs.lock().unwrap().push((env, netrc));
-        }
-        self.inner.run(spec)
-    }
-}
-
-fn mise_tool_job(package: &str, registry: &str) -> Job {
-    let mut job = Job::new(
-        Ecosystem::Mise,
-        "",
-        contract::Scope::Package {
-            package: package.into(),
-            current: Some("22.0.0".into()),
-            target: Some("24.0.0".into()),
-        },
-    );
-    job.registries.insert(package.into(), registry.into());
-    job
-}
-
-/// An update of followed pypi, go and cargo tools, each declared as `new`
-/// declares it, with the operator's credentials for the prefixes of
-/// `logins`: a token where one is written `bearer <prefix>`, an entry
-/// without credentials where `anonymous <prefix>`. With `graph`, the pipx tool's committed entry records a
-/// dependency graph. Returns the plan and what each `mise lock` saw.
-async fn followed_update(new: &str, graph: bool, logins: &[&str]) -> (Plan, Vec<SourceRun>) {
-    let old = "[tools]\n\"pipx:black\" = '22.0.0'\n\"go:example.com/acme/tool\" = '22.0.0'\n\"cargo:acme-tool\" = '22.0.0'\n";
-    let entry = |tool: &str| {
-        format!(
-            "[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
-        )
-    };
-    let mut pipx = entry("pipx:black");
-    if graph {
-        pipx.push_str(
-            "uv = { path = \".mise/locks/pipx-black/22.0.0\", digest = \"sha256:00\" }\n",
-        );
-    }
-    let lock = format!(
-        "lockfile_version = 1\n\n{}\n{}\n{pipx}",
-        entry("cargo:acme-tool"),
-        entry("go:example.com/acme/tool"),
-    );
-    let files = BTreeMap::from([
-        ("mise.toml".to_string(), old.to_string()),
-        ("mise.lock".to_string(), lock),
-    ]);
-    let executor = Arc::new(SourceSpy {
-        inner: Arc::new(MiseFixture {
-            git: fixture(files.clone(), false, false),
-            fault: "",
-            calls: Mutex::new(Vec::new()),
-            tomls: Mutex::new(Vec::new()),
-        }),
-        runs: Mutex::new(Vec::new()),
-    });
-    let basic = |prefix: &str| {
-        patchula_http::Credential::new(
-            prefix,
-            patchula_http::Auth::Basic {
-                username: "ci".into(),
-                password: "pw".into(),
-            },
-        )
-        .unwrap()
-        .for_tools()
-    };
-    let temp = tempfile::tempdir().unwrap();
-    // A login written `bearer <prefix>` is a token, any other a user and
-    // password.
-    let logins: Vec<patchula_http::Credential> = logins
-        .iter()
-        .map(|login| {
-            let entry = |prefix: &str, auth| {
-                patchula_http::Credential::new(prefix, auth)
-                    .unwrap()
-                    .for_tools()
-            };
-            if let Some(prefix) = login.strip_prefix("bearer ") {
-                entry(prefix, patchula_http::Auth::Bearer { token: "tk".into() })
-            } else if let Some(prefix) = login.strip_prefix("anonymous ") {
-                entry(prefix, patchula_http::Auth::Anonymous)
-            } else {
-                basic(login)
-            }
-        })
-        .collect();
-    let runner = test_runner(temp.path(), executor.clone()).with_registries(&logins);
-    let mut snapshot = snapshot(&files);
-    let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
-    p = Draft::from(p)
-        .update()
-        .lock_jobs(vec![
-            mise_tool_job(
-                "pipx:black",
-                "first-index: https://py.acme.test/simple, https://extra.acme.test/simple, https://pypi.org/simple",
-            ),
-            mise_tool_job(
-                "go:example.com/acme/tool",
-                "https://proxy.acme.test|https://proxy.golang.org,direct",
-            ),
-            mise_tool_job("cargo:acme-tool", "sparse+https://crates.acme.test/"),
-        ])
-        .edit(
-            "mise.toml",
-            new.to_owned(),
-            FileAction {
-                path: "mise.toml".into(),
-                blob_sha: blob_sha(old),
-                diff: String::new(),
-            },
-        )
-        .build();
-    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-    let runs = executor.runs.lock().unwrap().clone();
-    (p, runs)
-}
-
-/// A pypi tool's `mise lock` lists it from the first index of the list it
-/// is followed to, as mise reads `pypi.registry_url`, and resolves its
-/// dependencies across the whole list with its strategy; a go tool's lists
-/// from its `GOPROXY` list, which ends at a proxy the operator has a login
-/// for, so a missing login fails there rather than move on. mise lock runs
-/// in safe mode and gets no netrc login: an exact go version needs none. A
-/// cargo tool's update locks its exact target with nothing more: mise lists
-/// cargo versions from crates.io whatever the registry.
+/// Lockfile maintenance bumps every tool, and `mise lock` runs without the
+/// configuration that sends a tool to another registry, so it leaves a tool
+/// whose lookup failed closed as it is locked and locks the rest.
 #[tokio::test]
-async fn mise_lock_resolves_followed_pypi_and_go_tools_from_their_sources() {
-    let (p, runs) = followed_update(
-        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-        false,
-        &["https://proxy.acme.test", "https://crates.acme.test", "https://other.acme.test"],
-    )
-    .await;
-    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-    assert_eq!(runs.len(), 1);
-    let (env, netrc) = &runs[0];
-    assert_eq!(
-        env["MISE_PYPI_REGISTRY_URL"],
-        "https://py.acme.test/simple/{}/"
-    );
-    assert_eq!(
-        env["UV_INDEX"],
-        "https://py.acme.test/simple https://extra.acme.test/simple https://pypi.org/simple"
-    );
-    assert_eq!(env["UV_INDEX_STRATEGY"], "first-index");
-    assert_eq!(env["GOPROXY"], "https://proxy.acme.test");
-    assert!(
-        !env.keys()
-            .any(|key| key.starts_with("CARGO_REGISTR") || key.contains("NETRC")),
-        "{env:?}"
-    );
-    assert!(netrc.is_none());
-    // A token, or an entry below the proxy, ends the list there too.
-    for login in [
-        "bearer https://proxy.acme.test",
-        "https://proxy.acme.test/example.com",
-    ] {
-        let (p, runs) = followed_update(
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            &[login],
-        )
-        .await;
-        assert_eq!(
-            p.action().status,
-            BranchStatus::Planned,
-            "{login}: {:?}",
-            p.action()
-        );
-        assert_eq!(runs[0].0["GOPROXY"], "https://proxy.acme.test", "{login}");
-    }
-    // An entry below the proxy for another module, or an anonymous one for
-    // the index or the proxy, is no login: the update runs and the list stays
-    // as followed.
-    for login in [
-        "https://proxy.acme.test/other-org",
-        "anonymous https://py.acme.test",
-        "anonymous https://proxy.acme.test",
-    ] {
-        let (p, runs) = followed_update(
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            &[login],
-        )
-        .await;
-        assert_eq!(
-            p.action().status,
-            BranchStatus::Planned,
-            "{login}: {:?}",
-            p.action()
-        );
-        assert_eq!(
-            runs[0].0["GOPROXY"], "https://proxy.acme.test|https://proxy.golang.org,direct",
-            "{login}"
-        );
-    }
-    // A proxy with no login keeps the list as followed.
-    let (_, runs) = followed_update(
-        "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-        false,
-        &[],
-    )
-    .await;
-    assert_eq!(
-        runs[0].0["GOPROXY"],
-        "https://proxy.acme.test|https://proxy.golang.org,direct"
-    );
-}
-
-/// mise lock runs in safe mode, which sends mise's own requests for a
-/// project's tool without a netrc login. A followed Python index the
-/// operator has a login for is one mise reads a pipx tool's graph from at
-/// any version, and a Go proxy one it lists a go tool from for anything
-/// but a plain exact version, so such an update fails before mise starts,
-/// saying why.
-#[tokio::test]
-async fn mise_lock_refuses_a_followed_source_that_needs_a_login() {
-    let exact = "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n";
-    for (new, graph, login, host) in [
-        (exact, false, "https://py.acme.test", "py.acme.test"),
-        (exact, true, "https://extra.acme.test", "extra.acme.test"),
-        (
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            "https://proxy.acme.test",
-            "proxy.acme.test",
-        ),
-        (
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = 'v24.0.0'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            "https://proxy.acme.test",
-            "proxy.acme.test",
-        ),
-        // Any entry that covers the source, or lies below it, is a login:
-        // a token, or a prefix with a path.
-        (exact, false, "bearer https://py.acme.test", "py.acme.test"),
-        (exact, false, "https://py.acme.test/simple", "py.acme.test"),
-        (
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            "bearer https://proxy.acme.test",
-            "proxy.acme.test",
-        ),
-        (
-            "[tools]\n\"pipx:black\" = '24.0.0'\n\"go:example.com/acme/tool\" = '24'\n\"cargo:acme-tool\" = '24.0.0'\n",
-            false,
-            "https://proxy.acme.test/example.com/acme",
-            "proxy.acme.test",
-        ),
-    ] {
-        let (p, runs) = followed_update(new, graph, &[login]).await;
-        assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
-        assert!(
-            p.action().reason.as_deref().is_some_and(
-                |reason| reason.contains(&format!("safe mode, which sends no login to {host}"))
-            ),
-            "{:?}",
-            p.action()
-        );
-        assert!(runs.is_empty(), "{runs:?}");
-    }
-}
-
-/// An update of the followed npm tool `package` from `registry`, with the
-/// operator entries `entries`. Returns the plan and whether mise ran.
-async fn npm_update(
-    package: &str,
-    registry: &str,
-    entries: Vec<patchula_http::Credential>,
-) -> (Plan, bool) {
-    let tool = format!("npm:{package}");
-    let old = format!("[tools]\n\"{tool}\" = '22.0.0'\n");
-    let lock = format!(
-        "lockfile_version = 1\n\n[[tools.\"{tool}\"]]\nversion = \"22.0.0\"\nbackend = \"{tool}\"\nspecifiers = [\"22.0.0\"]\n"
-    );
-    let files = BTreeMap::from([
-        ("mise.toml".to_string(), old.clone()),
-        ("mise.lock".to_string(), lock),
-    ]);
-    let executor = Arc::new(MiseFixture {
-        git: fixture(files.clone(), false, false),
-        fault: "",
-        calls: Mutex::new(Vec::new()),
-        tomls: Mutex::new(Vec::new()),
-    });
-    let temp = tempfile::tempdir().unwrap();
-    let runner = test_runner(temp.path(), executor.clone()).with_registries(&entries);
-    let mut snapshot = snapshot(&files);
-    let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
-    p = Draft::from(p)
-        .update()
-        .lock_jobs(vec![mise_tool_job(&tool, registry)])
-        .edit(
-            "mise.toml",
-            old.replace("22.0.0", "24.0.0"),
-            FileAction {
-                path: "mise.toml".into(),
-                blob_sha: blob_sha(&old),
-                diff: String::new(),
-            },
-        )
-        .build();
-    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-    let ran = !executor.calls.lock().unwrap().is_empty();
-    (p, ran)
-}
-
-/// A followed npm registry gets its login in the npm user configuration,
-/// from the entry that covers it when the operator gives it to tools. An
-/// entry that claims the package's packument, as aube asks for it
-/// (`@scope%2Fname`), and that configuration cannot hold, one not given to
-/// tools or one below the registry, leaves aube to ask without it, so that
-/// update fails before mise starts; a package no such entry claims runs.
-#[tokio::test]
-async fn mise_lock_refuses_an_npm_login_it_cannot_hand_aube() {
-    let token = |prefix: &str| {
-        patchula_http::Credential::new(prefix, patchula_http::Auth::Bearer { token: "tk".into() })
-            .unwrap()
-    };
-    let refused = |p: &Plan| {
-        p.action()
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("the operator's login for npm.acme.test"))
-    };
-    for (package, registry, entry, refuse) in [
-        (
-            "@acme/cli",
-            "https://npm.acme.test/",
-            token("https://npm.acme.test").for_tools(),
-            false,
-        ),
-        (
-            "@acme/cli",
-            "https://npm.acme.test/",
-            token("https://npm.acme.test"),
-            true,
-        ),
-        (
-            "lodash",
-            "https://npm.acme.test/repo/",
-            token("https://npm.acme.test/repo/@acme").for_tools(),
-            false,
-        ),
-        // aube asks for `@acme%2Fcli`, which an entry at `@acme` does not
-        // claim.
-        (
-            "@acme/cli",
-            "https://npm.acme.test/repo/",
-            token("https://npm.acme.test/repo/@acme").for_tools(),
-            false,
-        ),
-        (
-            "@acme/cli",
-            "https://npm.acme.test/repo/",
-            token("https://npm.acme.test/repo/@acme%2Fcli").for_tools(),
-            true,
-        ),
-    ] {
-        let (p, ran) = npm_update(package, registry, vec![entry]).await;
-        assert_eq!(
-            refused(&p),
-            refuse,
-            "{package} {registry}: {:?}",
-            p.action()
-        );
-        assert_eq!(ran, !refuse, "{package} {registry}");
-    }
-    // The host's entry for tools claims `@acme%2Fcli` beside an entry at
-    // `@acme`, and the update runs with it.
-    let (p, ran) = npm_update(
-        "@acme/cli",
-        "https://npm.acme.test/repo/",
-        vec![
-            token("https://npm.acme.test").for_tools(),
-            token("https://npm.acme.test/repo/@acme").for_tools(),
-        ],
-    )
-    .await;
-    assert!(!refused(&p) && ran, "{:?}", p.action());
-}
-
-/// A go module's listing needs a login only where an entry claims one of
-/// the version lists mise asks for it, written as a proxy writes a module
-/// path, with a capital as `!` and the letter.
-#[test]
-fn a_go_login_covers_the_module_listing() {
-    let temp = tempfile::tempdir().unwrap();
-    let runner = |prefix: &str| {
-        test_runner(temp.path(), Arc::new(SystemExecutor)).with_registries(&[
-            patchula_http::Credential::new(
-                prefix,
-                patchula_http::Auth::Bearer { token: "tk".into() },
-            )
-            .unwrap()
-            .for_tools(),
-        ])
-    };
-    let proxy = "https://proxy.acme.test";
-    for (prefix, module, login) in [
-        ("https://proxy.acme.test", "example.com/acme/tool", true),
-        (
-            "https://proxy.acme.test/example.com/acme",
-            "example.com/acme/tool/cmd",
-            true,
-        ),
-        (
-            "https://proxy.acme.test/other-org",
-            "example.com/acme/tool",
-            false,
-        ),
-        (
-            "https://proxy.acme.test/github.com/!acme",
-            "github.com/Acme/tool",
-            true,
-        ),
-        (
-            "https://proxy.acme.test/github.com/acme",
-            "github.com/Acme/tool",
-            false,
-        ),
-        ("https://other.acme.test", "example.com/acme/tool", false),
-    ] {
-        assert_eq!(
-            runner(prefix).go_login(proxy, module),
-            login,
-            "{prefix} {module}"
-        );
-    }
-}
-
-/// Lockfile maintenance bumps every tool, and mise would bump a cargo tool
-/// followed to another registry from crates.io's index, so it leaves that
-/// tool as it is locked and locks the rest.
-#[tokio::test]
-async fn mise_lock_maintenance_leaves_a_followed_cargo_tool_as_locked() {
+async fn mise_lock_maintenance_leaves_a_redirected_tool_as_locked() {
     let old = "[env]\nCARGO_REGISTRY_DEFAULT = 'acme'\nCARGO_REGISTRIES_ACME_INDEX = 'sparse+https://crates.acme.test/'\n[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n\"cargo:acme-tool\" = '1.0.0'\n";
     let lock = format!(
         "{}\n[[tools.\"cargo:acme-tool\"]]\nversion = \"1.0.0\"\nbackend = \"cargo:acme-tool\"\nspecifiers = [\"1.0.0\"]\n",
@@ -4065,9 +3757,19 @@ async fn mise_lock_maintenance_leaves_a_followed_cargo_tool_as_locked() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snapshot, &dependencies, None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = maintenance(
+        &repo(),
+        &patchula_update::Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let calls = executor.calls.lock().unwrap();
@@ -4137,9 +3839,7 @@ async fn mise_lock_ignores_configuration_below_the_lockfile() {
     let job = job(in_file("mise.toml"), &update, &snapshot)
         .unwrap()
         .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4240,9 +3940,7 @@ async fn mise_lock_shares_its_download_store_only_for_tools_the_name_sources() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -4308,9 +4006,7 @@ async fn mise_lock_in_a_subdirectory_reads_the_configuration_beside_it() {
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
     assert_eq!(job.directory, "services/api");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4409,9 +4105,7 @@ async fn lock_tools_file(
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
     assert_eq!(job.directory, "crates/x");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4472,9 +4166,7 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_ne!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let tomls = inner.tomls.lock().unwrap().clone();
@@ -4532,9 +4224,7 @@ async fn mise_lock_maintenance_holds_a_lock_beside_a_linked_tool_list() {
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap_or_default();
@@ -4582,7 +4272,7 @@ async fn mise_lock_maintenance_reads_included_task_files_in_subfolders() {
         let temp = tempfile::tempdir().unwrap();
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
+        let mut p = refresh(&config, &snapshot)
             .unwrap()
             .unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -4665,9 +4355,7 @@ async fn mise_lock_reads_file_task_headers() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p).update();
         draft = draft.lock_jobs(vec![job]).edit(
             "mise.toml",
@@ -4749,9 +4437,7 @@ async fn mise_node_update_beside(extra: &[(&str, &str)]) -> (BranchAction, Vec<S
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -4773,7 +4459,8 @@ async fn mise_node_update_beside(extra: &[(&str, &str)]) -> (BranchAction, Vec<S
 /// A task tool mise refuses, such as a list of versions, costs a file
 /// task's header its whole `tools`, so the lock leaves that task's pin out;
 /// it makes mise refuse a TOML task file whole, and a header entry that does
-/// not parse every task, so no lock of either is written.
+/// not parse every task. The tree keeps a refusal of each, for mise to make
+/// as it would in the repository.
 #[tokio::test]
 async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
     let (action, tomls) = mise_node_update_beside(&[(
@@ -4784,36 +4471,22 @@ async fn mise_lock_follows_what_mise_refuses_in_task_tools() {
     assert_eq!(action.status, BranchStatus::Planned, "{action:?}");
     assert_eq!(tomls.len(), 1, "{tomls:?}");
     assert!(!tomls[0].contains("22.0.0"), "{}", tomls[0]);
-    let (action, tomls) = mise_node_update_beside(&[(
+    let (_, tomls) = mise_node_update_beside(&[(
         "mise-tasks/defs.toml",
         "[build]\ntools = { node = [\"22.0.0\"] }\n",
     )])
     .await;
-    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
     assert!(
-        action
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("mise-tasks/defs.toml")),
-        "{action:?}"
+        tomls[0].contains("[build]\ntools = \"refused by mise\""),
+        "{}",
+        tomls[0]
     );
-    assert!(tomls.is_empty(), "{tomls:?}");
-    // A header entry that does not parse makes mise refuse every task, and
-    // so the lock.
-    let (action, tomls) = mise_node_update_beside(&[(
+    let (_, tomls) = mise_node_update_beside(&[(
         "mise-tasks/deploy",
         "#!/bin/sh\n#MISE sources=[\necho deploy\n#MISE tools = { node = \"22.0.0\" }\n",
     )])
     .await;
-    assert_eq!(action.status, BranchStatus::Error, "{action:?}");
-    assert!(
-        action
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("mise-tasks/deploy")),
-        "{action:?}"
-    );
-    assert!(tomls.is_empty(), "{tomls:?}");
+    assert!(tomls[0].contains("#MISE unparsed = ["), "{}", tomls[0]);
 }
 
 /// mise can keep the old version's entry beside the new one when it relocks
@@ -4891,9 +4564,7 @@ async fn mise_lock_records_every_request_a_multi_version_declaration_makes() {
                 ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
             };
             let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![job])
@@ -4965,9 +4636,7 @@ fn npm_change(value: &str) -> patchula_update::Change {
 fn readable_locks_must_resolve_the_requested_version() {
     let config = config();
     let seed = BTreeMap::from([("package-lock.json".to_string(), "{}\n".to_string())]);
-    let mut p = maintenance(&repo(), &config, &snapshot(&seed), &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot(&seed)).unwrap().unwrap();
     p = Draft::from(p).changes(vec![npm_change("2.0.0")]).build();
     let manifest = "{\"dependencies\":{\"fixture\":\"2.0.0\"}}\n";
     let lost = "{\"name\":\"t\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"dependencies\":{\"fixture\":\"2.0.0\"}}}}\n";
@@ -5004,30 +4673,86 @@ fn readable_locks_must_resolve_the_requested_version() {
     );
 }
 
-/// aube cannot read npm v1 locks; every newer lock stays with aube, including
-/// trees with local `file:` dependencies, which aube keeps valid (aube#1796).
+/// Format v1 is any npm lock whose `lockfileVersion` is below 2.
 #[test]
-fn npm_locks_aube_cannot_write_stay_on_native_npm() {
-    let case = |files: &[(&str, &str)]| {
+fn npm_locks_below_lockfile_version_2_are_legacy() {
+    let case = |lock: &str| {
         let temp = tempfile::tempdir().unwrap();
-        for (path, content) in files {
-            write(temp.path(), path, content).unwrap();
-        }
-        node::aube_cannot_write_npm(temp.path(), "package-lock.json").unwrap()
+        write(temp.path(), "package-lock.json", lock).unwrap();
+        node::legacy_npm_lock(temp.path(), "package-lock.json").unwrap()
     };
-    let v3 = "{\"lockfileVersion\":3}\n";
-    assert!(!case(&[
-        ("package.json", "{\"dependencies\":{\"a\":\"1.0.0\"}}"),
-        ("package-lock.json", v3),
-    ]));
-    assert!(case(&[
-        ("package.json", "{}"),
-        ("package-lock.json", "{\"lockfileVersion\":1}\n"),
-    ]));
-    assert!(!case(&[
-        ("package.json", "{\"dependencies\":{\"a\":\"file:./a\"}}"),
-        ("package-lock.json", v3),
-    ]));
+    assert!(case("{\"lockfileVersion\":1}\n"));
+    assert!(case("{\"lockfileVersion\":0}\n"));
+    for lock in [
+        "{\"lockfileVersion\":2}\n",
+        "{\"lockfileVersion\":3}\n",
+        "{}\n",
+        "{",
+    ] {
+        assert!(!case(lock), "{lock}");
+    }
+}
+
+/// A format v1 `package-lock.json` or `npm-shrinkwrap.json` is refused before
+/// any tool runs, for an update and for maintenance, whichever engine keeps
+/// npm locks.
+#[tokio::test]
+async fn npm_v1_locks_are_refused_without_running_a_tool() {
+    for lock in ["package-lock.json", "npm-shrinkwrap.json"] {
+        for engine in ["", "npmEngine = \"npm\""] {
+            let files = BTreeMap::from([
+                (
+                    "a/package.json".to_string(),
+                    "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}\n".to_string(),
+                ),
+                (
+                    format!("a/{lock}"),
+                    "{\"lockfileVersion\":1,\"dependencies\":{\"left-pad\":{\"version\":\"1.0.0\"}}}\n"
+                        .to_string(),
+                ),
+            ]);
+            for update in [false, true] {
+                let executor = fixture(files.clone(), false, false);
+                let temp = tempfile::tempdir().unwrap();
+                let runner = test_runner(temp.path(), executor.clone());
+                let mut snap = snapshot(&files);
+                let config = config_with(engine);
+                let p = refresh(&config, &snap).unwrap().unwrap();
+                let mut draft = Draft::from(p);
+                draft
+                    .lock_jobs_mut()
+                    .retain(|j| j.ecosystem == Ecosystem::Node);
+                let mut p = if update {
+                    draft
+                        .update()
+                        .content(
+                            "a/package.json",
+                            "{\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n",
+                        )
+                        .build()
+                } else {
+                    draft.build()
+                };
+                assert_eq!(p.lock_jobs().len(), 1, "{lock} {engine}");
+                prepare_one(&runner, &mut p, &mut snap, &config).await;
+                assert_eq!(
+                    p.action().status,
+                    BranchStatus::Skipped,
+                    "{lock} {engine}: {:?}",
+                    p.action()
+                );
+                let reason = p.action().reason.clone().unwrap_or_default();
+                assert!(
+                    reason.contains(&format!("{lock} in a is npm lockfile format v1"))
+                        && reason.contains("npm install --package-lock-only"),
+                    "{reason}"
+                );
+                assert!(p.action().files.is_empty(), "{:?}", p.action());
+                assert!(!p.lockfiles_ready());
+                assert!(ran_no_tool(&executor), "{lock} {engine}: a tool ran");
+            }
+        }
+    }
 }
 
 /// `test:tools` installs each tool `test-tools.toml` lists by the spec the
@@ -5173,7 +4898,7 @@ fn a_bad_pin_holds_only_the_ecosystem_it_names() {
                     BaseFile {
                         sha: blob_sha(content),
                         mode: "100644".into(),
-                        content: (*content).to_owned(),
+                        content: (*content).to_owned().into(),
                     },
                 )
             })
@@ -5213,7 +4938,7 @@ fn the_actions_lock_tool_is_not_pinnable() {
         BaseFile {
             sha: blob_sha(&pin),
             mode: "100644".into(),
-            content: pin.clone(),
+            content: pin.clone().into(),
         },
     )]);
     assert!(
@@ -5259,9 +4984,7 @@ async fn a_bad_pin_for_another_tool_does_not_hold_a_go_run() {
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut first = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &first).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut first, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
 }
@@ -5282,9 +5005,7 @@ async fn go_keeps_its_module_cache_writable() {
             .with_cache_limit(cache_gib);
         let mut first = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &first).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut first, &config).await;
         let calls = executor.calls.lock().unwrap();
         let envs = executor.envs.lock().unwrap();
@@ -5498,9 +5219,7 @@ async fn bun_sees_only_the_registries_bunfig_names() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let seen = executor.watched.lock().unwrap().clone();
         assert!(!p.contents().contains_key("bunfig.toml"), "{bunfig:?}");
@@ -5559,9 +5278,7 @@ async fn an_unchanged_lockfile_after_a_catalog_edit_fails_the_branch() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .content("pnpm-workspace.yaml", "catalog:\n  fixture: 2.0.0\n")
@@ -5604,9 +5321,7 @@ async fn real_yarn_berry_uses_a_sanitised_yarnrc_and_restores_it() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -5637,9 +5352,7 @@ async fn uv_locks_run_targeted_with_the_project_interpreter() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -5653,7 +5366,7 @@ async fn uv_locks_run_targeted_with_the_project_interpreter() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }])
         .content(
@@ -5704,18 +5417,14 @@ fn pylock_headers_name_the_export_to_repeat() {
     }
 }
 
-/// Poetry and PDM can build packages and load plugins while they lock, so a
-/// `poetry.lock` or `pdm.lock` is refused: an update or maintenance that
-/// would move one is skipped with that reason, and no lockfile tool runs, not
-/// even uv for a `uv.lock` beside it.
+/// Poetry can build packages and load plugins while it locks, so a
+/// `poetry.lock` is refused: an update or maintenance that would move one is
+/// skipped with that reason, and no lockfile tool runs, not even uv for a
+/// `uv.lock` beside it.
 #[tokio::test]
-async fn poetry_and_pdm_locks_are_refused_without_running_a_tool() {
-    for (lock, tool, beside_uv) in [
-        ("poetry.lock", "Poetry", false),
-        ("pdm.lock", "PDM", false),
-        ("poetry.lock", "Poetry", true),
-        ("pdm.lock", "PDM", true),
-    ] {
+async fn poetry_locks_are_refused_without_running_a_tool() {
+    let (lock, tool) = ("poetry.lock", "Poetry");
+    for beside_uv in [false, true] {
         let mut files = BTreeMap::from([
             (
                 "a/b/pyproject.toml".to_string(),
@@ -5733,9 +5442,7 @@ async fn poetry_and_pdm_locks_are_refused_without_running_a_tool() {
             let runner = test_runner(temp.path(), executor.clone());
             let mut snap = snapshot(&files);
             let config = config();
-            let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let p = refresh(&config, &snap).unwrap().unwrap();
             let mut draft = Draft::from(p);
             draft
                 .lock_jobs_mut()
@@ -5823,9 +5530,7 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -5839,7 +5544,7 @@ async fn an_unchanged_python_lock_after_a_targeted_upgrade_fails() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }])
         .build();
@@ -5878,9 +5583,7 @@ async fn real_uv_regenerates_a_python_lock() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -5943,7 +5646,7 @@ impl Transport for Checksums {
             Ok(patchula_http::Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers,
-                body,
+                body: body.into(),
                 stale: None,
             })
         })
@@ -6064,7 +5767,7 @@ async fn clearing_unproven_tools_keeps_the_pinned_mise() {
     let runner = Runner::new(temp.path().join("worktrees"), "x").with_executor(recorder.clone());
     runner
         .clear_unproven(&[
-            (patchula_mise::PACKAGE.into(), default_version("mise")),
+            (patchula_mise_run::PACKAGE.into(), default_version("mise")),
             ("node".into(), "20.0.0".into()),
         ])
         .await;
@@ -6078,7 +5781,7 @@ async fn clearing_unproven_tools_keeps_the_pinned_mise() {
     assert!(
         !calls.iter().any(|args| args
             .iter()
-            .any(|arg| arg.starts_with(patchula_mise::PACKAGE))),
+            .any(|arg| arg.starts_with(patchula_mise_run::PACKAGE))),
         "{calls:?}"
     );
 }
@@ -6301,9 +6004,7 @@ async fn real_bundler_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(p.contents().contains_key("Gemfile.lock"));
@@ -6337,9 +6038,7 @@ async fn composer_locks_use_static_php() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     let calls = executor.calls.lock().unwrap();
     assert!(
@@ -6377,9 +6076,7 @@ async fn static_php_requires_an_exact_version() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -6409,9 +6106,7 @@ async fn real_composer_relocks_offline() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -6587,9 +6282,12 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
     .unwrap();
     let plans = patchula_update::plan(
         &repository,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &patchula_update::Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -6622,7 +6320,7 @@ fn a_vulnerable_transitive_crate_moves_through_its_lockfile_alone() {
             exact_version: true,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }]
     );
@@ -6673,7 +6371,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
     assert_eq!(locked.len(), 1, "one dependency per version");
     // Both copies count: the hoisted one serves mkdirp, the nested one rc.
     assert_eq!(locked[0].via, ["mkdirp", "rc"]);
-    let dependencies = vec![locked[0].dependency()];
+    let dependency = locked[0].dependency();
     let mut repository = repo();
     repository.package_files = serde_json::from_value(serde_json::json!([{
         "path": "package-lock.json",
@@ -6690,9 +6388,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
     .unwrap();
     let plans = patchula_update::plan(
         &repository,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &patchula_update::Planning::new(&config, &[&dependency], &snapshot(&files)).unwrap(),
         false,
         None,
         monday(),
@@ -6721,7 +6417,7 @@ fn a_vulnerable_transitive_npm_package_moves_through_package_lock_alone() {
             exact_version: true,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }]
     );
@@ -6786,9 +6482,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
         "Cargo.lock".into(),
         lock("2.1.1+zstd.1.5.7"),
     )]));
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     plan = Draft::from(plan)
         .change(patchula_update::Change {
             registry: None,
@@ -6974,7 +6668,7 @@ async fn cargo_jobs_move_only_the_crates_io_entry_of_their_package() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         };
         runner
@@ -7060,9 +6754,7 @@ async fn real_cargo_moves_a_locked_package_without_a_manifest_change() {
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &[dep],
-        &snapshot,
+        &patchula_update::Planning::new(&config, &[&dep], &snapshot).unwrap(),
         false,
         None,
         monday(),
@@ -7182,9 +6874,12 @@ async fn flake_update(
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot,
+        &patchula_update::Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -7284,9 +6979,7 @@ async fn flake_maintenance_skips_refused_inputs() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         assert_eq!(
             p.lock_jobs()
                 .iter()
@@ -7405,9 +7098,7 @@ async fn real_nix_relocks_a_flake_offline() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let lock: serde_json::Value = serde_json::from_str(&p.contents()["flake.lock"]).unwrap();
@@ -7512,9 +7203,7 @@ async fn real_nix_refuses_a_declared_http_input_before_fetching() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -7868,9 +7557,12 @@ fn lock_only_plan(
     .unwrap();
     let mut plans = patchula_update::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot(files),
+        &patchula_update::Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -7927,7 +7619,7 @@ fn an_in_range_release_moves_a_direct_crate_through_its_lockfile_alone() {
             exact_version: true,
             publish_age_allow: false,
             wait_hours: 24,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }]
     );
@@ -8079,9 +7771,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
             let temp = tempfile::tempdir().unwrap();
             let runner = test_runner(temp.path(), executor.clone());
             let mut snapshot = snapshot(&files);
-            let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-                .unwrap()
-                .unwrap();
+            let mut p = refresh(&config, &snapshot).unwrap().unwrap();
             p = Draft::from(p)
                 .update()
                 .lock_jobs(vec![Job {
@@ -8095,7 +7785,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     exact_version: true,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 }])
                 .changes(vec![patchula_update::Change {
@@ -8233,9 +7923,7 @@ async fn mise_lock_follows_the_tools_tasks_install() {
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update().lock_jobs(vec![job]);
     for (path, old) in [("mise.toml", old), ("tasks.toml", old_tasks)] {
         draft = draft.edit(
@@ -8256,7 +7944,20 @@ async fn mise_lock_follows_the_tools_tasks_install() {
     assert_eq!(configs.len(), 1);
     assert_eq!(
         configs[0].split_whitespace().collect::<Vec<_>>(),
-        ["[tools]", "node", "=", "\"24.0.0\""]
+        [
+            "[task_config]",
+            "includes",
+            "=",
+            "[\"tasks.toml\"]",
+            "[tasks.lint]",
+            "tools",
+            "=",
+            "{",
+            "node",
+            "=",
+            "\"24.0.0\"",
+            "}"
+        ]
     );
 }
 
@@ -8296,18 +7997,26 @@ async fn lock_task_file_tool(
         .dependencies
         .into_iter()
         .find(|d| d.name == "node")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{config_path} includes {include}: no tool read"));
     assert_eq!(dep.file, task_file);
-    assert_eq!(dep.included_by.as_deref(), Some(config_path));
+    let implied = task_file
+        .rsplit_once('/')
+        .map_or("mise.lock".to_owned(), |(dir, _)| {
+            format!("{dir}/mise.lock")
+        });
+    assert!(
+        dep.lockfiles.iter().any(|lock| lock == lock_path)
+            || (dep.lockfiles.is_empty() && implied == lock_path),
+        "{:?} does not reach {lock_path}",
+        dep.lockfiles
+    );
     let update = Update {
         new_version: Some("24.0.0".into()),
         new_value: Some("24.0.0".into()),
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().expect("a lock job");
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8352,6 +8061,13 @@ async fn mise_lock_follows_task_files_found_by_path_glob_or_directory() {
             "mise.lock",
         ),
         ("mise.toml", "sub/tasks.toml", "sub/tasks.toml", "mise.lock"),
+        ("mise.toml", "tasks/*", "tasks/deep/more.toml", "mise.lock"),
+        (
+            "mise.toml",
+            "tasks/build-*.toml",
+            "tasks/build-app.toml",
+            "mise.lock",
+        ),
     ] {
         let (p, action) = lock_task_file_tool(config, include, task_file, lock).await;
         assert_eq!(
@@ -8366,10 +8082,10 @@ async fn mise_lock_follows_task_files_found_by_path_glob_or_directory() {
     }
 }
 
-/// mise locks one version with other options as an entry of its own, which a
-/// single declaration cannot say, so the conflict is reported.
+/// mise locks one version with other options as an entry of its own: both
+/// declarations reach mise as written, the task's in its task.
 #[tokio::test]
-async fn mise_lock_refuses_a_task_that_declares_a_tool_with_other_options() {
+async fn mise_lock_hands_mise_a_task_that_declares_a_tool_with_other_options() {
     let old = "[tools]\nnode = { version = '22.0.0', os = ['linux'] }\n[tasks.lint]\ntools = { node = '22.0.0' }\n";
     let files = BTreeMap::from([
         ("mise.toml".to_string(), old.to_string()),
@@ -8402,9 +8118,7 @@ async fn mise_lock_refuses_a_task_that_declares_a_tool_with_other_options() {
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8419,16 +8133,14 @@ async fn mise_lock_refuses_a_task_that_declares_a_tool_with_other_options() {
         )
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-    assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    let tomls = executor.tomls.lock().unwrap().clone();
     assert!(
-        p.action()
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("different options")),
-        "{:?}",
-        p.action()
+        tomls[0].contains("node = { version = \"24.0.0\", os = [\"linux\"] }")
+            && tomls[0].contains("[tasks.lint]\ntools = { node = \"24.0.0\" }"),
+        "{}",
+        tomls[0]
     );
-    assert!(!p.contents().contains_key("mise.lock"));
 }
 
 /// Locks `node` in `/tools/node` of `old` after it moves from 22.0.0 to
@@ -8465,9 +8177,7 @@ async fn lock_node_declared_twice(old: &str, lock: String) -> (Plan, Vec<String>
         ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
     };
     let job = job(&dep, &update, &snapshot).unwrap().unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![job])
@@ -8510,24 +8220,12 @@ async fn mise_lock_requests_every_version_of_a_declaration_with_options() {
     .await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(configs.len(), 1);
-    let config: toml_edit::Document<String> = configs[0].parse().unwrap();
-    let node = config["tools"]["node"].as_array().unwrap();
-    let requested: Vec<_> = node
-        .iter()
-        .map(|entry| {
-            let entry = entry.as_inline_table().unwrap();
-            (
-                entry.get("version").unwrap().as_str().unwrap().to_owned(),
-                entry.get("os").unwrap().to_string().trim().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        requested,
-        [
-            ("24.0.0".to_owned(), "[\"linux\"]".to_owned()),
-            ("20.0.0".to_owned(), "[\"linux\"]".to_owned())
-        ]
+    // Each declaration reaches mise as written, the task's in its task.
+    assert!(
+        configs[0].contains("node = { version = \"24.0.0\", os = [\"linux\"] }")
+            && configs[0].contains("tools = { node = { version = \"20.0.0\", os = [\"linux\"] } }"),
+        "{}",
+        configs[0]
     );
 }
 
@@ -8887,7 +8585,7 @@ fn a_run_is_public_only_when_every_file_it_reads_is() {
                     BaseFile {
                         sha: blob_sha(text),
                         mode: "100644".into(),
-                        content: text.clone(),
+                        content: text.clone().into(),
                     },
                 )
             })
@@ -9063,9 +8761,7 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut first = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &first, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &first).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut first, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let root = temp.path().join("cache/tool-caches");
@@ -9088,9 +8784,7 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
     let temp = tempfile::tempdir().unwrap();
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
     let mut failed = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &failed, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &failed).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut failed, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let root = temp.path().join("cache/tool-caches");
@@ -9204,9 +8898,7 @@ async fn a_repository_that_commits_credentials_runs_no_tool() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let reason = p.action().reason.clone().unwrap();
@@ -9378,14 +9070,6 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/uv.toml", "00000100000000", true, false, false, false),
     ("poetry.toml", "00000100000000", true, false, false, false),
     ("sub/dir/poetry.toml", "00000100000000", true, false, false, false),
-    ("pdm.toml", "00000100000000", true, false, false, false),
-    ("sub/dir/pdm.toml", "00000100000000", true, false, false, false),
-    (".pdm.toml", "00000100000000", true, false, false, false),
-    ("sub/dir/.pdm.toml", "00000100000000", true, false, false, false),
-    ("pixi.toml", "00000100000000", false, false, false, false),
-    ("sub/dir/pixi.toml", "00000100000000", false, false, false, false),
-    ("hatch.toml", "00000100000000", false, false, false, false),
-    ("sub/dir/hatch.toml", "00000100000000", false, false, false, false),
     ("uv.lock", "00000100000000", true, true, false, false),
     ("sub/dir/uv.lock", "00000100000000", true, true, false, false),
     ("poetry.lock", "00000100000000", true, true, false, false),
@@ -9404,8 +9088,6 @@ const PINNED_TABLE: &[(&str, &str, bool, bool, bool, bool)] = &[
     ("sub/dir/Pipfile", "00000000000000", false, false, false, false),
     ("Pipfile.lock", "00000000000000", false, false, false, false),
     ("sub/dir/Pipfile.lock", "00000000000000", false, false, false, false),
-    ("pdm.lock", "00000100000000", true, true, false, false),
-    ("sub/dir/pdm.lock", "00000100000000", true, true, false, false),
     ("pylock.toml", "00000100000000", true, true, false, false),
     ("sub/dir/pylock.toml", "00000100000000", true, true, false, false),
     ("Gemfile", "00000000100000", true, true, false, false),
@@ -9701,9 +9383,7 @@ async fn packages_lock_json_is_refused_without_running_dotnet() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snap = snapshot(&files);
         let config = config();
-        let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let p = refresh(&config, &snap).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft
             .lock_jobs_mut()
@@ -9765,9 +9445,7 @@ async fn go_gets_private_hosts_through_netrc_and_downloads() {
         )]),
     )
     .unwrap();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let envs = executor.envs.lock().unwrap();
@@ -9800,9 +9478,7 @@ async fn cargo_runs_update_workspace_for_untargeted_jobs() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft
         .lock_jobs_mut()
@@ -9880,7 +9556,7 @@ async fn cargo_package_job_with_unparseable_versions_still_updates() {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
-        registries: Default::default(),
+        redirected: Default::default(),
         lockfile: None,
     }])
     .build();
@@ -9936,9 +9612,7 @@ async fn tool_pins_from_manifests_are_checked_before_any_tool_runs() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         if let Some(expected) = expected {
             assert_eq!(
@@ -9987,9 +9661,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap1 = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snap1, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap1).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap1, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     assert!(
@@ -10007,9 +9679,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor);
     let mut snap2 = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap2, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap2).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap2, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -10027,9 +9697,7 @@ async fn checkout_fails_closed_on_unusual_modes_and_disagreements() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor);
     let mut snap3 = snapshot(&files);
-    let p = maintenance(&repo(), &config, &snap3, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snap3).unwrap().unwrap();
     let mut p = Draft::from(p)
         .file(FileAction {
             path: "mise.toml".into(),
@@ -10091,9 +9759,7 @@ async fn a_link_no_job_reads_stays_out_of_the_checkout() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -10121,9 +9787,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap = snapshot(&files);
-    let p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snap).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -10139,9 +9803,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let snap = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft
         .lock_jobs_mut()
@@ -10171,9 +9833,7 @@ async fn a_link_a_job_reads_holds_that_job() {
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snap = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snap, &config).await;
     assert_eq!(p.action().status, BranchStatus::Skipped, "{:?}", p.action());
     assert!(held(p.action().reason.as_deref()), "{:?}", p.action());
@@ -10190,9 +9850,7 @@ async fn a_tool_cannot_write_over_a_link() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p).update();
     draft
         .lock_jobs_mut()
@@ -10232,9 +9890,7 @@ async fn tools_cannot_write_outside_their_lockfiles_and_manifests() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft
             .lock_jobs_mut()
@@ -10288,9 +9944,7 @@ async fn a_tool_that_produces_no_lockfile_fails() {
         let runner = test_runner(temp.path(), executor.clone());
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft.lock_jobs_mut().retain(|j| j.ecosystem == ecosystem);
         p = draft.build();
@@ -10321,9 +9975,7 @@ async fn a_flake_job_for_an_input_the_lock_lacks_fails() {
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job {
@@ -10337,7 +9989,7 @@ async fn a_flake_job_for_an_input_the_lock_lacks_fails() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }])
         .build();
@@ -10398,9 +10050,7 @@ async fn terraform_relocks_over_a_committed_lock() {
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert_eq!(
@@ -10448,9 +10098,7 @@ async fn mise_lock_that_drops_platforms_or_moves_the_target_fails() {
             ..serde_json::from_value(serde_json::json!({"updateType":"major"})).unwrap()
         };
         let job = job(&dep, &upd, &snapshot).unwrap().unwrap();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         p = Draft::from(p)
             .update()
             .lock_jobs(vec![job])
@@ -10541,9 +10189,7 @@ async fn a_failing_installation_token_stops_the_run() {
     let runner = test_runner(temp.path(), executor.clone()).with_credentials(Arc::new(Failing));
     let mut snapshot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     assert!(
@@ -10642,7 +10288,7 @@ async fn a_gradle_wrapper_job_takes_the_wrapper_path() {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
-        registries: Default::default(),
+        redirected: Default::default(),
         lockfile: None,
     }])
     .build();
@@ -10709,7 +10355,7 @@ fn actions_job() -> Job {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
-        registries: Default::default(),
+        redirected: Default::default(),
         lockfile: None,
     }
 }
@@ -11933,9 +11579,7 @@ async fn relock_prepared_with(
     let runner = test_runner(temp.path(), executor.clone());
     let snap = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snap, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snap).unwrap().unwrap();
     assert!(
         p.lock_jobs()
             .iter()
@@ -12706,9 +12350,7 @@ async fn real_relock(
         Runner::new(temp.path().join("worktrees"), proxy.token()).with_executor(executor.clone());
     let mut snapshot = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     p
 }
@@ -12889,9 +12531,7 @@ async fn maintain(files: &BTreeMap<String, String>, executor: Arc<dyn Executor>)
     let runner = test_runner(temp.path(), executor);
     let mut snapshot = snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     p
 }
@@ -12932,9 +12572,7 @@ fn a_refused_lock_holds_the_update_instead_of_failing_it() {
         "pyproject.toml",
         "[project]\nname = \"app\"\nversion = \"1.0\"\n",
     )]);
-    let mut p = maintenance(&repo(), &config(), &snapshot(&files), &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config(), &snapshot(&files)).unwrap().unwrap();
     p.lockfiles_failed(contract::Failure::Refused("uv.lock is refused".into()));
     assert_eq!(p.action().status, BranchStatus::Skipped);
     assert_eq!(p.action().reason.as_deref(), Some("uv.lock is refused"));

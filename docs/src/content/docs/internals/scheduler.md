@@ -25,7 +25,7 @@ listing's freshness window, and write no watch rows.
 | Catalog with no wait | yes | one poll interval, `server.pollSecs` (an hour by default) |
 | OSV query (direct, lockfile and SBOM packages) | yes | `http.advisoryFreshnessSecs` |
 | mise listings and flake inputs | no | — |
-| Git refs, mutable tags, image tags | no | — |
+| Git refs, mutable tags, image tags | no: read again by every run and quiet check | — |
 
 A row's bound, `max_age_ms`, is the shortest among its dependents: each
 input row carries the bound its own repository's run promises (for a
@@ -36,7 +36,7 @@ relaxes the bound at its next complete run, and removing a repository or
 its installation relaxes it at once.
 
 mise listings and flake inputs run tools under a repository's token; they
-stay unwatched (a bound of 0), as do digests, which every run reads live.
+stay unwatched (a bound of 0), as do digests, which every run and every quiet check reads live.
 An unwatched input is read by runs as it was before the poller: its row is
 never polled, and a run never serves it from the store. An OSV query is
 unwatched too when `advisoryFreshnessSecs` is 0.
@@ -135,9 +135,10 @@ published, yanked, deprecated or removed. Before a PR is opened or
 updated, the write reads live the catalog of every version a planned
 write carries (a proposal, or a batch target) where the lookup served that
 catalog from a stored view, and compares it with the catalog the run
-evaluated, by the same content hash a watch row keeps. The run keeps that
-hash per reused catalog, so the write never compares against a view the
-poller replaced meanwhile.
+evaluated, by the same content hash a watch row keeps. The run keeps each
+reused catalog it evaluated and hashes it only when a write carries one of
+its versions, so the write never compares against a view the poller
+replaced meanwhile, and a run that writes nothing hashes nothing.
 
 When any of them differs, the run settles and writes nothing derived from
 the stale catalog: the repository's write stops there and it ends
@@ -249,7 +250,10 @@ probing until the budget resets.
 
 ## Not yet
 
-- Digests (refs, mutable tags, image tags) are read by every run.
+- Digests (refs, mutable tags, image tags) are read by every run and by
+  every quiet check, never by the poller: a poll bound would add to the
+  one sweep a moved tag may take today, or need a poll every few minutes
+  to stay inside it (see [the quiet sweep](/internals/engine/)).
 - A changed row wakes nothing: runs still come from `sweepCron`, so a
   change is acted on at the next sweep, and a no-wait catalog's bound is
   `pollSecs` plus one sweep (see [bounds](#bounds)).

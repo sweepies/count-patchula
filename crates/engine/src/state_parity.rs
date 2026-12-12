@@ -9,12 +9,28 @@ use super::*;
 /// Every `CODE_VERSIONED` state the crate registers.
 fn states() -> std::collections::BTreeMap<&'static str, u32> {
     [
-        (RepoConfig::NAMESPACE, RepoConfig::VERSION),
-        (CachedExtraction::NAMESPACE, CachedExtraction::VERSION),
-        (FileExtraction::NAMESPACE, FileExtraction::VERSION),
-        (EvaluatedConfig::NAMESPACE, EvaluatedConfig::VERSION),
+        (
+            repo_config::RepoConfig::NAMESPACE,
+            repo_config::RepoConfig::VERSION,
+        ),
+        (
+            extract::CachedExtraction::NAMESPACE,
+            extract::CachedExtraction::VERSION,
+        ),
+        (
+            extract::CachedTexts::NAMESPACE,
+            extract::CachedTexts::VERSION,
+        ),
+        (
+            extract::FileExtraction::NAMESPACE,
+            extract::FileExtraction::VERSION,
+        ),
+        (
+            repo_config::EvaluatedConfig::NAMESPACE,
+            repo_config::EvaluatedConfig::VERSION,
+        ),
         (catalogs::Saved::NAMESPACE, catalogs::Saved::VERSION),
-        (catalogs::Controls::NAMESPACE, catalogs::Controls::VERSION),
+        (controls::Controls::NAMESPACE, controls::Controls::VERSION),
     ]
     .into_iter()
     .collect()

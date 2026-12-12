@@ -14,12 +14,14 @@ pub struct Stale {
     pub fetched_at: i64,
 }
 
-/// Buffered response. Debug deliberately excludes headers and body.
+/// Buffered response. Debug deliberately excludes headers and body. The body
+/// is a shared buffer: cloning a response, caching it or answering coalesced
+/// callers with it never copies the bytes.
 #[derive(Clone)]
 pub struct Response {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     /// Set when the cache served the entry because the registry was rate
     /// limited; `None` for answers that came from the network or a fresh hit.
     pub stale: Option<Stale>,
@@ -58,7 +60,7 @@ impl Streaming {
         Ok(Response {
             status: self.status,
             headers: self.headers,
-            body: bytes,
+            body: bytes.into(),
             stale: None,
         })
     }
@@ -71,9 +73,7 @@ impl From<Response> for Streaming {
         Self {
             status: response.status,
             headers: response.headers,
-            body: Box::pin(futures_util::stream::once(async move {
-                Ok(Bytes::from(response.body))
-            })),
+            body: Box::pin(futures_util::stream::once(async move { Ok(response.body) })),
         }
     }
 }
@@ -141,8 +141,18 @@ impl Network {
         Self::build(true)
     }
     fn build(loopback_http: bool) -> Result<Self, Error> {
+        Self::configured(loopback_http, opening::Timing::DEFAULT, |builder| builder)
+    }
+    /// The client `build` makes, with the gate's `timing` and `configure`
+    /// applied last; tests use them for short waits and their own certificate
+    /// authority.
+    fn configured(
+        loopback_http: bool,
+        timing: opening::Timing,
+        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self, Error> {
         use std::time::Duration;
-        reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
@@ -153,6 +163,11 @@ impl Network {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .https_only(!loopback_http)
+            .dns_resolver(std::sync::Arc::new(resolve::Resolver::default()))
+            .connector_layer(opening::Gate(std::sync::Arc::new(opening::Openings::new(
+                timing,
+            ))));
+        configure(builder)
             .build()
             .map(|client| Self {
                 client,
@@ -198,8 +213,8 @@ impl Network {
         let client = self.client.clone();
         let exchange = AbortOnDrop(tokio::spawn(
             async move {
-                let response = client
-                    .execute(request)
+                let url = request.url().clone();
+                let response = opening::scope(&url, client.execute(request))
                     .await
                     .map_err(|error| Error::of(&error))?;
                 tracing::Span::current()
@@ -221,7 +236,7 @@ impl Transport for Network {
         Box::pin(self.spawn_exchange(request, |response| async move {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = Vec::from(response.bytes().await.map_err(|error| Error::of(&error))?);
+            let body = response.bytes().await.map_err(|error| Error::of(&error))?;
             Ok(Response {
                 status,
                 headers,
@@ -272,6 +287,8 @@ mod cached;
 pub mod conditional;
 mod credentials;
 mod derive;
+mod opening;
+mod resolve;
 pub use cached::{
     Bearer, Cached, Derived, Error as CacheError, NoRules, Options, RegistryRules, Stats,
 };
@@ -304,7 +321,7 @@ mod tests {
         let request = reqwest::Request::new(reqwest::Method::GET, url);
         let response = network.send(request).await.unwrap();
         assert_eq!(response.status, reqwest::StatusCode::OK);
-        assert_eq!(response.body, b"hi");
+        assert_eq!(response.body, &b"hi"[..]);
         assert_eq!(response.stale, None);
     }
 

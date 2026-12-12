@@ -398,13 +398,13 @@ dependencies = [
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -447,6 +447,15 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "combine"
@@ -494,14 +503,14 @@ checksum = "6e8ccc4ea9f6acc32d102c0f6d471d11d913ad15f20c04de743374861fa1d414"
 
 [[package]]
 name = "console"
-version = "0.16.6"
+version = "0.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
 dependencies = [
  "encode_unicode",
  "libc",
  "unicode-width 0.2.2",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -794,6 +803,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -821,7 +842,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1170,9 +1191,9 @@ dependencies = [
 
 [[package]]
 name = "hcl-edit"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1b3e90b173143b26dbb7495ac79e25c0206389d012881cea7cda9f0f1fce8a"
+checksum = "b90ff70648711bc9c1da61147a59f95f6b4649aadf188a30e7589d208b6cdbe9"
 dependencies = [
  "fnv",
  "hcl-primitives",
@@ -1183,9 +1204,9 @@ dependencies = [
 
 [[package]]
 name = "hcl-primitives"
-version = "0.1.13"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c35ea757c1bdfa0bdfe8f65771be944d199a7f379b739c8f6fe2ad2f92d18ecb"
+checksum = "7f6ff0a128fa0f155637a61857a37bdaea12be65389a69026863528d0ca1371d"
 dependencies = [
  "itoa",
  "ryu",
@@ -1581,7 +1602,7 @@ dependencies = [
  "simd_cesu8",
  "thiserror 2.0.21",
  "walkdir",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1639,9 +1660,9 @@ dependencies = [
 
 [[package]]
 name = "jsonc-parser"
-version = "0.34.0"
+version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
 
 [[package]]
 name = "jsonwebtoken"
@@ -1798,9 +1819,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memmem"
@@ -1918,9 +1939,9 @@ dependencies = [
 
 [[package]]
 name = "nodejs-semver"
-version = "8.0.0"
+version = "8.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9605166cd15062eba146fdfb7f3b94acdd0f3692fc08d2ff6071991be6141711"
+checksum = "63379122a1a60f1e944550c098caadfdb3f102e651c91f652aec9453a905dd18"
 dependencies = [
  "smallvec",
  "thiserror 2.0.21",
@@ -2079,13 +2100,15 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
 name = "patchula-cache"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
+ "bytes",
+ "postcard",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2100,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-cli"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "clx",
@@ -2134,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-config"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2157,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-datasource"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2170,10 +2193,13 @@ dependencies = [
  "patchula-github",
  "patchula-http",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "patchula-testkit",
  "patchula-versioning",
  "patchula-words",
+ "postcard",
+ "psl",
  "reqwest",
  "serde",
  "serde_json",
@@ -2187,7 +2213,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-engine"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2224,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-github"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2233,10 +2259,10 @@ dependencies = [
  "jsonwebtoken",
  "memchr",
  "patchula-cache",
- "patchula-config",
  "patchula-github",
  "patchula-http",
  "patchula-testkit",
+ "patchula-words",
  "reqwest",
  "serde",
  "serde_json",
@@ -2251,30 +2277,39 @@ dependencies = [
 
 [[package]]
 name = "patchula-http"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
+ "h2",
+ "http",
  "httpdate",
+ "hyper-util",
  "patchula-cache",
  "percent-encoding",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "patchula-lockfiles"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "patchula-config",
  "patchula-manager",
+ "patchula-mise",
  "patchula-process",
  "patchula-report",
  "patchula-words",
@@ -2284,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-lookup"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "patchula-cache",
@@ -2309,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-manager"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "globset",
  "hcl-edit",
@@ -2334,8 +2369,20 @@ dependencies = [
 
 [[package]]
 name = "patchula-mise"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
+ "globset",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml_edit",
+ "url",
+]
+
+[[package]]
+name = "patchula-mise-run"
+version = "0.14.0"
+dependencies = [
+ "patchula-mise",
  "patchula-process",
  "patchula-testkit",
  "serde",
@@ -2349,9 +2396,10 @@ dependencies = [
 
 [[package]]
 name = "patchula-notes"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "futures-util",
  "patchula-cache",
  "patchula-config",
@@ -2359,6 +2407,7 @@ dependencies = [
  "patchula-github",
  "patchula-http",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-testkit",
  "patchula-versioning",
  "patchula-words",
@@ -2374,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-process"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rustix",
  "serde",
@@ -2383,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-report"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "patchula-words",
  "serde",
@@ -2393,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-server"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2430,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-testkit"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2440,7 +2489,7 @@ dependencies = [
  "graphql-parser",
  "patchula-cache",
  "patchula-http",
- "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "percent-encoding",
  "proc-macro2",
@@ -2458,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-tools"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2472,6 +2521,7 @@ dependencies = [
  "patchula-lookup",
  "patchula-manager",
  "patchula-mise",
+ "patchula-mise-run",
  "patchula-process",
  "patchula-report",
  "patchula-testkit",
@@ -2495,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "patchula-update"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2530,18 +2580,19 @@ dependencies = [
 
 [[package]]
 name = "patchula-versioning"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "nodejs-semver",
  "patchula-words",
  "pep440_rs",
  "semver",
+ "serde",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "patchula-words"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2727,6 +2778,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2757,6 +2820,21 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.276"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ba9e896b2b7fc423fa1a62cd6445ff72757bb8aae68aaa27f5ae93624a175a1"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "psm"
@@ -2821,7 +2899,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2989,9 +3067,9 @@ dependencies = [
 
 [[package]]
 name = "rcgen"
-version = "0.14.10"
+version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
+checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
  "aws-lc-rs",
  "pem",
@@ -3159,7 +3237,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3217,7 +3295,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3335,9 +3413,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3710,7 +3788,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4279,9 +4357,9 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vecmap-rs"
-version = "0.2.5"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c1dc449b873236909c7f325adf395071c209047737d831183e95c692413adf"
+checksum = "a65231726fc2f0da522df4b4f3373793a7c6d96a2903728531bdf38aec1b9f56"
 
 [[package]]
 name = "version_check"
@@ -4524,7 +4602,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4541,7 +4619,7 @@ checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
  "windows-implement",
  "windows-interface",
- "windows-link",
+ "windows-link 0.2.1",
  "windows-result",
  "windows-strings",
 ]
@@ -4575,12 +4653,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4589,7 +4673,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4607,7 +4691,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

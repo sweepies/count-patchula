@@ -255,9 +255,7 @@ async fn plan(
     let runner = test_runner(temp.path(), executor).with_registries(entries);
     let mut snapshot = snapshot(files);
     let config = config();
-    let p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
     let change = patchula_update::Change {
         registry: None,
         source,

@@ -63,7 +63,8 @@ pub(super) fn extract(
                     source,
                     scheme,
                     extract: extractor.extract.as_ref().map(|r| r.as_str().to_owned()),
-                    included_by: None,
+                    lockfiles: Vec::new(),
+                    subpath: None,
                     // An optional capture that did not take part, or is empty,
                     // means the source's public registry — an explicit public
                     // answer the `.npmrc` fallback must not override. A value
@@ -77,7 +78,7 @@ pub(super) fn extract(
                             Ok(raw) if source == Source::Npm => npm::extracted_registry(&raw),
                             Ok(raw) if source == Source::Pypi => pypi::named(&raw).registry(),
                             Ok(raw) => Some(Registry::Named(
-                                registry_url(&raw).unwrap_or_else(|| crate::redacted(&raw)),
+                                registry_url(&raw).unwrap_or_else(|| patchula_mise::redacted(&raw)),
                             )),
                             Err(error) if error.starts_with("unmatched template capture") => None,
                             Err(error) => return Err(error),

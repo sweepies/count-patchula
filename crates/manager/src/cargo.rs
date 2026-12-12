@@ -387,7 +387,8 @@ fn walk(
                     source: Source::Crates,
                     scheme: Scheme::Semver,
                     extract: None,
-                    included_by: None,
+                    lockfiles: Vec::new(),
+                    subpath: None,
                     registry: None,
                 });
             }
@@ -498,7 +499,7 @@ fn alternate_registry(parsed: &Parsed, path: &str, alternate: &Alternate) -> Nam
     }
     match index.strip_prefix("sparse+").and_then(crate::registry_url) {
         Some(url) => Named::Url(format!("sparse+{url}/")),
-        None if index.starts_with("sparse+") => Named::Unusable(crate::redacted(&index)),
+        None if index.starts_with("sparse+") => Named::Unusable(patchula_mise::redacted(&index)),
         None => Named::Unusable(
             "a Git registry index, which the Count does not read: he reads Cargo's sparse protocol (`sparse+https://…`)".into(),
         ),

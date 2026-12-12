@@ -172,6 +172,59 @@ fn an_action_ref_keeps_its_own_at_sign() {
     );
 }
 
+/// An action in a subdirectory records its path, which names the monorepo
+/// tags its releases may carry; a reusable workflow's path is a file and
+/// names none. A pin's comment may write such a tag whole, and its edit
+/// keeps the prefix.
+#[test]
+fn a_subdirectory_action_records_its_path_and_a_full_tag_comment() {
+    let (sha, digest) = ("a".repeat(40), "c".repeat(40));
+    let text = format!(
+        "jobs:\n  a:\n    steps:\n      - uses: acme/shared/actions/deploy@{sha} # deploy/v0.3.1\n      - uses: acme/shared/actions/notify@{sha} # v1.3.1\n      - uses: acme/plain@{sha} # not/a tag\n      - uses: acme/shared/actions/lint@lint/v2.0.0\n  b:\n    uses: acme/shared/.github/workflows/build.yml@v1\n"
+    );
+    let files = read_files([(".github/workflows/test.yml".into(), text.clone())]);
+    let deps = Scanner::new(&config())
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies;
+    let at = |path: &str| {
+        deps.iter()
+            .find(|d| text[d.location.start..d.location.end].starts_with(path))
+            .unwrap()
+    };
+    let deploy = at("acme/shared/actions/deploy@");
+    assert_eq!(deploy.package, "acme/shared");
+    assert_eq!(deploy.subpath.as_deref(), Some("actions/deploy"));
+    assert_eq!(deploy.resolved.as_deref(), Some("deploy/v0.3.1"));
+    let notify = at("acme/shared/actions/notify@");
+    assert_eq!(notify.subpath.as_deref(), Some("actions/notify"));
+    assert_eq!(notify.resolved.as_deref(), Some("v1.3.1"));
+    let plain = at("acme/plain@");
+    assert!(plain.subpath.is_none());
+    assert!(plain.resolved.is_none(), "{plain:?}");
+    let workflow = deps
+        .iter()
+        .find(|d| d.kind == DependencyKind::ReusableWorkflow)
+        .unwrap();
+    assert!(workflow.subpath.is_none());
+    assert_eq!(
+        patchula_manager::action_replacement(deploy, &text, "deploy/v0.4.0", Some(&digest))
+            .unwrap(),
+        format!("acme/shared/actions/deploy@{digest} # deploy/v0.4.0")
+    );
+    assert_eq!(
+        patchula_manager::action_replacement(notify, &text, "v1.3.2", Some(&digest)).unwrap(),
+        format!("acme/shared/actions/notify@{digest} # v1.3.2")
+    );
+    // A ref spelled as a monorepo tag is pinned with it as the comment.
+    let lint = at("acme/shared/actions/lint@");
+    assert_eq!(
+        patchula_manager::action_replacement(lint, &text, &lint.current, Some(&digest)).unwrap(),
+        format!("acme/shared/actions/lint@{digest} # lint/v2.0.0")
+    );
+}
+
 #[test]
 fn hosted_runner_literals_preserve_families_and_skip_self_hosted_and_expressions() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-latest\n  b:\n    runs-on: [macos-15, windows-2025, ubuntu-24.04-arm]\n  c:\n    runs-on:\n      - macos-26-intel\n  d:\n    runs-on: [self-hosted, ubuntu-22.04]\n  e:\n    runs-on: ${{ matrix.os }}\n  f:\n    runs-on: custom-linux\n";
@@ -311,6 +364,74 @@ fn yaml_managers_share_a_parse_and_leave_lockfiles_alone() {
     );
 }
 
+/// A Compose service with `build` tags its own build with `image`, so that
+/// name is skipped, whichever form `build` takes; a service without one, or
+/// with an empty one, is looked up.
+#[test]
+fn compose_services_that_build_their_image_are_skipped() {
+    let defaults = patchula_config::load_files(
+        "/repo/patchula.pkl",
+        std::collections::BTreeMap::from([(
+            "/repo/patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"".into(),
+        )]),
+    )
+    .unwrap();
+    let scanner = Scanner::new(&defaults).unwrap();
+    let compose = "services:
+  app:
+    build: .
+    image: sail-8.5/app
+  proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    image: grafana-proxy:dev
+  inline:
+    build:
+      dockerfile_inline: FROM scratch
+    image: example/inline:1.0
+  empty:
+    build: \"\"
+    image: redis:7.4.0
+  db:
+    image: postgres:16.4
+";
+    let files = read_files([("compose.yml".into(), compose.into())]);
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["postgres", "redis"]);
+    let mut skipped: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.manager, s.file.as_str(), s.line, s.value.as_str()))
+        .collect();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            (Manager::Compose, "compose.yml", Some(4), "sail-8.5/app"),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(9),
+                "grafana-proxy:dev"
+            ),
+            (
+                Manager::Compose,
+                "compose.yml",
+                Some(13),
+                "example/inline:1.0"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn unparseable_files_are_skipped_with_a_warning() {
     let defaults = patchula_config::load_files(
@@ -364,6 +485,40 @@ fn unparseable_files_are_skipped_with_a_warning() {
         patchula_report::Scope::Repository,
         "{:?}",
         extraction.warnings
+    );
+}
+/// A Flux release resolves its chart through a `HelmRepository` in any
+/// file, in any order, even one whose kind a double-quoted scalar spells
+/// with an escape.
+#[test]
+fn a_flux_release_resolves_a_repository_whose_kind_is_escaped() {
+    let mut config = config();
+    config.managers = vec![Manager::Flux];
+    let scanner = Scanner::new(&config).unwrap();
+    let files = read_files([
+        (
+            "a/release.yaml".into(),
+            "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: app\n  namespace: demo\nspec:\n  chart:\n    spec:\n      chart: podinfo\n      version: 6.7.1\n      sourceRef:\n        kind: HelmRepository\n        name: charts\n".into(),
+        ),
+        (
+            "b/source.yaml".into(),
+            "apiVersion: source.toolkit.fluxcd.io/v1\nkind: \"Helm\\x52epository\"\nmetadata:\n  name: charts\n  namespace: demo\nspec:\n  url: https://stefanprodan.github.io/podinfo\n".into(),
+        ),
+    ]);
+    let extraction = scanner.extract(&files).unwrap();
+    assert!(extraction.warnings.is_empty(), "{:?}", extraction.warnings);
+    let charts: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| (d.file.as_str(), d.name.as_str(), d.current.as_str()))
+        .collect();
+    assert_eq!(charts, [("a/release.yaml", "podinfo", "6.7.1")]);
+    assert!(
+        extraction.dependencies[0]
+            .package
+            .contains("stefanprodan.github.io/podinfo"),
+        "{:?}",
+        extraction.dependencies[0]
     );
 }
 #[test]
@@ -2577,7 +2732,7 @@ fn mise_file_task_headers_name_task_tools() {
                 d.file.as_str(),
                 d.name.as_str(),
                 d.current.as_str(),
-                d.included_by.as_deref(),
+                d.lockfiles.first().map(String::as_str),
             )
         })
         .collect();
@@ -2585,25 +2740,25 @@ fn mise_file_task_headers_name_task_tools() {
     assert_eq!(
         found,
         [
-            ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.toml")),
+            ("mise-tasks/build.js", "bun", "1.4.3", Some("mise.lock")),
             (
                 "mise-tasks/docs/preview",
                 "aube",
                 "2.11.2",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
             (
                 "mise-tasks/docs/preview",
                 "node",
                 "26.14.0",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
-            ("mise-tasks/lint", "hk", "1.2.0", Some("mise.toml")),
+            ("mise-tasks/lint", "hk", "1.2.0", Some("mise.lock")),
             (
                 "mise-tasks/notes",
                 "github:acme/tool",
                 "1.2.3",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
             ("mise.toml", "jq", "1.7.1", None),
         ]
@@ -2798,6 +2953,42 @@ fn mise_files(paths: &[&str]) -> patchula_config::Config {
     config
 }
 
+#[test]
+fn mise_fetch_matches_globs_and_directories_without_needing_sibling_files() {
+    let mut config = mise_files(&[]);
+    config.exclude = pats(&["tasks/build-skip.toml"]);
+    let files = read_files([(
+        "app/mise.toml".into(),
+        r#"[task_config]
+includes = ["../tasks/build-*.toml", "../scripts/", "../groups/*", "../one.toml"]
+"#
+        .into(),
+    )]);
+    let candidates = [
+        "tasks/build-api.toml",
+        "tasks/build-skip.toml",
+        "tasks/build-api.txt",
+        "tasks/unrelated.toml",
+        "scripts/release",
+        "scripts/.hidden",
+        "scripts/sub/test.toml",
+        "scripts/mise.toml",
+        "groups/api/check.toml",
+        "groups/api/check",
+        "one.toml",
+    ];
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&files, candidates),
+        [
+            "tasks/build-api.toml",
+            "scripts/release",
+            "scripts/sub/test.toml",
+            "groups/api/check.toml",
+            "one.toml"
+        ]
+    );
+}
+
 /// In a task file every top-level table is a task, whatever its name; a file no
 /// config includes is read as a config.
 #[test]
@@ -2828,7 +3019,7 @@ fn mise_task_files_are_found_by_what_includes_them_not_by_their_names() {
                 d.file.as_str(),
                 d.name.as_str(),
                 d.location.pointer.as_str(),
-                d.included_by.as_deref(),
+                d.lockfiles.first().map(String::as_str),
             )
         })
         .collect();
@@ -2839,43 +3030,13 @@ fn mise_task_files_are_found_by_what_includes_them_not_by_their_names() {
                 "scripts/more.toml",
                 "go",
                 "/tasks/tools/go",
-                Some("mise.toml")
+                Some("mise.lock")
             ),
-            ("tasks/ci.toml", "jq", "/tools/tools/jq", Some("mise.toml")),
-            ("tasks/ci.toml", "bun", "/lint/tools/bun", Some("mise.toml")),
+            ("tasks/ci.toml", "jq", "/tools/tools/jq", Some("mise.lock")),
+            ("tasks/ci.toml", "bun", "/lint/tools/bun", Some("mise.lock")),
             ("tasks/deep/own.toml", "node", "/tools/node", None),
         ]
     );
-}
-
-/// An include reaches a file, a glob's matches or a directory's TOML files at
-/// any depth, from the including file's directory, and never leaves the
-/// repository.
-#[test]
-fn mise_includes_resolve_from_the_including_directory_inside_the_repository() {
-    let paths = [
-        "tasks.toml",
-        "sub/tasks.toml",
-        "sub/deep/more.toml",
-        "sub/notes.md",
-        "other/a.toml",
-        "other/nested/b.toml",
-    ];
-    let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
-    };
-    assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("sub", "../tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("", "sub"), ["sub/tasks.toml", "sub/deep/more.toml"]);
-    assert_eq!(found("", "sub/*.toml"), ["sub/tasks.toml"]);
-    assert_eq!(
-        found("", "other/**/*.toml"),
-        ["other/a.toml", "other/nested/b.toml"]
-    );
-    assert!(found("", "../tasks.toml").is_empty());
-    assert!(found("sub", "../../tasks.toml").is_empty());
-    assert!(found("", "/tasks.toml").is_empty());
 }
 
 /// Task and tool names are JSON Pointer tokens, so `/` and `~` are escaped.
@@ -2899,37 +3060,6 @@ fn mise_pointers_escape_slashes_and_tildes_in_names() {
             "/tasks/a~1b~0c/tools/github:org~1other"
         ]
     );
-}
-
-/// `.` and `./` include the repository root like any directory, at any depth,
-/// except what mise reads as configuration: `mise.toml`, `mise.local.toml` and
-/// hidden files.
-#[test]
-fn mise_includes_of_the_repository_root_reach_every_task_file_below_it() {
-    let paths = [
-        "mise.toml",
-        ".mise.toml",
-        "mise.local.toml",
-        "tasks.toml",
-        "sub/mise.toml",
-        "sub/deep/more.toml",
-        "sub/.hidden.toml",
-        ".hidden/tasks.toml",
-        "sub/.private/deep.toml",
-        "README.md",
-    ];
-    let found = |directory: &str, include: &str| {
-        patchula_manager::included_files(directory, include, paths.iter().copied())
-    };
-    let everything = ["tasks.toml", "sub/deep/more.toml"];
-    assert_eq!(found("", "."), everything);
-    assert_eq!(found("", "./"), everything);
-    assert_eq!(found("sub", ".."), everything);
-    assert_eq!(found("sub", "./deep"), ["sub/deep/more.toml"]);
-    // A hidden directory is skipped like a hidden file, unless it is the include.
-    assert_eq!(found("", ".hidden"), [".hidden/tasks.toml"]);
-    // Naming a file asks for that file, whatever it is called.
-    assert_eq!(found("", "mise.local.toml"), ["mise.local.toml"]);
 }
 
 #[test]
@@ -3362,56 +3492,6 @@ fn python_packages_come_from_what_their_lockfile_records() {
     assert_eq!(registry("ws/packages/lib/pyproject.toml", "acme-a"), acme);
 }
 
-/// A PDM override takes its package from outside any index when PDM 2.29.8
-/// reads its value as a URL (any value `urlparse` finds a scheme in), and
-/// the forms PDM rejects count so too; one that is a version or specifier,
-/// `===` with any string included, leaves PyPI the only index.
-#[test]
-fn pdm_overrides_naming_a_url_or_path_configure_a_non_index_source() {
-    let direct = [
-        "file:../vendor/acme-b",
-        "FILE:../vendor/acme-b",
-        "file:///srv/acme-b",
-        "git+file:/srv/acme-b",
-        "git+https://github.com/acme/b",
-        "https://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-        "C:/acme-b",
-        "acme-b @ file:../vendor/acme-b",
-        "../vendor/acme-b",
-        " https://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-        "ht\ttps://files.acme.dev/acme_b-1.0-py3-none-any.whl",
-    ];
-    let index = [
-        "1.0",
-        ">=1,<2",
-        "==2.0",
-        "===1.0+local:x/y@z",
-        "===vendor/acme-b",
-        "=== C:/acme-b",
-        ">=1, ===a@b",
-    ];
-    let mut files = Files::new();
-    for (i, value) in direct.iter().chain(&index).enumerate() {
-        files.insert(
-            format!("p{i}/pyproject.toml"),
-            project(&format!(
-                "[tool.pdm.resolution.overrides]\nacme-b = {}\n",
-                toml_edit::Value::from(*value)
-            ))
-            .into(),
-        );
-    }
-    let extraction = python_scan(&files);
-    for (i, value) in direct.iter().chain(&index).enumerate() {
-        let found = python_registry(&extraction, &format!("p{i}/pyproject.toml"), "acme-a");
-        if i < direct.len() {
-            assert!(fails(found.clone()), "{value}: {found:?}");
-        } else {
-            assert_eq!(found, None, "{value}");
-        }
-    }
-}
-
 #[test]
 fn python_settings_the_count_cannot_read_fail_every_lookup() {
     let lock = uv_lock("acme-a", "{ registry = \"https://pypi.acme.dev/simple\" }");
@@ -3429,29 +3509,6 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
             "[project]\nname = \"p\"\ndependencies = [\"acme-a>=1\"]\n[[tool.poetry.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\npriority = \"some-new-priority\"\n".to_owned(),
             None,
         ),
-        (
-            "hatch",
-            project("[tool.hatch.envs.default.env-vars]\nPIP_CONFIG_FILE = \"pip.conf\"\n"),
-            None,
-        ),
-        (
-            "pixi",
-            project("[tool.pixi.feature.test.pypi-options]\nsome-new-option = \"https://pypi.acme.dev/simple\"\n"),
-            None,
-        ),
-        ("pdm", project(""), Some(("pdm.toml", "[pypi.acme]\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"))),
-        // PDM's legacy configuration, which PDM reads over `pdm.toml`.
-        ("pdmlegacy", project(""), Some((".pdm.toml", "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"))),
-        (
-            "pdmsource",
-            project("[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"),
-            None,
-        ),
-        (
-            "rye",
-            project("[[tool.rye.sources]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\nsome-new-key = 1\n"),
-            None,
-        ),
         ("braces", "[tool.uv.workspace]\nmembers = [\"libs/{core,old}\"]\n".to_owned(), None),
         ("badlock", project(""), Some(("uv.lock", "version = [\n"))),
     ] {
@@ -3466,18 +3523,7 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
     }
     files.insert("braces/libs/core/pyproject.toml".into(), project("").into());
     let extraction = python_scan(&files);
-    for dir in [
-        "toml",
-        "key",
-        "indexkey",
-        "poetry",
-        "hatch",
-        "pixi",
-        "pdm",
-        "pdmlegacy",
-        "pdmsource",
-        "rye",
-    ] {
+    for dir in ["toml", "key", "indexkey", "poetry"] {
         let file = format!("{dir}/pyproject.toml");
         assert!(
             fails(python_registry(&extraction, &file, "acme-a")),
@@ -3505,148 +3551,6 @@ fn python_settings_the_count_cannot_read_fail_every_lookup() {
     );
 }
 
-/// PDM, Rye, Pixi and Hatch index settings are read like uv's: a package a
-/// lockfile records comes from where it says, and one nothing records may
-/// come from any configured index. A project PDM locks searches exactly the
-/// indexes PDM would.
-#[test]
-fn pdm_rye_pixi_and_hatch_index_settings_are_read() {
-    let lock = uv_lock("acme-a", "{ registry = \"https://pypi.acme.dev/simple\" }");
-    let mut files = Files::new();
-    let settings = [
-        (
-            "hatch",
-            project(
-                "[tool.hatch.envs.default.overrides]\nplatform.linux.env-vars = [{ key = \"UV_INDEX_URL\", value = \"https://pypi.acme.dev/simple\" }]\n[tool.hatch.envs.test.env-vars]\nPIP_NO_CACHE_DIR = \"1\"\n",
-            ),
-            None,
-        ),
-        (
-            "pixi",
-            project(
-                "[tool.pixi.feature.test.pypi-options]\nindex-url = \"https://pypi.acme.dev/simple\"\nindex-strategy = \"first-index\"\n",
-            ),
-            None,
-        ),
-        (
-            "pdmtoml",
-            project(""),
-            Some((
-                "pdm.toml",
-                "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n[python]\nuse_venv = false\n",
-            )),
-        ),
-        (
-            "pdm",
-            project(
-                "[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\ninclude_packages = [\"acme-*\"]\n[tool.pdm.scripts]\nlint = \"ruff\"\n",
-            ),
-            None,
-        ),
-        (
-            "rye",
-            project(
-                "[tool.rye]\nmanaged = true\n[[tool.rye.sources]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-    ];
-    for (dir, pyproject, extra) in &settings {
-        for (variant, locked) in [("locked", true), ("open", false)] {
-            files.insert(
-                format!("{dir}-{variant}/pyproject.toml"),
-                pyproject.clone().into(),
-            );
-            if let Some((leaf, text)) = extra {
-                files.insert(format!("{dir}-{variant}/{leaf}"), (*text).into());
-            }
-            if locked {
-                files.insert(format!("{dir}-{variant}/uv.lock"), lock.clone().into());
-            }
-        }
-    }
-    // PDM takes the place of PyPI with a source named `pypi`, from the
-    // project or its `pdm.toml`; `pdm.lock` records no index.
-    let pdm_lock = "[metadata]\nlock_version = \"4.6.0\"\n[[package]]\nname = \"acme-a\"\nversion = \"1.0.0\"\n";
-    for (dir, pyproject, pdm_toml) in [
-        (
-            "pdm-replaced",
-            project(
-                "[[tool.pdm.source]]\nname = \"pypi\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-        (
-            "pdm-config",
-            project(""),
-            Some("[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"),
-        ),
-        (
-            "pdm-added",
-            project(
-                "[[tool.pdm.source]]\nname = \"acme\"\nurl = \"https://pypi.acme.dev/simple\"\n",
-            ),
-            None,
-        ),
-        // A stored source named `pypi` is the default index, merged into
-        // one, not searched beside it.
-        (
-            "pdm-stored-pypi",
-            project(""),
-            Some("[pypi.pypi]\nurl = \"https://pypi.acme.dev/simple\"\n"),
-        ),
-        (
-            "pdm-stored-pypi-default",
-            project(""),
-            Some(
-                "[pypi]\nurl = \"https://pypi.acme.dev/simple\"\n[pypi.pypi]\nverify_ssl = true\n",
-            ),
-        ),
-        ("pdm-plain", project(""), None),
-    ] {
-        files.insert(format!("{dir}/pyproject.toml"), pyproject.into());
-        files.insert(format!("{dir}/pdm.lock"), pdm_lock.into());
-        if let Some(text) = pdm_toml {
-            files.insert(format!("{dir}/pdm.toml"), text.into());
-        }
-    }
-    let extraction = python_scan(&files);
-    let registry = |file: &str| python_registry(&extraction, file, "acme-a");
-    for (dir, _, _) in &settings {
-        assert_eq!(
-            registry(&format!("{dir}-locked/pyproject.toml")).as_deref(),
-            Some(ACME),
-            "{dir}"
-        );
-        assert!(
-            ambiguous(registry(&format!("{dir}-open/pyproject.toml"))),
-            "{dir}: {:?}",
-            registry(&format!("{dir}-open/pyproject.toml"))
-        );
-    }
-    assert_eq!(
-        registry("pdm-replaced/pyproject.toml").as_deref(),
-        Some(ACME)
-    );
-    assert_eq!(registry("pdm-config/pyproject.toml").as_deref(), Some(ACME));
-    for dir in ["pdm-stored-pypi", "pdm-stored-pypi-default"] {
-        assert_eq!(
-            registry(&format!("{dir}/pyproject.toml")).as_deref(),
-            Some(ACME),
-            "{dir}"
-        );
-    }
-    assert!(ambiguous(registry("pdm-added/pyproject.toml")));
-    assert_eq!(registry("pdm-plain/pyproject.toml"), None);
-    // `pdm.lock` gives the version the project is at.
-    let resolved = extraction
-        .dependencies
-        .iter()
-        .find(|d| d.file == "pdm-plain/pyproject.toml")
-        .and_then(|d| d.resolved.clone());
-    assert_eq!(resolved.as_deref(), Some("1.0.0"));
-}
-
 #[test]
 fn python_index_files_are_read_and_secrets_never_recorded() {
     let mut config = config();
@@ -3657,15 +3561,7 @@ fn python_index_files_are_read_and_secrets_never_recorded() {
         paths: pats(&["services/**/pyproject.toml"]),
     }];
     let scanner = Scanner::new(&config).unwrap();
-    for path in [
-        "pyproject.toml",
-        "uv.toml",
-        "uv.lock",
-        "poetry.lock",
-        "pdm.toml",
-        "pixi.toml",
-        "hatch.toml",
-    ] {
+    for path in ["pyproject.toml", "uv.toml", "uv.lock", "poetry.lock"] {
         assert!(scanner.needs(path), "{path}");
     }
     let with_index = |url: &str| project(&format!("[tool.uv]\nindex-url = \"{url}\"\n"));
@@ -4620,6 +4516,96 @@ fn maven_lookups_fail_when_any_build_file_names_another_repository() {
         "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version><relativePath>base.pom</relativePath></parent>",
     );
     let mirror = "<settings><mirrors><mirror><id>acme</id><mirrorOf>*</mirrorOf><url>https://repo.acme.dev/maven</url></mirror></mirrors></settings>";
+    // A template or test POM, such as an archetype's, is no build POM: its
+    // repository does not count and its dependencies are not extracted.
+    for template in [
+        "streams/quickstart/java/src/main/resources/archetype-resources/pom.xml",
+        "src/test/resources/projects/basic/pom.xml",
+        "plugin/src/it/simple/pom.xml",
+        "src/test/pom.xml",
+        "src/integration-test/pom.xml",
+    ] {
+        let files: Files = [("pom.xml", plain.as_str()), (template, private.as_str())]
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), fixture(text)))
+            .collect();
+        let mut config = config();
+        config.managers = vec![Manager::Maven];
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        let mut found: Vec<_> = extraction
+            .dependencies
+            .iter()
+            .map(|d| (d.file.as_str(), d.registry.is_some()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("pom.xml", false)], "{template}");
+    }
+    // One that the build names as a module is one of its POMs after all.
+    let template_module = pom("<modules><module>src/it/simple</module></modules>");
+    let files: Files = [
+        ("pom.xml", template_module.as_str()),
+        ("src/it/simple/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Maven];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true), ("src/it/simple/pom.xml", true)]);
+    // So is the parent such a module finds at Maven's default `../pom.xml`
+    // when its `<parent>` names no `<relativePath>`: its repository fails the
+    // build's lookups. (`test` folders are excluded from extraction by
+    // default, so only the root POM's dependencies are listed.)
+    let test_module = pom("<modules><module>src/test/app</module></modules>");
+    let child = pom(
+        "<parent><groupId>com.acme</groupId><artifactId>base</artifactId><version>1</version></parent>",
+    );
+    let files: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+        ("src/test/pom.xml", private.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                fails(d.registry.as_ref().map(|r| r.recorded().to_owned())),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, [("pom.xml", true)]);
+    // The scanner asks for that parent once the module is read.
+    let scanner = Scanner::new(&config).unwrap();
+    let read: Files = [
+        ("pom.xml", test_module.as_str()),
+        ("src/test/app/pom.xml", child.as_str()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), fixture(text)))
+    .collect();
+    assert_eq!(
+        scanner.more(&read, ["src/test/pom.xml", "src/test/other/pom.xml"]),
+        ["src/test/pom.xml"]
+    );
     for files in [
         vec![("pom.xml", private.as_str())],
         vec![("pom.xml", profile.as_str())],
@@ -4719,6 +4705,38 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         ),
     ];
     assert_eq!(lookup(&included), None);
+    // An included build's packages, imports and qualified names that hold
+    // a repository word are names, not calls, and its tests are not build
+    // logic.
+    let names = [
+        ("build.gradle.kts", plain.as_str()),
+        ("settings.gradle", "includeBuild 'api-checker'\n"),
+        (
+            "api-checker/build.gradle",
+            "plugins { id 'java' }\nrepositories { mavenCentral() }\n",
+        ),
+        (
+            "api-checker/src/main/java/org/apache/kafka/maven/CheckerMojo.java",
+            "package org.apache.kafka.maven;\n\nimport org.apache.maven.plugin.AbstractMojo;\nimport static org.apache.maven.plugins.annotations.LifecyclePhase.*;\n\nclass CheckerMojo extends AbstractMojo {\n    org.apache.maven.project.MavenProject project;\n    Object o = org.apache.ivy.Ivy.class;\n}\n",
+        ),
+        (
+            "api-checker/src/main/kotlin/Names.kt",
+            "package org.example.maven\nimport org.apache.maven.model.Model as M\nval x = 1\n",
+        ),
+        (
+            "api-checker/src/test/java/org/apache/kafka/maven/ParityTest.java",
+            "package org.apache.kafka.maven;\nclass ParityTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/java/org/apache/kafka/maven/ItTest.java",
+            "class ItTest { void f(R r) { r.maven(x); } }\n",
+        ),
+        (
+            "api-checker/src/integration-test/resources/sample/build.gradle",
+            "repositories { maven { url 'https://repo.acme.dev' } }\n",
+        ),
+    ];
+    assert_eq!(lookup(&names), None);
     // A plugin id in backticks, and a script applied by name, are read.
     let applied = [
         ("build.gradle.kts", plain.as_str()),
@@ -4835,6 +4853,52 @@ fn gradle_lookups_fail_when_build_logic_could_add_another_repository() {
         vec![
             ("build.gradle.kts", plain.as_str()),
             ("gradle/composite.gradle", "includeBuild 'tools'\n"),
+        ],
+        // Calls after a `.`, and calls beside package and import statements,
+        // still count.
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle",
+                "repositories.maven { url 'https://repo.acme.dev' }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "project.repositories.flatDir dirs: 'lib'\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("other.gradle", "repositories { flatDir dirs: 'lib' }\n"),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle",
+                "repositories { ivy { url 'https://ivy.acme.dev' } }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle.kts",
+                "import org.gradle.api.Project\nrepositories { maven(\"https://repo.acme.dev\") }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            ("settings.gradle", "includeBuild 'logic'\n"),
+            (
+                "logic/src/main/java/org/acme/maven/Repos.java",
+                "package org.acme.maven; import org.gradle.api.Project;\nclass Repos { void f(Project p) { p.getRepositories().maven(r -> {}); } }\n",
+            ),
+        ],
+        vec![
+            ("build.gradle.kts", plain.as_str()),
+            (
+                "other.gradle.kts",
+                "import(repositories.maven(\"https://repo.acme.dev\"))\n",
+            ),
         ],
         vec![
             ("build.gradle.kts", plain.as_str()),
@@ -5390,8 +5454,8 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
         assert_eq!(lookup(&[("app/mise.toml", tools)], name), None, "{name}");
     }
     // mise's npm installers never read a project `.npmrc`; a registry
-    // variable in `[env]` is followed, even by mise's embedded aube, which
-    // reads it wherever mise exports `[env]`.
+    // variable in `[env]` fails npm tools, even under mise's embedded aube,
+    // which reads it wherever mise exports `[env]`.
     let env = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
     let npmrc = [
         ("app/mise.toml", tools),
@@ -5399,13 +5463,13 @@ fn mise_package_tools_fail_where_the_project_redirects_their_registry() {
     ];
     for name in ["npm:@acme/cli", "aws-cdk"] {
         assert_eq!(lookup(&npmrc, name), None, "{name}");
-        assert_eq!(
-            lookup(&[("app/mise.toml", env.as_str())], name).as_deref(),
-            Some("https://npm.acme.dev"),
+        assert!(
+            fails(lookup(&[("app/mise.toml", env.as_str())], name)),
             "{name}"
         );
     }
     assert_eq!(lookup(&npmrc, "node"), None);
+    assert_eq!(lookup(&[("app/mise.toml", env.as_str())], "node"), None);
     // Cargo installs see `[env]`, but only Cargo's own variables move them.
     assert_eq!(
         lookup(&[("app/mise.toml", env.as_str())], "cargo:ripgrep"),
@@ -5608,13 +5672,26 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     let lookup = |text: &str, name: &str| {
         registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
     };
-    // Dotfiles and release-age filters move nothing.
+    // Dotfiles, release-age filters, hooks and agent skills move nothing.
     let plain = format!(
-        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n"
+        "{tools}\n[settings]\nexperimental = true\ndotfiles.root = \"/opt/setup\"\nminimum_release_age = \"3d\"\nminimum_release_age_excludes = [\"jq\"]\n\n[settings.skills]\nauto_sync = true\n\n[dotfiles]\n\"~/.gitconfig\" = {{ source = \"git/config\" }}\n\n[hooks]\npostinstall = \"hk install --mise\"\n\n[skills.tdd]\nsource = \"github:mattpocock/skills\"\npath = \"skills/engineering/tdd\"\n"
     );
     for name in ["jq", "node", "erlang", "python", "rust", "npm:@acme/cli"] {
         assert_eq!(lookup(&plain, name), None, "{name}");
     }
+    // Nor do the tables and settings that steer mise's own behaviour.
+    let behaviour = format!(
+        "monorepo_root = true\n{tools}\n[settings]\nlockfile_mode = \"strict\"\nlocked = true\nprereleases = false\nhttp_timeout = \"60s\"\ncolor_theme = \"base16\"\n\n[settings.task]\nquiet = true\n\n[tool_config]\nlocked = true\n\n[monorepo]\nconfig_roots = [\"apps/*\"]\n\n[shell_alias]\nll = \"ls -la\"\n\n[[watch_files]]\npatterns = [\"src/**/*.rs\"]\nrun = \"cargo fmt\"\n\n[deps.npm]\nauto = true\n\n[doctor]\n\n[task_templates.lint]\nrun = \"cargo clippy\"\n"
+    );
+    for name in ["jq", "node", "python", "npm:@acme/cli"] {
+        assert_eq!(lookup(&behaviour, name), None, "{name}");
+    }
+    // A task template's tools reach every task that extends it, and move no
+    // other tool's lookup.
+    let template = format!(
+        "{tools}\n[task_templates.lint]\nrun = \"x\"\ntools = {{ jq = \"1.8.0\" }}\n[tasks.lint]\nextends = \"lint\"\nrun = \"x\"\n"
+    );
+    assert_eq!(lookup(&template, "node"), None);
     // A variable moves a tool only when it changes where that tool comes from:
     // python-build's definitions and rustup's mirrors, never mise's own
     // downloads (jq, node, erlang, go), not a mirror a compiled Python's
@@ -5727,9 +5804,9 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
         let text = format!("[tools]\n\"{name}\" = \"1.0.0\"\n\n{moved_by}\n");
         assert!(fails(lookup(&text, name)), "{name}");
     }
-    // The go command's other variables move go tools, prefix and all; its
-    // module proxies are followed.
+    // The go command's variables move go tools, prefix and all.
     for variable in [
+        "GOPROXY = \"https://goproxy.acme.dev\"",
         "GOFLAGS = \"-mod=mod\"",
         "GOENV = \"{{config_root}}/go.env\"",
     ] {
@@ -5757,6 +5834,22 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     // A backend the Count does not know may read any variable.
     let spinel = "[tools]\n\"spinel:acme/tool\" = \"1.0.0\"\n\n[env]\nACME = \"1\"\n";
     assert!(fails(lookup(spinel, "spinel:acme/tool")));
+}
+
+/// Recursive template chains and templates a task names but no configuration
+/// defines fail closed rather than locking a partial task environment.
+#[test]
+fn mise_unreproduced_task_template_chains_fail_closed() {
+    let chained = "[task_templates.base]\nextends = \"parent\"\ntools = { jq = \"1.8.0\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n";
+    assert!(
+        registry_of(Manager::Mise, &[("mise.toml", chained)], "mise.toml", "jq")
+            .is_some_and(|why| why.contains("extends another template"))
+    );
+    let missing = "[tasks.lint]\nextends = \"missing\"\nrun = \"x\"\ntools = { jq = \"1.8.0\" }\n";
+    assert!(
+        registry_of(Manager::Mise, &[("mise.toml", missing)], "mise.toml", "jq")
+            .is_some_and(|why| why.contains("template that is not defined"))
+    );
 }
 
 /// A file mise never loads as configuration, which a FileSet gives the mise
@@ -5826,6 +5919,105 @@ fn the_counts_lockfile_tool_defaults_are_looked_up() {
             .unwrap_or_else(|| panic!("{name}"));
         assert_eq!(registry, &None, "{name}");
     }
+}
+
+/// A `files` entry adds paths to a manager's built-in selection, and
+/// `exclude` leaves out built-in and added paths alike.
+#[test]
+fn files_add_to_the_built_in_selection_and_exclude_still_narrows() {
+    let mut config = config();
+    config.managers = vec![Manager::Dockerfile];
+    config.files = vec![patchula_config::FileSet {
+        manager: Manager::Dockerfile,
+        paths: pats(&["images/base.containerfile"]),
+    }];
+    config.exclude = pats(&["legacy/**"]);
+    let scanner = Scanner::new(&config).unwrap();
+    for path in ["Dockerfile", "app/Dockerfile", "images/base.containerfile"] {
+        assert!(scanner.selected(Manager::Dockerfile, path), "{path}");
+    }
+    for path in ["legacy/Dockerfile", "images/other.containerfile"] {
+        assert!(!scanner.selected(Manager::Dockerfile, path), "{path}");
+    }
+    config.files[0].paths = pats(&["legacy/base.containerfile"]);
+    let scanner = Scanner::new(&config).unwrap();
+    assert!(!scanner.selected(Manager::Dockerfile, "legacy/base.containerfile"));
+}
+
+/// A `mise` entry of `files` adds a tool list mise never loads, and every
+/// configuration and task file mise's own rules find is still read: a file
+/// task in a default task directory, and a task file a configuration
+/// includes from elsewhere, which a later round reads. `exclude` leaves
+/// out any of them.
+#[test]
+fn a_mise_file_set_adds_to_the_configurations_and_task_files_mise_reads() {
+    let extract = |config: &patchula_config::Config, files: &[(&str, &str)]| {
+        let files: Files = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+            .collect();
+        let mut found: Vec<(String, String)> = Scanner::new(config)
+            .unwrap()
+            .extract(&files)
+            .unwrap()
+            .dependencies
+            .into_iter()
+            .map(|d| (d.file, d.name))
+            .collect();
+        found.sort();
+        found
+    };
+    let pair = |file: &str, name: &str| (file.to_owned(), name.to_owned());
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    config.files = vec![patchula_config::FileSet {
+        manager: Manager::Mise,
+        paths: pats(&["crates/x/defaults.toml"]),
+    }];
+    let defaults = ("crates/x/defaults.toml", "[tools]\nyarn = \"4.19.0\"\n");
+    let directories = [
+        ("mise.toml", "[tools]\njq = \"1.7.1\"\n"),
+        ("mise-tasks/build", "#MISE tools={gh=\"2.1.0\"}\n"),
+        defaults,
+    ];
+    assert_eq!(
+        extract(&config, &directories),
+        [
+            pair("crates/x/defaults.toml", "yarn"),
+            pair("mise-tasks/build", "gh"),
+            pair("mise.toml", "jq"),
+        ]
+    );
+    let root = (
+        "mise.toml",
+        "[task_config]\nincludes = [\"ops/tasks.toml\"]\n[tools]\njq = \"1.7.1\"\n",
+    );
+    let included = [
+        root,
+        ("ops/tasks.toml", "[lint.tools]\nhk = \"1.2.0\"\n"),
+        defaults,
+    ];
+    assert_eq!(
+        extract(&config, &included),
+        [
+            pair("crates/x/defaults.toml", "yarn"),
+            pair("mise.toml", "jq"),
+            pair("ops/tasks.toml", "hk"),
+        ]
+    );
+    let read: Files = [root, defaults]
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let tree = ["mise.toml", "ops/tasks.toml", "crates/x/defaults.toml"];
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&read, tree),
+        ["ops/tasks.toml"]
+    );
+    config.exclude = pats(&["mise-tasks/**", "ops/**", "crates/**"]);
+    assert_eq!(extract(&config, &directories), [pair("mise.toml", "jq")]);
+    assert_eq!(extract(&config, &included), [pair("mise.toml", "jq")]);
+    assert!(Scanner::new(&config).unwrap().more(&read, tree).is_empty());
 }
 
 /// The full extraction of `files`, as (file, name, package, registry).
@@ -6088,575 +6280,86 @@ fn npm_settings_files_do_not_move_mise_npm_tools() {
     }
 }
 
-/// An npm tool is looked up in the registry a key in `[env]` names, in the
-/// spelling the installer mise runs reads: npm's plain `npm_config_registry`
-/// or scoped `npm_config_@scope:registry` for npm, aube (embedded, which
-/// reads what mise exports, or its binary), Bun and pnpm 10, and only
-/// `pnpm_config_registry` for pnpm 11 and later. Anything the Count cannot
-/// reproduce fails, and so do configurations or installers that disagree on
-/// the registry wherever mise runs.
+/// A registry, index or proxy that the project's mise `[env]` or
+/// `[settings]` sets fails the lookup of every tool whose installer reads
+/// it, rather than looking the tool up on the public registry, where the
+/// same name may be someone else's package. The other tools in the same
+/// configuration are still looked up.
 #[test]
-fn mise_npm_tools_follow_the_registry_their_installer_reads_from_env() {
-    const ACME: &str = "https://npm.acme.dev";
-    // pnpm 10 reads npm's spelling; later majors are tested below.
-    let tools = "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\nmarkdownlint-cli2 = \"0.1.0\"\nbiome = \"1.0.0\"\npnpm = \"10.34.9\"\n";
-    let config = |client: &str, env: &str| {
-        format!("{tools}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"{client}\"\n")
+fn mise_tools_fail_where_env_or_settings_redirect_their_registry() {
+    let tools = "[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\nmarkdownlint-cli2 = \"0.1.0\"\n\"pipx:acme-cli\" = \"1.0.0\"\nansible = \"10.0.0\"\n\"cargo:ripgrep\" = \"14.0.0\"\n\"go:acme.dev/tool\" = \"1.0.0\"\n";
+    const NPM: &[&str] = &["npm:@acme/cli", "npm:prettier", "markdownlint-cli2"];
+    const PYPI: &[&str] = &["pipx:acme-cli", "ansible"];
+    const CARGO: &[&str] = &["cargo:ripgrep"];
+    const GO: &[&str] = &["go:acme.dev/tool"];
+    let all: Vec<&str> = ["node", "jq"]
+        .into_iter()
+        .chain(NPM.iter().chain(PYPI).chain(CARGO).chain(GO).copied())
+        .collect();
+    let lookup = |text: &str, name: &str| {
+        registry_of(Manager::Mise, &[("mise.toml", text)], "mise.toml", name)
     };
-    let lookup =
-        |files: &[(&str, &str)], name: &str| registry_of(Manager::Mise, files, "mise.toml", name);
-    let one = |text: &str, name: &str| lookup(&[("mise.toml", text)], name);
-    // A plain registry moves every npm tool, a short name included, for each
-    // installer that sees `[env]`, spelled either way npm and aube read.
-    for env in [
-        "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev/\"",
-        "npm_config_registry = \"https://npm.acme.dev\"",
-        "NPM_CONFIG_registry = \"https://npm.acme.dev\"",
+    for (extra, moved) in [
+        // npm's spelling, which mise's embedded aube reads wherever mise
+        // exports `[env]`, scoped or not.
+        ("[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"", NPM),
+        (
+            "[env]\nnpm_config_registry = \"https://registry.npmjs.org/\"",
+            NPM,
+        ),
+        (
+            "[env]\n\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
+            NPM,
+        ),
+        (
+            "[env]\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n\n[settings]\nnpm.package_manager = \"pnpm\"",
+            NPM,
+        ),
+        (
+            "[env]\nUV_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[env]\nUV_EXTRA_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[env]\nPIP_EXTRA_INDEX_URL = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        (
+            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple\"",
+            PYPI,
+        ),
+        ("[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"", CARGO),
+        (
+            "[env]\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+https://crates.acme.dev/\"",
+            CARGO,
+        ),
+        ("[settings]\ncargo.registry_name = \"acme\"", CARGO),
+        ("[env]\nGOPROXY = \"https://goproxy.acme.dev\"", GO),
+        ("[env]\nGOPRIVATE = \"acme.dev\"", GO),
     ] {
-        for client in ["npm", "pnpm", "bun", "aube_cli"] {
-            let text = config(client, env);
-            for name in ["npm:@acme/cli", "npm:prettier", "markdownlint-cli2"] {
-                assert_eq!(
-                    one(&text, name).as_deref(),
-                    Some(ACME),
-                    "{client} {env} {name}"
-                );
-            }
-            // npm is only biome's fallback: its lookup still fails.
-            assert!(fails(one(&text, "biome")), "{client} {env}");
-        }
-        // The embedded aube reads the registry where mise exports `[env]`;
-        // biome, whose npm backend is a fallback, is left alone.
-        let unset = format!("{tools}\n[env]\n{env}\n");
-        for text in [config("auto", env), config("aube", env), unset] {
-            for name in ["npm:@acme/cli", "npm:prettier"] {
-                assert_eq!(one(&text, name).as_deref(), Some(ACME), "{text} {name}");
-            }
-            assert_eq!(one(&text, "biome"), None, "{text}");
-        }
-    }
-    // pnpm 11 and later read only their own unscoped spelling, and no npm
-    // one; a pnpm the Count cannot date may read either, so the two must
-    // agree.
-    let pnpm = |pin: &str, env: &str| {
-        let pin = if pin.is_empty() {
-            String::new()
-        } else {
-            format!("pnpm = {pin}\n")
-        };
-        format!(
-            "[tools]\n\"npm:@acme/cli\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n{pin}\n[env]\n{env}\n\n[settings]\nnpm.package_manager = \"pnpm\"\n"
-        )
-    };
-    for pin in [
-        "\"11.29.0\"",
-        "\"12\"",
-        "\"latest\"",
-        "{ version = \"prefix:11\" }",
-    ] {
-        for env in [
-            "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-            "pnpm_config_registry = \"https://npm.acme.dev\"",
-        ] {
+        let text = format!("{tools}\n{extra}\n");
+        for name in &all {
             assert_eq!(
-                one(&pnpm(pin, env), "npm:prettier").as_deref(),
-                Some(ACME),
-                "{pin} {env}"
+                fails(lookup(&text, name)),
+                moved.contains(name),
+                "{extra}: {name}"
             );
         }
-        for env in [
-            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"",
-            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
-        ] {
-            assert_eq!(one(&pnpm(pin, env), "npm:@acme/cli"), None, "{pin} {env}");
-        }
-        // A spelling pnpm does not read is still a source variable.
+        // The lookup fails with the reason, never a registry to read.
+        let reason = lookup(&text, moved[0]).unwrap();
         assert!(
-            fails(one(
-                &pnpm(pin, "PNPM_CONFIG_registry = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
+            reason.contains("settings in mise.toml may move where mise installs it from"),
+            "{extra}: {reason}"
         );
     }
-    // A `.tool-versions` pin counts as a configuration's does.
-    let unpinned = pnpm("", "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let files = [
-        ("mise.toml", unpinned.as_str()),
-        (".tool-versions", "pnpm 11.9.0\n"),
-    ];
-    assert_eq!(lookup(&files, "npm:prettier").as_deref(), Some(ACME));
-    let ten = pnpm("\"10\"", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let files = [
-        ("mise.toml", ten.as_str()),
-        ("app/.tool-versions", "pnpm 11.9.0\n"),
-    ];
-    assert!(fails(lookup(&files, "npm:prettier")));
-    // A sibling folder that shares the name's start is not the tool's.
-    let tools_in_app2 = |file: &str| {
-        registry_of(
-            Manager::Mise,
-            &[
-                ("app2/mise.toml", ten.as_str()),
-                ("app/.tool-versions", "pnpm 11.9.0\n"),
-            ],
-            file,
-            "npm:prettier",
-        )
-    };
-    assert_eq!(tools_in_app2("app2/mise.toml").as_deref(), Some(ACME));
-    for pin in ["", "\"ref:main\""] {
-        assert!(
-            fails(one(
-                &pnpm(pin, "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
-        );
-        assert!(
-            fails(one(
-                &pnpm(pin, "PNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\""),
-                "npm:prettier"
-            )),
-            "{pin}"
-        );
-        let both = "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"";
-        assert_eq!(
-            one(&pnpm(pin, both), "npm:prettier").as_deref(),
-            Some(ACME),
-            "{pin}"
-        );
-    }
-    // A scoped registry moves only its scope, and beats the default there.
-    let scoped = config(
-        "pnpm",
-        "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"\nNPM_CONFIG_REGISTRY = \"https://mirror.acme.dev\"",
-    );
-    assert_eq!(one(&scoped, "npm:@acme/cli").as_deref(), Some(ACME));
-    assert_eq!(
-        one(&scoped, "npm:prettier").as_deref(),
-        Some("https://mirror.acme.dev")
-    );
-    let only_scope = config(
-        "npm",
-        "\"NPM_CONFIG_@ACME:REGISTRY\" = \"https://npm.acme.dev\"",
-    );
-    assert_eq!(one(&only_scope, "npm:@acme/cli").as_deref(), Some(ACME));
-    assert_eq!(one(&only_scope, "npm:prettier"), None);
-    // The public registry named outright is the public registry.
-    let public = config(
-        "pnpm",
-        "NPM_CONFIG_REGISTRY = \"https://registry.npmjs.org/\"",
-    );
-    assert_eq!(one(&public, "npm:prettier"), None);
-    // What the Count cannot reproduce fails: a template, a value loaded from
-    // elsewhere or not a plain string, a URL with a variable or over plain
-    // http, a spelling only some installers read, a scope npm would rewrite,
-    // a home or config file pointing elsewhere, and a scoped registry under
-    // Bun.
-    for (client, env) in [
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"{{env.REGISTRY}}\""),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = \"https://{{vars.host}}/npm\"",
-        ),
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"https://${HOST}/npm\""),
-        ("pnpm", "NPM_CONFIG_REGISTRY = \"http://npm.acme.dev\""),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = { value = \"https://npm.acme.dev\" }",
-        ),
-        (
-            "pnpm",
-            "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\nnpm_config_registry = \"https://other.acme.dev\"",
-        ),
-        ("pnpm", "Npm_Config_Registry = \"https://npm.acme.dev\""),
-        (
-            "pnpm",
-            "\"npm_config_@ac_me:registry\" = \"https://npm.acme.dev\"",
-        ),
-        ("pnpm", "HOME = \"{{config_root}}\""),
-        ("npm", "XDG_CONFIG_HOME = \"/opt/config\""),
-        ("npm", "USERPROFILE = \"/opt/home\""),
-        ("npm", "NPM_CONFIG_USERCONFIG = \"{{config_root}}/.npmrc\""),
-        ("npm", "NPM_CONFIG_GLOBALCONFIG = \"/opt/npmrc\""),
-        ("npm", "_.file = \".env\""),
-        ("npm", "_.source = \"env.sh\""),
-        (
-            "bun",
-            "\"npm_config_@acme:registry\" = \"https://npm.acme.dev\"",
-        ),
-    ] {
-        assert!(
-            fails(one(&config(client, env), "npm:@acme/cli")),
-            "{client} {env}"
-        );
-    }
-    // Configurations that govern the tool must agree wherever mise runs.
-    let root = config("pnpm", "NPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"");
-    let same = [
-        ("mise.toml", root.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
-        ),
-    ];
-    assert_eq!(lookup(&same, "npm:@acme/cli").as_deref(), Some(ACME));
-    for below in [
-        // Run in `app`, mise installs it from another registry.
-        "[env]\nNPM_CONFIG_REGISTRY = \"https://other.acme.dev\"\n",
-        // Run in `app`, pnpm 11 reads no npm spelling.
-        "[tools]\npnpm = \"11\"\n",
-    ] {
-        let files = [("mise.toml", root.as_str()), ("app/mise.toml", below)];
-        assert!(fails(lookup(&files, "npm:@acme/cli")), "{below}");
-    }
-    // pnpm chosen only below the tool's folder: run at the root, the
-    // embedded aube reads the same registry.
-    let unset = format!("{tools}\n[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
-    let files = [
-        ("mise.toml", unset.as_str()),
-        (
-            "app/mise.toml",
-            "[settings]\nnpm.package_manager = \"pnpm\"\n",
-        ),
-    ];
-    assert_eq!(lookup(&files, "npm:@acme/cli").as_deref(), Some(ACME));
-    // A registry set only below the tool's folder, where pnpm runs anywhere.
-    let pnpm = format!("{tools}\n[settings]\nnpm.package_manager = \"pnpm\"\n");
-    let files = [
-        ("mise.toml", pnpm.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&files, "npm:@acme/cli")));
-}
-
-/// A `pipx:` tool is looked up in the indexes uv or pip would install it
-/// from: `pypi.registry_url`'s simple index (which mise hands both as
-/// `UV_INDEX` / `PIP_INDEX_URL`, over `[env]`), then uv's extra indexes and
-/// default index, recorded with the uv strategy across them (pip's extra
-/// indexes take the best version, as `unsafe-best-match` does). What the
-/// Count cannot reproduce fails, each with its reason.
-#[test]
-fn mise_pypi_tools_follow_the_indexes_uv_and_pip_install_from() {
-    let tools = "[tools]\n\"pipx:acme-cli\" = \"1.0.0\"\nansible = \"10.0.0\"\n\"pipx:git+https://github.com/acme/cli.git\" = \"1.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    let pypi = "https://pypi.org/simple";
-    for (extra, expected) in [
-        // mise lists and installs from `pypi.registry_url`; uv falls back to
-        // PyPI after it.
-        (
-            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
-            "first-index: https://pypi.acme.dev/simple, https://pypi.org/simple".to_owned(),
-        ),
-        (
-            "[settings.pypi]\nregistry_url = \"https://pypi.acme.dev/api/{}/json\"",
-            "first-index: https://pypi.acme.dev/api//simple, https://pypi.org/simple".to_owned(),
-        ),
-        // pip alone reads mise's index and nothing else.
-        (
-            "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/{}/\"\npypi.uvx = false",
-            "https://pypi.acme.dev/simple".to_owned(),
-        ),
-        // uv's default index replaces PyPI after mise's index, either way it
-        // is spelled; extra indexes come before it.
-        (
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
-            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_INDEX_URL = \"acme=https://pypi.acme.dev/simple/\"",
-            format!("first-index: {pypi}, https://pypi.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple https://b.acme.dev/simple\"",
-            format!(
-                "first-index: {pypi}, https://a.acme.dev/simple, https://b.acme.dev/simple, https://pypi.acme.dev/simple"
-            ),
-        ),
-        (
-            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-best-match\"",
-            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-        (
-            "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_INDEX_STRATEGY = \"unsafe-first-match\"",
-            format!("unsafe-first-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-        // pip takes the best version across its indexes.
-        (
-            "[settings]\npypi.uvx = false\n\n[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"\nUV_DEFAULT_INDEX = \"https://ignored.acme.dev/simple\"",
-            format!("unsafe-best-match: {pypi}, https://a.acme.dev/simple"),
-        ),
-    ] {
-        for name in ["pipx:acme-cli", "ansible"] {
-            assert_eq!(
-                one(extra, name).as_deref(),
-                Some(expected.as_str()),
-                "{extra} {name}"
-            );
-        }
-        // Neither a Git source nor another backend's tool takes them.
-        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
-    }
-    // mise sets `UV_INDEX` and `PIP_INDEX_URL` itself, so they move no
-    // tool, not even one from a Git source.
-    for extra in [
-        "[env]\nUV_INDEX = \"https://pypi.acme.dev/simple\"",
-        "[env]\nPIP_INDEX_URL = \"https://pypi.acme.dev/simple\"",
-    ] {
-        for name in ["pipx:acme-cli", "pipx:git+https://github.com/acme/cli.git"] {
-            assert_eq!(one(extra, name), None, "{extra} {name}");
-        }
-    }
-    // PyPI named outright is PyPI; a source setting still fails a tool from
-    // a Git source, which the Count does not follow.
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
-        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"",
-    ] {
-        assert!(
-            fails(one(extra, "pipx:git+https://github.com/acme/cli.git")),
-            "{extra}"
-        );
-    }
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"https://pypi.org/simple/\"",
-        "[settings]\npypi.registry_url = \"https://pypi.org/pypi/{}/json\"\npypi.uvx = true",
-    ] {
-        assert_eq!(one(extra, "pipx:acme-cli"), None, "{extra}");
-    }
-    // What the Count cannot reproduce fails.
-    for extra in [
-        "[env]\nUV_DEFAULT_INDEX = \"{{env.INDEX}}\"",
-        "[env]\nUV_DEFAULT_INDEX = \"https://$HOST/simple\"",
-        "[env]\nUV_DEFAULT_INDEX = \"https://user:pw@pypi.acme.dev/simple\"",
-        "[env]\nUV_DEFAULT_INDEX = \"http://pypi.acme.dev/simple\"",
-        "[env]\nUV_EXTRA_INDEX_URL = \"https://a.acme.dev/simple ./wheels\"",
-        "[env]\nUV_INDEX_STRATEGY = \"newest\"",
-        "[env]\nUV_DEFAULT_INDEX = { value = \"https://pypi.acme.dev/simple\" }",
-        "[env]\nPIP_EXTRA_INDEX_URL = \"https://a.acme.dev/simple\"",
-        "[env]\nUV_FIND_LINKS = \"https://a.acme.dev/wheels\"",
-        "[env]\nUV_CONFIG_FILE = \"{{config_root}}/uv.toml\"",
-        "[env]\nHOME = \"/opt/home\"",
-        "[env]\n_.file = \".env\"",
-        "[settings]\npypi.registry_url = \"https://pypi.acme.dev/simple/\"",
-        "[settings]\npypi.registry_url = \"{{vars.index}}\"",
-        "[settings]\npypi.uvx = \"no\"",
-        "[settings]\npypi.keyring_provider = \"subprocess\"",
-        "[settings]\npipx.registry_url = \"https://pypi.acme.dev/simple/{}/\"",
-    ] {
-        assert!(fails(one(extra, "pipx:acme-cli")), "{extra}");
-    }
-    assert!(
-        one("[settings]\npypi.uvx = \"no\"", "pipx:acme-cli")
-            .is_some_and(|reason| reason.contains("pypi.uvx")),
-    );
-    // The tool's own index options are not combined with the project's.
-    let optioned = registry_of(
-        Manager::Mise,
-        &[(
-            "mise.toml",
-            "[tools]\n\"pipx:acme-cli\" = { version = \"1.0.0\", registry_url = \"https://pypi.acme.dev/simple/{}/\" }\n\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
-        )],
-        "mise.toml",
-        "pipx:acme-cli",
-    );
-    assert!(fails(optioned));
-    // Configurations that disagree on the index depending on where mise
-    // runs fail; a deeper folder's value wins where both apply.
-    let root = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n");
-    let lookup = |files: &[(&str, &str)], file: &str| {
-        registry_of(Manager::Mise, files, file, "pipx:acme-cli")
-    };
-    let below = [
-        ("mise.toml", root.as_str()),
-        (
-            "app/mise.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&below, "mise.toml")));
-    let app = format!("{tools}\n[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n");
-    let deeper = [
-        ("mise.toml", root.as_str()),
-        ("app/mise.toml", app.as_str()),
-    ];
-    assert_eq!(
-        lookup(&deeper, "app/mise.toml").as_deref(),
-        Some("first-index: https://pypi.org/simple, https://other.acme.dev/simple")
-    );
-    let unset_here = [
-        ("mise.toml", tools),
-        (
-            "app/mise.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://pypi.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&unset_here, "mise.toml")));
-    let same_folder = [
-        ("mise.toml", root.as_str()),
-        (
-            "mise.local.toml",
-            "[env]\nUV_DEFAULT_INDEX = \"https://other.acme.dev/simple\"\n",
-        ),
-    ];
-    assert!(fails(lookup(&same_folder, "mise.toml")));
-}
-
-/// A cargo tool is looked up in the registry `cargo install` takes it from:
-/// `cargo.registry_name`, else `CARGO_REGISTRY_DEFAULT`, with its sparse
-/// index from `CARGO_REGISTRIES_<NAME>_INDEX`. A registry whose index only
-/// a configuration outside the repository defines, a Git index, and source
-/// replacement fail.
-#[test]
-fn mise_cargo_tools_follow_the_registry_cargo_installs_from() {
-    let tools = "[tools]\n\"cargo:ripgrep\" = \"14.0.0\"\ntokei = \"12.0.0\"\n\"cargo:https://github.com/acme/tool\" = \"HEAD\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    let index = "CARGO_REGISTRIES_ACME_MIRROR_INDEX = \"sparse+https://crates.acme.dev/index/\"";
-    for extra in [
-        format!("[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\n{index}"),
-        format!("[env]\nCARGO_REGISTRY_DEFAULT = \"acme-mirror\"\n{index}"),
-        // The setting wins over the default.
-        format!(
-            "[settings]\ncargo.registry_name = \"acme-mirror\"\n\n[env]\nCARGO_REGISTRY_DEFAULT = \"other\"\n{index}"
-        ),
-    ] {
-        for name in ["cargo:ripgrep", "tokei"] {
-            assert_eq!(
-                one(&extra, name).as_deref(),
-                Some("sparse+https://crates.acme.dev/index/"),
-                "{extra} {name}"
-            );
-        }
-        assert!(
-            fails(one(&extra, "cargo:https://github.com/acme/tool")),
-            "{extra}"
-        );
-    }
-    // crates.io named any way is crates.io; an index no registry chooses
-    // changes nothing.
-    for extra in [
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"crates-io\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"mirror\"\nCARGO_REGISTRIES_MIRROR_INDEX = \"sparse+https://index.crates.io/\"",
-        "[env]\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+https://crates.acme.dev/index/\"",
-    ] {
-        assert_eq!(one(extra, "cargo:ripgrep"), None, "{extra}");
-    }
-    for extra in [
-        // The index lives in a Cargo configuration the Count cannot see.
-        "[settings]\ncargo.registry_name = \"acme\"",
-        // A Git index, a template, plain http, a name Cargo does not take.
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"https://github.com/acme/index\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"{{env.INDEX}}\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme\"\nCARGO_REGISTRIES_ACME_INDEX = \"sparse+http://crates.acme.dev/\"",
-        "[env]\nCARGO_REGISTRY_DEFAULT = \"acme corp\"",
-        // Source replacement reaches only sources a Cargo configuration
-        // defines; homes move Cargo's configuration.
-        "[env]\nCARGO_SOURCE_CRATES_IO_REPLACE_WITH = \"acme\"",
-        "[env]\nCARGO_HOME = \"/opt/cargo\"",
-        "[env]\nHOME = \"/opt/home\"",
-        "[settings]\ncargo.binstall_only = true",
-    ] {
-        assert!(fails(one(extra, "cargo:ripgrep")), "{extra}");
-    }
-}
-
-/// A go tool is looked up through the module proxies `GOPROXY` lists. A
-/// module path `GOPRIVATE` or `GONOPROXY` matches, or a list that tries
-/// `direct` before any proxy, would come from version control, which the
-/// Count does not read, and fails.
-#[test]
-fn mise_go_tools_follow_the_module_proxies_go_reads() {
-    let tools = "[tools]\n\"go:github.com/acme/tool/cmd/tool\" = \"1.0.0\"\nginkgo = \"2.0.0\"\n\"npm:prettier\" = \"3.0.0\"\n";
-    let one = |extra: &str, name: &str| {
-        registry_of(
-            Manager::Mise,
-            &[("mise.toml", &format!("{tools}\n[env]\n{extra}\n"))],
-            "mise.toml",
-            name,
-        )
-    };
-    for (extra, expected) in [
-        (
-            "GOPROXY = \"https://goproxy.acme.dev/\"",
-            "https://goproxy.acme.dev",
-        ),
-        (
-            "GOPROXY = \"https://goproxy.acme.dev | https://proxy.golang.org,direct\"",
-            "https://goproxy.acme.dev|https://proxy.golang.org,direct",
-        ),
-        (
-            "GOPROXY = \"https://goproxy.acme.dev,off\"\nGOPRIVATE = \"gitlab.acme.dev\"",
-            "https://goproxy.acme.dev,off",
-        ),
-    ] {
-        for name in ["go:github.com/acme/tool/cmd/tool", "ginkgo"] {
-            assert_eq!(
-                one(extra, name).as_deref(),
-                Some(expected),
-                "{extra} {name}"
-            );
-        }
-        assert_eq!(one(extra, "npm:prettier"), None, "{extra}");
-    }
-    // Go's default list, and private patterns that match none of the
-    // tool's module paths, change nothing. Go keeps a pattern's spaces, and
-    // a GONOPROXY of spaces, which is not empty, replaces GOPRIVATE.
-    for extra in [
-        "GOPROXY = \"https://proxy.golang.org,direct\"",
-        "GOPROXY = \"\"",
-        "GOPRIVATE = \"gitlab.acme.dev,*.corp.dev\"",
-        "GONOPROXY = \"github.com/other\"",
-        "GOPRIVATE = \"gitlab.acme.dev, github.com/acme\"",
-        "GONOPROXY = \" \"\nGOPRIVATE = \"github.com/acme\"",
-    ] {
-        assert_eq!(
-            one(extra, "go:github.com/acme/tool/cmd/tool"),
-            None,
-            "{extra}"
-        );
-    }
-    for extra in [
-        "GOPRIVATE = \"github.com/acme\"",
-        "GOPRIVATE = \"github.com/acme/\"",
-        "GOPRIVATE = \"github.com/*\"",
-        "GONOPROXY = \"github.com/acme/tool\"\nGOPRIVATE = \"gitlab.acme.dev\"",
-        "GOPRIVATE = \"github.com/[a]cme\"",
-        "GOPROXY = \"direct,https://goproxy.acme.dev\"",
-        "GOPROXY = \"direct\"",
-        "GOPROXY = \" , direct|https://proxy.golang.org\"",
-        // Go errors on a list that is not empty but has no entries.
-        "GOPROXY = \" \"",
-        "GOPROXY = \" , \"",
-        "GOPROXY = \"file:///opt/goproxy\"",
-        "GOPROXY = \"http://goproxy.acme.dev\"",
-        "GOPROXY = \"https://user:pw@goproxy.acme.dev\"",
-        "GOPROXY = \"{{env.GOPROXY}}\"",
-        "GOENV = \"/opt/go/env\"",
-        "GOFLAGS = \"-insecure\"",
-    ] {
-        assert!(
-            fails(one(extra, "go:github.com/acme/tool/cmd/tool")),
-            "{extra}"
-        );
+    // pnpm's own spelling reaches only an installer that runs as its own
+    // process; mise's default, the embedded aube, reads npm's alone.
+    let embedded = format!("{tools}\n[env]\nPNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n");
+    for name in NPM {
+        assert_eq!(lookup(&embedded, name), None, "{name}");
     }
 }
 
@@ -7962,7 +7665,13 @@ fn mise_reads_every_configuration_mise_reads() {
     let mut found: Vec<_> = extraction
         .dependencies
         .iter()
-        .map(|d| (d.file.as_str(), d.name.as_str(), d.included_by.as_deref()))
+        .map(|d| {
+            (
+                d.file.as_str(),
+                d.name.as_str(),
+                d.lockfiles.first().map(String::as_str),
+            )
+        })
         .collect();
     found.sort_unstable();
     assert_eq!(
@@ -7980,8 +7689,8 @@ fn mise_reads_every_configuration_mise_reads() {
             ("mise.toml", "github:acme/root", None),
             ("mise/conf.d/fragment.toml", "github:acme/fragment", None),
             ("mise/config.toml", "github:acme/mise-dir", None),
-            ("ops/tasks.toml", "gh", Some("mise.toml")),
-            ("scripts/release", "uv", Some("mise.toml")),
+            ("ops/tasks.toml", "gh", Some("mise.lock")),
+            ("scripts/release", "uv", Some("mise.lock")),
         ]
     );
     // The configurations alone name the task files they include among the
@@ -8002,9 +7711,733 @@ fn mise_reads_every_configuration_mise_reads() {
         scanner.more(&read, tree),
         ["ops/tasks.toml", "scripts/release"]
     );
+    // A `mise` file set adds to them and leaves the included task files in.
     config.files = vec![patchula_config::FileSet {
         manager: Manager::Mise,
         paths: patchula_config::Patterns::compile(&["**/mise.toml".to_owned()]).unwrap(),
     }];
-    assert!(Scanner::new(&config).unwrap().more(&read, tree).is_empty());
+    assert_eq!(
+        Scanner::new(&config).unwrap().more(&read, tree),
+        ["ops/tasks.toml", "scripts/release"]
+    );
+}
+
+/// The mise tools of `files`, read by the default selection: each one's
+/// file, name, the configuration that includes its file, and why its
+/// lookup fails, if it does.
+fn mise_included(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>, Option<String>)> {
+    let files: Files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .map(|d| {
+            (
+                d.file,
+                d.name,
+                d.lockfiles.first().cloned(),
+                d.registry.map(|r| r.recorded().to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// A file a configuration names in `include` is fetched, its tools are
+/// extracted where they are written, as tools of that configuration, and an
+/// update edits the included file.
+#[test]
+fn mise_follows_the_local_files_a_configuration_includes() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let scanner = Scanner::new(&config).unwrap();
+    let root = "include = [\"./config/tools.toml\", \"shared.toml\"]\n[tools]\n\"github:acme/root\" = \"1.0.0\"\n";
+    let included = "[tools]\n\"github:acme/included\" = \"1.0.0\" # pinned\n";
+    let tree = [
+        "mise.toml",
+        "config/tools.toml",
+        "shared.toml",
+        "config/other.toml",
+        "app/mise.toml",
+        "app/tools.toml",
+    ];
+    let read = read_files([
+        ("mise.toml".into(), root.into()),
+        // An include is relative to the folder that holds the file.
+        ("app/mise.toml".into(), "include = \"tools.toml\"\n".into()),
+    ]);
+    assert_eq!(
+        scanner.more(&read, tree),
+        ["config/tools.toml", "shared.toml", "app/tools.toml"]
+    );
+    let files = read_files([
+        ("mise.toml".into(), root.into()),
+        ("config/tools.toml".into(), included.into()),
+        (
+            "shared.toml".into(),
+            "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n".into(),
+        ),
+        // A file no configuration includes is not read.
+        (
+            "config/other.toml".into(),
+            "[tools]\n\"github:acme/other\" = \"1.0.0\"\n".into(),
+        ),
+    ]);
+    let extraction = scanner.extract(&files).unwrap();
+    let mut found: Vec<_> = extraction
+        .dependencies
+        .iter()
+        .map(|d| {
+            (
+                d.file.as_str(),
+                d.name.as_str(),
+                d.lockfiles.first().map(String::as_str),
+                d.registry.is_some(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (
+                "config/tools.toml",
+                "github:acme/included",
+                Some("mise.lock"),
+                false
+            ),
+            ("mise.toml", "github:acme/root", None, false),
+            ("shared.toml", "github:acme/shared", None, false),
+        ]
+    );
+    let dep = extraction
+        .dependencies
+        .iter()
+        .find(|d| d.name == "github:acme/included")
+        .unwrap();
+    let edits = patchula_manager::edits(dep, included, "2.0.0", None).unwrap();
+    assert_eq!(
+        patchula_manager::apply(included, edits).unwrap(),
+        included.replace("1.0.0", "2.0.0")
+    );
+}
+
+/// `.miserc.toml` renames configurations and chooses the environment; an
+/// `include` key in it is not one the Count follows.
+#[test]
+fn a_miserc_include_is_not_followed() {
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let scanner = Scanner::new(&config).unwrap();
+    let read = read_files([(
+        ".miserc.toml".into(),
+        "include = [\"config/tools.toml\"]\n".into(),
+    )]);
+    assert!(scanner.more(&read, ["config/tools.toml"]).is_empty());
+}
+
+/// An included file is part of the configuration that includes it: its
+/// `[env]` and tables fail the tools they would fail written there, in the
+/// including configuration, the included file and the configurations below,
+/// and a key mise refuses in an included file fails them all.
+#[test]
+fn a_mise_included_files_settings_count_as_the_including_configurations() {
+    let failed = |included: &str| -> Vec<(String, bool)> {
+        let mut found: Vec<_> = mise_included(&[
+            (
+                "app/mise.toml",
+                "include = [\"../shared/tools.toml\"]\n[tools]\n\"npm:prettier\" = \"3.3.0\"\n\"github:acme/own\" = \"1.0.0\"\n",
+            ),
+            ("shared/tools.toml", included),
+            (
+                "app/sub/mise.toml",
+                "[tools]\n\"npm:eslint\" = \"9.0.0\"\n",
+            ),
+            (
+                "other/mise.toml",
+                "[tools]\n\"npm:tsx\" = \"4.0.0\"\n",
+            ),
+        ])
+        .into_iter()
+        .map(|(_, name, _, registry)| {
+            if let Some(reason) = &registry {
+                assert!(reason.contains("shared/tools.toml"), "{name}: {reason}");
+            }
+            (name, registry.is_some())
+        })
+        .collect();
+        found.sort_unstable();
+        found
+    };
+    let expect = |npm: bool, others: bool| {
+        vec![
+            ("github:acme/included".to_owned(), others),
+            ("github:acme/own".to_owned(), others),
+            ("npm:eslint".to_owned(), npm),
+            ("npm:prettier".to_owned(), npm),
+            // A configuration beside the including one is not governed.
+            ("npm:tsx".to_owned(), false),
+        ]
+    };
+    let tools = "[tools]\n\"github:acme/included\" = \"1.0.0\"\n";
+    assert_eq!(failed(tools), expect(false, false));
+    // A registry variable moves the npm tools alone.
+    assert_eq!(
+        failed(&format!(
+            "{tools}[env]\nNPM_CONFIG_REGISTRY = \"https://npm.acme.dev\"\n"
+        )),
+        expect(true, false)
+    );
+    // A variable no backend reads moves nothing.
+    assert_eq!(
+        failed(&format!("{tools}[env]\nEDITOR = \"vi\"\n")),
+        expect(false, false)
+    );
+    // A table that can move any tool fails every tool.
+    assert_eq!(
+        failed(&format!(
+            "{tools}[tool_alias]\nnode = \"github:acme/node\"\n"
+        )),
+        expect(true, true)
+    );
+    // mise refuses `[settings]`, tasks and a further `include` in an
+    // included file, and the including configuration with it.
+    for refused in [
+        format!("{tools}[settings.npm]\nregistry = \"https://npm.acme.dev\"\n"),
+        format!("{tools}[settings]\nexperimental = true\n"),
+        format!("{tools}[tasks.build]\nrun = \"true\"\n"),
+        format!("include = [\"more.toml\"]\n{tools}"),
+    ] {
+        assert_eq!(failed(&refused), expect(true, true), "{refused}");
+    }
+}
+
+/// The settings of the including configuration govern an included file's
+/// tools, and those of a configuration beside the included file do not.
+#[test]
+fn a_mise_included_tool_is_governed_as_a_tool_of_the_including_configuration() {
+    let found = |app: &str, shared: &str| -> Option<String> {
+        mise_included(&[
+            (
+                "app/mise.toml",
+                &format!("include = [\"../shared/tools.toml\"]\n{app}"),
+            ),
+            (
+                "shared/tools.toml",
+                "[tools]\n\"npm:prettier\" = \"3.3.0\"\n",
+            ),
+            ("shared/mise.toml", shared),
+        ])
+        .into_iter()
+        .find(|(_, name, _, _)| name == "npm:prettier")
+        .unwrap()
+        .3
+    };
+    let moved = "[settings.npm]\nregistry = \"https://npm.acme.dev\"\n";
+    assert_eq!(found("", ""), None);
+    assert_eq!(found("", moved), None);
+    assert!(found(moved, "").is_some_and(|why| why.contains("app/mise.toml")));
+}
+
+/// An include the Count does not follow fails every tool the including
+/// configuration governs, naming the include: a remote source, a URL, an
+/// absolute or home path, one that leaves the repository, a template, and
+/// a file he cannot read or parse.
+#[test]
+fn a_mise_include_the_count_does_not_follow_fails_every_tool() {
+    for (include, named) in [
+        (
+            "git::https://user:secret@example.com/acme/tools.git//mise.toml?ref=main",
+            "git::",
+        ),
+        ("oci::ghcr.io/acme/tools:1", "oci::ghcr.io/acme/tools:1"),
+        (
+            "zip::https://example.com/tools.zip",
+            "zip::https://example.com/tools.zip",
+        ),
+        (
+            "https://example.com/tools.toml",
+            "https://example.com/tools.toml",
+        ),
+        ("/etc/mise/tools.toml", "/etc/mise/tools.toml"),
+        ("~/tools.toml", "~/tools.toml"),
+        ("../../tools.toml", "../../tools.toml"),
+        ("config/../../../tools.toml", "config/../../../tools.toml"),
+        ("{{ env.TOOLS }}/tools.toml", "{{ env.TOOLS }}/tools.toml"),
+        ("missing.toml", "app/missing.toml"),
+        ("broken.toml", "app/broken.toml"),
+        ("unread.toml", "app/unread.toml"),
+        ("config", "app/config"),
+    ] {
+        let found = mise_included(&[
+            (
+                "app/mise.toml",
+                &format!(
+                    "include = [\"tools.toml\", \"{include}\"]\n[tools]\n\"github:acme/own\" = \"1.0.0\"\n"
+                ),
+            ),
+            (
+                "app/tools.toml",
+                "[tools]\n\"github:acme/included\" = \"1.0.0\"\n",
+            ),
+            ("app/broken.toml", "[tools\n"),
+            ("app/unread.toml", UNREAD),
+            ("app/config/tools.toml", "[tools]\n"),
+            (
+                "app/sub/mise.toml",
+                "[tools]\n\"github:acme/below\" = \"1.0.0\"\n",
+            ),
+            (
+                "other/mise.toml",
+                "[tools]\n\"github:acme/beside\" = \"1.0.0\"\n",
+            ),
+        ]);
+        let mut names = Vec::new();
+        for (_, name, _, registry) in found {
+            if name == "github:acme/beside" {
+                assert_eq!(registry, None, "{include}");
+                continue;
+            }
+            let reason = registry.unwrap_or_else(|| panic!("{include}: {name} is looked up"));
+            assert!(reason.contains(named), "{include}: {reason}");
+            assert!(!reason.contains("secret"), "{reason}");
+            names.push(name);
+        }
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "github:acme/below",
+                "github:acme/included",
+                "github:acme/own"
+            ],
+            "{include}"
+        );
+    }
+    // Anything but a path or a list of paths is no include mise takes.
+    let found = mise_included(&[(
+        "mise.toml",
+        "include = [1]\n[tools]\n\"github:acme/own\" = \"1.0.0\"\n",
+    )]);
+    assert!(found[0].3.is_some(), "{found:?}");
+}
+
+/// mise locks an included file's tools in the lockfile of each
+/// configuration that includes it, and the Count records every one for its
+/// lockfile jobs.
+#[test]
+fn a_mise_file_included_into_two_lockfiles_locks_in_each() {
+    let found = |first: &str, second: &str| {
+        let include = |config: &str| {
+            let up = "../".repeat(config.matches('/').count());
+            format!("include = [\"{up}shared.toml\"]\n")
+        };
+        let files = read_files([
+            (first.into(), include(first)),
+            (second.into(), include(second)),
+            (
+                "shared.toml".into(),
+                "[tools]\n\"github:acme/shared\" = \"1.0.0\"\n".into(),
+            ),
+        ]);
+        let mut config = config();
+        config.managers = vec![Manager::Mise];
+        let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+        let dep = extraction
+            .dependencies
+            .iter()
+            .find(|dep| dep.name == "github:acme/shared")
+            .unwrap();
+        (
+            dep.lockfiles.clone(),
+            dep.registry
+                .as_ref()
+                .map(|registry| registry.recorded().to_owned()),
+        )
+    };
+    // Both names lock in the shared file's own `mise.lock`, so the field
+    // stays empty; neither inclusion fails the lookup.
+    let (lockfiles, shared) = found("mise.toml", ".mise.toml");
+    assert_eq!(lockfiles, Vec::<String>::new());
+    assert_eq!(shared, None);
+    let (lockfiles, split) = found("a/mise.toml", "b/mise.toml");
+    assert_eq!(lockfiles, ["a/mise.lock", "b/mise.lock"]);
+    assert_eq!(split, None);
+    let (lockfiles, env) = found("mise.toml", "mise.ci.toml");
+    assert_eq!(lockfiles, ["mise.ci.lock", "mise.lock"]);
+    assert_eq!(env, None);
+}
+
+/// mise keeps the including configuration's own entry for a tool, then a
+/// later include's: an included file's declaration of a tool either one
+/// declares is dead, and is no dependency.
+#[test]
+fn mise_include_declarations_mise_shadows_are_no_dependencies() {
+    let found = mise_included(&[
+        (
+            "mise.toml",
+            "include = [\"a.toml\", \"b.toml\"]\n[tools]\nnode = \"22.0.0\"\n",
+        ),
+        (
+            "a.toml",
+            "[tools]\nnode = \"20.0.0\"\nshfmt = \"3.7.0\"\njq = \"1.7.1\"\n",
+        ),
+        ("b.toml", "[tools]\nshfmt = \"3.8.0\"\n"),
+    ]);
+    let mut declared: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(file, name, _, _)| (file.as_str(), name.as_str()))
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [("a.toml", "jq"), ("b.toml", "shfmt"), ("mise.toml", "node")]
+    );
+}
+
+/// A declaration in a file several configurations include is live while
+/// one of them leaves it to the file.
+#[test]
+fn mise_include_declarations_one_includer_leaves_live_are_dependencies() {
+    let found = mise_included(&[
+        (
+            "mise/conf.d/a.toml",
+            "include = [\"../shared.toml\"]\n[tools]\nnode = \"20.0.0\"\n",
+        ),
+        ("mise/conf.d/b.toml", "include = [\"../shared.toml\"]\n"),
+        (
+            "mise/shared.toml",
+            "_ = { note = \"shared tools\" }\n[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n",
+        ),
+    ]);
+    let mut declared: Vec<(&str, &str, bool)> = found
+        .iter()
+        .map(|(file, name, _, registry)| (file.as_str(), name.as_str(), registry.is_none()))
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [
+            ("mise/conf.d/a.toml", "node", true),
+            ("mise/shared.toml", "jq", true),
+            ("mise/shared.toml", "node", true),
+        ]
+    );
+}
+
+/// A mise tool's file, name, version, lockfiles and lookup failure.
+type Locked = (String, String, String, Vec<String>, Option<String>);
+/// `Locked` as a test writes it.
+type LockedRow<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], Option<&'a str>);
+
+/// Every mise tool of `files` under the default selection: its file, name,
+/// version, every lockfile its lockfile jobs address (the file's own when
+/// the dependency records none), and why its lookup fails, if it does.
+fn mise_locked(files: &[(&str, &str)]) -> Vec<Locked> {
+    let files: Files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), fixture(text)))
+        .collect();
+    let mut config = config();
+    config.managers = vec![Manager::Mise];
+    let mut found: Vec<_> = Scanner::new(&config)
+        .unwrap()
+        .extract(&files)
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .map(|d| {
+            let lockfiles = if d.lockfiles.is_empty() {
+                vec![
+                    patchula_mise::paths::lockfile_of(&d.file).unwrap_or_else(|| {
+                        match d.file.rsplit_once('/') {
+                            Some((dir, _)) => format!("{dir}/mise.lock"),
+                            None => "mise.lock".to_owned(),
+                        }
+                    }),
+                ]
+            } else {
+                d.lockfiles
+            };
+            (
+                d.file,
+                d.name,
+                d.current,
+                lockfiles,
+                d.registry.map(|r| r.recorded().to_owned()),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn owned(rows: &[LockedRow<'_>]) -> Vec<Locked> {
+    rows.iter()
+        .map(|(file, name, version, locks, registry)| {
+            (
+                (*file).to_owned(),
+                (*name).to_owned(),
+                (*version).to_owned(),
+                locks.iter().map(|lock| (*lock).to_owned()).collect(),
+                registry.map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn mise_templates_use_the_environment_of_each_task_owner() {
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "22" }
+[task_templates.common]
+tools = { jq = "1.7" }
+[tasks.build]
+extends = "build/~base"
+"#,
+        ),
+        (
+            "mise.ci.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "24" }
+[tasks.test]
+extends = "build/~base"
+[tasks.lint]
+extends = "common"
+"#,
+        ),
+        (
+            "mise.beta.toml",
+            r#"
+[task_templates."build/~base"]
+tools = { node = "26" }
+[task_templates.common]
+tools = { jq = "1.8" }
+"#,
+        ),
+    ]);
+    assert_eq!(
+        found,
+        owned(&[
+            ("mise.ci.toml", "node", "24", &["mise.ci.lock"], None),
+            ("mise.toml", "jq", "1.7", &["mise.ci.lock"], None),
+            ("mise.toml", "node", "22", &["mise.lock"], None),
+        ])
+    );
+}
+
+#[test]
+fn mise_aliases_share_options_with_task_and_template_tools() {
+    let found = mise_locked(&[(
+        "mise.toml",
+        r#"
+[tools]
+nodejs = { version = "22", foo = "base" }
+"core:go" = { version = "1.23", foo = "base" }
+"dotnet-core[foo=base]" = "9"
+[task_templates.base]
+tools = { node = "24", dotnet = "10" }
+[tasks.build]
+extends = "base"
+tools = { golang = "1.24", jq = "1.7" }
+"#,
+    )]);
+    let refused: Vec<_> = found
+        .iter()
+        .filter(|row| row.4.is_some())
+        .map(|row| row.1.as_str())
+        .collect();
+    assert_eq!(refused, ["dotnet", "golang", "node"]);
+}
+
+/// A TOML task file two configurations include is read by mise run beside
+/// either one as that configuration's: its tasks' tools, and the template
+/// tools those tasks inherit, lock in both lockfiles.
+#[test]
+fn a_mise_task_file_two_configurations_include_locks_in_each() {
+    let include = "[task_config]\nincludes = [\"../tasks.toml\"]\n";
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            "[task_templates.base]\ntools = { jq = \"1.7.1\", shfmt = \"3.8.0\" }\n",
+        ),
+        ("a/mise.toml", include),
+        ("b/mise.toml", include),
+        (
+            "tasks.toml",
+            "[build]\nextends = \"base\"\nrun = \"x\"\ntools = { uv = \"0.13.1\", shfmt = \"3.9.0\" }\n",
+        ),
+    ]);
+    let both: &[&str] = &["a/mise.lock", "b/mise.lock"];
+    assert_eq!(
+        found,
+        owned(&[
+            ("mise.toml", "jq", "1.7.1", both, None),
+            ("tasks.toml", "shfmt", "3.9.0", both, None),
+            ("tasks.toml", "uv", "0.13.1", both, None),
+        ])
+    );
+}
+
+/// A file two configurations include holds a tool for each that leaves its
+/// declaration live: one that overrides it, under any spelling, neither
+/// locks it nor moves where mise installs it from.
+#[test]
+fn a_mise_included_tool_locks_only_where_it_is_live() {
+    let found = mise_locked(&[
+        (
+            "a/mise.toml",
+            "include = [\"../shared.toml\"]\n[tools]\nnodejs = \"20.0.0\"\n[settings.node]\nmirror_url = \"https://example.com/node\"\n",
+        ),
+        ("b/mise.toml", "include = [\"../shared.toml\"]\n"),
+        (
+            "shared.toml",
+            "[tools]\nnode = \"22.0.0\"\njq = \"1.7.1\"\n",
+        ),
+    ]);
+    let moved = "[settings in a/mise.toml may move where mise installs it from]";
+    assert_eq!(
+        found,
+        owned(&[
+            (
+                "a/mise.toml",
+                "nodejs",
+                "20.0.0",
+                &["a/mise.lock"],
+                Some(moved)
+            ),
+            (
+                "shared.toml",
+                "jq",
+                "1.7.1",
+                &["a/mise.lock", "b/mise.lock"],
+                None
+            ),
+            ("shared.toml", "node", "22.0.0", &["b/mise.lock"], None),
+        ])
+    );
+}
+
+/// A template's tool is a tool of each task extending it: mise layers the
+/// [tools] options of that task's configuration hierarchy under it, and a
+/// task include the Count does not follow there fails it, as for the
+/// task's own tools. The refusal names the include without its login.
+#[test]
+fn mise_template_tools_answer_to_the_tasks_extending_them() {
+    let task = Some(
+        "[mise layers the options of a task's tool over those of its [tools] entry in a way the \
+         Count does not reproduce, so a task's tool is looked up only when neither has options in \
+         a table]",
+    );
+    let template = "[task_templates.base]\ntools = { jq = \"1.7.1\", uv = \"0.13.1\" }\n";
+    let found = mise_locked(&[
+        ("mise.toml", template),
+        (
+            "app/mise.toml",
+            "[tools]\nuv = { version = \"0.13.1\", foo = \"app\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n",
+        ),
+    ]);
+    let names: Vec<_> = found
+        .iter()
+        .map(|(file, name, _, locks, registry)| {
+            (
+                file.as_str(),
+                name.as_str(),
+                locks.clone(),
+                registry.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (
+                "app/mise.toml",
+                "uv",
+                vec!["app/mise.lock".to_owned()],
+                None
+            ),
+            ("mise.toml", "jq", vec!["app/mise.lock".to_owned()], None),
+            ("mise.toml", "uv", vec!["app/mise.lock".to_owned()], task),
+        ]
+    );
+    // The template's own configuration layers its options the same way.
+    let own = "[tools]\njq = { version = \"1.7.1\", foo = \"base\" }\n[task_templates.base]\ntools = { jq = \"1.7.1\" }\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n";
+    let found = mise_locked(&[("mise.toml", own)]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|(_, _, _, _, registry)| registry.as_deref())
+            .collect::<Vec<_>>(),
+        [None, task]
+    );
+    const SECRET: &str = "hunter2-not-a-real-secret";
+    let remote = format!(
+        "[task_config]\nincludes = [\"git::https://user:{SECRET}@example.com/r.git//tasks.toml?ref=v1\"]\n[tasks.lint]\nextends = \"base\"\nrun = \"x\"\n"
+    );
+    let found = mise_locked(&[("mise.toml", template), ("app/mise.toml", &remote)]);
+    for (_, name, _, _, registry) in &found {
+        let why = registry
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: {found:?}"));
+        assert!(!why.contains(SECRET), "{why}");
+        assert!(
+            why.contains("git::https://example.com/r.git//tasks.toml (credentials removed)"),
+            "{why}"
+        );
+    }
+}
+
+/// mise merges a file task's header entries before it reads them: a later
+/// entry's tool replaces an earlier one's and the template's, the last
+/// `extends` names the template, and a tool table split over entries
+/// carries every option.
+#[test]
+fn mise_file_task_headers_merge_as_mise_merges_them() {
+    let task = Some(
+        "[mise layers the options of a task's tool over those of its [tools] entry in a way the \
+         Count does not reproduce, so a task's tool is looked up only when neither has options in \
+         a table]",
+    );
+    let found = mise_locked(&[
+        (
+            "mise.toml",
+            "[task_templates.base]\ntools = { jq = \"1.7.1\", uv = \"0.13.1\" }\n[task_templates.other]\ntools = { yq = \"4.0.0\" }\n",
+        ),
+        (
+            "mise-tasks/build",
+            "#!/bin/sh\n#MISE extends = \"other\"\n#MISE extends = \"base\"\n#MISE tools.jq = \"1.8.0\"\n#MISE tools.shfmt = \"3.7.0\"\n#MISE tools.shfmt = \"3.8.0\"\n#MISE tools.node.version = \"22.0.0\"\n#MISE tools.node.os = [\"linux\"]\ntrue\n",
+        ),
+    ]);
+    let names: Vec<_> = found
+        .iter()
+        .map(|(file, name, version, _, registry)| {
+            (
+                file.as_str(),
+                name.as_str(),
+                version.as_str(),
+                registry.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("mise-tasks/build", "jq", "1.8.0", None),
+            ("mise-tasks/build", "node", "22.0.0", task),
+            ("mise-tasks/build", "shfmt", "3.8.0", None),
+            ("mise.toml", "uv", "0.13.1", None),
+        ]
+    );
 }

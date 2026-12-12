@@ -1,12 +1,13 @@
 //! Per-version release dates for sources whose listing carries none (Go's
-//! `.info`, a Maven POM's `Last-Modified`). Only the versions the lookup's
-//! `Candidates` name are asked about — every release newer than the
-//! baseline, wherever it sorts: a patch release on an older line is dated
-//! like a new major. Each answer is kept, so a later lookup with an older
-//! baseline asks only about the versions it adds. A version whose request
-//! failed, or that was not asked about, is marked unchecked; a failed one is
-//! asked about again by the next lookup. The requests bypass the HTTP cache,
-//! since the answers are kept here.
+//! `.info`, a Maven POM's `Last-Modified`), kept per package so each version
+//! is asked about once. A version whose request failed is marked unchecked
+//! and asked about again by the next lookup. The requests bypass the HTTP
+//! cache, since the answers are kept here.
+//!
+//! Maven dates the versions the lookup's `Candidates` name as it lists them
+//! (`date_versions`). Go lists every version pending (`Version::pending`)
+//! and dates only those policy asks for (`settle_dates`), newest first per
+//! track: most of a module's versions are never read.
 use super::*;
 use futures_util::{StreamExt, stream};
 
@@ -61,10 +62,10 @@ impl Client {
             .iter()
             .filter(|v| {
                 v.published_at.is_none()
-                    && !dates.0.contains_key(&v.version)
+                    && !dates.0.contains_key(&*v.version)
                     && candidates.contains(&v.version)
             })
-            .map(|v| v.version.clone())
+            .map(|v| v.version.to_string())
             .collect();
         let answers: Vec<(String, Option<Dated>)> = stream::iter(wanted)
             .map(|version| {
@@ -88,15 +89,15 @@ impl Client {
             }
         }
         versions.retain_mut(|version| {
-            if failed.contains(&version.version) {
+            if failed.contains(&*version.version) {
                 version.unchecked = true;
                 return true;
             }
-            match dates.0.get(&version.version) {
+            match dates.0.get(&*version.version) {
                 Some(Dated::Missing) => false,
                 Some(Dated::At(time)) => {
                     if version.published_at.is_none() {
-                        version.published_at.clone_from(time);
+                        version.date(time.as_deref());
                     }
                     true
                 }
@@ -111,5 +112,95 @@ impl Client {
             self.cache.set_state(scope, &dates).await?;
         }
         Ok(())
+    }
+}
+
+impl Client {
+    /// Settle the pending versions in `versions` as `date_versions` would
+    /// have dated them, but asking only about `wanted`: each one the store
+    /// has an answer for takes it; one outside the client's candidates, or
+    /// dated by the listing itself, settles as it is (undated ones
+    /// unchecked); and each one in `wanted` with no answer is asked about
+    /// through `ask`. A failed request marks the version unchecked and
+    /// stores nothing; a Missing version is dropped. The rest, candidates
+    /// nobody asked for, stay pending. Returns whether a request failed.
+    pub(crate) async fn settle_dates<F, Fut>(
+        &self,
+        scope: &DatesScope,
+        versions: &mut Vec<Version>,
+        wanted: &std::collections::BTreeSet<String>,
+        ask: F,
+    ) -> Result<bool>
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Option<Dated>>,
+    {
+        let candidates = self.candidates.wanted();
+        let mut dates = self.cache.state::<Dates>(scope).await?.unwrap_or_default();
+        let asked: Vec<String> = versions
+            .iter()
+            .filter(|v| {
+                v.pending
+                    && v.published_at.is_none()
+                    && !dates.0.contains_key(&*v.version)
+                    && candidates.contains(&v.version)
+                    && wanted.contains(&*v.version)
+            })
+            .map(|v| v.version.to_string())
+            .collect();
+        let answers: Vec<(String, Option<Dated>)> = stream::iter(asked)
+            .map(|version| {
+                let answer = ask(version.clone());
+                async move { (version, answer.await) }
+            })
+            .buffer_unordered(FAN_OUT)
+            .collect()
+            .await;
+        let mut failed = std::collections::HashSet::new();
+        let mut learned = false;
+        for (version, answer) in answers {
+            match answer {
+                Some(dated) => {
+                    dates.0.insert(version, dated);
+                    learned = true;
+                }
+                None => {
+                    failed.insert(version);
+                }
+            }
+        }
+        // The same reading of an answer as `date_versions`.
+        versions.retain_mut(|version| {
+            if !version.pending {
+                return true;
+            }
+            if failed.contains(&*version.version) {
+                version.pending = false;
+                version.unchecked = true;
+                return true;
+            }
+            match dates.0.get(&*version.version) {
+                Some(Dated::Missing) => false,
+                Some(Dated::At(time)) => {
+                    version.pending = false;
+                    if version.published_at.is_none() {
+                        version.date(time.as_deref());
+                    }
+                    true
+                }
+                None if version.published_at.is_some()
+                    || !candidates.contains(&version.version) =>
+                {
+                    version.pending = false;
+                    version.unchecked |= version.published_at.is_none();
+                    true
+                }
+                None => true,
+            }
+        });
+        if learned {
+            self.cache.set_state(scope, &dates).await?;
+        }
+        Ok(!failed.is_empty())
     }
 }

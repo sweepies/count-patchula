@@ -118,7 +118,8 @@ pub(super) fn extract(
                     source: Source::Npm,
                     scheme: Scheme::Semver,
                     extract: None,
-                    included_by: None,
+                    lockfiles: Vec::new(),
+                    subpath: None,
                     registry: None,
                 });
             }
@@ -199,7 +200,8 @@ pub(super) fn extract(
             },
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
         });
     }
@@ -222,7 +224,8 @@ pub(super) fn extract(
             source: Source::Mise,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
         });
     }
@@ -280,7 +283,8 @@ fn collect(
                 source: Source::Npm,
                 scheme: Scheme::Semver,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         } else if nested && let Some(object) = prop.value.as_object() {
@@ -723,7 +727,8 @@ pub(super) fn catalogs(
                 source: Source::Npm,
                 scheme: Scheme::Semver,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         }
@@ -761,7 +766,8 @@ pub(super) fn node_version(path: &str, text: &Lines<'_>, manager: Manager) -> Ve
         source: Source::Mise,
         scheme: Scheme::Loose,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     }]
 }

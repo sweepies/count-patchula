@@ -261,6 +261,9 @@ pub(crate) fn admit(
             if checked(&existing.pr) {
                 plan.request_retry();
             }
+            if let Some(head) = crate::pr::taint::take_back(body(&existing.pr)) {
+                plan.request_take_back(existing.pr.number, head);
+            }
             continue;
         }
         let bypass = bypasses(plan, controls);

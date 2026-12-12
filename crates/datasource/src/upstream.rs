@@ -293,11 +293,6 @@ pub struct MirrorEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prerelease: bool,
 }
-/// The longest prefix of `text` within `limit` bytes that ends on a char
-/// boundary.
-pub fn truncate(text: &str, limit: usize) -> &str {
-    &text[..text.floor_char_boundary(limit)]
-}
 
 /// The longest prefix of a YAML block list within `limit` bytes that ends
 /// before an entry, so the entries kept still parse. A text with no entry
@@ -306,7 +301,7 @@ fn whole_entries(text: &str, limit: usize) -> &str {
     if text.len() <= limit {
         return text;
     }
-    let head = truncate(text, limit);
+    let head = &text[..text.floor_char_boundary(limit)];
     // The newline before an entry that starts at the margin: `- ` or a bare
     // `-` whose content follows on the next line.
     head.match_indices("\n-")
@@ -362,17 +357,6 @@ mod tests {
         // Unsafe owner or repository names are refused.
         assert!(Repository::from_url("https://github.com/o/").is_none());
         assert!(Repository::from_url("https://github.com/.").is_none());
-    }
-
-    /// `truncate` never splits a character: the cut backs up to a boundary.
-    #[test]
-    fn truncate_cuts_on_a_character_boundary() {
-        assert_eq!(truncate("abcdef", 3), "abc");
-        // "aéb" is four bytes; a cut inside `é` backs up to before it.
-        assert_eq!(truncate("aéb", 2), "a");
-        assert_eq!(truncate("aéb", 3), "aé");
-        assert_eq!(truncate("aéb", 4), "aéb");
-        assert_eq!(truncate("short", 100), "short");
     }
 
     /// Changes past the cap lose whole entries, so the kept list still

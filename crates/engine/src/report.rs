@@ -123,28 +123,22 @@ impl Engine {
             quiet_images,
         } = *ctx;
         let mut proposals = std::mem::take(&mut dep.evaluation.updates);
+        for warning in std::mem::take(&mut dep.evaluation.warnings) {
+            report
+                .warnings
+                .push(package_warning(&dep.dependency, warning));
+        }
         // The dependency's catalog, when its read succeeded.
         let catalog = dep
             .needs
             .catalog_key
             .as_ref()
-            .and_then(|key| lookups.catalogs.get(key))
-            .and_then(|c| c.as_ref().ok());
+            .and_then(|key| lookups.evaluated(key))
+            .and_then(|c| c.as_deref().ok());
         if let Some(eval) = eval
             && dep.needs.image
             && !dep.needs.ignored
         {
-            // Its updates move the tag alone; the pin its policy asks for
-            // is reported as not applied, without holding anything back.
-            if let Some(reason) = eval.unpinnable(&dep.dependency) {
-                report.skipped.push(patchula_report::Skipped {
-                    manager: dep.manager,
-                    path: dep.file.clone(),
-                    line: Some(dep.location.line),
-                    value: format!("{}:{} digest pin", dep.name, dep.current),
-                    reason: reason.into(),
-                });
-            }
             for proposal in &mut proposals {
                 if eval.needs_digest(&dep.dependency, proposal)
                     && let Some(tag) = &proposal.new_version
@@ -202,9 +196,10 @@ impl Engine {
                     }
                 }
             }
-            let reference = dep.resolved.as_deref().unwrap_or(&dep.current);
-            if let Some(result) =
-                lookups.digest(reads, &(dep.package.clone(), reference.to_owned()))
+            // The tag the lookup checked the pin against, if any.
+            if let Some(reference) = dep.evaluation.current_tag.as_deref()
+                && let Some(result) =
+                    lookups.digest(reads, &(dep.package.clone(), reference.to_owned()))
             {
                 match result {
                     Ok(sha) => {
@@ -241,6 +236,26 @@ impl Engine {
                 }
             }
             let platforms = &platforms;
+            // Every key the sides below read, absent ones included, must
+            // hold an answer the digest alone decides for the sweep to skip
+            // on it: a referrer, a cosign tag or a missing SBOM can appear
+            // or change under the same digest.
+            dep.sboms_fixed = std::iter::once(old)
+                .chain(proposals.iter().filter_map(|p| p.new_digest.as_ref()))
+                .all(|digest| {
+                    platforms.iter().all(|platform| {
+                        let key = (dep.package.clone(), digest.clone(), platform.clone());
+                        matches!(
+                            lookups.image_sboms.get(&key),
+                            Some(Ok(patchula_datasource::ImageSbom::Found(
+                                patchula_datasource::Sbom {
+                                    source: patchula_words::SbomSource::Attestation,
+                                    ..
+                                }
+                            ))) | Some(Ok(patchula_datasource::ImageSbom::NoPlatform(_)))
+                        )
+                    })
+                });
             let before = image_side(&lookups.image_sboms, &dep.package, old, platforms);
             let silenced = quiet_images
                 .iter()
@@ -294,7 +309,7 @@ impl Engine {
                 if check.state != patchula_report::ImageState::Unreadable {
                     check.introduced_details = introduced;
                 }
-                proposal.image = Some(silence(check));
+                proposal.image = Some(Box::new(silence(check)));
             }
             current_image = patchula_lookup::images::image_state(&before).map(silence);
         }
@@ -509,11 +524,11 @@ impl Engine {
                         .filter_map(|v| {
                             let reference = proposals_refs.get(&v.version)?;
                             match lookups.digest(reads, &(dep.package.clone(), reference.clone())) {
-                                Some(Ok(digest)) => Some(digest),
+                                Some(Ok(digest)) => Some(digest.as_str()),
                                 Some(Err(_)) => None,
-                                None => v.digest.as_ref(),
+                                None => v.digest.as_deref(),
                             }
-                            .map(|digest| (v.version.clone(), digest.clone()))
+                            .map(|digest| (v.version.clone(), digest.to_owned()))
                         })
                         .collect()
                 } else {
@@ -601,7 +616,7 @@ impl Engine {
                 .needs
                 .catalog_key
                 .as_ref()
-                .and_then(|key| ctx.lookups.catalogs.get(key))
+                .and_then(|key| ctx.lookups.evaluated(key))
                 .and_then(|c| c.as_ref().ok())
             else {
                 continue;
@@ -765,12 +780,14 @@ impl Engine {
 }
 
 /// Give a security fix the configured `label`, once.
-fn security_label(policy: &mut Option<patchula_report::UpdatePolicy>, label: &str) {
+fn security_label(policy: &mut Option<std::sync::Arc<patchula_report::UpdatePolicy>>, label: &str) {
     if let Some(policy) = policy
         && !label.is_empty()
         && !policy.labels.iter().any(|l| l == label)
     {
-        policy.labels.push(label.to_owned());
+        std::sync::Arc::make_mut(policy)
+            .labels
+            .push(label.to_owned());
     }
 }
 

@@ -257,7 +257,7 @@ impl Client {
                 }
                 status @ (401 | 403) => return Err(Error::Status(status)),
                 _ if response.status.is_success() && blob_sha(&response.body) == sha => {
-                    return Ok(Some(response.body));
+                    return Ok(Some(response.body.into()));
                 }
                 _ => return Ok(None),
             }
@@ -332,7 +332,7 @@ impl Client {
                 let response = Response {
                     status: StatusCode::OK,
                     headers: HeaderMap::new(),
-                    body,
+                    body: body.into(),
                     stale: None,
                 };
                 Ok((

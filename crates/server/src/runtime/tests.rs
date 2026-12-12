@@ -294,7 +294,7 @@ impl Transport for InstallationLookup {
             Ok(patchula_http::Response {
                 status,
                 headers: Default::default(),
-                body: serde_json::to_vec(&json!({"id":1})).unwrap(),
+                body: serde_json::to_vec(&json!({"id":1})).unwrap().into(),
                 stale: None,
             })
         })
@@ -741,7 +741,7 @@ impl Transport for StartupTransport {
                 return Ok(patchula_http::Response {
                     status: reqwest::StatusCode::OK,
                     headers: Default::default(),
-                    body: serde_json::to_vec(&json!({"id":1})).unwrap(),
+                    body: serde_json::to_vec(&json!({"id":1})).unwrap().into(),
                     stale: None,
                 });
             }
@@ -767,7 +767,7 @@ impl Transport for StartupTransport {
             Ok(patchula_http::Response {
                 status,
                 headers: Default::default(),
-                body: serde_json::to_vec(&value).unwrap(),
+                body: serde_json::to_vec(&value).unwrap().into(),
                 stale: None,
             })
         })
@@ -1432,7 +1432,7 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
                 "status":if stale {"stale"} else if errors {"error"} else {"complete"},
                 "reason":if stale {"default branch moved since extraction; stale blob refusal, rerun"} else {"synthetic error"},
                 "packageFiles":[]}],
-            "actions":{"schemaVersion":3, "dryRun":false, "branches":branches,
+            "actions":{"schemaVersion":4, "dryRun":false, "branches":branches,
                 "pullRequests":if errors {vec![json!({"repository":"owner/repo", "branch":"pr-error", "status":"error"})]} else {vec![]}}
         })).unwrap();
         let state = state().await;
@@ -1506,6 +1506,26 @@ async fn stale_base_requeues_without_failure_and_real_errors_have_counts() {
     }
 }
 
+/// A tainted branch or pull request is no failure, so the batch records
+/// none and the repository's answer can stand; a protected one still fails.
+#[test]
+fn a_tainted_branch_is_no_failure_and_a_protected_one_is() {
+    for (status, failed) in [("tainted", false), ("protected", true)] {
+        let report: Report = serde_json::from_value(json!({"schemaVersion": 10,
+            "repositories":[{"repository":"owner/repo", "status":"complete",
+                "reason":null, "packageFiles":[]}],
+            "actions":{"schemaVersion":4, "dryRun":false, "branches":[{
+                "repository":"owner/repo", "branch":"patchula/x", "baseCommit":"base",
+                "status":status, "reason":"left untouched",
+                "message":"", "lockfilePending":false, "files":[]}],
+                "pullRequests":[{"repository":"owner/repo", "branch":"patchula/x",
+                    "number":1, "status":status, "reason":"left untouched"}]}
+        }))
+        .unwrap();
+        assert_eq!(BatchOutcome::report(&report).failed(), failed, "{status}");
+    }
+}
+
 #[tokio::test]
 async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
     use patchula_cache::queue::{RETRY_MS, retry_delay_ms};
@@ -1513,7 +1533,7 @@ async fn the_fourth_requeue_in_a_row_is_a_failure_with_backoff() {
         "repositories":[{"repository":"owner/repo", "status":"stale",
             "reason":"default branch moved since extraction; stale blob refusal, rerun",
             "packageFiles":[]}],
-        "actions":{"schemaVersion":3, "dryRun":false, "branches":[{
+        "actions":{"schemaVersion":4, "dryRun":false, "branches":[{
             "repository":"owner/repo", "branch":"stale", "baseCommit":"base",
             "status":"stale",
             "reason":"default branch moved since extraction; stale blob refusal, rerun",
@@ -1801,12 +1821,12 @@ fn cron_obeys_timezone_and_can_be_disabled() {
 async fn report_directory_preserves_versioned_contract() {
     let _capture = LOG_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let report = Report {
+    let report = Arc::new(Report {
         schema_version: SCHEMA_VERSION,
         repositories: Vec::new(),
         stats: None,
         actions: None,
-    };
+    });
     let mut server = settings().server;
     server.report_directory = Some(dir.path().to_owned());
     output_report(&report, &server).await.unwrap();
@@ -1817,7 +1837,7 @@ async fn report_directory_preserves_versioned_contract() {
         .unwrap()
         .path();
     let decoded: Report = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(decoded, report);
+    assert_eq!(decoded, *report);
 }
 
 #[tokio::test]
@@ -1863,7 +1883,7 @@ async fn the_report_directory_keeps_only_the_newest_reports() {
         actions: None,
     };
     for n in 0..6 {
-        output_report(&report(n), &server).await.unwrap();
+        output_report(&Arc::new(report(n)), &server).await.unwrap();
     }
     let mut kept = Vec::new();
     let mut others = Vec::new();
@@ -2230,6 +2250,208 @@ async fn a_delivery_makes_a_repository_public_only_through_a_live_read() {
     send("repository", "publicized-again", &publicized).await;
     assert!(private().await);
     assert_eq!(reads(), 4);
+    patchula_testkit::transcripts::check(&transcripts());
+}
+
+#[tokio::test]
+async fn deliveries_outside_the_allowlists_never_track_or_read_visibility() {
+    let github = Arc::new(FakeGitHub::new("owner/repo"));
+    {
+        let mut state = github.state();
+        state.installations = vec![1, 2];
+        state.repo_mut().installed = true;
+        state.repo_mut().private = false;
+    }
+    let transport: Arc<dyn Transport> = github.clone();
+    let make_state = |settings: Settings| async {
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let runner = Arc::new(Engines {
+            app: lookup_app(transport.clone(), 1),
+            transport: transport.clone(),
+            cache: cache.clone(),
+            engines: Mutex::new(BTreeMap::new()),
+            writers: Default::default(),
+            repositories: Default::default(),
+            pulls: Default::default(),
+            records: Arc::new(tokio::sync::Semaphore::new(RECORD_PERMITS as usize)),
+            record_tasks: Mutex::new(JoinSet::new()),
+            recheck: None,
+            bot_login: "patchula[bot]".into(),
+            derived_url: None,
+            signs_in: false,
+        });
+        Webhook::new(
+            cache,
+            Reload::new(settings),
+            "patchula[bot]".into(),
+            b"test-only-secret".to_vec(),
+        )
+        .with_visibility(runner)
+    };
+    let send =
+        |router: Router, state: Webhook, event: &'static str, id: &'static str, payload: &Value| {
+            let body = serde_json::to_vec(payload).unwrap();
+            async move {
+                let response = router.oneshot(request(body, event, id)).await.unwrap();
+                assert!(response.status().is_success(), "{event} {id}");
+                state.acknowledgements.drain(Duration::from_secs(60)).await;
+            }
+        };
+
+    // Disallowed installation: private -> public, removed, and renamed
+    // deliveries neither insert/remove rows nor mint tokens / read visibility.
+    let mut denied_installation = settings();
+    denied_installation.server.allowed_installations = vec![2];
+    let state = make_state(denied_installation).await;
+    state
+        .cache
+        .repositories_delivered(2, vec![("allowed/repo".into(), true)])
+        .await
+        .unwrap();
+    let app = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let mut privatized = payload();
+    privatized["action"] = json!("privatized");
+    privatized["repository"]["private"] = json!(true);
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-priv",
+        &privatized,
+    )
+    .await;
+    let mut publicized = payload();
+    publicized["action"] = json!("publicized");
+    publicized["repository"]["private"] = json!(false);
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-pub",
+        &publicized,
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "installation_repositories",
+        "denied-removed",
+        &json!({"action": "removed", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repositories_removed": [{"full_name": "allowed/repo"}]}),
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "denied-renamed",
+        &json!({"action": "renamed", "installation": {"id": 1}, "sender": {"login": "human"},
+            "repository": {"full_name": "allowed/renamed", "private": false},
+            "changes": {"repository": {"name": {"from": "repo"}}}}),
+    )
+    .await;
+    assert!(
+        state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .is_none(),
+        "disallowed installation must not write server_repositories"
+    );
+    assert!(
+        state
+            .cache
+            .repository("allowed/repo")
+            .await
+            .unwrap()
+            .is_some(),
+        "disallowed installation must not remove an allowed installation's row"
+    );
+    assert!(
+        github.requests().is_empty(),
+        "disallowed installation must make no GitHub requests, got {:?}",
+        github.requests()
+    );
+
+    // Allowed installation, disallowed repository: private -> public neither
+    // tracks the repository nor reads its visibility; an allowlisted
+    // repository on the same installation still does.
+    let mut denied_repo = settings();
+    denied_repo.server.allowed_installations = vec![1];
+    denied_repo.server.allowed_repositories = vec!["owner/repo".into()];
+    let state = make_state(denied_repo).await;
+    let app = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    let mut other_priv = privatized.clone();
+    other_priv["repository"]["full_name"] = json!("owner/other");
+    let mut other_pub = publicized.clone();
+    other_pub["repository"]["full_name"] = json!("owner/other");
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "repo-priv",
+        &other_priv,
+    )
+    .await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "repo-pub",
+        &other_pub,
+    )
+    .await;
+    assert!(
+        state
+            .cache
+            .repository("owner/other")
+            .await
+            .unwrap()
+            .is_none(),
+        "disallowed repository must not write server_repositories"
+    );
+    assert!(
+        github.requests().is_empty(),
+        "disallowed repository must make no GitHub requests, got {:?}",
+        github.requests()
+    );
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "allowed-priv",
+        &privatized,
+    )
+    .await;
+    // A public observation counts only when it starts after the private
+    // one: the clock moves on first.
+    tick().await;
+    send(
+        app.clone(),
+        state.clone(),
+        "repository",
+        "allowed-pub",
+        &publicized,
+    )
+    .await;
+    assert!(
+        !state
+            .cache
+            .repository("owner/repo")
+            .await
+            .unwrap()
+            .unwrap()
+            .private,
+        "allowlisted repository still updates visibility through a live read"
+    );
+    assert!(
+        github
+            .requests()
+            .iter()
+            .any(|(method, path)| method == "GET" && path == "/repos/owner/repo"),
+        "allowlisted repository triggers a live visibility read"
+    );
     patchula_testkit::transcripts::check(&transcripts());
 }
 

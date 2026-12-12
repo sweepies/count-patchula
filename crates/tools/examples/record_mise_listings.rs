@@ -2,7 +2,7 @@
 //! set of tools. Replay tests elsewhere read `fixtures/mise/listings.json`.
 //! Recording needs the network and a `mise` on PATH:
 //! `mise run fixtures:record-mise`.
-use patchula_mise::Query;
+use patchula_mise_run::Query;
 use patchula_process::SystemExecutor;
 use patchula_testkit::MiseRecorder;
 use patchula_tools::Runner;

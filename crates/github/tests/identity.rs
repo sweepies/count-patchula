@@ -65,7 +65,7 @@ impl Transport for Installation {
                 return Ok(Response {
                     status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
                     headers: reqwest::header::HeaderMap::new(),
-                    body: Vec::new(),
+                    body: Default::default(),
                     stale: None,
                 });
             }
@@ -104,7 +104,7 @@ impl Transport for Installation {
             Ok(Response {
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 headers,
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })
@@ -454,7 +454,7 @@ impl Transport for Planted {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::new(),
-                body: serde_json::to_vec(&body).unwrap(),
+                body: serde_json::to_vec(&body).unwrap().into(),
                 stale: None,
             })
         })

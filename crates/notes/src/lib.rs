@@ -57,8 +57,8 @@ impl From<patchula_cache::Error> for Error {
         Self::Source(error.into())
     }
 }
-impl From<patchula_mise::Error> for Error {
-    fn from(error: patchula_mise::Error) -> Self {
+impl From<patchula_mise_run::Error> for Error {
+    fn from(error: patchula_mise_run::Error) -> Self {
         Self::Source(error.into())
     }
 }
@@ -68,6 +68,23 @@ impl From<serde_json::Error> for Error {
     }
 }
 impl Error {
+    /// Whether retrying this package would repeat the same failure. A
+    /// memoised failure preserves only its kind, so only a missing release
+    /// settles it unless the package name itself is invalid.
+    pub fn lasting(&self, id: &PackageId) -> bool {
+        use patchula_words::LookupErrorKind;
+        if !patchula_datasource::package_name_safe(&id.name)
+            || (id.source == patchula_words::Source::Mise
+                && patchula_mise::check(&id.name).is_err())
+        {
+            return true;
+        }
+        match self {
+            Self::Upstream(_) | Self::Source(patchula_datasource::Error::Invalid) => true,
+            Self::Source(error) => error.kind() == LookupErrorKind::NotFound,
+            Self::Earlier(failure) => failure.kind == LookupErrorKind::NotFound,
+        }
+    }
     /// The kind and message a memoised read keeps for later callers.
     fn failure(&self) -> Failure {
         match self {
@@ -88,7 +105,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 type SharedSections = Arc<tokio::sync::Mutex<Option<Arc<Vec<Section>>>>>;
 /// Parsed upstream blobs memoised per batch, keyed like their stored state.
 type ChangelogCache = Arc<tokio::sync::Mutex<BTreeMap<BlobScope, SharedSections>>>;
-type SharedRead = Arc<tokio::sync::Mutex<Option<std::result::Result<Vec<u8>, Failure>>>>;
+type SharedRead = Arc<tokio::sync::Mutex<Option<std::result::Result<bytes::Bytes, Failure>>>>;
 type ReadCache = Arc<tokio::sync::Mutex<BTreeMap<String, SharedRead>>>;
 
 /// The parsed sections of one immutable upstream blob: a changelog file or
@@ -106,7 +123,7 @@ struct BlobScope {
 }
 impl State for BlobSections {
     const NAMESPACE: &'static str = "changelog";
-    const VERSION: u32 = 27;
+    const VERSION: u32 = 33;
     const CODE_VERSIONED: bool = true;
     type Scope = BlobScope;
 }
@@ -364,8 +381,8 @@ impl Client {
     async fn note_read(
         &self,
         key: &str,
-        fetch: impl std::future::Future<Output = Result<Vec<u8>>>,
-    ) -> Result<Vec<u8>> {
+        fetch: impl std::future::Future<Output = Result<bytes::Bytes>>,
+    ) -> Result<bytes::Bytes> {
         let read = self
             .note_reads
             .lock()
@@ -398,9 +415,7 @@ impl Client {
         let key = serde_json::to_string(&("note-source", id, target, access))?;
         let bytes = self
             .note_read(&key, async {
-                Ok(serde_json::to_vec(
-                    &self.source_repository(id, target).await?,
-                )?)
+                Ok(serde_json::to_vec(&self.source_repository(id, target).await?)?.into())
             })
             .await?;
         Ok(serde_json::from_slice(&bytes)?)
@@ -434,16 +449,27 @@ impl Client {
         repo: &str,
         directory: Option<&str>,
     ) -> Result<changelog::Tree> {
-        // Small directory listings avoid a multi-megabyte recursive source tree.
-        let mut root = self.notes_directory(repo, "").await?;
-        if let Some(directory) = directory {
-            match self.notes_directory(repo, directory).await {
-                Ok(package) => {
-                    root.truncated |= package.truncated;
-                    root.tree.extend(package.tree);
-                }
-                Err(_) => root.truncated = true,
+        use futures_util::future::join_all;
+        // Small directory listings avoid a multi-megabyte recursive source
+        // tree. Each level's listings are read together.
+        let (root, package) = match directory {
+            Some(directory) => {
+                let (root, package) = tokio::join!(
+                    self.notes_directory(repo, ""),
+                    self.notes_directory(repo, directory)
+                );
+                (root, Some(package))
             }
+            None => (self.notes_directory(repo, "").await, None),
+        };
+        let mut root = root?;
+        match package {
+            Some(Ok(package)) => {
+                root.truncated |= package.truncated;
+                root.tree.extend(package.tree);
+            }
+            Some(Err(_)) => root.truncated = true,
+            None => {}
         }
         let directories: Vec<_> = root
             .tree
@@ -472,27 +498,44 @@ impl Client {
             .map(|file| file.path.clone())
             .collect();
         // One more level handles doc/changelogs and Node's major files.
-        for directory in directories {
-            match self.notes_directory(repo, &directory).await {
+        let changelogs = |file: &changelog::File| {
+            matches!(file.kind.as_str(), "dir" | "tree")
+                && file
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("changelogs"))
+        };
+        let listed = join_all(
+            directories
+                .iter()
+                .map(|directory| self.notes_directory(repo, directory)),
+        )
+        .await;
+        let nested: Vec<_> = listed
+            .iter()
+            .flatten()
+            .flat_map(|tree| tree.tree.iter().filter(|file| changelogs(file)))
+            .map(|file| self.notes_directory(repo, &file.path))
+            .collect();
+        // One answer per nested directory, in the order the files below
+        // meet them.
+        let mut nested = join_all(nested).await.into_iter();
+        for tree in listed {
+            match tree {
                 Ok(tree) => {
                     root.truncated |= tree.truncated;
                     for file in tree.tree {
-                        if matches!(file.kind.as_str(), "dir" | "tree")
-                            && file
-                                .path
-                                .rsplit('/')
-                                .next()
-                                .is_some_and(|name| name.eq_ignore_ascii_case("changelogs"))
-                        {
-                            match self.notes_directory(repo, &file.path).await {
-                                Ok(nested) => {
-                                    root.truncated |= nested.truncated;
-                                    root.tree.extend(nested.tree);
-                                }
-                                Err(_) => root.truncated = true,
-                            }
-                        } else {
+                        if !changelogs(&file) {
                             root.tree.push(file);
+                            continue;
+                        }
+                        match nested.next().expect("a read for every nested directory") {
+                            Ok(nested) => {
+                                root.truncated |= nested.truncated;
+                                root.tree.extend(nested.tree);
+                            }
+                            Err(_) => root.truncated = true,
                         }
                     }
                 }
@@ -563,6 +606,31 @@ impl Client {
             })
             .await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+    /// Fill the caches every body's release notes read, beside the writes
+    /// instead of behind them: the batched release bodies
+    /// ([`prepare_release_notes`](Self::prepare_release_notes)), then each
+    /// range's notes, which reads the changelog directories and blobs a
+    /// range falls back to. The notes rendered later read the same answers
+    /// from memory.
+    pub async fn prefetch_release_notes(&self, ranges: &[(PackageId, String, String)]) {
+        use futures_util::{FutureExt, StreamExt, stream};
+        self.prepare_release_notes(ranges).await;
+        // Built before the stream is awaited, which keeps a spawned
+        // caller's future Send.
+        let reads: Vec<_> = ranges
+            .iter()
+            .map(|(id, current, target)| {
+                async move {
+                    let _ = self.release_notes(id, current, target).await;
+                }
+                .boxed()
+            })
+            .collect();
+        stream::iter(reads)
+            .buffer_unordered(self.sources.github.concurrency())
+            .collect::<Vec<_>>()
+            .await;
     }
     pub async fn release_notes(
         &self,
@@ -728,11 +796,23 @@ impl Client {
             if files.iter().any(local) {
                 files.retain(local);
             }
-            for file in files {
-                let Ok(sections) = self
-                    .blob_sections(repo, &file.path, &file.sha, changelog::PARSED_CHANGELOG)
+            // The blobs are read together and merged in file order.
+            let read: Vec<_> = {
+                use futures_util::{FutureExt, StreamExt, stream};
+                let reads: Vec<_> = files
+                    .iter()
+                    .map(|file| {
+                        self.blob_sections(repo, &file.path, &file.sha, changelog::PARSED_CHANGELOG)
+                            .boxed()
+                    })
+                    .collect();
+                stream::iter(reads)
+                    .buffered(self.sources.github.concurrency())
+                    .collect()
                     .await
-                else {
+            };
+            for (file, sections) in files.into_iter().zip(read) {
+                let Ok(sections) = sections else {
                     notes.incomplete = true;
                     continue;
                 };
@@ -1302,7 +1382,7 @@ mod tests {
         let again = client
             .note_read(
                 "key",
-                std::future::poll_fn(|_| -> std::task::Poll<Result<Vec<u8>>> {
+                std::future::poll_fn(|_| -> std::task::Poll<Result<bytes::Bytes>> {
                     panic!("memoised reads do not fetch")
                 }),
             )
@@ -1369,5 +1449,63 @@ mod tests {
         // A Pkl id whose name does not parse has no namespace, so no name
         // heuristic reads its repository's tags.
         assert!(tag_name(&PackageId::public(Source::Pkl, "pkl.toml")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod notes_failure_tests {
+    use super::Error as NotesError;
+    use patchula_config::PackageId;
+    use patchula_datasource::{Error, Failure};
+    use patchula_github::Error as GithubError;
+    use patchula_http::{CacheError, Error as HttpError};
+    use patchula_words::{LookupErrorKind, Source};
+
+    /// Only a condition every run would repeat settles; the network, the
+    /// cache, a garbled answer and every other fault stay unsettled.
+    #[test]
+    fn only_lasting_notes_failures_settle() {
+        let id = PackageId::public(Source::Npm, "left-pad");
+        let source = |error| NotesError::Source(error);
+        let earlier = |kind| {
+            NotesError::Earlier(Failure {
+                kind,
+                message: String::new(),
+            })
+        };
+        for passing in [
+            source(Error::Http(CacheError::Transport(HttpError::Timeout))),
+            source(Error::Http(CacheError::Status(503))),
+            source(Error::Http(CacheError::Status(429))),
+            source(Error::Http(CacheError::Status(403))),
+            source(Error::RateLimit(60)),
+            source(Error::Http(CacheError::Worker)),
+            source(Error::Http(CacheError::Document)),
+            source(Error::Cache(patchula_cache::Error::Io(
+                std::io::Error::other("database is locked"),
+            ))),
+            source(Error::Github(GithubError::Pagination)),
+            earlier(LookupErrorKind::Network),
+            earlier(LookupErrorKind::Parse),
+            earlier(LookupErrorKind::Other),
+        ] {
+            assert!(!passing.lasting(&id), "{passing}");
+        }
+        for repeating in [
+            source(Error::Http(CacheError::Status(404))),
+            source(Error::Http(CacheError::Status(410))),
+            source(Error::Invalid),
+            earlier(LookupErrorKind::NotFound),
+            NotesError::Upstream("missing release alias"),
+        ] {
+            assert!(repeating.lasting(&id), "{repeating}");
+        }
+        // An unsafe name, or a tool name mise refuses, never resolves,
+        // whatever the read said.
+        let unsafe_name = PackageId::public(Source::Npm, "../etc");
+        assert!(earlier(LookupErrorKind::Other).lasting(&unsafe_name));
+        let refused = PackageId::public(Source::Mise, "@scope/package");
+        assert!(earlier(LookupErrorKind::Other).lasting(&refused));
+        assert!(!earlier(LookupErrorKind::Other).lasting(&PackageId::public(Source::Mise, "node")));
     }
 }

@@ -5,8 +5,10 @@ use crate::pr::banner::{self, Rebuild};
 use crate::pr::body::{
     Bodies, Closure, body_hash, closure, notes_key, same_owner, title, unticked, with_foreign,
 };
+use crate::pr::taint::{self, Taint};
 use crate::pr::view;
 use chrono::{DateTime, Duration, Utc};
+use futures_util::FutureExt;
 use futures_util::stream::{self, StreamExt};
 use patchula_config::{Config, PackageId};
 use patchula_github::{Client, model};
@@ -548,8 +550,8 @@ pub(crate) fn failure_status(error: &Error) -> PullRequestStatus {
 pub(crate) fn marker_update(text: &str) -> Option<String> {
     markers::ownership_marker(text).map(|m| m.update)
 }
-/// Whether an edit ticked a patchula control: re-check, add to batch or
-/// remove from batch.
+/// Whether an edit ticked a patchula control: re-check, add to batch,
+/// remove from batch or take a tainted branch back.
 pub fn controls_edited(before: &str, after: &str) -> bool {
     let controls = |text| -> BTreeSet<String> {
         markers::ticked_lines(text)
@@ -558,6 +560,7 @@ pub fn controls_edited(before: &str, after: &str) -> bool {
                 l.ends_with(markers::RECHECK)
                     || l.ends_with(markers::ADD)
                     || l.contains(markers::REMOVE)
+                    || l.ends_with(markers::TAKE_BACK)
             })
             .map(str::to_owned)
             .collect()
@@ -606,6 +609,19 @@ async fn close_obsolete(
         .await?;
     Ok(())
 }
+/// What publishing one plan's PR came to: the body's settlement, when a
+/// fresh body was drafted, and the PR written or the error.
+struct Publication {
+    unsettled: Option<bool>,
+    result: Result<Published, Error>,
+}
+/// A PR one plan's publication left: its action, the PR as written, and
+/// whether its body no longer shows a rebasing banner.
+struct Published {
+    action: PullRequestAction,
+    pr: Tracked,
+    unbannered: bool,
+}
 pub struct Lifecycle {
     repo: String,
     actor: String,
@@ -626,8 +642,6 @@ pub struct Lifecycle {
     /// an unreadable PR is simply never the one acted on.
     complete: bool,
     pub actions: Vec<PullRequestAction>,
-    /// What each release-notes fetch this run made came back with.
-    notes: BTreeMap<(PackageId, String, String), crate::pr::body::Fetched>,
     /// Branches whose body this run holds a retryable fetch failure: no
     /// write receipt may settle them, so the next run renders them again.
     unsettled: BTreeSet<String>,
@@ -661,6 +675,9 @@ pub struct Lifecycle {
     /// acknowledgement and withdrawal passes take the banner down even
     /// when someone closed or merged the PR since.
     bannered: BTreeSet<u64>,
+    /// The PRs whose body this run wrote only to put up or change the
+    /// tainted callout: writes no `updated` action records.
+    marked: BTreeSet<u64>,
 }
 impl Lifecycle {
     /// What deleting `branch` depends on: the open PR of his on it, or
@@ -821,7 +838,6 @@ impl Lifecycle {
             suppressors: BTreeMap::new(),
             complete,
             actions: Vec::new(),
-            notes: BTreeMap::new(),
             unsettled: BTreeSet::new(),
             recheck,
             merge_settings: None,
@@ -834,6 +850,7 @@ impl Lifecycle {
             evidence: evidence.clone(),
             closed_obsolete: BTreeMap::new(),
             bannered: BTreeSet::new(),
+            marked: BTreeSet::new(),
         };
         // Every open PR of his showing a banner, read off the listing
         // before any fresh read can see it closed: one someone closes
@@ -913,15 +930,28 @@ impl Lifecycle {
             };
             let name = branch(&pr.pr).to_owned();
             let sha = pr.pr.head.sha.clone();
-            if !patchula_http::site::scope("obsolete", crate::owned(client, repo, &sha, actor))
-                .await?
+            // A branch with history that is not his is tainted: the PR
+            // stays open and says so, once, until someone ticks the
+            // callout's box for this very head to have him close it anyway.
+            // The branch and the commits on it stay either way: cleanup
+            // deletes only a branch that is wholly his.
+            let ours =
+                patchula_http::site::scope("obsolete", crate::owned(client, repo, &sha, actor))
+                    .await?;
+            let tainted =
+                || Some("obsolete PR branch has unowned history; left open and untouched".into());
+            let shown = taint::shown(body(&pr.pr));
+            if !ours
+                && shown.is_some_and(|shown| {
+                    shown.taint == Taint::Obsolete && shown.head == sha && !shown.ticked
+                })
             {
                 state.actions.push(action(
                     repo,
                     &name,
                     Some(&pr.pr),
-                    PullRequestStatus::Protected,
-                    Some("obsolete PR branch has unowned history; left untouched".into()),
+                    PullRequestStatus::Tainted,
+                    tainted(),
                 ));
                 continue;
             }
@@ -942,6 +972,32 @@ impl Lifecycle {
                     Some(&fresh),
                     PullRequestStatus::Skipped,
                     Some("closed-by-owner: PR closed during this run; left closed".into()),
+                ));
+                *pr = Tracked::from(fresh);
+                continue;
+            }
+            if !ours && taint::close_anyway(body(&fresh)).as_deref() != Some(sha.as_str()) {
+                let fresh = match taint::with_callout(body(&fresh), Taint::Obsolete, &sha) {
+                    Some(text) => {
+                        let marked = patchula_http::site::scope(
+                            "obsolete",
+                            client.patch::<model::PullRequest>(
+                                &format!("repos/{repo}/pulls/{number}"),
+                                json!({"body":text}),
+                            ),
+                        )
+                        .await?;
+                        state.marked.insert(number);
+                        marked
+                    }
+                    None => fresh,
+                };
+                state.actions.push(action(
+                    repo,
+                    &name,
+                    Some(&fresh),
+                    PullRequestStatus::Tainted,
+                    tainted(),
                 ));
                 *pr = Tracked::from(fresh);
                 continue;
@@ -1080,26 +1136,172 @@ impl Lifecycle {
                 .iter()
                 .filter(|p| p.restored_pr().is_none() && published(p.action().status)),
         );
-        sources.prepare_release_notes(&ranges).await;
-        for plan in plans {
+        // The notes every body reads, read together first; what the run's
+        // earlier prefetch already read comes from memory.
+        sources.prefetch_release_notes(&ranges).await;
+        // Each plan's PR is its own: its fresh read, head retries and body
+        // overlap the others', while the client's write governor still
+        // paces the mutations. The outcomes fold back in plan order.
+        // The futures are built before the stream is awaited, which keeps
+        // a spawned caller's future Send.
+        let this = &*self;
+        let publications: Vec<_> = plans
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.restored_pr().is_none() && published(p.action().status))
+            .map(|(at, plan)| {
+                async move { (at, this.publish_one(client, sources, plan).await) }.boxed()
+            })
+            .collect();
+        let mut outcomes: BTreeMap<usize, Publication> = stream::iter(publications)
+            .buffer_unordered(client.concurrency())
+            .collect()
+            .await;
+        for (at, plan) in plans.iter().enumerate() {
             if let Some(pr) = plan.restored_pr() {
                 self.actions
                     .push(unchanged(&self.repo, &plan.action().branch, &pr.pr));
                 continue;
             }
-            if !published(plan.action().status) {
+            let Some(outcome) = outcomes.remove(&at) else {
                 continue;
+            };
+            match outcome.unsettled {
+                Some(true) => {
+                    self.unsettled.insert(plan.action().branch.clone());
+                }
+                Some(false) => {
+                    self.unsettled.remove(&plan.action().branch);
+                }
+                None => {}
             }
-            if let Err(error) = self.publish_one(client, sources, plan).await {
-                self.actions.push(action(
+            match outcome.result {
+                Ok(published) => {
+                    self.actions.push(published.action);
+                    if published.unbannered {
+                        self.bannered.remove(&published.pr.pr.number);
+                    }
+                    let number = published.pr.pr.number;
+                    if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
+                        *old = published.pr;
+                    } else {
+                        self.prs.push(published.pr);
+                    }
+                }
+                Err(error) => self.actions.push(action(
                     &self.repo,
                     &plan.action().branch,
                     None,
                     failure_status(&error),
                     Some(error.to_string()),
-                ));
+                )),
             }
         }
+        self.mark_tainted(client, plans).await;
+    }
+    /// Marks the open PR of his on each tainted plan's branch with the
+    /// callout for its taint and head, once. A PR the listing already shows
+    /// with that callout is neither read again nor written; a callout for
+    /// another head, ticked or not, is written over with a clear box. Otherwise the PR is
+    /// read fresh and written only while it is still his, open, on the
+    /// branch and at the head the write found tainted; the rest of his
+    /// section stays as it is on GitHub, since the branch no longer holds
+    /// what his plan would render. A plan with no open PR has nothing to
+    /// mark.
+    async fn mark_tainted(&mut self, client: &Client, plans: &[Plan]) {
+        for plan in plans {
+            let Some(taint) = plan.tainted() else {
+                continue;
+            };
+            let name = plan.action().branch.as_str();
+            let reason = plan.action().reason.clone();
+            let Some(open) = self
+                .open_pr(plan)
+                .filter(|t| owned_pr(&t.pr, &self.actor, &self.repo))
+                .cloned()
+            else {
+                continue;
+            };
+            let head = plan.action().previous_commit.as_deref().unwrap_or("");
+            if taint::shown(body(&open.pr))
+                .is_some_and(|shown| shown.taint == taint && shown.head == head)
+            {
+                self.actions.push(action(
+                    &self.repo,
+                    name,
+                    Some(&open.pr),
+                    PullRequestStatus::Tainted,
+                    reason,
+                ));
+                continue;
+            }
+            let number = open.pr.number;
+            let path = format!("repos/{}/pulls/{number}", self.repo);
+            let result: Result<(model::PullRequest, bool), Error> = async {
+                let fresh = patchula_http::site::scope(
+                    "pr-fresh",
+                    client.get_fresh::<model::PullRequest>(&path),
+                )
+                .await?;
+                if !owned_pr(&fresh, &self.actor, &self.repo)
+                    || branch(&fresh) != name
+                    || !same_owner(body(&fresh), body(&open.pr))
+                {
+                    return Err(Error::Refused(
+                        "PR ownership marker or repository changed during this run; left untouched"
+                            .into(),
+                    ));
+                }
+                if fresh.state != "open" {
+                    return Ok((fresh, false));
+                }
+                if fresh.head.sha != head {
+                    return Err(Error::Raced(
+                        "PR head moved after its branch was found tainted; rerun",
+                    ));
+                }
+                let Some(text) = taint::with_callout(body(&fresh), taint, head) else {
+                    return Ok((fresh, false));
+                };
+                let marked = client
+                    .patch::<model::PullRequest>(&path, json!({"body":text}))
+                    .await?;
+                Ok((marked, true))
+            }
+            .await;
+            match result {
+                Ok((pr, wrote)) => {
+                    let (status, reason) = if pr.state == "open" {
+                        (PullRequestStatus::Tainted, reason)
+                    } else {
+                        (
+                            PullRequestStatus::Skipped,
+                            Some("closed-by-owner: PR closed during this run; left closed".into()),
+                        )
+                    };
+                    self.actions
+                        .push(action(&self.repo, name, Some(&pr), status, reason));
+                    if wrote {
+                        self.marked.insert(number);
+                    }
+                    if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
+                        *old = Tracked::from(pr);
+                    }
+                }
+                Err(error) => self.actions.push(action(
+                    &self.repo,
+                    name,
+                    Some(&open.pr),
+                    failure_status(&error),
+                    Some(error.to_string()),
+                )),
+            }
+        }
+    }
+    /// Whether this run wrote a PR body only to put up or change a tainted
+    /// callout: a write no `updated` action records.
+    pub fn marked_tainted(&self) -> bool {
+        !self.marked.is_empty()
     }
     /// Close each open update PR the batch now carries, once the batch PR is
     /// published. The batched marker keeps the closure from suppressing the
@@ -1319,12 +1521,14 @@ impl Lifecycle {
         }
         first.map_or(Ok(()), Err)
     }
+    /// Publish `plan`'s PR, reading the lifecycle only: what changed comes
+    /// back for [`Self::publish_with_sources`] to fold in.
     async fn publish_one(
-        &mut self,
+        &self,
         client: &Client,
         sources: &patchula_notes::Client,
         plan: &Plan,
-    ) -> Result<(), Error> {
+    ) -> Publication {
         if self.bodies().reserved(plan) > BODY_LIMIT {
             // Name what fills the fixed part of the body: the permits, the
             // batch's items, or the markers of a large group.
@@ -1335,12 +1539,27 @@ impl Lifecycle {
             } else {
                 "the PR body's markers exceed its budget; split this update group"
             };
-            return Err(Error::Refused(why.into()));
+            return Publication {
+                unsettled: None,
+                result: Err(Error::Refused(why.into())),
+            };
         }
-        let existing = self.open_pr(plan).cloned();
-        let text = self
-            .render(sources, plan, existing.as_ref().map(|t| &t.pr))
-            .await;
+        let existing = self.open_pr(plan);
+        let (text, unsettled) = self.render(sources, plan, existing.map(|t| &t.pr)).await;
+        Publication {
+            unsettled,
+            result: self.write_pr(client, plan, existing, text).await,
+        }
+    }
+    /// Create or update `plan`'s PR with body `text`, then its labels and
+    /// auto-merge.
+    async fn write_pr(
+        &self,
+        client: &Client,
+        plan: &Plan,
+        existing: Option<&Tracked>,
+        text: String,
+    ) -> Result<Published, Error> {
         let title = title(plan);
         let path = format!("repos/{}/pulls", self.repo);
         let (mut pr, status) = if let Some(pr) = existing {
@@ -1364,17 +1583,17 @@ impl Lifecycle {
                     ));
                 }
                 if fresh.state != "open" {
-                    self.actions.push(action(
-                        &self.repo,
-                        &plan.action().branch,
-                        Some(&fresh),
-                        PullRequestStatus::Skipped,
-                        Some("closed-by-owner: PR closed during this run; left closed".into()),
-                    ));
-                    if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
-                        *old = Tracked::from(fresh);
-                    }
-                    return Ok(());
+                    return Ok(Published {
+                        action: action(
+                            &self.repo,
+                            &plan.action().branch,
+                            Some(&fresh),
+                            PullRequestStatus::Skipped,
+                            Some("closed-by-owner: PR closed during this run; left closed".into()),
+                        ),
+                        pr: Tracked::from(fresh),
+                        unbannered: false,
+                    });
                 }
                 if fresh.head.sha == plan.action().commit.as_deref().unwrap_or("") {
                     break fresh;
@@ -1477,23 +1696,19 @@ impl Lifecycle {
         } else if merge && pr.pr.auto_merge.is_some() {
             pr.set_merge_note(Some(MergeNote::Native));
         }
-        self.actions.push(action(
+        let action = action(
             &self.repo,
             &plan.action().branch,
             Some(&pr.pr),
             status,
             None,
-        ));
+        );
         pr.mark_open();
-        if !banner::shown(body(&pr.pr)) {
-            self.bannered.remove(&number);
-        }
-        if let Some(old) = self.prs.iter_mut().find(|p| p.pr.number == number) {
-            *old = pr;
-        } else {
-            self.prs.push(pr);
-        }
-        Ok(())
+        Ok(Published {
+            action,
+            unbannered: !banner::shown(body(&pr.pr)),
+            pr,
+        })
     }
 
     /// The open PR on `plan`'s branch in this repository, if any.
@@ -1504,9 +1719,7 @@ impl Lifecycle {
                 && same_repo(&p.pr, &self.repo)
         })
     }
-    /// The fields body writing reads, as one value. `render` spells the
-    /// literal out instead of calling this: a `&self` borrow would cover
-    /// `self.notes`, which the fetch loop writes between pushes.
+    /// The fields body writing reads, as one value.
     fn bodies(&self) -> Bodies<'_> {
         Bodies {
             recheck: self.recheck,
@@ -1516,33 +1729,34 @@ impl Lifecycle {
         }
     }
     /// The body a plan's PR carries: the one it has, when nothing it
-    /// records changed, or a fresh draft the run's fetches fill.
+    /// records changed, or a fresh draft the run's fetches fill. With it,
+    /// whether a fetch for a fresh draft failed in a way a later run may
+    /// not repeat; `None` for a reused body.
     async fn render(
-        &mut self,
+        &self,
         sources: &patchula_notes::Client,
         plan: &Plan,
         existing: Option<&model::PullRequest>,
-    ) -> String {
-        let bodies = Bodies {
-            recheck: self.recheck,
-            server: self.server.as_deref(),
-            branch_permits: &self.branch_permits,
-            maintenance_group: &self.maintenance_group,
-        };
+    ) -> (String, Option<bool>) {
+        let bodies = self.bodies();
         let (_, marker) = bodies.intent(plan);
         if let Some(pr) = existing.filter(|_| bodies.reusable(plan, existing, &marker)) {
             // Rebases, label reconciliation and receipt repair do not change
             // body inputs. Reuse their notes without metadata or network reads,
             // less any banner, which only the rebuild in progress needed.
-            return banner::without_banner(body(pr)).into_owned();
+            // A tainted callout goes too: the branch is his again.
+            let text = banner::without_banner(body(pr));
+            return (taint::without_callout(&text).into_owned(), None);
         }
         let mut draft = bodies.draft(plan);
+        // The draft asks for each key once; the notes client keeps every
+        // read the fetches share, across plans too.
         while let Some(key) = draft.next() {
-            if !self.notes.contains_key(&key) {
+            let note = {
                 use crate::pr::body::Fetched;
-                let note = match sources.release_notes(&key.0, &key.1, &key.2).await {
+                match sources.release_notes(&key.0, &key.1, &key.2).await {
                     Ok(note) => Fetched::Read(note),
-                    Err(error) if !lasting(&error, &key.0) => {
+                    Err(error) if !error.lasting(&key.0) => {
                         tracing::warn!(
                             package = %key.0.name,
                             from = %key.1,
@@ -1570,17 +1784,12 @@ impl Lifecycle {
                         );
                         Fetched::Lasting(source)
                     }
-                };
-                self.notes.insert(key.clone(), note);
-            }
-            draft.push(&self.notes[&key]);
+                }
+            };
+            draft.push(&note);
         }
-        if draft.unsettled() {
-            self.unsettled.insert(plan.action().branch.clone());
-        } else {
-            self.unsettled.remove(&plan.action().branch);
-        }
-        draft.finish()
+        let unsettled = draft.unsettled();
+        (draft.finish(), Some(unsettled))
     }
     /// Whether `plan`'s body holds a fetch failure a later run may not
     /// repeat, so no receipt may settle it.
@@ -1635,29 +1844,6 @@ pub async fn acknowledge_tick(
             .await?
             .is_some(),
     )
-}
-
-/// Whether a release-notes fetch for `id` that failed with `error` would
-/// fail the same way on every run: an unsafe package name or a tool name
-/// mise's policy refuses, a package or
-/// release the upstream does not know, an upstream answer the notes cannot
-/// use. Anything else — the network, a server error, a rate limit, the
-/// cache, a garbled answer, a refused credential — may pass, so it stays
-/// unsettled. A memoised failure keeps only its kind, so of those only
-/// `NotFound` reads as lasting.
-pub(crate) fn lasting(error: &patchula_notes::Error, id: &PackageId) -> bool {
-    use patchula_words::LookupErrorKind;
-    if !patchula_datasource::package_name_safe(&id.name)
-        || (id.source == patchula_words::Source::Mise && patchula_mise::check(&id.name).is_err())
-    {
-        return true;
-    }
-    match error {
-        patchula_notes::Error::Upstream(_)
-        | patchula_notes::Error::Source(patchula_datasource::Error::Invalid) => true,
-        patchula_notes::Error::Source(error) => error.kind() == LookupErrorKind::NotFound,
-        patchula_notes::Error::Earlier(failure) => failure.kind == LookupErrorKind::NotFound,
-    }
 }
 
 #[cfg(test)]
@@ -1816,68 +2002,6 @@ mod closed_pulls_tests {
             read.values()
                 .any(|pulls| pulls.as_ref().is_ok_and(|p| !p.is_empty()))
         );
-    }
-}
-
-#[cfg(test)]
-mod notes_failure_tests {
-    use super::lasting;
-    use patchula_config::PackageId;
-    use patchula_datasource::{Error, Failure};
-    use patchula_github::Error as GithubError;
-    use patchula_http::{CacheError, Error as HttpError};
-    use patchula_notes::Error as NotesError;
-    use patchula_words::{LookupErrorKind, Source};
-
-    /// Only a condition every run would repeat settles; the network, the
-    /// cache, a garbled answer and every other fault stay unsettled.
-    #[test]
-    fn only_lasting_notes_failures_settle() {
-        let id = PackageId::public(Source::Npm, "left-pad");
-        let source = |error| NotesError::Source(error);
-        let earlier = |kind| {
-            NotesError::Earlier(Failure {
-                kind,
-                message: String::new(),
-            })
-        };
-        for passing in [
-            source(Error::Http(CacheError::Transport(HttpError::Timeout))),
-            source(Error::Http(CacheError::Status(503))),
-            source(Error::Http(CacheError::Status(429))),
-            source(Error::Http(CacheError::Status(403))),
-            source(Error::RateLimit(60)),
-            source(Error::Http(CacheError::Worker)),
-            source(Error::Http(CacheError::Document)),
-            source(Error::Cache(patchula_cache::Error::Io(
-                std::io::Error::other("database is locked"),
-            ))),
-            source(Error::Github(GithubError::Pagination)),
-            earlier(LookupErrorKind::Network),
-            earlier(LookupErrorKind::Parse),
-            earlier(LookupErrorKind::Other),
-        ] {
-            assert!(!lasting(&passing, &id), "{passing}");
-        }
-        for repeating in [
-            source(Error::Http(CacheError::Status(404))),
-            source(Error::Http(CacheError::Status(410))),
-            source(Error::Invalid),
-            earlier(LookupErrorKind::NotFound),
-            NotesError::Upstream("missing release alias"),
-        ] {
-            assert!(lasting(&repeating, &id), "{repeating}");
-        }
-        // An unsafe name, or a tool name mise refuses, never resolves,
-        // whatever the read said.
-        let unsafe_name = PackageId::public(Source::Npm, "../etc");
-        assert!(lasting(&earlier(LookupErrorKind::Other), &unsafe_name));
-        let refused = PackageId::public(Source::Mise, "@scope/package");
-        assert!(lasting(&earlier(LookupErrorKind::Other), &refused));
-        assert!(!lasting(
-            &earlier(LookupErrorKind::Other),
-            &PackageId::public(Source::Mise, "node")
-        ));
     }
 }
 

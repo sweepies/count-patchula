@@ -104,7 +104,18 @@ entry and none can store the raw response.
 reqwest 0.13 uses HTTP/2 negotiation, rustls, gzip, brotli and zstd
 decompression, a 10-second connect, 30-second read and 60-second total request
 timeout, and a 90-second idle pool timeout. User-Agent is
-`patchula/<workspace version>`. Automatic retries are off so the governor owns
+`patchula/<workspace version>`. The protocol comes from ALPN, so hyper-util's
+pool would dial once per request when a burst reaches an origin with no open
+connection. A connector layer (`crates/http/src/opening.rs`) briefly holds
+the other attempts to that origin while the first one connects. If it
+negotiates HTTP/2, the pool hands that connection to every waiting request,
+and a held attempt whose request was served ends without dialing. A held
+attempt still needed dials at once when the first fails or negotiates
+HTTP/1.1, 0.5 seconds after it negotiates HTTP/2, and after 2 seconds at
+most, so it keeps most of the connect timeout. What the layer remembers per
+origin expires on its own; an HTTP/1.1 origin is probed again after five
+minutes. Holding only delays a dial and never replaces one, so a race or a
+dead connection costs at most an extra dial. Automatic retries are off so the governor owns
 request accounting, and automatic redirects are off too: a REST GET follows
 same-origin redirects itself, at most ten requests in all. Cross-origin URLs
 and URLs with embedded credentials are rejected before the token is sent.
@@ -221,6 +232,12 @@ to minimise secondary limits. A token run (the CLI) sizes it from the
 `api.github.com` host limit when one is set, and otherwise from the default
 host limit capped at 16 (see [host limits](/internals/cache/#host-limits)).
 No cap guarantees against secondary throttling.
+
+Requests sent under `speculative`, such as the lookup's prefetch of what the
+last run read, hold at most all but a quarter of the in-flight slots between
+them, and above a cap of one always leave at least one: 12 of 16, 3 of 4, 1
+of 2. The rest stay free for requests a run waits on, such as a scan's head
+check.
 
 The governor tracks the `x-ratelimit-*` headers per resource, as
 `x-ratelimit-resource` names it (core and graphql for the requests the Count

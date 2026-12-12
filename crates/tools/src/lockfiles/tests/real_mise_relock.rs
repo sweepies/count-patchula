@@ -107,7 +107,7 @@ impl Executor for Pinned {
         mut spec: CommandSpec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
         if let Some(git) = &self.git
-            && spec.args.iter().any(|arg| arg == "git")
+            && is_git(&spec)
         {
             return git.run(spec);
         }
@@ -217,7 +217,7 @@ async fn committed(
             &driver,
             Invocation {
                 descriptor: &mise::DESCRIPTOR,
-                tools: vec![(patchula_mise::PACKAGE.into(), default_version("mise"))],
+                tools: vec![(patchula_mise_run::PACKAGE.into(), default_version("mise"))],
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: Vec::new(),
@@ -325,9 +325,7 @@ async fn update(runner: Runner, files: BTreeMap<String, String>, case: &'static 
         &format!("\"{}\" = \"{}\"\n", case.tool, case.v2),
     );
     assert_ne!(&after, before);
-    let mut plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     plan = Draft::from(plan)
         .update()
         .lock_jobs(vec![job])

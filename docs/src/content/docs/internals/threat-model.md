@@ -27,7 +27,10 @@ It may:
 - point the Count at any host, registry or package its configuration names.
   The Count follows repository-declared sources, such as a registry, a mise
   `api_url` or tool options. He never falls back to a public package of the
-  same name when the declared source fails (dependency confusion).
+  same name when the declared source fails (dependency confusion), nor when
+  it is one he does not read, such as the registry, index or proxy a mise
+  configuration's `[env]` or `[settings]` sends a tool to: that tool's lookup
+  fails, and `mise lock` never relocks it.
 - receive a credential whose reach is no wider than that repository's own,
   such as a token minted for that repository. Sending that credential to a
   host of its choosing gains the writer nothing.
@@ -62,6 +65,20 @@ It may not:
 - **Scope credentials, don't strip them.** Give each lookup the narrowest
   credential its repository is entitled to. Don't withhold that credential
   because a repository-chosen host could see it.
+- **Registry credentials stay with their registry.** A container
+  registry's 401 names the token service to ask, and the repository picks
+  the registry, so the token service is the repository's choice too. A
+  registry's operator credentials go only to a token service on the
+  registry's own origin, or to Docker Hub's `auth.docker.io` and
+  gitlab.com's `/jwt/auth` for their own registries; a self-hosted GitLab
+  instance's `/jwt/auth` gets only the credentials of an operator entry of
+  its own. Any other HTTPS token service on port 443 whose host shares the
+  registry's registrable domain (its eTLD+1 by the Public Suffix List, as
+  `docker-auth.elastic.co` does `docker.elastic.co`'s) is asked for an
+  anonymous token only, with no credentials at all, even from an operator
+  entry of its own: whoever runs the registry's domain runs that host, and
+  an anonymous request carries nothing. Every other token service is
+  refused before any request reaches it, and the lookup fails naming it.
 - **Never run code a repository chose.** Plugin backends, lifecycle scripts,
   hooks, build backends and the like stay off for every repository. When a
   lock cannot be regenerated without running such code, the update that
@@ -84,23 +101,68 @@ On top of that, each tool keeps the rule like this:
 - **mise** (lookups, `mise lock` and the Count's own tool installs): plugin
   backends are disabled, and every tool name and option a repository chose
   passes the lookup's checks before mise starts. Lookups run in mise's safe
-  mode, so a template in a tool's options runs nothing. `mise lock` reads a
-  configuration rebuilt from the declarations as mise decodes them, none
-  holding template syntax, and always runs in safe mode, so a followed Python
-  index or Go proxy gets no login and an update that needs one is refused, and
-  a `GOPROXY` list ends at a proxy the operator has a login for, so it never
-  falls through to another source; it reads the committed lockfile without its
-  `tool-stubs`, and a selected tool's sidecar directory only when it holds
-  mise's own files. For an `npm:` or `pipx:` tool, `mise lock` resolves the
-  new version's dependency graph from a project mise writes itself, with
-  scripts off (embedded aube with `ignore_scripts`, `uv lock --no-build
-  --no-config`). The updated tools' committed sidecar graphs are parsed and
-  checked against their digests, never resolved from, and only pointers below
-  mise's sidecar directory are followed. Of mise's cache only its download
-  store is shared between runs, since mise keys it by URL or checksum; the
-  version listings it keys by tool name alone stay in the run.
-- **npm** (`lockfiles.npmEngine = "npm"`, format v1 locks, and every
-  move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
+  mode, so a template in a tool's options runs nothing. `mise lock` reads only
+  what the Count wrote, in a directory of its own in the system's temporary
+  directory, apart from the run's checkout and driver. The
+  [temporary project](/internals/mise/#build-a-temporary-project) keeps
+  selected `[tools]`, `monorepo_root`, `[monorepo]`’s `config_roots` and
+  `lockfile`, and `[task_config]`’s `includes`. Tasks retain their tools
+  and `extends` names, and templates retain their tools. File tasks keep
+  the relevant headers without a body. Local configurations, `.miserc.toml`
+  and `.tool-versions` stay out of the copy.
+  A configuration's top-level `include` is never written, and neither is a
+  file one names: safe mode reads no `include`, so the Count writes the
+  `[tools]` of each local file it follows into the configuration that
+  includes it, as mise would merge them, and a configuration with an include
+  he does not follow (a remote source, a URL, a template, a path outside the
+  repository, a file he cannot read or that mise would refuse) declares no
+  tool. The copy also holds
+  the committed lockfile's entries for the updated tools alone, with its
+  metadata and package pins and without its `tool-stubs`; and those tools'
+  sidecar directories, which may hold mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
+  `uv.lock` and nothing else. Every other entry stays out of mise's reach and
+  is grafted back as committed. Only the updated tools are declared, each
+  rebuilt from what its TOML decodes to, so mise reads exactly the strings the
+  Count checked: none holds a template, a key included, and none is a `path:`
+  version or `path` selector, and each tool argument is admitted. Every
+  include and `config_roots` path resolves component by component through the
+  tree entries the Count knows, never through a symlink, inside the repository
+  from each directory mise may resolve it from (the configured directory, a
+  `conf.d` folder's own folder and the configuration's folder) and stays out
+  of mise's sidecar directory: no template, URL, remote source, absolute or
+  `~` path, brace alternative, `..` above the repository or after a glob. A
+  path that does not meet those rules names nothing or fails the affected
+  lookup rather than being approximated, and the failure names the entry
+  with any login, password, query or fragment removed, since a remote task
+  or configuration include may carry a credential. A committed entry
+  handed to mise must record a backend its name picks, with no options in
+  brackets, and no URL with a login, which mise would download as recorded to
+  check a weak checksum where it trusts the lockfile, which safe mode keeps it
+  from doing. A setting that changes what mise locks reaches it as a variable
+  the Count checked, taken from the configurations mise loads for that
+  lockfile: `lockfile_platforms` as platform names mise validates, and
+  `idiomatic_version_file_enable_tools` as tools from the Count's own list,
+  whose version files hold one version and nothing else. mise reads no
+  configuration above the copy (`MISE_CEILING_PATHS`), and its global and
+  system configuration are empty files. The copy is the boundary. Safe mode
+  (`MISE_SAFE=1`) is defence in depth on top of it, always: no run trusts the
+  copy. The copy holds no `[env]` and no settings, so mise resolves each tool
+  from the source its name picks, and gets no operator credentials; a tool
+  whose lookup failed because the project's configuration may move it is left
+  out of the run, and an update that would relock it fails. Afterwards
+  every file the Count wrote must be unchanged, no symlink or file outside the
+  updated tools' sidecars may appear (another lockfile mise wrote is
+  discarded), and in the lockfile only the updated entries change, each
+  recording requests the copy makes and a backend its name picks, never a
+  plugin backend. For an `npm:` or `pipx:` tool, `mise lock` resolves the new
+  version's dependency graph from a project mise writes itself, with scripts
+  off (embedded aube with `ignore_scripts`, `uv lock --no-build --no-config`).
+  The updated tools' committed sidecar graphs are parsed and checked against
+  their digests, never resolved from, and only pointers below mise's sidecar
+  directory are followed. Of mise's cache only its download store is shared
+  between runs, since mise keys it by URL or checksum; the version listings it
+  keys by tool name alone stay in the run.
+- **npm** (`lockfiles.npmEngine = "npm"`, and every move of a package only `package-lock.json` records): `--ignore-scripts`. npm prepares a git dependency by packing it, which runs
   its scripts whatever `--ignore-scripts` says, before pacote 22, and the
   pinned npm ships an older pacote. So the update is refused when any
   `package.json` in the tree, its `overrides`, or the lock names a source
@@ -145,14 +207,12 @@ On top of that, each tool keeps the rule like this:
   when any `pyproject.toml` of the workspace (the project's own, and every
   one below a uv workspace root above it) declares `dynamic` metadata, or a
   workspace `members` or `exclude` glob leaves the workspace root.
-- **Poetry and PDM**: `poetry.lock` and `pdm.lock` are not regenerated at
-  all. Both tools build a package to read metadata that is not static (a
-  dependency with only a source distribution, a path, URL or VCS dependency
-  with dynamic metadata) and load plugins while they lock, and PDM also
-  runs `pre_lock` and `post_lock` scripts. Neither has a setting that stops
-  every build, so every update or lockfile maintenance either lock would
-  follow is refused before any tool runs, even uv for a `uv.lock` beside
-  it. uv locks without building, so a project that wants its Python lock
+- **Poetry**: `poetry.lock` is not regenerated at all. Poetry builds a
+  package to read metadata that is not static (a dependency with only a
+  source distribution, a path, URL or VCS dependency with dynamic metadata)
+  and loads plugins while it locks. It has no setting that stops every
+  build, so every update or lockfile maintenance the lock would follow is
+  refused before any tool runs, even uv for a `uv.lock` beside it. uv locks without building, so a project that wants its Python lock
   kept current can move to `uv.lock`.
 - **`pylock.toml`**: regenerated only when uv wrote it, by repeating the
   `uv export` its header records with `--no-build` and only options that
@@ -241,8 +301,16 @@ history GitHub cannot compare leaves the branch alone.
   either way the ref moves only through `updateRefs` leased on the tip he
   decided about (`beforeOid`), so a push after that read, by anyone, makes
   GitHub refuse the update. He then reads the branch again: a new head that
-  is not provably his leaves the branch protected, and one still his ends
+  is not provably his leaves the branch tainted, and one still his ends
   the run stale.
+- **Taking a branch back** is the one rewrite of a branch that is not his.
+  It needs the box in the tainted callout ticked, which anyone who can edit
+  the PR description can do: the repository's own writers, whom this model
+  trusts. The tick names the exact head he found tainted, and the rewrite is
+  leased on that head, so it discards only the commits the person who
+  ticked could see; anything pushed after the tick stays. The PR is read
+  again right before the ref update, so the box must still be ticked for
+  that head when the branch moves.
   - **Full check:** read the branch ref, its tip commit, the compare from
     the recorded base to the tip, and the tree when the plan may already be
     on it.

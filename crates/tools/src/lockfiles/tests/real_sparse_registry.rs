@@ -124,21 +124,26 @@ impl SparseRegistry {
                         .iter()
                         .map(|release| patchula_datasource::Version {
                             version: release.vers.clone(),
-                            published_at: release.age.map(|age| {
-                                (now - chrono::Duration::from_std(age).unwrap())
-                                    .format("%Y-%m-%dT%H:%M:%SZ")
-                                    .to_string()
+                            // Whole seconds, as the registry dates them.
+                            published_at: release.age.and_then(|age| {
+                                patchula_datasource::Published::parse(
+                                    &(now - chrono::Duration::from_std(age).unwrap())
+                                        .format("%Y-%m-%dT%H:%M:%SZ")
+                                        .to_string(),
+                                )
                             }),
                             digest: None,
                             deprecated: false,
                             yanked: false,
                             prerelease: false,
                             unchecked: false,
+                            pending: false,
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             dist_tags: Default::default(),
+            ..Default::default()
         }
     }
     /// The `CARGO_HOME/config.toml` that points crates.io at this registry.
@@ -563,7 +568,8 @@ fn cargo_dependency(file: &str) -> patchula_manager::Dependency {
         source: Source::Crates,
         scheme: patchula_words::Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
         cooldown: None,
     }
@@ -599,9 +605,7 @@ async fn targeted(
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut snapshot = sparse_snapshot(files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft.lock_jobs_mut()[0].scope = Scope::Package {
         package: dep.0.into(),
@@ -726,9 +730,7 @@ async fn real_cargo_locks_every_release_without_a_cooldown() {
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut shot = snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &shot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &shot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut shot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -745,9 +747,7 @@ async fn real_cargo_locks_every_release_without_a_cooldown() {
     let runner =
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut shot = snapshot(&files);
-    let mut p = maintenance(&repo(), &config, &shot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &shot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut shot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     assert!(
@@ -938,9 +938,7 @@ async fn real_cargo_ignores_cooldowns_above_the_driver_directory() {
             .with_executor(executor);
         let mut snapshot = snapshot(&files);
         let config = config();
-        let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
         let mut draft = Draft::from(p);
         draft.lock_jobs_mut()[0].scope = Scope::Package {
             package: "cool-b".into(),
@@ -1017,9 +1015,7 @@ async fn real_cargo_before_1_100_runs_clean_with_cooldown_keys_set() {
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let snapshot = sparse_snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     draft.lock_jobs_mut()[0].scope = Scope::Package {
         package: "cool-b".into(),
@@ -1129,9 +1125,7 @@ async fn real_cargo_maintenance_holds_inside_a_committed_cooldown() {
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut snapshot = sparse_snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
     let lock = p.contents().get("Cargo.lock").map(String::as_str);
@@ -1165,9 +1159,15 @@ async fn real_cargo_maintenance_holds_inside_the_jobs_wait() {
     let mut config = config();
     config.defaults.wait_hours = 336;
     let deps = [cargo_dependency("Cargo.toml")];
-    let mut p = maintenance(&repo(), &config, &snapshot, &deps, None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = maintenance(
+        &repo(),
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(p.lock_jobs()[0].wait_hours, 336);
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -1204,9 +1204,7 @@ async fn real_cargo_allows_only_the_job_the_fix_marks() {
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut snapshot = sparse_snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     let mut draft = Draft::from(p);
     // The marked security fix first, then an ordinary job on the same
     // directory the window still holds.
@@ -1284,9 +1282,7 @@ async fn real_cargo_unreadable_cooldown_fails_the_directory() {
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut snapshot = sparse_snapshot(&files);
     let config = config();
-    let mut p = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let reason = p.action().reason.as_deref().unwrap_or_default();

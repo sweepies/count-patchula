@@ -25,7 +25,7 @@ concurrency:
 env:
   # The mise release jdx/mise-action installs, pinned so a new one arrives as
   # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.2"
+  PIN_MISE: "2026.12.6"
   # Install exactly what mise.lock records, never update it: a build fetches
   # only the tools it uses, so a download host for another tool cannot stall it.
   MISE_LOCKED: "1"
@@ -454,3 +454,17 @@ jobs:
         with:
           path: *mise-downloads
           key: *mise-downloads-docs-key
+
+  # The one check the main ruleset requires. ci:plan skips jobs a change
+  # cannot affect and the unit tests run as a matrix, so no fixed list of job
+  # names reports on every pull request; this job always does. A skipped job
+  # passes, a failed or cancelled one fails it.
+  required:
+    name: "CI: required"
+    needs: [changes, lint, build, test, tools, corpus, docs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

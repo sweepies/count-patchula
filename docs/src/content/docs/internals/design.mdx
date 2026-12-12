@@ -1,39 +1,25 @@
 ---
-title: "patchula design"
-description: "The goals and principles behind Count Patchula, a replacement for a scheduled Renovate runner: architecture, scope and run modes."
+title: "Architecture"
+description: "Find the crate responsible for each stage of a dependency update and learn how managers describe declarations."
 ---
-
-import { FileTree } from "@astrojs/starlight/components";
 
 ## Goal
 
-Replace a scheduled Renovate CLI runner with a tool that updates the
-dependencies of about a dozen repositories in seconds, not minutes.
-
-Measured baseline (Renovate 44.155.6, warm caches, one EC2 c7i.large):
-
-| | Time |
-|---|---|
-| Batch of 12 repos, before our release-notes patch | 6.7 min |
-| Largest repository alone, after the patch | 44 s |
-| Smallest repository alone, after the patch | 13 s |
-
-Renovate's time went to processing one repository at a time with
-per-repository caches, fetching full release and tag histories through
-paginated APIs, re-parsing every changelog per version, and starting Node per
-process. What remains is GitHub round-trips and lockfile tools, which no
-language change removes.
+Process a batch of GitHub repositories in one run. The main costs are
+network round trips, parsing long release histories and running lockfile
+tools. The [benchmarks](/benchmarks/) measure cold and warm runs separately.
 
 ## Principles
 
-The user-facing [principles](/guide/how-it-works/#principles) apply. Inside the
-engine they mean:
-
-- Each lookup (data source and package) runs at most once per batch, however
-  many repositories use the package.
-- If the default branch's commit and the resolved config are unchanged, the
-  previous extraction is reused. If no new versions appeared either, no branch
-  work happens.
+- **Share compatible reads.** A lookup key includes the package and its
+  source, registry and applicable access scope. A live check before writing
+  can still require another request.
+- **Keep the inputs to each decision.** A commit can reuse extraction while
+  a new advisory, a dashboard action or an elapsed release wait changes
+  the result.
+- **Verify before publishing.** A branch plan names the declarations and
+  files it changes. The writer checks the base, branch ownership and
+  [evidence for cleanup](/internals/engine/#decide-when-cleanup-and-merging-are-safe).
 
 ## Configuration
 
@@ -41,116 +27,72 @@ Pkl, evaluated in process with `pklr`; see [configuration](/guide/configuration/
 
 ## Architecture
 
-<FileTree>
-- crates/
-  - config/ Pkl schema, evaluation (pklr), typed model, rule engine, templates
-  - versioning/ every version scheme in Versioning
-  - datasource/ registry lookups with conditional GETs, through http/ and github/
-  - notes/ release notes for changed dependencies: upstream changelogs and releases, rendered for PR bodies
-  - mise/ tool version lookups through the pinned `mise ls-remote`
-  - manager/ per-ecosystem extraction, the proposal facts a declaration answers and surgical edits, regex managers
-  - lookup/ batch-wide deduplicated lookups, update classification, grouping
-  - engine/ batch lookup and branch writing, shared by the CLI and server
-  - update/ branch plans, API commits, PRs, dashboard
-  - lockfiles/ the lockfile contract between update and the tool runtime
-  - tools/ the real ecosystem tools that regenerate lockfiles, with the pinned tool store
-  - github/ REST and GraphQL client, App tokens, rate-limit governor
-  - cache/ SQLite: HTTP entries, release lists, typed state
-  - http/ reqwest transport boundary, shared network pool
-  - process/ external commands with an explicit environment and time limit
-  - server/ GitHub App server over the engine
-  - testkit/ dev-dependency only: redacted recording and offline replay
-  - report/ versioned batch JSON caller contract
-  - words/ the shared vocabulary every crate speaks: managers, sources, schemes, update kinds
-  - cli/ `patchula` binary, defined with usage
-</FileTree>
+Follow a change from the declarations in a repository to the GitHub
+write. The [engine stages](/internals/engine/) show when these crates run.
 
-Async runtime: tokio. HTTP: reqwest with HTTP/2 and rustls. Errors and
-diagnostics: miette. Terminal UI: ratatui, only on interactive terminals.
+| Responsibility | Crates under `crates/` |
+|---|---|
+| Entry points | `cli` builds the `patchula` binary. `server` handles webhooks, the queue and scheduled sweeps. |
+| Batch coordination | `engine` discovers repositories, caches configuration and extraction, schedules lookups and assembles reports. |
+| Vocabulary and policy | `words` defines shared identifiers, `versioning` compares versions and `config` evaluates Pkl and resolves rules. |
+| Declarations | `manager` discovers files, extracts dependencies and renders edits. `mise` resolves mise layout and tool policy without I/O. |
+| Release data | `datasource` reads registries, `mise-run` invokes mise and `notes` finds release notes. |
+| Decisions | `lookup` evaluates catalogs against policy. `update` plans branches, reconciles PRs and builds the dashboard. |
+| Lockfiles | `lockfiles` defines jobs and the generation contract. `tools` runs the ecosystem tools. |
+| Infrastructure | `http` owns transport, `github` covers REST and GraphQL, `cache` owns SQLite and `process` runs external commands. |
+| Outputs and tests | `report` defines the versioned JSON contract. `testkit` records and replays HTTP traffic in tests. |
 
 ## Proposal facts
 
-Everything lookup, the engine and update need to know about a declaration to
-propose for it — whether its ref pins to a commit, whether a range declares a
-supported runtime rather than an installed version, whether its lockfile can
-move — is a fact its ecosystem's descriptor states. Callers read
-`Dependency::proposing()` (`crates/manager/src/proposal.rs`), a `Proposing`
-struct of named fact fields computed from the dependency, never stored on it.
-The descriptors implement the required `Ecosystem::proposing` hook; lookup
-holds the policy that consumes the facts. Facts about the version scheme
-rather than the declaration live one crate down, on `Versioning`
-(`crates/versioning/src/lib.rs`): a requirement's `floor`, whether a
-candidate stays on the `same_release_line`, and `satisfies` over the
-declared range.
+When adding a manager, separate three questions.
 
-A new manager adds a `Manager` variant in `words`, a descriptor type in
-`manager`, and its arm in `ecosystem()`, which is an exhaustive match.
-`proposing` has no default body and `Proposing` has no `Default`, so the
-descriptor does not compile until it states every fact. The compiler closes
-the manager axis; the oracle in `proposal.rs`, which keeps the predicates the
-facts replaced verbatim under `#[cfg(test)]`, closes the kind and source axes
-by asserting equality over every `Manager × DependencyKind × Source`.
+1. **What does the declaration mean?** Add the `Manager` variant in
+   `words`, register the descriptor in `manager::ecosystem` and implement
+   `Ecosystem::proposing`. `Dependency::proposing()` computes `Proposing`
+   facts such as whether a ref pins to a commit or a lockfile can move.
+   Use `Proposing::BASE` for ordinary declarations.
+2. **What does the version mean?** `patchula_versioning::Ecosystem` owns
+   `floor`, `same_release_line` and `satisfies`. A manager can reuse a
+   scheme even when it edits a different file format.
+3. **Which version should move?** `lookup` consumes the facts and applies
+   policy. Add cases for the manager’s kinds and sources to the tests in
+   `manager/src/proposal.rs`. The exhaustive descriptor match and required
+   hook catch missing implementations at compile time.
 
 ## Scope
 
-GitHub only. Out of scope: other platforms, onboarding PRs, hosted services,
-Docker-based tool installation, arbitrary post-upgrade commands and encrypted
-config. The [compatibility matrix](/renovate/compatibility/) lists what is
-supported.
+The Count targets GitHub. The [compatibility matrix](/renovate/compatibility/)
+lists supported managers and features. Onboarding PRs, encrypted config,
+arbitrary post-upgrade commands and Docker-based tool installation are
+outside the design.
 
 ## Run modes
 
-One engine runs every batch, so a batch behaves the same however it started.
-The CLI (`patchula run`, `patchula lookup`) runs one batch with a token the
-caller supplies. The [server](/guide/server/)
-(`patchula serve`) mints installation tokens from GitHub App credentials and
-keeps its queue and caches warm. With `patchula remote`, the CLI signs in with
-the server's App through GitHub's device flow, and the server runs the batch
-with its own credentials once the user is shown to have push access.
+`patchula lookup` reports a batch. `patchula run` can publish it.
+The [server](/guide/server/) mints installation tokens and runs batches
+from its queue. [Remote commands](/server/remote/)
+authenticate through GitHub’s device flow. The server verifies push access
+before running with its own credentials.
 
 ## Tooling
 
-All tools come from mise. Builds go through mr-boxington (`mbx`) locally and in
-CI. The CLI is defined with usage, which also generates completions, Markdown
-docs and the man page. Performance is tracked with tak, report-only for now.
-Tests never touch the network: they replay responses recorded by patchula
-itself.
+Use mise for the toolchain and tasks. Builds use mr-boxington (`mbx`).
+The CLI definition generates completions, the CLI reference and the man
+page. [HTTP fixtures](/internals/http-testing/) keep tests offline.
 
-Linting is hk, configured in `hk.pkl`. `mise run hooks:install` installs a
-pre-commit git hook that runs hk through mise. It fixes the staged files with
-rustfmt and `pkl format`, checks that `mise fmt` has nothing to change, and
-runs jactionlint and zizmor on the workflows, nu-lint on the nu file tasks and
-betterleaks on every staged file. Mark a test credential betterleaks reports
-with a trailing `// betterleaks:allow` comment on its line. nu-lint reads
-`nu-lint.toml`, where each rule group is either an error or off; silence a
-single finding with a `# nu-lint-ignore: <rule>` comment on the line before it.
-Commit messages and pull request titles are not checked, since pull requests
-are squash merged with a message written at merge time.
+| Task | Purpose |
+|---|---|
+| `mise run hooks:install` | Install the staged-file checks from `hk.pkl` |
+| `mise run lint` | Check the whole tree, including Clippy |
+| `mise run ci:plan` | Select checks and affected crates from changed paths and the Cargo dependency graph |
+| `mise run lint:ci` | Lint the change against the base revision |
+| `mise run docs:build` | Build the Starlight site and check links |
+| `mise run docs:dev` | Serve the docs with live reload |
 
-`mise run lint` runs `hk check --all`: the pre-commit checks on the whole tree
-plus Clippy, which is too slow for every commit. CI's lint job runs
-`mise run lint:ci` instead, with the base branch or the commit before a push,
-so each step checks only the files that changed, and Clippy runs only when
-Rust sources, Cargo files or the Rust toolchain in `mise.toml` change; the
-scheduled run checks the whole tree with `mise run lint:ci --all`. hk's
-findings go to GitHub code scanning as SARIF, which shows them on the diff.
+CI tests changed crates and their dependants. A tests-only edit normally
+selects just the owning crate. Unknown paths select the full suite.
+`mise run ci:rebalance` refreshes the timings for up to three unit-test
+shards. Scheduled runs check the whole workspace.
 
-CI's first job, `mise run ci:plan` (`mise-tasks/ci/plan`), maps the changed
-paths to the jobs and crates they can affect. A change to a crate tests that
-crate and every crate that depends on it, read from the `Cargo.toml` files; a
-change to a crate's `tests/` tests only that crate; fixtures, examples, the
-corpus and the Pkl schemas test the crates that read them. A docs-only change
-runs only lint and the docs build, and a version bump of a lint tool in
-`mise.toml` runs only lint. Any path the planner does not know runs everything.
-The affected crates' unit tests are packed into up to three shards by the
-weights in `mise-tasks/ci/crate-timings.tsv`, which `mise run ci:rebalance`
-remeasures from a full run. A scheduled run every six hours tests everything,
-so whatever a selective run missed turns up within hours. Caches are plain
-`actions/cache` and mr-boxington entries that GitHub evicts on its own.
-
-This site is Astro Starlight, in `docs/`, served from Cloudflare Workers and
-built from `main` with no per-release versions. `mise run docs:build` builds it
-and `mise run docs:dev` serves it with live reload. `.github/workflows/docs.yml`
-deploys it with `wrangler` on every push to `main` that touches it, and uploads
-other branches as preview versions under an alias made from the branch name,
-each with a short-lived Cloudflare token leased from OpenBao for the job.
+The published site follows `main`. Changes on other branches produce a
+Cloudflare preview under a branch-specific alias. See `.github/workflows/docs.yml`.

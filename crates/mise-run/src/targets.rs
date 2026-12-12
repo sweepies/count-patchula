@@ -53,7 +53,7 @@ fn urls(value: &Value, out: &mut Vec<Url>) {
 /// stop a host that changes its answer in between or redirects there; the
 /// machine's own network policy is what closes those.
 pub(crate) async fn check(tool: &str) -> Result<(), Error> {
-    let Some(options) = crate::policy::options(tool) else {
+    let Some(options) = patchula_mise::options(tool) else {
         return Ok(());
     };
     let mut found = Vec::new();

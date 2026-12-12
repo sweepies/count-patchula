@@ -60,7 +60,7 @@ fn sandbox(files: BTreeMap<String, String>) -> Arc<Sandbox> {
         Response {
             status: reqwest::StatusCode::OK,
             headers: Default::default(),
-            body: serde_json::to_vec(&body).unwrap(),
+            body: serde_json::to_vec(&body).unwrap().into(),
             stale: None,
         }
     });
@@ -805,5 +805,223 @@ async fn a_toolchain_pin_without_a_catalog_resolution_reports_declared() {
         .unwrap_or_else(|| panic!("no resolution recorded: {dep:?}"));
     assert_eq!(resolution.kind, patchula_words::ResolutionKind::Declared);
     assert_eq!(resolution.version, "1.75.0");
+    check_transcript();
+}
+
+/// Commit pins whose comments spell their tag otherwise than the catalog:
+/// without the `v`, with a `v` the tag lacks, without a monorepo action's
+/// directory prefix, and with it. Each is named by the tag its commit
+/// carries, cold and warm, and its update keeps the comment's spelling and
+/// stays within the action's own tags; none is a lookup failure.
+#[tokio::test]
+async fn commit_pins_are_named_by_their_tags_whatever_the_comment_spells() {
+    let pins: Vec<String> = ["1", "2", "3", "4"].iter().map(|c| c.repeat(40)).collect();
+    let newer: Vec<String> = ["a", "b", "c", "d"].iter().map(|c| c.repeat(40)).collect();
+    let fake = sandbox(files(&format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: acme/create-pr@{} # 7.0.6\n      - uses: acme/shared/actions/vault@{} # v1.3.1\n      - uses: acme/shared/actions/token@{} # token/v0.3.1\n      - uses: acme/setup@{} # v2.40.0\n",
+        pins[0], pins[1], pins[2], pins[3]
+    )));
+    let release = |repo: &str, name: &str, sha: &str| {
+        tag(&fake.github, repo, name, sha);
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut(repo).unwrap();
+        repo.commits.insert(sha.into(), json!({"sha":sha}));
+    };
+    for repo in ["acme/create-pr", "acme/shared", "acme/setup"] {
+        fake.github.add_repository(repo, false);
+    }
+    release("acme/create-pr", "v7.0.6", &pins[0]);
+    release("acme/create-pr", "v7.0.7", &newer[0]);
+    release("acme/shared", "vault/v1.3.1", &pins[1]);
+    release("acme/shared", "vault/v1.3.2", &newer[1]);
+    release("acme/shared", "token/v0.3.1", &pins[2]);
+    release("acme/shared", "token/v0.4.0", &newer[2]);
+    release("acme/shared", "v9.0.0", &"e".repeat(40));
+    release("acme/setup", "2.40.0", &pins[3]);
+    release("acme/setup", "2.41.0", &newer[3]);
+    let engine = engine(fake.clone()).await;
+    let options = || Options {
+        repositories: vec!["demo/app".into()],
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    for at in [now, now + chrono::Duration::minutes(30)] {
+        let report = engine.lookup_at(options(), at).await.unwrap();
+        let repo = lookup(&report);
+        assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+        assert!(
+            repo.lookup_failures.is_empty(),
+            "{:?}",
+            repo.lookup_failures
+        );
+        let updates: Vec<(Option<&str>, Option<&str>, Option<&str>)> = repo.package_files[0]
+            .dependencies
+            .iter()
+            .flat_map(|dep| &dep.updates)
+            .map(|u| {
+                (
+                    u.new_version.as_deref(),
+                    u.new_value.as_deref(),
+                    u.new_digest.as_deref(),
+                )
+            })
+            .collect();
+        for expected in [
+            (Some("v7.0.7"), Some("7.0.7"), Some(newer[0].as_str())),
+            (
+                Some("vault/v1.3.2"),
+                Some("v1.3.2"),
+                Some(newer[1].as_str()),
+            ),
+            (
+                Some("token/v0.4.0"),
+                Some("token/v0.4.0"),
+                Some(newer[2].as_str()),
+            ),
+            (Some("2.41.0"), Some("v2.41.0"), Some(newer[3].as_str())),
+        ] {
+            assert!(updates.contains(&expected), "{expected:?} in {updates:?}");
+        }
+        assert_eq!(updates.len(), 4, "{updates:?}");
+    }
+    check_transcript();
+}
+
+/// A commit tagged as another release than its comment names is that
+/// release, with a warning, never a lookup failure; a comment naming no tag
+/// on an untagged commit warns why nothing replaces it.
+#[tokio::test]
+async fn a_stale_version_comment_warns_and_follows_the_commit() {
+    let (pin, untagged) = ("1".repeat(40), "2".repeat(40));
+    let fake = sandbox(files(&format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: acme/tool@{pin} # v7.0.6\n      - uses: acme/other@{untagged} # v3.0.0\n"
+    )));
+    let release = |repo: &str, name: &str, sha: &str| {
+        tag(&fake.github, repo, name, sha);
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut(repo).unwrap();
+        repo.commits.insert(sha.into(), json!({"sha":sha}));
+    };
+    fake.github.add_repository("acme/tool", false);
+    fake.github.add_repository("acme/other", false);
+    release("acme/tool", "v7.0.6", &"a".repeat(40));
+    release("acme/tool", "v7.0.8", &pin);
+    release("acme/tool", "v7.0.9", &"b".repeat(40));
+    release("acme/other", "v1.0.0", &"c".repeat(40));
+    let report = engine(fake.clone())
+        .await
+        .lookup_at(
+            Options {
+                repositories: vec!["demo/app".into()],
+                ..Default::default()
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    let repo = lookup(&report);
+    assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+    assert!(
+        repo.lookup_failures.is_empty(),
+        "{:?}",
+        repo.lookup_failures
+    );
+    let tool = repo.package_files[0]
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == "acme/tool")
+        .unwrap();
+    // The commit is v7.0.8: the update goes forward from it, never back to
+    // the commit of v7.0.6.
+    let targets: Vec<_> = tool
+        .updates
+        .iter()
+        .map(|u| (u.new_version.as_deref(), u.new_digest.clone()))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![(Some("v7.0.9"), Some("b".repeat(40)))],
+        "{tool:?}"
+    );
+    for name in ["acme/tool", "acme/other"] {
+        assert!(
+            repo.warnings.iter().any(|w| w.message.starts_with(name)),
+            "{name}: {:?}",
+            repo.warnings
+        );
+    }
+    check_transcript();
+}
+
+/// Two actions of one monorepo on the same release line share a branch:
+/// its one commit moves each to its own tag's commit and writes each
+/// comment, and the next run finds the branch as it left it.
+#[tokio::test]
+async fn two_monorepo_actions_on_one_branch_each_take_their_own_tag() {
+    let (vault, slack) = ("1".repeat(40), "2".repeat(40));
+    let (vault_next, slack_next) = ("a".repeat(40), "b".repeat(40));
+    let fake = sandbox(files(&format!(
+        "on: push\njobs:\n  t:\n    steps:\n      - uses: acme/shared/actions/vault@{vault} # v1.3.1\n      - uses: acme/shared/actions/slack@{slack} # v1.0.2\n"
+    )));
+    fake.github.add_repository("acme/shared", false);
+    for (name, sha) in [
+        ("vault/v1.3.1", &vault),
+        ("vault/v1.3.2", &vault_next),
+        ("slack/v1.0.2", &slack),
+        ("slack/v1.0.3", &slack_next),
+    ] {
+        tag(&fake.github, "acme/shared", name, sha);
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut("acme/shared").unwrap();
+        repo.commits.insert(sha.clone(), json!({"sha":sha}));
+    }
+    let engine = engine(fake.clone()).await;
+    let run = || {
+        engine.run(
+            Options {
+                repositories: vec!["demo/app".into()],
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+    };
+    let first = run().await.unwrap();
+    let branches = &first.actions.as_ref().unwrap().branches;
+    assert_eq!(branches.len(), 1, "{branches:#?}");
+    assert_eq!(
+        branches[0].status,
+        patchula_report::BranchStatus::Created,
+        "{branches:#?}"
+    );
+    let written: Vec<String> = fake
+        .github
+        .writes()
+        .iter()
+        .filter(|(path, _)| path.ends_with("/git/trees"))
+        .flat_map(|(_, body)| body["tree"].as_array().cloned().unwrap_or_default())
+        .filter(|entry| entry["path"] == ".github/workflows/ci.yml")
+        .filter_map(|entry| entry["content"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        written,
+        vec![format!(
+            "on: push\njobs:\n  t:\n    steps:\n      - uses: acme/shared/actions/vault@{vault_next} # v1.3.2\n      - uses: acme/shared/actions/slack@{slack_next} # v1.0.3\n"
+        )]
+    );
+    fake.github.state().log.clear();
+    let second = run().await.unwrap();
+    assert_eq!(
+        second.actions.as_ref().unwrap().branches[0].status,
+        patchula_report::BranchStatus::Unchanged
+    );
+    assert!(
+        fake.github
+            .writes()
+            .iter()
+            .all(|(path, _)| !path.contains("/git/")),
+        "{:?}",
+        fake.github.writes()
+    );
     check_transcript();
 }

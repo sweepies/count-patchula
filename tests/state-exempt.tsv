@@ -23,7 +23,7 @@ maintenance-success	when lockfile maintenance last completed — a fact
 mise-ls-remote	refetched inside the one-hour freshness window
 nix-prefetch	refetched inside the one-hour freshness window
 osv-listing	refetched within the advisory freshness window (`http.advisoryFreshnessSecs`, default 3600 s; the window bounds how long a listing derived by an older build is served)
-quiet-run	the run's head, report hash and next-due instant — a stale hash fails toward a full run
+quiet-run	the run's head, report hash, next-due instant, input fingerprint and operator context (the Count's version among it) — facts about one computation, not a memo of code; anything that differs falls back to the rebuild
 receipts-prefix	names the prefix the receipts were saved under — a fact
 receipts-prefix-verified	that a walk of every branch found nothing of the Count's outside the prefix — a fact about GitHub, not derived bytes
 release-dates	a registry's answer about one immutable release (its date, or that it cannot be served) — a fact

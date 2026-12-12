@@ -43,8 +43,8 @@ server {
 | `http.goFreshnessSecs` | `Int` | `3600` | freshness floor for Go proxy lists and `@latest`; `0` uses upstream policy |
 | `http.advisoryFreshnessSecs` | `Int` | `3600` | freshness floor for OSV advisory listings; `0` asks OSV on every run |
 | `github.writeBurst` | `Int` | `12` | writes that go out unpaced before pacing to one a second, 1 to 19, so a minute holds at most `writeBurst` + 60 writes; a secondary-rate-limit answer paces writes at one a second for an hour |
-| `registries` | `Mapping<String, Registry>` | none | [private registry](/guide/sources/#private-registries) credentials, keyed by https URL prefix |
-| `lockfiles.cacheGiB` | `Int` | `20` | GiB of package caches [lockfile tools](/guide/lockfiles/#tool-caches) share between runs, 1 to 1000000; least recently used private partitions go first, `public` last |
+| `registries` | `Mapping<String, Registry>` | none | [private registry](/guide/private-registries/) credentials, keyed by https URL prefix |
+| `lockfiles.cacheGiB` | `Int` | `20` | GiB of package caches [lockfile tools](/internals/tools/#tool-caches) share between runs, 1 to 1000000; least recently used private partitions go first, `public` last |
 
 The server builds each installation's HTTP clients from `http` and its
 registry credentials, and rebuilds them when either changes. Its GitHub client
@@ -62,9 +62,9 @@ A `registries` key is an https URL prefix without a user, query or fragment.
 | `secret` | `Secret?` | `null` | required with `auth`, refused without it |
 | `secret.env` | `String?` | `null` | environment variable holding the secret |
 | `secret.file` | `String?` | `null` | file holding the secret |
-| `mirrorOf` | `String?` | `null` | a public registry's https URL prefix this entry [stands in for](/guide/sources/#mirrors) |
+| `mirrorOf` | `String?` | `null` | a public registry's https URL prefix this entry [stands in for](/guide/private-registries/#mirrors) |
 | `allowedInstallations` | `Listing<Int>` | all | server only: installations that may use the entry |
-| `tools` | `Boolean` | `false` | also give the credentials to [lockfile tools](/guide/lockfiles/#private-registries-in-lockfile-tools), which run repository and package code, so any repository the Count processes can read them; needs `auth`, not for a mirror, no other entry may sit under its prefix, and the prefix cannot hold `=` or `;` |
+| `tools` | `Boolean` | `false` | also give the credentials to [lockfile tools](/guide/private-registries/#private-registries-in-lockfile-tools), which run repository and package code, so any repository the Count processes can read them; needs `auth`, not for a mirror, no other entry may sit under its prefix, and the prefix cannot hold `=` or `;` |
 
 An entry needs `auth`, `mirrorOf` or both. Set exactly one of `secret.env` and
 `secret.file`. Trailing line breaks are dropped from either source. The
@@ -72,7 +72,7 @@ settings file names where a secret lives, never the secret.
 
 Versions found with credentials show like any others, in a public repository's
 dependency dashboard, pull requests and the server's [repository
-API](/guide/server/#repository-api). The API stores a private repository's run
+API](/server/api/). The API stores a private repository's run
 without them, so they do not appear if it later becomes public. Whether a
 lookup sent credentials, to an entry's own registry or through a mirror, from
 the network or the cache, is recorded as its requests are made, for every
@@ -93,9 +93,9 @@ source.
 | `reportsKept` | `Int` | `200` | reports `reportDirectory` keeps, 1 to 100000; the oldest are deleted after each new one |
 | `allowedInstallations` | `Listing<Int>` | any | installation IDs to serve |
 | `allowedRepositories` | `Listing<String>` | any | `owner/repo` names to serve, case-insensitive |
-| `advertise` | `Boolean` | `true` | hide the server's URL in PRs and the dashboard, so `patchula remote` can [discover it](/guide/server/#found-from-a-repository) |
+| `advertise` | `Boolean` | `true` | hide the server's URL in PRs and the dashboard, so `patchula remote` can [discover it](/server/remote/#found-from-a-repository) |
 | `publicUrl` | `String?` | `null` | the HTTPS URL to advertise; `null` uses the App's webhook URL without its `/webhook` path |
-| `publicApi` | `Boolean` | `true` | serve the [repository API](/guide/server/#repository-api), which shows anyone what the Count last saw of each public repository |
+| `publicApi` | `Boolean` | `true` | serve the [repository API](/server/api/), which shows anyone what the Count last saw of each public repository |
 
 `triggers` has `push`, `dashboard`, `pullRequestEdited`, `pullRequestClosed`,
 `installation` and `checks`, all `true` by default.

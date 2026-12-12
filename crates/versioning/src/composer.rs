@@ -6,8 +6,11 @@
 use super::*;
 use std::cmp::Ordering;
 
-/// Release numbers, stability rank and stability number.
-fn key(version: &str) -> Option<([u64; 4], u8, u64)> {
+/// A version's compare key: release numbers, stability rank and stability
+/// number.
+pub(super) type Key = ([u64; 4], u8, u64);
+
+fn key(version: &str) -> Option<Key> {
     let version = version.trim();
     let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
     let end = version
@@ -48,20 +51,34 @@ fn key(version: &str) -> Option<([u64; 4], u8, u64)> {
     Some((numbers, rank, number))
 }
 
-pub(super) fn order(a: &str, b: &str) -> Ordering {
-    match (key(a), key(b)) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        _ => a.cmp(b),
+/// A parsed version, ordered against a constraint's version text: by key
+/// when the text has one, otherwise as text.
+struct Current<'a> {
+    key: &'a Key,
+    text: &'a str,
+}
+impl Current<'_> {
+    fn order(&self, other: &str) -> Ordering {
+        match key(other) {
+            Some(other) => self.key.cmp(&other),
+            None => self.text.cmp(other),
+        }
     }
 }
 
 pub(super) fn parse(value: &str) -> Result<Parsed> {
-    let (numbers, rank, _) = key(value).ok_or_else(|| Error::Invalid(value.into()))?;
+    let key = key(value).ok_or_else(|| Error::Invalid(value.into()))?;
+    let (numbers, rank, _) = key;
     let mut version = Version::new(numbers[0], numbers[1], numbers[2]);
     if rank < 4 {
         version.pre = semver::Prerelease::new("pre").expect("static prerelease");
     }
-    Ok(Parsed(version, None, Some(value.trim().into())))
+    Ok(Parsed(
+        version,
+        None,
+        Some(value.trim().into()),
+        super::Keyed::Composer(key),
+    ))
 }
 
 fn precision(version: &str) -> usize {
@@ -91,15 +108,15 @@ fn bump(version: &str, index: usize) -> Option<String> {
     )
 }
 
-fn satisfies(clause: &str, current: &str) -> Result<bool> {
+fn satisfies(clause: &str, current: &Current<'_>) -> Result<bool> {
     let clause = clause.trim();
     let clause = clause.split('@').next().unwrap_or(clause).trim();
     let invalid = || Error::Invalid(clause.into());
     if clause == "*" || clause.is_empty() {
         return Ok(true);
     }
-    let at_least = |base: &str| order(current, base) != Ordering::Less;
-    let below = |upper: &str| order(current, upper) == Ordering::Less;
+    let at_least = |base: &str| current.order(base) != Ordering::Less;
+    let below = |upper: &str| current.order(upper) == Ordering::Less;
     if let Some(base) = clause.strip_prefix('^') {
         let (numbers, ..) = key(base).ok_or_else(invalid)?;
         let digits = precision(base);
@@ -124,7 +141,7 @@ fn satisfies(clause: &str, current: &str) -> Result<bool> {
         if let Some(base) = clause.strip_prefix(op) {
             let base = base.trim();
             key(base).ok_or_else(invalid)?;
-            let o = order(current, base);
+            let o = current.order(base);
             return Ok(match op {
                 ">=" => o != Ordering::Less,
                 "<=" => o != Ordering::Greater,
@@ -136,11 +153,14 @@ fn satisfies(clause: &str, current: &str) -> Result<bool> {
         }
     }
     key(clause).ok_or_else(invalid)?;
-    Ok(order(current, clause) == Ordering::Equal)
+    Ok(current.order(clause) == Ordering::Equal)
 }
 
 pub(super) fn matches(constraint: &str, version: &Parsed) -> Result<bool> {
-    let current = version.2.as_deref().expect("Composer parsed version");
+    let current = &Current {
+        key: version.composer().expect("Composer parsed version"),
+        text: version.2.as_deref().expect("Composer parsed version"),
+    };
     for alternative in constraint.split("||").flat_map(|a| a.split('|')) {
         let alternative = alternative.trim();
         // `1.0 - 2.0`: inclusive lower bound, upper bound up to its precision.
@@ -149,11 +169,11 @@ pub(super) fn matches(constraint: &str, version: &Parsed) -> Result<bool> {
                 .ok_or_else(|| Error::Invalid(alternative.into()))?;
             let full = precision(high) == 4;
             let below = if full {
-                order(current, high) != Ordering::Greater
+                current.order(high) != Ordering::Greater
             } else {
-                order(current, &upper) == Ordering::Less
+                current.order(&upper) == Ordering::Less
             };
-            if order(current, low) != Ordering::Less && below {
+            if current.order(low) != Ordering::Less && below {
                 return Ok(true);
             }
             continue;
@@ -247,6 +267,12 @@ pub(super) fn new_range(current: &str, target: &str, policy: VersionPolicy) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn order(a: &str, b: &str) -> Ordering {
+        match (key(a), key(b)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => a.cmp(b),
+        }
+    }
     #[test]
     fn composer_order_constraints_and_rewrites() {
         use Ordering::*;

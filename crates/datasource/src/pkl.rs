@@ -33,6 +33,7 @@ pub fn pkl_catalog(package: &PklPackage, releases: Catalog) -> Catalog {
             })
             .collect(),
         dist_tags: BTreeMap::new(),
+        ..Default::default()
     }
 }
 
@@ -98,7 +99,7 @@ impl Client {
                 match self.pkl_metadata(package, &release.version).await {
                     Ok(metadata) if metadata.version.as_deref() == Some(&release.version) => {
                         Ok(Some(Version {
-                            digest: Some(metadata.checksum),
+                            digest: Some(metadata.checksum.into()),
                             ..release
                         }))
                     }
@@ -111,11 +112,13 @@ impl Client {
             .try_collect()
             .await?;
         versions.extend(served.into_iter().flatten());
-        sort(&mut versions, scheme);
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(scheme);
+        Ok(catalog)
     }
 }
 
@@ -139,6 +142,7 @@ mod tests {
             })
             .collect(),
             dist_tags: BTreeMap::new(),
+            ..Default::default()
         };
         let package = PklPackage::parse("pkg.pkl-lang.org/pkl-pantry/pkl.toml").unwrap();
         let catalog = pkl_catalog(&package, releases);

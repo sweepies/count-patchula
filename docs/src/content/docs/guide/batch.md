@@ -2,27 +2,18 @@
 title: "Batching"
 description: "Collect reviewed updates into one batch pull request by ticking a checkbox, then merge them together."
 ---
-The batch PR lets a reviewer, human or agent, collect the updates it has judged
-safe into one pull request, then merge that.
+Collect reviewed updates in one PR per repository and base branch.
+The batch keeps the versions you reviewed.
 
 ## Adding an update
 
-Every update PR ends with an "add to the batch" checkbox, and every open
-update PR on the [dashboard](/guide/dashboard/) has one too. Tick either box,
-and on the next run (straight away under the [server](/guide/server/)) the
-Count moves the update into the repository's batch PR on `patchula/batch` and
-closes the original with a note in its body linking to the batch (no extra
-comment is posted). Being batched never counts as being closed by hand, so the
-update is not suppressed.
+Tick **add to the batch** on an eligible PR or its [dashboard](/guide/dashboard/)
+row. On the next run the Count moves it to `patchula/batch` and closes
+the original with a link to the batch. This closure doesn’t suppress updates.
 
-The batch keeps the version you reviewed. Each update PR records the targets it
-showed, and the batch uses those, not whatever was released since. A newer
-release opens as a fresh update PR once the batched one has closed; ticking that
-one replaces the dependency's item in the batch.
-
-Each PR is its own item. Groups that bump the same dependency to the same
-version on separate branches, such as one group per service in a monorepo, add
-one item each, and taking one out leaves the others in.
+A newer release can open a separate PR. Adding that PR replaces the
+previous target for the same item. Two groups on different branches remain
+separate items even if they propose the same version.
 
 ## How the batch is built
 

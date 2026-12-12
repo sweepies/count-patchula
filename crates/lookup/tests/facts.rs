@@ -36,9 +36,11 @@ fn catalog(values: &[&str]) -> Catalog {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -206,7 +208,7 @@ fn a_bundle_fix_takes_the_newest_flux_release_past_the_routine_wait() {
     dep.resolved = Some("v2.9.5".into());
     let mut catalog = catalog(&["v2.9.5", "v2.10.0", "v2.10.1", "v2.11.0-rc.1"]);
     for version in &mut catalog.versions {
-        version.published_at = Some("2025-12-31T23:00:00Z".into());
+        version.published_at = patchula_datasource::Published::parse("2025-12-31T23:00:00Z");
     }
     catalog.versions[3].prerelease = true;
     let eval = eval();

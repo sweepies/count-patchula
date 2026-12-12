@@ -53,8 +53,8 @@ pub struct Call {
 impl Call {
     /// The arguments after the pinned `mise`, when this is a lookup command.
     pub fn lookup(&self) -> Option<&[String]> {
-        match patchula_mise::bootstrap(&self.args) {
-            patchula_mise::Bootstrap::Exec(args) => Some(args),
+        match patchula_mise_run::bootstrap(&self.args) {
+            patchula_mise_run::Bootstrap::Exec(args) => Some(args),
             _ => None,
         }
     }
@@ -129,8 +129,8 @@ impl Executor for MiseReplay {
         Box::pin(async move {
             let call = snapshot(&spec);
             self.calls.lock().expect("calls lock").push(call.clone());
-            match patchula_mise::bootstrap(&call.args) {
-                patchula_mise::Bootstrap::Exec(args) => {
+            match patchula_mise_run::bootstrap(&call.args) {
+                patchula_mise_run::Bootstrap::Exec(args) => {
                     match self.runs.iter().find(|run| run.args == args) {
                         Some(Run {
                             result: Outcome::Output(value),
@@ -146,8 +146,8 @@ impl Executor for MiseReplay {
                         ))),
                     }
                 }
-                patchula_mise::Bootstrap::Install => Ok(Vec::new()),
-                patchula_mise::Bootstrap::Other => Err(Failure::Io(format!(
+                patchula_mise_run::Bootstrap::Install => Ok(Vec::new()),
+                patchula_mise_run::Bootstrap::Other => Err(Failure::Io(format!(
                     "unexpected mise command {:?}",
                     call.args
                 ))),

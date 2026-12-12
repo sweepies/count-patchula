@@ -28,10 +28,8 @@ impl Body {
     }
     /// Append `text`, cut to `room(cap)` on a char boundary.
     pub(crate) fn push(&mut self, text: &str, cap: usize) {
-        self.text.push_str(patchula_datasource::upstream::truncate(
-            text,
-            self.room(cap),
-        ));
+        self.text
+            .push_str(crate::text::truncate(text, self.room(cap)));
     }
     /// Append `text` whole out of the reserve, which the caller sized to
     /// hold it: what must never be cut, such as a closing block break.

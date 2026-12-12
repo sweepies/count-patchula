@@ -51,6 +51,7 @@ fn every_example_has_implemented_dispatch_for_the_twelve_repo_matrix() {
                     yanked: false,
                     prerelease: false,
                     unchecked: false,
+                    pending: false,
                     deprecated: false,
                 });
                 evaluator

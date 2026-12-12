@@ -42,9 +42,8 @@ async fn registry_flags_tags_and_sparse_layout_are_preserved() {
             .iter()
             .find(|v| v.version == "2.0.0")
             .unwrap()
-            .published_at
-            .as_deref(),
-        Some("2026-10-14T00:00:00Z")
+            .published_at,
+        patchula_datasource::Published::parse("2026-10-14T00:00:00Z")
     );
     assert!(
         npm.versions

@@ -29,14 +29,16 @@ fn catalog(values: &[&str]) -> Catalog {
             .map(|v| Version {
                 version: (*v).into(),
                 published_at: None,
-                digest: Some("a".repeat(40)),
+                digest: Some("a".repeat(40).into()),
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -255,9 +257,12 @@ fn equal_precedence_candidates_and_age_boundaries_are_order_independent() {
         .unwrap()
         .to_utc();
     let mut versions = catalog(&["1.0.1+a", "1.0.1+b", "1.0.2"]);
-    versions.versions[0].published_at = Some("2026-10-10T00:00:00Z".into());
-    versions.versions[1].published_at = Some("2026-10-10T00:00:00Z".into());
-    versions.versions[2].published_at = Some("2026-10-14T05:51:27Z".into());
+    versions.versions[0].published_at =
+        patchula_datasource::Published::parse("2026-10-10T00:00:00Z");
+    versions.versions[1].published_at =
+        patchula_datasource::Published::parse("2026-10-10T00:00:00Z");
+    versions.versions[2].published_at =
+        patchula_datasource::Published::parse("2026-10-14T05:51:27Z");
     for current in ["1.0.0", "^1.0.0", "latest"] {
         let mut dep = dependency("lib");
         dep.current = current.into();
@@ -295,7 +300,7 @@ fn action_digest_targets_resolve_the_new_commit_without_expanding_ref_precision(
     dep.current = "v2".into();
     dep.resolved = Some("v2".into());
     let mut versions = catalog(&["v2", "v2.1.0", "v2.2.0"]);
-    versions.versions[1].digest = Some("b".repeat(40));
+    versions.versions[1].digest = Some("b".repeat(40).into());
     for digest in [None, Some("b".repeat(40))] {
         dep.digest = digest;
         let p = eval
@@ -601,8 +606,10 @@ fn held_back_versions_share_the_normalized_proposal_identity() {
     let mut dep = dependency("plain");
     dep.extract = Some(r"^release-(?<version>.*)$".into());
     let mut versions = catalog(&["release-1.0.1", "release-1.0.2"]);
-    versions.versions[0].published_at = Some("2026-10-01T00:00:00Z".into());
-    versions.versions[1].published_at = Some("2026-10-15T00:00:00Z".into());
+    versions.versions[0].published_at =
+        patchula_datasource::Published::parse("2026-10-01T00:00:00Z");
+    versions.versions[1].published_at =
+        patchula_datasource::Published::parse("2026-10-15T00:00:00Z");
     let result = eval
         .evaluate_at(&dep, &versions, instant("2026-10-15T12:00:00Z"))
         .unwrap();
@@ -619,7 +626,7 @@ fn held_back_summarizes_newest_but_keeps_earliest_eligibility() {
         "2026-10-15T11:00:00Z",
         "2026-10-14T18:00:00Z",
     ]) {
-        v.published_at = Some(date.into());
+        v.published_at = patchula_datasource::Published::parse(date);
     }
     let result = eval
         .evaluate_at(
@@ -646,7 +653,7 @@ fn manual_age_override_selects_only_its_version_and_class_and_preserves_disabled
     let dep = dependency("plain");
     let mut versions = catalog(&["1.0.2", "1.0.3", "2.0.0"]);
     for version in &mut versions.versions {
-        version.published_at = Some("2026-10-15T11:00:00Z".into());
+        version.published_at = patchula_datasource::Published::parse("2026-10-15T11:00:00Z");
     }
     let now = instant("2026-10-15T12:00:00Z");
     let overrides = std::collections::BTreeSet::from([("1.0.2".into(), "patch".into())]);
@@ -691,7 +698,7 @@ fn release_age_falls_back_and_reports_eligibility_without_hiding_current() {
         "2026-10-15T13:00:00+01:00", // equivalent to now
         "2026-10-01T12:00:00Z",
     ]) {
-        v.published_at = Some(date.into());
+        v.published_at = patchula_datasource::Published::parse(date);
     }
     let result = eval
         .evaluate_at(&dependency("plain"), &versions, now)
@@ -742,7 +749,7 @@ fn missing_dates_all_held_and_rule_overrides_are_explicit() {
     let now = instant("2026-10-15T12:00:00Z");
     let mut versions = catalog(&["1.0.1", "1.0.2"]);
     for version in &mut versions.versions {
-        version.published_at = Some("2026-10-15T00:00:00Z".into());
+        version.published_at = patchula_datasource::Published::parse("2026-10-15T00:00:00Z");
     }
     let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     let result = eval
@@ -784,7 +791,8 @@ fn floating_targets_fall_back_and_existing_lock_pins_survive_age_gate() {
     dep.current = "latest".into();
     dep.resolved = None;
     let mut versions = catalog(&["1.0.0", "1.0.1"]);
-    versions.versions[1].published_at = Some("2026-10-15T11:00:00Z".into());
+    versions.versions[1].published_at =
+        patchula_datasource::Published::parse("2026-10-15T11:00:00Z");
     versions.dist_tags.insert("latest".into(), "1.0.1".into());
     let result = eval.evaluate_at(&dep, &versions, now).unwrap();
     assert_eq!(result.updates[0].new_value.as_deref(), Some("1.0.0"));
@@ -891,7 +899,8 @@ fn mise_current_versions_resolve_from_the_listing_without_proposal_filters() {
     ] {
         let dep = deps.iter().find(|d| d.name == name).unwrap();
         let mut catalog = catalog(&[listed]);
-        catalog.versions[0].published_at = Some("2099-01-01T00:00:00Z".into());
+        catalog.versions[0].published_at =
+            patchula_datasource::Published::parse("2099-01-01T00:00:00Z");
         catalog.versions[0].yanked = true;
         assert_eq!(
             eval.resolved_tool_version(dep, &catalog)
@@ -914,10 +923,10 @@ fn floating_action_aliases_resolve_by_commit_and_keep_comment_precision() {
     dep.resolved = Some("v2".into());
     dep.digest = Some("a".repeat(40));
     let mut versions = catalog(&["v2", "v2.0.1", "v2.4.2", "v2.4.3", "v3", "v3.2.1"]);
-    versions.versions[1].digest = Some("b".repeat(40));
-    versions.versions[3].digest = Some("c".repeat(40));
-    versions.versions[4].digest = Some("d".repeat(40));
-    versions.versions[5].digest = Some("d".repeat(40));
+    versions.versions[1].digest = Some("b".repeat(40).into());
+    versions.versions[3].digest = Some("c".repeat(40).into());
+    versions.versions[4].digest = Some("d".repeat(40).into());
+    versions.versions[5].digest = Some("d".repeat(40).into());
     assert_eq!(
         eval.resolved_current_version(&dep, &versions)
             .unwrap()
@@ -1172,7 +1181,8 @@ fn unlocked_composer_and_gem_ranges_classify_from_their_floor() {
 fn reference_data_is_fast_tracked_by_the_built_in_rule() {
     let eval = Evaluator::new(&config("defaults"), Default::default()).unwrap();
     let mut versions = catalog(&["2026.10.20"]);
-    versions.versions[0].published_at = Some("2026-10-22T11:00:00Z".into());
+    versions.versions[0].published_at =
+        patchula_datasource::Published::parse("2026-10-22T11:00:00Z");
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-22T12:00:00Z")
         .unwrap()
         .to_utc();
@@ -1332,14 +1342,16 @@ fn flake_inputs_get_digest_updates_after_the_release_age_wait() {
     let resolved = |digest: String| Catalog {
         versions: vec![Version {
             version: digest.clone(),
-            published_at: Some("2026-10-20T00:00:00Z".into()),
-            digest: Some(digest),
+            published_at: patchula_datasource::Published::parse("2026-10-20T00:00:00Z"),
+            digest: Some(digest.into()),
             deprecated: false,
             yanked: false,
             prerelease: false,
             unchecked: false,
+            pending: false,
         }],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let moved = resolved("2".repeat(40));
     let early = eval
@@ -1441,8 +1453,7 @@ fn image(digest: &str) -> Dependency {
         scheme: Scheme::Loose,
         form: EditForm::Image {
             syntax: Syntax::Bare,
-            digest_pointer: None,
-            digest_field: patchula_manager::DigestField::Existing,
+            digest: patchula_manager::DigestField::Reference,
             comment: false,
         },
         ..dependency("unused")
@@ -1609,7 +1620,7 @@ fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
         "2026-10-01T00:00:00Z",
         "2026-10-15T00:00:00Z",
     ]) {
-        release.published_at = Some(date.into());
+        release.published_at = patchula_datasource::Published::parse(date);
     }
     // 1.41.0 is still inside the wait, so the lock moves to 1.40.0.
     let result = eval
@@ -1626,12 +1637,13 @@ fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
     let mut later = releases.clone();
     later.versions.push(patchula_datasource::Version {
         version: "1.42.0".into(),
-        published_at: Some("2026-10-15T11:00:00Z".into()),
+        published_at: patchula_datasource::Published::parse("2026-10-15T11:00:00Z"),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     });
     let result = Evaluator::new(&filtered, Default::default())
         .unwrap()
@@ -1742,7 +1754,8 @@ fn cargo_pyproject_bundler_and_composer_preserve_by_default_and_the_rest_pin() {
         dep.current = current.into();
         dep.resolved = Some(locked.into());
         let mut releases = catalog(&[locked, newer]);
-        releases.versions[1].published_at = Some("2020-01-01T00:00:00Z".into());
+        releases.versions[1].published_at =
+            patchula_datasource::Published::parse("2020-01-01T00:00:00Z");
         let proposals = eval.propose(&dep, &releases).unwrap();
         assert_eq!(proposals.len(), 1, "{manager:?}");
         assert_eq!(
@@ -1998,6 +2011,7 @@ fn a_tagged_action_with_a_short_tag_resolves_through_its_commit_digest() {
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let cat = Catalog {
         versions: vec![
@@ -2006,6 +2020,7 @@ fn a_tagged_action_with_a_short_tag_resolves_through_its_commit_digest() {
             version("v1.9.9", "other"),
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     assert_eq!(
         eval.resolved_current_version(&dep, &cat)
@@ -2031,7 +2046,7 @@ fn cooled(hours: u32) -> Dependency {
 }
 fn dated(catalog: &mut Catalog, dates: &[&str]) {
     for (version, date) in catalog.versions.iter_mut().zip(dates) {
-        version.published_at = Some((*date).into());
+        version.published_at = patchula_datasource::Published::parse(date);
     }
 }
 
@@ -2220,15 +2235,12 @@ fn broken_current_rule() -> (Evaluator, Dependency) {
 fn a_rule_error_is_the_wait_error_never_a_wait_of_zero() {
     let (eval, dep) = broken_current_rule();
     assert!(eval.catalog_wait_hours(&dep).is_err());
-    assert!(
-        eval.lockfile_wait_hours(std::slice::from_ref(&dep))
-            .is_err()
-    );
+    assert!(eval.lockfile_wait_hours(&[&dep]).is_err());
     assert!(eval.routine_wait_hours(&dep, Update::Minor).is_err());
     assert!(eval.security_wait_hours(&dep, Update::Minor).is_err());
     // Lockfile maintenance's wait has no error from a dependency outside
     // crates.io.
-    assert_eq!(eval.lockfile_wait_hours(&[dependency("left-pad")]), Ok(0));
+    assert_eq!(eval.lockfile_wait_hours(&[&dependency("left-pad")]), Ok(0));
 }
 
 /// The versions `permitted` lets through for `dep` on `releases`, sorted,
@@ -2327,7 +2339,8 @@ fn an_unchecked_release_waits_instead_of_skipping_the_release_age_wait() {
     dep.current = "1.0.0".into();
     dep.resolved = Some("1.0.0".into());
     let mut releases = catalog(&["1.0.0", "1.0.1", "1.0.2"]);
-    releases.versions[1].published_at = Some("2026-01-01T00:00:00Z".into());
+    releases.versions[1].published_at =
+        patchula_datasource::Published::parse("2026-01-01T00:00:00Z");
     releases.versions[2].unchecked = true;
     let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
     let evaluation = eval
@@ -2368,12 +2381,13 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
     let now: chrono::DateTime<chrono::Utc> = "2026-11-24T00:00:00Z".parse().unwrap();
     let dated = |version: &str, published: &str| Version {
         version: version.into(),
-        published_at: Some(published.into()),
+        published_at: patchula_datasource::Published::parse(published),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let go = |current: &str| {
         let mut dep = dependency("example.com/mod");
@@ -2428,6 +2442,7 @@ fn candidate_scoped_dating_evaluates_like_a_fully_dated_catalog() {
         let full = Catalog {
             versions: releases.iter().rev().map(|(v, at)| dated(v, at)).collect(),
             dist_tags: Default::default(),
+            ..Default::default()
         };
         let mut scoped = full.clone();
         for version in &mut scoped.versions {
@@ -2768,4 +2783,183 @@ fn a_hyphenated_docker_counter_moves_to_the_next_then_the_release() {
         ),
         ["Patch 1.0"]
     );
+}
+
+/// A catalog its source sorted newest first is read only down to the
+/// baseline, and the evaluation is the one reading every release gives:
+/// the same proposals, holds, refusals and rejected releases.
+#[test]
+fn sorted_catalogs_stop_at_the_baseline_and_evaluate_as_a_full_read() {
+    use patchula_versioning::Ecosystem;
+    let now: chrono::DateTime<chrono::Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
+    let release = |text: &str, days: i64, yanked: bool, deprecated: bool| Version {
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::days(days),
+        ),
+        yanked,
+        deprecated,
+        ..Version::new(text.into())
+    };
+    let npm = [
+        ("0.1.0", 900, true, false),
+        ("0.9.0", 800, false, false),
+        ("1.0.0", 700, false, false),
+        ("1.1.0", 650, false, true),
+        ("1.2.0", 600, false, false),
+        ("1.2.3", 500, false, false),
+        ("1.3.0-rc.1", 400, false, false),
+        ("1.3.0", 390, false, false),
+        ("1.4.0", 300, true, false),
+        ("1.5.0", 200, false, true),
+        ("2.0.0-beta.1", 100, false, false),
+        ("2.0.0", 90, false, false),
+        ("2.1.0", 1, false, false),
+        ("3.0.0", 2, false, false),
+        ("latest-build", 5, false, false),
+    ];
+    let maven = [
+        ("1.0", 900, false, false),
+        ("1.1", 800, false, false),
+        ("1.1-jre", 800, false, false),
+        ("2.0-rc1", 500, false, false),
+        ("2.0", 400, false, false),
+        ("2.1-android", 300, false, false),
+        ("2.1", 300, false, false),
+        ("2.2", 1, false, false),
+        ("3.0-SNAPSHOT", 10, false, false),
+        ("junk", 10, false, false),
+    ];
+    let pep440 = [
+        ("0.9", 900, true, false),
+        ("1.0", 800, false, false),
+        ("1.0.post1", 700, false, false),
+        ("1.1rc1", 600, false, false),
+        ("1.1", 500, false, false),
+        ("1.2", 400, true, false),
+        ("2.0", 1, false, false),
+    ];
+    type Case<'a> = (
+        Manager,
+        Source,
+        Scheme,
+        Ecosystem,
+        &'a [(&'a str, i64, bool, bool)],
+        &'a [(&'a str, Option<&'a str>)],
+    );
+    let cases: [Case<'_>; 3] = [
+        (
+            Manager::Npm,
+            Source::Npm,
+            Scheme::Semver,
+            Ecosystem::Npm,
+            &npm,
+            &[
+                ("1.2.3", None),
+                ("1.2.3", Some("1.2.3")),
+                ("1.0.0", Some("1.2.3")),
+                ("^1.2.0", Some("1.2.3")),
+                ("^1.2.0", None),
+                ("1.4.0", None),
+                ("1.3.0-rc.1", None),
+                ("0.0.1", None),
+                ("3.0.0", None),
+            ],
+        ),
+        (
+            Manager::Maven,
+            Source::Maven,
+            Scheme::Maven,
+            Ecosystem::Maven,
+            &maven,
+            &[
+                ("1.1", None),
+                ("1.1-jre", None),
+                ("2.0-rc1", None),
+                ("[1.0,2.0)", None),
+                ("2.2", None),
+            ],
+        ),
+        (
+            Manager::Pyproject,
+            Source::Pypi,
+            Scheme::Pep440,
+            Ecosystem::Pep440,
+            &pep440,
+            &[("==1.0", Some("1.0")), ("1.1rc1", None), (">=1.0", None)],
+        ),
+    ];
+    for wait_hours in [0, 72] {
+        let mut cfg = config("benchmark-public");
+        cfg.defaults.wait_hours = wait_hours;
+        let eval = Evaluator::new(&cfg, Default::default()).unwrap();
+        for (manager, source, scheme, ecosystem, releases, currents) in cases {
+            let mut sorted = Catalog {
+                versions: releases
+                    .iter()
+                    .map(|(text, days, yanked, deprecated)| {
+                        release(text, *days, *yanked, *deprecated)
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            sorted.sort(ecosystem);
+            assert_eq!(sorted.sorted.scheme(), Some(ecosystem));
+            // The same releases in the same order, with nothing vouching
+            // for it: every release is read.
+            let unmarked = Catalog {
+                versions: sorted.versions.clone(),
+                ..Default::default()
+            };
+            for (current, resolved) in currents {
+                let mut dep = dependency("lib");
+                dep.manager = manager;
+                dep.kind = DependencyKind::Production;
+                dep.source = source;
+                dep.scheme = scheme;
+                dep.current = (*current).into();
+                dep.resolved = resolved.map(Into::into);
+                let read = |catalog: &Catalog| {
+                    eval.evaluate_at(&dep, catalog, now).map(|evaluation| {
+                        format!(
+                            "{:?}",
+                            (
+                                evaluation.updates,
+                                evaluation.held_back,
+                                evaluation.not_proposed,
+                                evaluation.resolved_current,
+                                evaluation.lookup_evidence,
+                            )
+                        )
+                    })
+                };
+                assert_eq!(
+                    read(&sorted),
+                    read(&unmarked),
+                    "{ecosystem:?} {current} {resolved:?} wait {wait_hours}"
+                );
+            }
+        }
+    }
+    // The pass does stop: a release no sorted catalog could hold after the
+    // baseline goes unread, where a full read finds it.
+    let eval = Evaluator::new(&config("benchmark-public"), Default::default()).unwrap();
+    let mut dep = dependency("lib");
+    dep.current = "1.2.3".into();
+    dep.resolved = Some("1.2.3".into());
+    let mut sorted = catalog(&["1.0.0", "1.2.3", "1.3.0"]);
+    sorted.sort(Ecosystem::Npm);
+    sorted.versions.push(Version::new("9.0.0".into()));
+    let newest = |catalog: &Catalog| {
+        eval.evaluate_at(&dep, catalog, now)
+            .unwrap()
+            .updates
+            .iter()
+            .any(|p| p.new_version.as_deref() == Some("9.0.0"))
+    };
+    assert!(!newest(&sorted));
+    let unmarked = Catalog {
+        versions: sorted.versions.clone(),
+        ..Default::default()
+    };
+    assert!(newest(&unmarked));
 }

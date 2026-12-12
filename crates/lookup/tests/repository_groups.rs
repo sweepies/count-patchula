@@ -89,9 +89,11 @@ fn catalog(versions: &[&str]) -> Catalog {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     }
 }
 /// The group of `dep`'s minor update.

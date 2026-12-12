@@ -1,8 +1,43 @@
-//! Policy-bounded catalog views. Evaluation and mutable digests stay fresh.
+//! Catalog lookups and their policy-bounded views. Evaluation and mutable
+//! digests stay fresh.
 use super::*;
 use chrono::{DateTime, SecondsFormat, Utc};
 use patchula_datasource::Catalog;
 use patchula_report::CatalogEvidence;
+
+/// A catalog: whether the versions host may stand in, the package, and whom
+/// a mise listing is made for (`Run` for every other source).
+pub(crate) type LookupKey = (bool, PackageId, MiseAccess);
+/// The repository each scoped mise key is looked up for: one that asked for
+/// it. A `Public` key's token is scoped to it, so it is never the repository
+/// the tool is released from.
+pub(crate) type MiseVias = BTreeMap<LookupKey, MiseRepository>;
+/// The versions each key's lookup describes; a key without an entry
+/// describes every version.
+pub(crate) type CatalogCandidates = BTreeMap<LookupKey, patchula_datasource::Candidates>;
+pub(crate) type Catalogs = BTreeMap<LookupKey, std::result::Result<Catalog, Failure>>;
+/// What each key's catalog lookup sent.
+type Sends = BTreeMap<LookupKey, patchula_http::Sent>;
+/// Whether `key` is a forge tag catalog: a tag listing followed by serial
+/// date pages, the longest chain in the lookup stage. These run in their own
+/// fan-out beside the registry reads, so they start with the stage instead
+/// of queueing behind hundreds of single-request reads on other hosts, and
+/// a batch with many of them never holds registry reads back either.
+fn chained((_, id, _): &LookupKey) -> bool {
+    matches!(
+        id.source,
+        Source::GithubTags | Source::GithubReleases | Source::ForgeTags
+    )
+}
+
+/// Whether `key` is a mise listing: a run of the pinned mise, which a cold
+/// tool store installs first. Those runs share the mise lookup's few slots,
+/// so they too get a fan-out of their own and start with the stage: in the
+/// shared one they would wait behind every key that sorts before `mise`,
+/// such as hundreds of Go modules, and finish after them.
+fn listed_by_mise((_, id, _): &LookupKey) -> bool {
+    id.source == Source::Mise
+}
 
 /// Saved catalogs read at once while deciding what to refetch.
 const READ_FAN_OUT: usize = 4;
@@ -55,14 +90,15 @@ pub(crate) enum CatalogAccess {
 }
 impl State for Saved<'_> {
     const NAMESPACE: &'static str = "catalog";
-    const VERSION: u32 = 90;
+    const VERSION: u32 = 109;
     // Code-versioned: the view is datasource output decoded into `Catalog`;
     // a stale-but-decodable view from a release whose transforms moved is
     // worse than a miss.
     const CODE_VERSIONED: bool = true;
     // An image's view can list hundreds of thousands of tags, tens of
-    // megabytes of JSON.
+    // megabytes of JSON; postcard reads and writes it faster.
     const COMPRESSED: bool = true;
+    const BINARY: bool = true;
     type Scope = CatalogScope;
 }
 pub(super) type Evidence = BTreeMap<LookupKey, CatalogEvidence>;
@@ -288,7 +324,7 @@ impl Engine {
                 .map(|(key, _)| key.clone()),
         );
         let stored = self
-            .store_views(&fetched, sends, candidates, now, false)
+            .store_views(&mut fetched, sends, candidates, now, false)
             .await?;
         for key in &stored.read {
             aged.observed.insert(key.clone(), now.timestamp_millis());
@@ -351,17 +387,27 @@ impl Engine {
     /// lookup sent allows, described by `candidates`. `public_only` stores
     /// only public ones, for a reader that must never write a scoped view.
     /// Returns the keys read fresh, those stored and those stored public.
+    ///
+    /// Each catalog first drops the releases its candidates never read
+    /// ([`patchula_datasource::Candidates::prune`]), in place: the run reads
+    /// the catalog as a later run reads its view, so both hash the same
+    /// content.
     pub(super) async fn store_views(
         &self,
-        fetched: &Catalogs,
+        fetched: &mut Catalogs,
         mut sends: Sends,
         candidates: &CatalogCandidates,
         now: DateTime<Utc>,
         public_only: bool,
     ) -> Result<StoredViews> {
+        for (key, result) in fetched.iter_mut() {
+            if let (Ok(catalog), Some(candidates)) = (result, candidates.get(key)) {
+                candidates.prune(catalog);
+            }
+        }
         let mut stored = StoredViews::default();
         let mut views = Vec::new();
-        for (key, result) in fetched {
+        for (key, result) in &*fetched {
             if let Ok(catalog) = result {
                 // Quota fallbacks may expose an older registry snapshot. Never
                 // reset its age by promoting it into a newly fetched view.
@@ -437,6 +483,270 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The catalog for `key`, and what the requests made for it sent.
+    async fn lookup_key(
+        sources: &Sources,
+        key: &LookupKey,
+        vias: &MiseVias,
+        candidates: &CatalogCandidates,
+    ) -> (
+        std::result::Result<patchula_datasource::Catalog, Failure>,
+        patchula_http::Sent,
+    ) {
+        let (result, sent) =
+            // Boxed: lookups are large futures, and the run holds many.
+            patchula_http::tracked(Box::pin(
+                sources
+                    .clone()
+                    .with_versions_host(key.0)
+                    .with_mise_access(key.2.clone(), vias.get(key).cloned())
+                    .with_candidates(candidates.get(key).cloned().unwrap_or_default())
+                    .lookup(&key.1),
+            ))
+            .await;
+        (result.map_err(Failure::from), sent)
+    }
+    /// The catalogs for `keys`, and what each key's lookup sent. A Pkl
+    /// package's catalog is its repository's release catalog narrowed to
+    /// its own tags, so each repository is fetched once, in the release
+    /// batches, however many of its packages the run holds:
+    /// `apple/pkl-pantry` publishes dozens. A pinned Pkl key (see
+    /// [`patchula_config::pkl_pinned_name`]) finds its repository through
+    /// its declared version's metadata when its name does not give it, and
+    /// keeps only the releases its host serves, each with its checksum.
+    pub(super) async fn catalogs(
+        &self,
+        keys: BTreeSet<LookupKey>,
+        sources: &Sources,
+        vias: &MiseVias,
+        candidates: &CatalogCandidates,
+    ) -> (Catalogs, Sends) {
+        /// Pkl metadata lookups run this many at once.
+        const PKL_FAN_OUT: usize = 32;
+        let (pkl, mut keys): (BTreeSet<_>, BTreeSet<_>) = keys
+            .into_iter()
+            // A Pkl key with a registry (a templated extractor can attach
+            // one) is no public repository's: it goes to the client, which
+            // refuses it, and is never read from public GitHub.
+            .partition(|(_, id, _)| id.source == Source::Pkl && id.is_public());
+        let merge = |into: &mut patchula_http::Sent, sent: &patchula_http::Sent| {
+            into.credentials |= sent.credentials;
+            into.urls.extend(sent.urls.iter().cloned());
+        };
+        // Each key's package, the version a pinned key starts from, and its
+        // release stream, with what finding the stream sent.
+        let streams = stream::iter(pkl)
+            .map(|key| async move {
+                let (package, declared) = match patchula_config::pkl_pinned(&key.1.name) {
+                    Some((package, version)) => (package.to_owned(), Some(version.to_owned())),
+                    None => (key.1.name.clone(), None),
+                };
+                let (stream, sent) = match (PklPackage::parse(&package), &declared) {
+                    (Some(stream), _) => (Ok(stream), patchula_http::Sent::default()),
+                    (None, Some(version)) => {
+                        let (stream, sent) = patchula_http::tracked(Box::pin(
+                            sources.pkl_released(&package, version),
+                        ))
+                        .await;
+                        (stream.map_err(Failure::from), sent)
+                    }
+                    (None, None) => (
+                        Err(Failure::from(patchula_datasource::Error::Invalid)),
+                        patchula_http::Sent::default(),
+                    ),
+                };
+                (key, package, declared, stream, sent)
+            })
+            .buffer_unordered(PKL_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await;
+        // Repository keys only Pkl packages asked for, dropped from the answer.
+        let mut borrowed = BTreeSet::new();
+        let packages: Vec<_> = streams
+            .into_iter()
+            .map(|(key, package, declared, stream, sent)| {
+                let stream = stream.map(|stream| {
+                    let repository = (
+                        key.0,
+                        PackageId::public(Source::GithubReleases, &stream.repository),
+                        MiseAccess::Run,
+                    );
+                    if keys.insert(repository.clone()) {
+                        borrowed.insert(repository.clone());
+                    }
+                    (repository, stream)
+                });
+                (key, package, declared, stream, sent)
+            })
+            .collect();
+        let (mut results, mut sends) = self.fetch_catalogs(keys, sources, vias, candidates).await;
+        // A borrowed repository's fetch stands in for its packages' progress.
+        self.progress
+            .advance(packages.len().saturating_sub(borrowed.len()));
+        let (fetched, sent_for) = (&results, &sends);
+        let derived = stream::iter(packages)
+            .map(|(key, package, declared, stream, mut sent)| async move {
+                let narrowed = stream.and_then(|(repository, stream)| {
+                    if let Some(fetch) = sent_for.get(&repository) {
+                        merge(&mut sent, fetch);
+                    }
+                    match fetched.get(&repository) {
+                        Some(Ok(releases)) => {
+                            Ok(patchula_datasource::pkl_catalog(&stream, releases.clone()))
+                        }
+                        Some(Err(failure)) => Err(failure.clone()),
+                        None => Err(Failure::from(patchula_datasource::Error::Invalid)),
+                    }
+                });
+                let result = match (narrowed, declared) {
+                    (Ok(releases), Some(declared)) => {
+                        let client = sources
+                            .clone()
+                            .with_candidates(candidates.get(&key).cloned().unwrap_or_default());
+                        let (served, checked) = patchula_http::tracked(Box::pin(
+                            client.pkl_served(&package, &declared, releases),
+                        ))
+                        .await;
+                        merge(&mut sent, &checked);
+                        served.map_err(Failure::from)
+                    }
+                    (narrowed, _) => narrowed,
+                };
+                (key, result, sent)
+            })
+            .buffer_unordered(PKL_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await;
+        for (key, result, sent) in derived {
+            sends.insert(key.clone(), sent);
+            results.insert(key, result);
+        }
+        for repository in &borrowed {
+            results.remove(repository);
+            sends.remove(repository);
+        }
+        (results, sends)
+    }
+    /// The catalogs for `keys` as their sources answer, and what each key's
+    /// lookup sent.
+    async fn fetch_catalogs(
+        &self,
+        keys: BTreeSet<LookupKey>,
+        sources: &Sources,
+        vias: &MiseVias,
+        candidates: &CatalogCandidates,
+    ) -> (Catalogs, Sends) {
+        /// Packages one release-catalog batch asks for.
+        const RELEASES_PER_BATCH: usize = 16;
+        /// Concurrent release-catalog batch reads.
+        const RELEASES_FAN_OUT: usize = 16;
+        /// Concurrent per-package lookups inside a failed batch.
+        const FALLBACK_FAN_OUT: usize = 16;
+        /// Independent catalog lookups run this many at once.
+        const LOOKUP_FAN_OUT: usize = 100;
+        /// Forge tag catalogs run this many at once, beside the others:
+        /// enough to keep a forge's request slots busy while chains wait on
+        /// their date pages.
+        const CHAIN_FAN_OUT: usize = 32;
+        /// mise listings run this many at once, beside the others.
+        const MISE_FAN_OUT: usize = 8;
+        let (releases, others): (Vec<_>, Vec<_>) = keys
+            .into_iter()
+            .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
+        let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
+        let (listings, others): (Vec<_>, Vec<_>) = others.into_iter().partition(listed_by_mise);
+        let mut groups = Vec::new();
+        for enabled in [true, false] {
+            let packages: Vec<_> = releases
+                .iter()
+                .filter(|(host, _, _)| *host == enabled)
+                .map(|(_, id, _)| id.name.clone())
+                .collect();
+            groups.extend(
+                packages
+                    .chunks(RELEASES_PER_BATCH)
+                    .map(|chunk| (enabled, chunk.to_vec())),
+            );
+        }
+        let batched = stream::iter(groups)
+            .map(|(enabled, packages)| async move {
+                let client = sources.clone().with_versions_host(enabled);
+                let count = packages.len();
+                let (batch, sent) =
+                    patchula_http::tracked(Box::pin(client.release_catalogs(&packages))).await;
+                let catalogs: Vec<(
+                    LookupKey,
+                    (std::result::Result<_, Failure>, patchula_http::Sent),
+                )> = match batch {
+                    Ok(results) => results
+                        .into_iter()
+                        .map(|(package, result)| {
+                            (
+                                (
+                                    enabled,
+                                    PackageId::public(Source::GithubReleases, package),
+                                    MiseAccess::Run,
+                                ),
+                                (result.map_err(Failure::from), sent.clone()),
+                            )
+                        })
+                        .collect(),
+                    Err(_) => {
+                        stream::iter(packages)
+                            .map(|package| async move {
+                                let key = (
+                                    enabled,
+                                    PackageId::public(Source::GithubReleases, package),
+                                    MiseAccess::Run,
+                                );
+                                let result =
+                                    Self::lookup_key(sources, &key, vias, candidates).await;
+                                (key, result)
+                            })
+                            .buffer_unordered(FALLBACK_FAN_OUT)
+                            .collect()
+                            .await
+                    }
+                };
+                self.progress.advance(count);
+                catalogs
+            })
+            .buffer_unordered(RELEASES_FAN_OUT)
+            .collect::<Vec<_>>();
+        let lookup = |key: LookupKey| async move {
+            let result = Self::lookup_key(sources, &key, vias, candidates).await;
+            self.progress.advance(1);
+            (key, result)
+        };
+        let chains = stream::iter(chains)
+            .map(lookup)
+            .buffer_unordered(CHAIN_FAN_OUT)
+            .collect::<Vec<_>>();
+        let listings = stream::iter(listings)
+            .map(lookup)
+            .buffer_unordered(MISE_FAN_OUT)
+            .collect::<Vec<_>>();
+        let others = stream::iter(others)
+            .map(lookup)
+            .buffer_unordered(LOOKUP_FAN_OUT)
+            .collect::<Vec<_>>();
+        let (groups, chains, listings, others) = tokio::join!(batched, chains, listings, others);
+        let mut results = Catalogs::new();
+        let mut sends = Sends::new();
+        for (key, (result, sent)) in chains
+            .into_iter()
+            .chain(listings)
+            .chain(others)
+            .chain(groups.into_iter().flatten())
+        {
+            sends.insert(key.clone(), sent);
+            results.insert(key, result);
+        }
+        (results, sends)
+    }
+}
+
 /// What [`Engine::age_catalogs`] found.
 #[derive(Default)]
 pub(super) struct Aged {
@@ -464,167 +774,6 @@ impl Saved<'_> {
     /// The versions the view's lookup described.
     pub(super) fn candidates(&self) -> &patchula_datasource::Candidates {
         &self.candidates
-    }
-}
-
-#[derive(Default, Serialize, Deserialize)]
-pub(crate) struct Controls {
-    branches: BTreeMap<String, BTreeSet<String>>,
-    targets: BTreeMap<String, BTreeSet<String>>,
-}
-impl State for Controls {
-    const NAMESPACE: &'static str = "catalog-controls";
-    const VERSION: u32 = 90;
-    // Code-versioned: the stored keys come from `identity` and `plan`
-    // code, and a key written by older code that no longer matches its
-    // dependency quietly un-retries a ticked box.
-    const CODE_VERSIONED: bool = true;
-    type Scope = CredentialScope;
-}
-impl Engine {
-    /// Whether each dependency is under a manual retry this run: the
-    /// dashboard controls' retry box, a recheck, a ticked branch box, or a
-    /// create/recreate whose saved controls name it. Parallel to
-    /// `repo.dependencies`.
-    pub(super) async fn retried(&self, repo: &Work) -> Result<Vec<bool>> {
-        let controls = &repo.controls;
-        let mut dependencies = BTreeSet::new();
-        let mut all = controls.recheck;
-        if !controls.branches.is_empty()
-            || !controls.create.is_empty()
-            || !controls.recreate.is_empty()
-        {
-            let saved = self
-                .cache
-                .state::<Controls>(&self.credential_scope(&repo.report.repository))
-                .await?;
-            if let Some(saved) = saved {
-                for (name, entries) in controls
-                    .branches
-                    .iter()
-                    .map(|name| (name, &saved.branches))
-                    .chain(
-                        controls
-                            .create
-                            .iter()
-                            .chain(&controls.recreate)
-                            .map(|name| (name, &saved.targets)),
-                    )
-                {
-                    if let Some(keys) = entries.get(name) {
-                        if keys.iter().any(|key| {
-                            !repo
-                                .dependencies
-                                .iter()
-                                .any(|dep| patchula_update::identity::extracted_key(dep) == *key)
-                        }) {
-                            all = true;
-                        }
-                        dependencies.extend(keys.iter().cloned());
-                    } else {
-                        all = true;
-                    }
-                }
-            } else {
-                all = true;
-            }
-        }
-        Ok(repo
-            .dependencies
-            .iter()
-            .map(|dep| {
-                all || dependencies.contains(&patchula_update::identity::extracted_key(dep))
-                    || controls
-                        .retry
-                        .contains(&patchula_update::identity::extracted_retry_key(dep))
-            })
-            .collect())
-    }
-    pub(super) async fn save_catalog_controls(
-        &self,
-        work: &[Work],
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        for repo in work {
-            let Some(config) = &repo.config else { continue };
-            if repo.report.status != Status::Complete {
-                continue;
-            }
-            let since = self.last_run(&repo.report.repository).await?;
-            let dependencies: Vec<Dependency> = repo
-                .dependencies
-                .iter()
-                .map(|dep| dep.dependency.clone())
-                .collect();
-            // A plan error keeps the plan-derived controls the last run saved:
-            // an empty set would quietly un-retry every ticked box on the
-            // next run. This run's held-back targets are saved either way.
-            let (mut controls, plans) = match patchula_update::plan(
-                &repo.report,
-                config,
-                &dependencies,
-                &repo.snapshot,
-                false,
-                since,
-                now,
-            ) {
-                Ok(plans) => (Controls::default(), plans),
-                Err(error) => {
-                    tracing::warn!(target: "patchula_engine", repository = %repo.report.repository,
-                        %error, "the plan failed; the saved branch controls stand");
-                    let saved = self
-                        .cache
-                        .state::<Controls>(&self.credential_scope(&repo.report.repository))
-                        .await?
-                        .unwrap_or_default();
-                    (saved, Vec::new())
-                }
-            };
-            for plan in plans {
-                let dependencies: BTreeSet<_> = plan
-                    .changes()
-                    .iter()
-                    .flat_map(|change| {
-                        repo.dependencies
-                            .iter()
-                            .filter(move |dep| {
-                                change.touches(
-                                    &dep.file,
-                                    dep.source,
-                                    &dep.package,
-                                    dep.registry.as_ref().map(|r| r.recorded()),
-                                )
-                            })
-                            .map(|dep| patchula_update::identity::extracted_key(dep))
-                    })
-                    .collect();
-                controls
-                    .branches
-                    .insert(plan.action().branch.clone(), dependencies.clone());
-                controls.targets.insert(plan.update_key(), dependencies);
-            }
-            for file in &repo.report.package_files {
-                for dep in &file.dependencies {
-                    for held in dep
-                        .metadata
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|meta| &meta.held_back)
-                    {
-                        let key = patchula_update::identity::dependency_key(&file.path, dep);
-                        for (.., target) in crate::held_targets(&key, held) {
-                            controls
-                                .targets
-                                .insert(target, BTreeSet::from([key.clone()]));
-                        }
-                    }
-                }
-            }
-            self.cache
-                .set_state(&self.credential_scope(&repo.report.repository), &controls)
-                .await?;
-        }
-        Ok(())
     }
 }
 

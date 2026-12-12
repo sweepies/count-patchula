@@ -4,7 +4,7 @@
 use patchula_cache::Cache;
 use patchula_datasource::Client;
 use patchula_http::{Exchange, Response, Transport};
-use patchula_mise::{Binary, Lookup};
+use patchula_mise_run::{Binary, Lookup};
 use patchula_testkit::MiseReplay;
 use patchula_words::Source;
 use std::{path::Path, sync::Arc};
@@ -21,7 +21,7 @@ impl Transport for Npm {
             Ok(Response {
                 status: reqwest::StatusCode::OK,
                 headers: reqwest::header::HeaderMap::default(),
-                body: br#"{"repository":{"type":"git","url":"git+https://github.com/prettier/prettier.git"}}"#.to_vec(),
+                body: br#"{"repository":{"type":"git","url":"git+https://github.com/prettier/prettier.git"}}"#.to_vec().into(),
                 stale: None,
             })
         })

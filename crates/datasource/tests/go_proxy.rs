@@ -63,16 +63,13 @@ impl Transport for Proxy {
                 )]
                 .into_iter()
                 .collect(),
-                body: body.into_bytes(),
+                body: body.into_bytes().into(),
                 stale: None,
             })
         })
     }
 }
-async fn lookup(proxy: &Arc<Proxy>, cache: &Cache) -> Catalog {
-    lookup_for(proxy, cache, Candidates::all()).await
-}
-async fn lookup_for(proxy: &Arc<Proxy>, cache: &Cache, candidates: Candidates) -> Catalog {
+fn client(proxy: &Arc<Proxy>, cache: &Cache, candidates: Candidates) -> Client {
     let github = patchula_github::Client::with_transport(
         "offline",
         cache.clone(),
@@ -87,12 +84,26 @@ async fn lookup_for(proxy: &Arc<Proxy>, cache: &Cache, candidates: Candidates) -
     )
     .with_versions_host(false)
     .with_candidates(candidates)
-    .lookup(&patchula_config::PackageId::public(
-        Source::Go,
-        "example.com/mod",
-    ))
-    .await
-    .unwrap()
+}
+fn id() -> patchula_config::PackageId {
+    patchula_config::PackageId::public(Source::Go, "example.com/mod")
+}
+async fn lookup(proxy: &Arc<Proxy>, cache: &Cache) -> Catalog {
+    lookup_for(proxy, cache, Candidates::all()).await
+}
+async fn lookup_for(proxy: &Arc<Proxy>, cache: &Cache, candidates: Candidates) -> Catalog {
+    client(proxy, cache, candidates)
+        .lookup(&id())
+        .await
+        .unwrap()
+}
+/// `catalog` with `wanted` dated, and whether a request failed.
+async fn date(proxy: &Arc<Proxy>, cache: &Cache, catalog: &mut Catalog, wanted: &[&str]) -> bool {
+    let wanted = wanted.iter().map(|v| (*v).to_owned()).collect();
+    client(proxy, cache, Candidates::all())
+        .date_pending(&id(), catalog, &wanted)
+        .await
+        .unwrap()
 }
 fn version<'a>(catalog: &'a Catalog, version: &str) -> &'a patchula_datasource::Version {
     catalog
@@ -101,115 +112,104 @@ fn version<'a>(catalog: &'a Catalog, version: &str) -> &'a patchula_datasource::
         .find(|v| v.version == version)
         .unwrap_or_else(|| panic!("{version} is listed"))
 }
-
-/// Every listed version is dated once, however many there are; versions
-/// the proxy cannot describe are dropped.
-#[tokio::test]
-async fn every_version_is_dated_once_and_undescribed_versions_are_dropped() {
-    let list: Vec<String> = (0..30).map(|n| format!("v1.{n}.0")).collect();
-    let proxy = Proxy::new(list, &["v1.28.0"]);
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let catalog = lookup(&proxy, &cache).await;
-    let versions: Vec<_> = catalog
+fn listed(catalog: &Catalog) -> Vec<&str> {
+    catalog
         .versions
         .iter()
         .map(|v| v.version.as_str())
-        .collect();
-    assert_eq!(versions.len(), 29, "{versions:?}");
-    assert!(!versions.contains(&"v1.28.0"));
-    assert_eq!(versions[0], "v1.29.0");
-    assert_eq!(proxy.infos().len(), 30);
+        .collect()
+}
+
+/// A lookup lists every version pending and asks `.info` about none, so
+/// the catalog is the listing alone, whatever the candidates.
+#[tokio::test]
+async fn a_lookup_lists_every_version_pending_and_dates_none() {
+    let list: Vec<String> = (0..30).map(|n| format!("v1.{n}.0")).collect();
+    let proxy = Proxy::new(list, &["v1.28.0"]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let all = lookup(&proxy, &cache).await;
+    let floored = lookup_for(
+        &proxy,
+        &cache,
+        Candidates::after(Scheme::Go, Source::Go, "v1.20.0", false),
+    )
+    .await;
+    assert_eq!(proxy.infos(), Vec::<String>::new());
+    for catalog in [&all, &floored] {
+        assert_eq!(catalog.versions.len(), 30);
+        assert_eq!(catalog.versions[0].version, "v1.29.0");
+        assert!(
+            catalog
+                .versions
+                .iter()
+                .all(|v| v.pending && v.published_at.is_none() && !v.unchecked)
+        );
+    }
+    assert_eq!(listed(&all), listed(&floored));
+}
+
+/// Settling dates exactly the wanted versions; a version the proxy cannot
+/// describe is dropped, and the rest stay pending.
+#[tokio::test]
+async fn only_wanted_versions_are_dated_and_undescribed_ones_are_dropped() {
+    let list: Vec<String> = (0..5).map(|n| format!("v1.{n}.0")).collect();
+    let proxy = Proxy::new(list, &["v1.3.0"]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let mut catalog = lookup(&proxy, &cache).await;
+    assert!(!date(&proxy, &cache, &mut catalog, &["v1.4.0", "v1.3.0"]).await);
+    assert_eq!(proxy.infos(), ["v1.3.0", "v1.4.0"]);
+    assert_eq!(listed(&catalog), ["v1.4.0", "v1.2.0", "v1.1.0", "v1.0.0"]);
+    let dated = version(&catalog, "v1.4.0");
+    assert!(!dated.pending && !dated.unchecked);
+    assert_eq!(
+        dated.published_at,
+        patchula_datasource::Published::parse("2026-01-01T00:00:00Z")
+    );
+    assert!(catalog.versions[1..].iter().all(|v| v.pending));
+}
+
+/// Answers are kept: a later settle, of a fresh listing, takes every
+/// answer the store has, wanted or not, and asks only about wanted
+/// versions it has none for, a new patch on an older line included.
+#[tokio::test]
+async fn kept_answers_settle_without_requests() {
+    let proxy = Proxy::new(vec!["v0.29.3".into(), "v0.30.0".into()], &["v0.29.3"]);
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let mut catalog = lookup(&proxy, &cache).await;
+    date(&proxy, &cache, &mut catalog, &["v0.30.0", "v0.29.3"]).await;
+    proxy.infos();
+    proxy.list.lock().unwrap().push("v0.29.4".into());
+    let mut catalog = lookup(&proxy, &cache).await;
+    date(&proxy, &cache, &mut catalog, &["v0.29.4"]).await;
+    assert_eq!(proxy.infos(), ["v0.29.4"]);
+    assert_eq!(listed(&catalog), ["v0.30.0", "v0.29.4"]);
     assert!(
         catalog
             .versions
             .iter()
-            .all(|v| v.published_at.is_some() && !v.unchecked)
-    );
-    // A warm lookup asks about nothing it has already dated, not even the
-    // version the proxy could not describe.
-    lookup(&proxy, &cache).await;
-    assert_eq!(proxy.infos(), Vec::<String>::new());
-}
-
-/// A new patch release on an older line is dated, though newer versions
-/// were dated before it appeared.
-#[tokio::test]
-async fn a_new_release_below_the_newest_known_is_dated() {
-    let proxy = Proxy::new(vec!["v0.29.3".into(), "v0.30.0".into()], &[]);
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    lookup(&proxy, &cache).await;
-    assert_eq!(proxy.infos(), ["v0.29.3", "v0.30.0"]);
-    proxy.list.lock().unwrap().push("v0.29.4".into());
-    let catalog = lookup(&proxy, &cache).await;
-    assert_eq!(proxy.infos(), ["v0.29.4"]);
-    assert_eq!(
-        version(&catalog, "v0.29.4").published_at.as_deref(),
-        Some("2026-01-01T00:00:00Z")
+            .all(|v| !v.pending && v.published_at.is_some())
     );
 }
 
-/// A version whose `.info` request fails is unchecked, not undated, and is
-/// asked about again by the next lookup.
+/// A version whose `.info` request fails is unchecked, not undated, and
+/// nothing is kept for it: the next settle asks again.
 #[tokio::test]
 async fn a_failed_date_request_leaves_the_version_unchecked_and_is_retried() {
     let proxy = Proxy::new(vec!["v1.0.0".into(), "v1.0.1".into()], &[]);
     proxy.failing.lock().unwrap().push("v1.0.1".into());
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let catalog = lookup(&proxy, &cache).await;
+    let mut catalog = lookup(&proxy, &cache).await;
+    assert!(date(&proxy, &cache, &mut catalog, &["v1.0.1", "v1.0.0"]).await);
     let failed = version(&catalog, "v1.0.1");
-    assert!(failed.unchecked && failed.published_at.is_none());
+    assert!(failed.unchecked && !failed.pending && failed.published_at.is_none());
     assert!(!version(&catalog, "v1.0.0").unchecked);
     proxy.infos();
     proxy.failing.lock().unwrap().clear();
-    let catalog = lookup(&proxy, &cache).await;
+    let mut catalog = lookup(&proxy, &cache).await;
+    assert!(!date(&proxy, &cache, &mut catalog, &["v1.0.1"]).await);
     assert_eq!(proxy.infos(), ["v1.0.1"]);
     let dated = version(&catalog, "v1.0.1");
     assert!(!dated.unchecked && dated.published_at.is_some());
-}
-
-/// Releases newer than the baseline are dated, a patch on the current line
-/// included; older ones and unwanted prereleases are listed unchecked and
-/// never asked about. A later lookup with an older baseline asks only about
-/// the versions it adds.
-#[tokio::test]
-async fn only_candidates_are_dated_and_an_older_baseline_adds_only_its_own() {
-    let list = [
-        "v1.0.0",
-        "v1.2.0",
-        "v1.2.3",
-        "v1.2.4",
-        "v1.3.0",
-        "v2.0.0-rc.1",
-        "v2.0.0",
-    ];
-    let proxy = Proxy::new(list.iter().map(|v| (*v).to_owned()).collect(), &[]);
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let after =
-        |floor: &str, prereleases| Candidates::after(Scheme::Go, Source::Go, floor, prereleases);
-    let catalog = lookup_for(&proxy, &cache, after("v1.2.3", false)).await;
-    assert_eq!(proxy.infos(), ["v1.2.4", "v1.3.0", "v2.0.0"]);
-    for dated in ["v1.2.4", "v1.3.0", "v2.0.0"] {
-        let dated = version(&catalog, dated);
-        assert!(dated.published_at.is_some() && !dated.unchecked);
-    }
-    for undated in ["v1.0.0", "v1.2.0", "v1.2.3", "v2.0.0-rc.1"] {
-        let undated = version(&catalog, undated);
-        assert!(
-            undated.unchecked && undated.published_at.is_none(),
-            "{}",
-            undated.version
-        );
-    }
-    // An older baseline that also wants prereleases asks only about what
-    // the first lookup did not.
-    let catalog = lookup_for(&proxy, &cache, after("v1.0.0", true)).await;
-    assert_eq!(proxy.infos(), ["v1.2.0", "v1.2.3", "v2.0.0-rc.1"]);
-    assert!(version(&catalog, "v1.0.0").unchecked);
-    assert!(!version(&catalog, "v1.2.0").unchecked);
-    // Every version, and everything is known by now.
-    let catalog = lookup(&proxy, &cache).await;
-    assert_eq!(proxy.infos(), ["v1.0.0"]);
-    assert!(catalog.versions.iter().all(|v| !v.unchecked));
 }
 
 /// A `.info` answer is kept as release-dates state only: it is never
@@ -221,7 +221,8 @@ async fn date_requests_never_enter_the_http_cache() {
         ..Arc::into_inner(Proxy::new(vec!["v1.0.0".into()], &[])).unwrap()
     });
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    lookup(&proxy, &cache).await;
+    let mut catalog = lookup(&proxy, &cache).await;
+    date(&proxy, &cache, &mut catalog, &["v1.0.0"]).await;
     assert_eq!(proxy.infos(), ["v1.0.0"]);
     let key = |url: &str| {
         patchula_http::conditional::key("GET", url, &[("accept", "application/json")], None, None)

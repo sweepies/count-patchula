@@ -3,7 +3,7 @@
 //! and bounded decoding. Each client keeps its own freshness policy, sender
 //! and error mapping; only this protocol is common.
 use crate::Response;
-use patchula_cache::{HttpEntry, HttpKey};
+use patchula_cache::{HttpEntry, HttpKey, HttpMeta};
 use reqwest::{
     Request, StatusCode,
     header::{self, HeaderValue},
@@ -64,9 +64,18 @@ pub fn key(
     Ok(key)
 }
 
-/// One freshness rule — `max-age` less the response's `Age`, else `Expires` —
-/// and the union of response headers an entry keeps.
+/// The entry storing `response`, sharing its body buffer.
 pub fn entry(response: &Response, now: i64) -> HttpEntry {
+    HttpEntry {
+        status: response.status.as_u16(),
+        body: response.body.clone(),
+        meta: meta(response, now),
+    }
+}
+
+/// One freshness rule — `max-age` less the response's `Age`, else `Expires` —
+/// and the union of response headers an entry keeps: all a 304 refreshes.
+pub fn meta(response: &Response, now: i64) -> HttpMeta {
     let cache_control = comma_header(response, "cache-control");
     let max_age = cache_control
         .as_deref()
@@ -106,12 +115,10 @@ pub fn entry(response: &Response, now: i64) -> HttpEntry {
     .into_iter()
     .filter_map(|name| comma_header(response, name).map(|value| (name.into(), value)))
     .collect();
-    HttpEntry {
-        status: response.status.as_u16(),
+    HttpMeta {
         etag: text(response, "etag").map(str::to_owned),
         last_modified: text(response, "last-modified").map(str::to_owned),
         headers,
-        body: response.body.clone(),
         fetched_at: now,
         expires_at,
         cache_control,
@@ -153,8 +160,8 @@ pub fn storable(response: &Response, authorization_in_key: bool) -> bool {
 /// Send the entry's validators on a revalidating request.
 pub fn add_validators(request: &mut Request, entry: &HttpEntry) -> Result<(), Error> {
     for (name, value) in [
-        (header::IF_NONE_MATCH, &entry.etag),
-        (header::IF_MODIFIED_SINCE, &entry.last_modified),
+        (header::IF_NONE_MATCH, &entry.meta.etag),
+        (header::IF_MODIFIED_SINCE, &entry.meta.last_modified),
     ] {
         if let Some(value) = value {
             request.headers_mut().insert(
@@ -171,7 +178,7 @@ pub fn add_validators(request: &mut Request, entry: &HttpEntry) -> Result<(), Er
 pub fn not_modified(mut response: Response, entry: HttpEntry) -> Result<Response, Error> {
     response.status = StatusCode::from_u16(entry.status).map_err(|_| Error::Metadata)?;
     response.body = entry.body;
-    for (name, value) in entry.headers {
+    for (name, value) in entry.meta.headers {
         let name = header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Metadata)?;
         if !response.headers.contains_key(&name) {
             response.headers.insert(
@@ -186,7 +193,7 @@ pub fn not_modified(mut response: Response, entry: HttpEntry) -> Result<Response
 /// Rebuild the response a cached entry stands for.
 pub fn response(entry: &HttpEntry) -> Result<Response, Error> {
     let mut headers = header::HeaderMap::new();
-    for (name, value) in &entry.headers {
+    for (name, value) in &entry.meta.headers {
         headers.insert(
             header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Metadata)?,
             HeaderValue::from_str(value).map_err(|_| Error::Metadata)?,
@@ -246,14 +253,14 @@ mod tests {
                     )
                 })
                 .collect::<header::HeaderMap>(),
-            body: b"body".to_vec(),
+            body: bytes::Bytes::from_static(b"body"),
             stale: None,
         }
     }
 
     #[test]
     fn entry_subtracts_age_from_max_age() {
-        let entry = entry(
+        let entry = meta(
             &response(
                 200,
                 &[("cache-control", "public, max-age=300"), ("age", "120")],
@@ -266,7 +273,7 @@ mod tests {
 
     #[test]
     fn entry_falls_back_to_expires_without_max_age() {
-        let entry = entry(
+        let entry = meta(
             &response(200, &[("expires", "Wed, 14 Oct 2026 00:00:00 GMT")]),
             1000,
         );
@@ -275,7 +282,7 @@ mod tests {
 
     #[test]
     fn entry_keeps_the_union_of_replay_headers() {
-        let entry = entry(
+        let entry = meta(
             &response(
                 200,
                 &[
@@ -328,7 +335,7 @@ mod tests {
 
     #[test]
     fn max_age_is_read_whatever_its_case() {
-        let entry = entry(
+        let entry = meta(
             &response(200, &[("cache-control", "public, Max-Age = 300")]),
             1000,
         );

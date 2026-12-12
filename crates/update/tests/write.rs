@@ -131,9 +131,8 @@ fn make_plan(target: &str) -> (Plan, Snapshot) {
     let (config, repo, deps, snapshot) = setup(target, false);
     let plan = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -428,7 +427,7 @@ async fn behind_rebases_and_conflicts_keeps_an_identical_manifest_on_old_base() 
     check_transcript();
 }
 #[tokio::test(start_paused = true)]
-async fn human_commit_is_protected_even_with_copied_patchula_markers() {
+async fn human_commit_is_tainted_even_with_copied_patchula_markers() {
     let (mut first, snapshot) = make_plan("22.0.0");
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
@@ -462,7 +461,7 @@ async fn human_commit_is_protected_even_with_copied_patchula_markers() {
     .await;
     assert_eq!(
         next.action().status,
-        BranchStatus::Protected,
+        BranchStatus::Tainted,
         "{:?}",
         next.action()
     );
@@ -471,7 +470,7 @@ async fn human_commit_is_protected_even_with_copied_patchula_markers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_human_below_the_bot_head_and_a_foreign_committer_are_protected() {
+async fn a_human_below_the_bot_head_and_a_foreign_committer_are_tainted() {
     let mut servers = Vec::new();
     for earlier in [false, true] {
         let (mut first, snapshot) = make_plan("22.0.0");
@@ -514,7 +513,7 @@ async fn a_human_below_the_bot_head_and_a_foreign_committer_are_protected() {
         .await;
         assert_eq!(
             next.action().status,
-            BranchStatus::Protected,
+            BranchStatus::Tainted,
             "{:?}",
             next.action()
         );
@@ -539,7 +538,7 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     )
     .await;
     let blob = snapshot.files.get_mut("mise.toml").unwrap();
-    blob.content.push_str("# new base comment\n");
+    blob.content = format!("{}# new base comment\n", blob.content).into();
     blob.sha = blob_sha(&blob.content);
     {
         let mut state = server.state();
@@ -560,9 +559,8 @@ async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     repo.commit = Some("base2".into());
     let mut next = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -678,12 +676,10 @@ async fn stale_blob_content_tree_moved_base_unsigned_and_lease_race_fail_closed(
         {
             let mut s = server.state();
             match case {
-                0 => snapshot
-                    .files
-                    .get_mut("mise.toml")
-                    .unwrap()
-                    .content
-                    .push_str("# changed"),
+                0 => {
+                    let blob = snapshot.files.get_mut("mise.toml").unwrap();
+                    blob.content = format!("{}# changed", blob.content).into();
+                }
                 1 => s.repo_mut().trees.get_mut("base-tree").unwrap()[0]["sha"] = json!("changed"),
                 2 => {
                     s.repo_mut()
@@ -838,7 +834,7 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     let files = snapshot
         .files
         .iter()
-        .map(|(p, b)| (p.clone(), b.content.clone().into()))
+        .map(|(p, b)| (p.clone(), patchula_manager::Text::Read(b.content.clone())))
         .collect();
     let mut deps = Scanner::new(&config)
         .unwrap()
@@ -847,9 +843,8 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
         .dependencies;
     let first = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -865,9 +860,8 @@ fn grouped_files_and_prefixes_are_stable_when_occurrence_order_changes() {
     deps.reverse();
     let second = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -912,9 +906,8 @@ fn unsupported_lockfile_plans_skip_and_opt_in_marks_manifest_only_updates() {
     for allow in [false, true] {
         let p = plan(
             &repo,
-            &config,
-            &deps,
-            &snapshot,
+            &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+                .unwrap(),
             allow,
             None,
             chrono::Utc::now(),
@@ -975,7 +968,7 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
                 BaseFile {
                     sha: blob_sha(content),
                     mode: "100644".into(),
-                    content: content.to_owned(),
+                    content: content.to_owned().into(),
                 },
             )
         })
@@ -1005,9 +998,8 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
     ];
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1064,9 +1056,12 @@ fn pnpm_and_yarn_locks_are_supported_and_never_pending() {
         for allow in [false, true] {
             let p = plan(
                 &repo,
-                &config,
-                &deps,
-                &snapshot,
+                &patchula_update::Planning::new(
+                    &config,
+                    &deps.iter().collect::<Vec<_>>(),
+                    &snapshot,
+                )
+                .unwrap(),
                 allow,
                 None,
                 chrono::Utc::now(),
@@ -1109,9 +1104,8 @@ fn consolidates_minor_patch_digest_pins_and_keeps_only_latest_major() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1234,9 +1228,8 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     deps.push(docker);
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1270,9 +1263,8 @@ fn container_occurrences_across_managers_share_target_and_slug_collisions_gain_m
     });
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -1541,7 +1533,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
                     exact_version: false,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 })
                 .lockfiles_ready(true);
@@ -1700,6 +1692,7 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1783,7 +1776,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
             patchula_http::Response {
                 status: reqwest::StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap(),
                 headers: Default::default(),
-                body: b"{}".to_vec(),
+                body: b"{}".to_vec().into(),
                 stale: None,
             }
         });
@@ -1869,6 +1862,7 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -2262,6 +2256,7 @@ async fn closed_update_receipts_are_freshly_verified_and_invalidated() {
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -2377,6 +2372,7 @@ async fn a_pull_reopened_mid_walk_takes_the_full_write_path() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -2650,7 +2646,7 @@ async fn concurrent_and_hourly_limits_include_closed_creates_and_null_is_unlimit
 }
 
 #[tokio::test(start_paused = true)]
-async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected() {
+async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_tainted() {
     let mut servers = Vec::new();
     for case in ["bot", "human", "closed-by-owner"] {
         let human = case == "human";
@@ -2705,13 +2701,84 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
         assert_eq!(
             state.actions[0].status,
             if human {
-                patchula_report::PullRequestStatus::Protected
+                patchula_report::PullRequestStatus::Tainted
             } else if case == "closed-by-owner" {
                 patchula_report::PullRequestStatus::Skipped
             } else {
                 patchula_report::PullRequestStatus::Closed
             }
         );
+        if human {
+            // Marked once: the PR stays open showing the callout, and a
+            // repeat run reads it off the listing and writes nothing.
+            let callouts = || {
+                server.state().repo().prs[&1]["body"]
+                    .as_str()
+                    .unwrap()
+                    .matches("<!-- patchula-tainted:")
+                    .count()
+            };
+            assert_eq!(callouts(), 1);
+            let writes = server.state().writes().len();
+            let again = patchula_update::Lifecycle::prepare_with_controls(
+                &github,
+                &repo,
+                &mut [],
+                &config,
+                chrono::Utc::now(),
+                Default::default(),
+                &Default::default(),
+                &patchula_update::Inventory {
+                    actor: "patchula[bot]".into(),
+                    ..Default::default()
+                },
+                patchula_update::Listing::Rest,
+                &patchula_update::Evidence::of(&repo),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                again.actions[0].status,
+                patchula_report::PullRequestStatus::Tainted
+            );
+            assert_eq!(server.state().writes().len(), writes);
+            assert_eq!(callouts(), 1);
+            // Ticking the callout's box has him close it anyway, as no
+            // longer needed: the closure body drops the callout, and the
+            // branch with its foreign commits stays for its owner.
+            {
+                let mut s = server.state();
+                let pr = s.repo_mut().prs.get_mut(&1).unwrap();
+                let body = pr["body"].as_str().unwrap().to_owned();
+                let line = body
+                    .lines()
+                    .find(|l| l.ends_with("<!-- patchula-take-back -->"))
+                    .unwrap();
+                pr["body"] = json!(body.replace(line, &line.replacen("- [ ]", "- [x]", 1)));
+            }
+            let ticked = patchula_update::Lifecycle::prepare_with_controls(
+                &github,
+                &repo,
+                &mut [],
+                &config,
+                chrono::Utc::now(),
+                Default::default(),
+                &Default::default(),
+                &patchula_update::Inventory {
+                    actor: "patchula[bot]".into(),
+                    ..Default::default()
+                },
+                patchula_update::Listing::Rest,
+                &patchula_update::Evidence::of(&repo),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                ticked.actions[0].status,
+                patchula_report::PullRequestStatus::Closed
+            );
+            assert_eq!(callouts(), 0);
+        }
         let cache = github.cache();
         let inventory = read_inventory(&github, &cache).await;
         let cleanup = patchula_update::cleanup(
@@ -2729,9 +2796,12 @@ async fn obsolete_pr_closes_then_branch_deletes_and_human_history_is_protected()
         .unwrap();
         assert_eq!(cleanup.len(), usize::from(!human));
         let s = server.state();
+        assert_eq!(s.repo().prs[&1]["state"], "closed");
         assert_eq!(
-            s.repo().prs[&1]["state"],
-            if human { "open" } else { "closed" }
+            s.repo()
+                .refs
+                .contains_key(&format!("refs/heads/{}", p.action().branch)),
+            human
         );
         if !human && case != "closed-by-owner" {
             let close = s
@@ -3901,11 +3971,11 @@ async fn an_unreadable_image_comparison_keeps_its_security_pr_open() {
             dependency.package = package.into();
             let metadata = dependency.metadata.as_mut().unwrap();
             metadata.source = Source::Docker;
-            dependency.updates[0].image = Some(patchula_report::ImageCheck {
+            dependency.updates[0].image = Some(Box::new(patchula_report::ImageCheck {
                 state: patchula_report::ImageState::Unreadable,
                 detail: Some("OSV.dev failed: 503".into()),
                 ..Default::default()
-            });
+            }));
             repo.package_files.push(PackageFile {
                 path: "Dockerfile".into(),
                 dependencies: vec![dependency],
@@ -4130,7 +4200,7 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -4215,9 +4285,8 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -4274,9 +4343,8 @@ async fn pin_title_respects_prefix_and_pin_rows_never_request_release_notes() {
     repo.package_files[0].dependencies[0].updates[0].update_type = UpdateKind::Pin;
     let mut plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -4893,7 +4961,7 @@ async fn generated_lockfile_additions_and_deletions_share_the_manifest_commit() 
         BaseFile {
             sha: String::new(),
             mode: "100644".into(),
-            content: String::new(),
+            content: String::new().into(),
         },
     );
     let mut draft = Draft::from(p);
@@ -5017,13 +5085,13 @@ async fn merged_pr_branch_can_be_reused_for_the_next_update_on_its_major_line() 
             .insert("base2".into(), json!({"tree":tree}));
     }
     let blob = snapshot.files.get_mut("mise.toml").unwrap();
-    blob.content = blob.content.replace("20.0.0", "22.0.0");
+    blob.content = blob.content.replace("20.0.0", "22.0.0").into();
     blob.sha = blob_sha(&blob.content);
     let deps = Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&BTreeMap::from([(
             "mise.toml".into(),
-            blob.content.clone(),
+            blob.content.to_string(),
         )])))
         .unwrap()
         .dependencies;
@@ -5036,9 +5104,8 @@ async fn merged_pr_branch_can_be_reused_for_the_next_update_on_its_major_line() 
     r.updates[0].new_version = Some("22.1.0".into());
     let mut plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5070,9 +5137,8 @@ async fn titles_name_versions_and_branches_skip_registry_urls() {
     dep.updates[0].new_value = Some("==22.0.0".into());
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5112,7 +5178,7 @@ fn reference_data_pins_get_their_own_branch() {
                     BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.clone().into(),
                     },
                 )
             })
@@ -5166,9 +5232,8 @@ fn reference_data_pins_get_their_own_branch() {
     }
     let plans = plan(
         &repo,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),
@@ -5384,6 +5449,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
             Default::default(),
             None,
             &inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -5399,7 +5465,7 @@ async fn paginated_inventory_connections_close_the_receipts_fast_path() {
 /// A branch whose tip records a base GitHub cannot compare is left alone as
 /// someone else's, rather than failing the run.
 #[tokio::test(start_paused = true)]
-async fn an_uncomparable_recorded_base_leaves_the_branch_protected() {
+async fn an_uncomparable_recorded_base_leaves_the_branch_tainted() {
     let (mut first, snapshot) = make_plan("22.0.0");
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
@@ -5439,7 +5505,7 @@ async fn an_uncomparable_recorded_base_leaves_the_branch_protected() {
     .await;
     assert_eq!(
         second.action().status,
-        BranchStatus::Protected,
+        BranchStatus::Tainted,
         "{:?}",
         second.action()
     );
@@ -5491,6 +5557,15 @@ fn only_newly_ticked_controls_count_as_edits() {
     assert!(!controls_edited(&line(" ", add), &line(" ", add)));
     let remove = "<!-- patchula-batch-remove:abc -->";
     assert!(controls_edited("", &line("x", remove)));
+    let take_back = "<!-- patchula-take-back -->";
+    assert!(controls_edited(
+        &line(" ", take_back),
+        &line("x", take_back)
+    ));
+    assert!(!controls_edited(
+        &line("x", take_back),
+        &line(" ", take_back)
+    ));
     // `checked` wants exactly one recheck marker and a ticked line ending in it.
     let pr = |text: &str| {
         serde_json::from_value::<patchula_github::model::PullRequest>(json!({
@@ -5521,7 +5596,7 @@ async fn ungenerated_lockfiles_fail_before_any_github_request() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         }])
         .lockfiles_ready(false)
@@ -5550,7 +5625,7 @@ async fn ungenerated_lockfiles_fail_before_any_github_request() {
 /// A branch tip without the Count's base marker, or with one that cannot
 /// name a commit, is left untouched.
 #[tokio::test(start_paused = true)]
-async fn unmarked_and_badly_marked_branch_tips_are_protected() {
+async fn unmarked_and_badly_marked_branch_tips_are_tainted() {
     let mut servers = Vec::new();
     for (message, expected) in [
         (json!("human work"), "unmarked branch history"),
@@ -5601,7 +5676,7 @@ async fn unmarked_and_badly_marked_branch_tips_are_protected() {
         .await;
         assert_eq!(
             next.action().status,
-            BranchStatus::Protected,
+            BranchStatus::Tainted,
             "{expected}: {:?}",
             next.action()
         );
@@ -5865,7 +5940,7 @@ async fn a_rebuild_that_fixes_advisories_skips_the_empty_note() {
     let (config, repo) = pr_config();
     let (p, snapshot) = make_plan("22.0.0");
     let mut draft = Draft::from(p);
-    draft.changes_mut()[0].image = Some(patchula_report::ImageCheck {
+    draft.changes_mut()[0].image = Some(Box::new(patchula_report::ImageCheck {
         state: patchula_report::ImageState::Checked,
         fixed: vec![patchula_report::ImageAdvisory {
             id: "GHSA-1".into(),
@@ -5875,7 +5950,7 @@ async fn a_rebuild_that_fixes_advisories_skips_the_empty_note() {
             platforms: vec!["linux".into()],
         }],
         ..Default::default()
-    });
+    }));
     draft.changes_mut()[0].advisories = vec![patchula_report::Advisory {
         id: "GHSA-1".into(),
         aliases: vec![],
@@ -6042,6 +6117,7 @@ async fn a_marked_ref_outside_the_prefix_counts_as_obsolete_work() {
         Default::default(),
         None,
         &inventory,
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -6092,6 +6168,7 @@ async fn an_incomplete_or_unsettled_inventory_sends_the_write_path_to_the_listin
             Default::default(),
             None,
             inventory,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -6614,7 +6691,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
                 BaseFile {
                     sha: blob_sha(&pinned_text),
                     mode: "100644".into(),
-                    content: pinned_text.clone(),
+                    content: pinned_text.clone().into(),
                 },
             ),
             (
@@ -6622,7 +6699,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
                 BaseFile {
                     sha: blob_sha(&unpinned_text),
                     mode: "100644".into(),
-                    content: unpinned_text.clone(),
+                    content: unpinned_text.clone().into(),
                 },
             ),
         ]),
@@ -6700,9 +6777,8 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
 
     let plans = plan(
         &report,
-        &config,
-        &deps,
-        &snapshot,
+        &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+            .unwrap(),
         false,
         None,
         chrono::Utc::now(),

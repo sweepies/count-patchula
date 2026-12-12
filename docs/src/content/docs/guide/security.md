@@ -2,16 +2,14 @@
 title: "Security advisories"
 description: "How the Count checks dependencies against OSV.dev, marks security updates, and checks container image rebuilds for fixed OS packages."
 ---
-The Count checks every dependency he can identify exactly against
-[OSV.dev](https://osv.dev), the open vulnerability database that collects the
-GitHub Advisory Database, RustSec, the Go and PyPI advisory databases and
-others. An update that moves a dependency off a vulnerable version is marked as
-a security update everywhere it shows up.
+The Count compares installed versions with advisories from
+[OSV.dev](https://osv.dev). A proposed update that fixes a known
+vulnerability appears as a security update in the report, dashboard and PR.
 
 ## What gets checked
 
-A dependency is checked when OSV covers its ecosystem and the Count knows the
-exact version in use:
+For a direct dependency the Count needs a supported public source and an
+exact version. The table shows where he finds that version.
 
 | Ecosystem | Packages |
 |---|---|
@@ -22,58 +20,39 @@ exact version in use:
 | Maven, NuGet, RubyGems, Packagist | packages with an exact or locked version |
 | GitHub Actions | actions pinned to a full version, such as `@v4.2.2` or a SHA with a `# v4.2.2` comment |
 
-A range without a lockfile is not checked, because its floor is not what is
-installed. Neither are floating action tags like `@v4`, mise tools or
-Terraform providers, which OSV does not cover. Pinned container images are
-checked through the OS packages their SBOMs list; see
-[container image rebuilds](#container-image-rebuilds).
+The lower bound of a range can differ from the installed version.
+Without a lockfile, a range alone gives no advisory result. Floating action
+tags like `@v4`, mise tools and Terraform providers are outside these checks.
+The Count checks [container images](#container-image-rebuilds) separately
+using the OS packages listed in their SBOMs.
 
-Each run sends one batched query to OSV with the package names and versions,
-and nothing else from your repositories. A version's listing is kept for
-`http.advisoryFreshnessSecs` (one hour by default; `0` asks OSV on every run),
-so a warm run inside the window sends no OSV query at all and one with only
-new versions posts just those. A new advisory for a version already in use
-can go unseen until its listing expires. Advisory details are kept in the
-cache and fetched again only when OSV reports them modified. If OSV cannot be
-reached, the run carries on without advisories and the report says why in a
-warning.
+OSV receives package names and versions in batches. Listings stay fresh for
+`http.advisoryFreshnessSecs` (one hour by default). Set it to `0` to query
+on every run. During the interval a newly published advisory can go unseen.
+The Count fetches details again when OSV reports a change. If OSV is
+unavailable the run continues with a warning.
 
 ## Lockfile-only packages
 
-Most vulnerable code arrives through dependencies of dependencies, which only
-a lockfile records. The Count checks every registry package in `Cargo.lock`,
-`package-lock.json` and `aube-lock.yaml` too. In `package-lock.json` a package
-counts as a registry package when its `resolved` URL is on the public npm
-registry or on the registry `.npmrc` names for it; one resolved from another
-URL, such as a tarball, is not checked under its name. A lockfile-only package that turns out to be
-vulnerable shows up in the report, the dashboard and the TUI as a dependency of
-kind `transitive` on its lockfile, with the direct dependencies that pull it
-in, as the lockfile's own dependency graph records them (`via` in the
-[JSON report](/reference/report/)). Packages without a known vulnerability
-stay out of the report.
+A vulnerable registry package can appear in the lock without a declaration
+of its own. The report, dashboard and TUI show these packages as
+`transitive` with the direct dependencies that pull them in
+(`via` in the [JSON report](/reference/report/)).
 
-In `Cargo.lock` and `package-lock.json` the Count also fixes it: the update
-targets the lowest fixed release that fixes the most advisories without
-crossing a breaking version, and the branch changes only the lockfile. The
-ecosystem's own tool moves it, as [lockfiles](/guide/lockfiles/#lockfile-only-packages)
-describes, and the new lock must record the fix, or nothing is published. A
-fix that only a breaking release provides, or one that a package depending on
-it does not allow, needs that package to move first, so it is reported but
-not published.
+| Lock | What the Count can do |
+|---|---|
+| `Cargo.lock` | Propose a lockfile-only fix |
+| `package-lock.json` | Propose a lockfile-only fix for supported formats. Registry packages must resolve from public npm or the registry selected by `.npmrc`. |
+| `aube-lock.yaml` | Report the vulnerability and available fix. The lock lacks the ranges needed to verify the move. |
 
-Only a security fix moves a lockfile-only package. Its other releases arrive
-with [lockfile maintenance](/guide/lockfiles/#lockfile-maintenance) or with the
-direct dependency that pulls it in.
+For [lockfile-only fixes](/guide/lockfiles/#lockfile-only-packages) the
+Count chooses the lowest non-breaking version that fixes the most advisories.
+If a dependent’s range excludes it or only a breaking release fixes the
+issue, update the dependent first. Other transitive updates arrive through
+a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).
 
-`aube-lock.yaml` has no tool that moves one package and checks every
-dependent's range at the same time: aube keeps a version a dependent's range
-excludes, and the lock does not record the ranges to check. A vulnerable
-package only an `aube-lock.yaml` records is reported with the release that
-fixes it, and the direct dependencies that pull it in; the fix is up to you,
-or to updating one of them.
-
-Rules select these packages with `kinds { "transitive" }`. For example,
-`apply { active = false }` reports them without proposing fixes.
+To report these vulnerabilities without proposing fixes, select
+`kinds { "transitive" }` and set `apply { active = false }`.
 
 ## What a security update looks like
 
@@ -142,15 +121,17 @@ tag update of a pinned image. A first pin has nothing to compare against.
   including Sigstore bundles pushed by `actions/attest-sbom` and direct SPDX
   artifacts, for the platform's digest first and then the index's;
 - otherwise a cosign attachment: the `sha256-<digest>.att` attestation, whose
-  in-toto subject must be the image's digest, or the `sha256-<digest>.sbom`
-  tag, for the platform's digest first and then the index's.
+  in-toto subject must be the image's digest (its SPDX document may be
+  serialized into the predicate as a string, as distroless publishes it), or
+  the `sha256-<digest>.sbom` tag, for the platform's digest first and then the
+  index's.
 
 Every manifest and SBOM is checked against its SHA-256 digest. For public Docker
 Hub images, manifests and blobs addressed by digest are read from
 `mirror.gcr.io`, Google's mirror of Docker Hub, so they don't count against
 Docker Hub's anonymous pull limit. When the mirror lacks a digest or answers
 with other bytes, Docker Hub is asked. The mirror is never used for an image
-that an operator [registry entry](/guide/sources/#private-registries) covers.
+that an operator [registry entry](/guide/private-registries/) covers.
 The Count never downloads image layers.
 
 **What is asked.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
@@ -167,26 +148,17 @@ container never runs the image's kernel.
 Images built on RPM distributions, such as Red Hat UBI, AlmaLinux, Oracle
 Linux or Amazon Linux, are not checked yet and are listed as not covered.
 
-**What a fix looks like.** A rebuild that fixes an advisory is a security
-update like any other: the PR opens with one line counting what it fixes, and
-a collapsed table of the five most severe advisories sits below the update
-table, with the package's old and new version (or "removed") and
-the platforms, then a count and links for the rest OSV lists. The commit ends
-in `[security]`, the `security` label is added and `security.apply` applies.
-When `security.apply` turns off updates or digests for the image, or its
-`permitted` filter doesn't match the new tag, the rebuild is not a security
-update, as for any other dependency; the PR still shows the comparison.
-Advisories the new image brings in are listed the same way. Only an OSV record
-the Count has read, and that isn't withdrawn, marks a rebuild as a security
-fix: not release notes, image labels or annotations. When every record he
-reads is withdrawn, he reads the next ones until one holds or none are left.
+### Read an image comparison
 
-OSV's batch answer carries no severity, so "most severe" is judged from the
-advisory ID: a distro's own security notice (DSA, DLA, USN and the like) ranks
-above a per-CVE tracker entry such as `DEBIAN-CVE-…`, and a newer number above
-an older one.
+The PR shows fixed and introduced advisories, package versions and
+platforms. A removed package appears as “removed”. The summary prioritises
+distribution notices such as DSA, DLA or USN over individual CVE tracker
+entries, then newer IDs. This ordering approximates importance because the
+OSV batch result lacks severity.
 
-**When the Count can't tell.** He says so on the PR:
+Only a confirmed, active OSV record can qualify a rebuild as a security
+fix. Disabling updates or digests in `security.apply` or excluding the
+tag with `permitted` still allows the comparison to appear.
 
 | State | Meaning |
 |---|---|
@@ -210,48 +182,32 @@ worst of them, and a fix on any counts. An image with none of the listed
 platforms, such as an arm64-only build, is compared on the first platform its
 index lists instead, on both digests.
 
-**Cost.** Manifests and SBOMs are addressed by digest, so each is read once
-and kept in the cache; of an SBOM only the OS packages are kept. A digest,
-OCI `/referrers/` endpoint, referrer tag or cosign tag the registry lacks is
-asked about again a day later. A warm run costs one batched OSV query for the
-images past their listing freshness, sent once the new digests are known, plus
-a HEAD per referrer or cosign attestation tag, since new attestations can be
-attached to an existing digest. A `/referrers/` listing is kept for
-`http.registryFreshnessSecs` (an hour by default), so an SBOM attached to a
-digest after it was read shows up once that time has passed. OSV's
-full record is read for the five most severe advisories a rebuild fixes and the
-five most severe it brings in, so the PR's table and its list of introduced
-advisories carry them; later ones are read only when every fix read so far is
-withdrawn. Each
-platform in `security.imagePlatforms` adds its own manifest and SBOM reads on
-the first run; on five common images, adding `linux/arm64` took the first run
-from 165 to 207 requests.
+### Request costs
+
+Each platform adds manifest and SBOM requests on first use. The cache
+retains OS package data by digest. Warm runs refresh stale OSV listings
+and check mutable attestation tags. Referrer listings use
+`http.registryFreshnessSecs` (one hour by default). Missing digests,
+referrer endpoints and attestation tags are retried after a day.
+
+The Count fetches details for up to five prioritised fixes and five
+introduced advisories. If all the fixes have been withdrawn he continues
+until he confirms one or exhausts the list.
 
 ## Security updates go first
 
-`security.apply` holds policy overrides, like a rule's `apply`, for any
-candidate version that fixes an advisory. They are applied after your rules.
-The defaults are:
+The Count applies `security.apply` after your rules. By default a fix
+skips the ordinary release-age wait and schedule windows, leaves its group
+and uses `fix(deps):` in the commit and PR title. The prefix also applies
+to transitive fixes, image rebuilds and branches where only some occurrences
+of a package need the fix.
 
-- **No release-age wait:** a fix published an hour ago is proposed now. Releases
-  that fix nothing still wait as usual.
-- **No schedule windows:** the PR opens on the next run, whatever `windows` say.
-- **A PR of its own:** the update leaves its group, so one fix does not wait on
-  the rest of the group.
-- **A `fix(deps):` commit prefix:** other updates use `chore(deps):`, and release
-  tooling such as release-please cuts no release for a `chore`, so a merged
-  security fix would never ship. The prefix covers package fixes, lockfile-only
-  fixes to transitive packages and image rebuilds that fix an advisory, and the
-  PR title follows it. When a branch holds a fix and an occurrence of the same
-  package that did not need it, the fix decides the prefix.
+Security PRs bypass `prs.concurrent` and `prs.perHour`. The Count refreshes
+the vulnerable package’s release list so a new fix can appear immediately.
 
-Whatever `apply` says, a PR with a security update never waits for
-`prs.concurrent` or `prs.perHour`, and a vulnerable package's release list is
-read fresh rather than reused under the release-age wait.
-
-Other overrides work too. For example, `apply { active = true }` lets a fix
-through even for an update type your rules turned off, and
-`apply { merge = true }` merges fixes once checks pass.
+You can still set a security-specific wait or window. To enable a fix for a
+disabled update type, set `active = true` in `security.apply`. Set
+`merge = true` there to request [auto-merge](/guide/auto-merge/).
 
 ## The lowest fix
 

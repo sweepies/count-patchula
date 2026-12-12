@@ -40,6 +40,8 @@ pub enum Ecosystem {
 }
 
 pub use patchula_manager::roles::ACTIONS_LOCK;
+mod base;
+pub use base::BaseFile;
 
 /// What a lock job asks its ecosystem's tool to do.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,11 +73,12 @@ pub struct Job {
     /// transitive crates and whole-directory work wait like direct updates.
     /// Non-Cargo ecosystems ignore it.
     pub wait_hours: u32,
-    /// The source mise installs each of the job's npm, pypi, cargo and go
-    /// tools from, by the package name its dependency has, where the
-    /// project's `[env]` or `[settings]` name one the Count follows: `mise
-    /// lock` must resolve the tool there too. Only mise jobs carry any.
-    pub registries: BTreeMap<String, String>,
+    /// The job's mise tools whose lookups failed closed, by the package name
+    /// their dependencies have: the project's configuration may move where
+    /// mise installs them from, and `mise lock` runs without it, so it would
+    /// resolve them elsewhere. Maintenance leaves them as locked, and a job
+    /// that moves one fails. Only mise jobs name any.
+    pub redirected: BTreeSet<String>,
     /// The lockfile a mise job writes in `directory`, when it is not
     /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
     /// other job names one.
@@ -92,7 +95,7 @@ impl Job {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: BTreeMap::new(),
+            redirected: BTreeSet::new(),
             lockfile: None,
         }
     }
@@ -127,7 +130,7 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash. `registries` and `lockfile` appear only when
+// feeds the Patchula-Plan hash. `redirected` and `lockfile` appear only when
 // a job has them, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -153,10 +156,10 @@ impl Serialize for Job {
         state.serialize_field("lock_only", &self.exact_version)?;
         state.serialize_field("publish_age_allow", &self.publish_age_allow)?;
         state.serialize_field("wait_hours", &self.wait_hours)?;
-        if self.registries.is_empty() {
-            state.skip_field("registries")?;
+        if self.redirected.is_empty() {
+            state.skip_field("redirected")?;
         } else {
-            state.serialize_field("registries", &self.registries)?;
+            state.serialize_field("redirected", &self.redirected)?;
         }
         match &self.lockfile {
             Some(lockfile) => state.serialize_field("lockfile", lockfile)?,
@@ -236,7 +239,7 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
 }
 
 /// mise's lockfile name for a directory's base configurations.
-const MISE_LOCK: &str = "mise.lock";
+const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 
 /// The lockfile that records `dep`, when it is a mise tool a lockfile
 /// records: the one mise writes its configuration's tools to
@@ -246,15 +249,17 @@ const MISE_LOCK: &str = "mise.lock";
 /// the `mise.lock` beside it. mise folds no `.tool-versions` into a
 /// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
 /// have none.
-pub fn mise_lock(dep: &Dependency) -> Option<String> {
+pub fn mise_locks(dep: &Dependency) -> BTreeSet<String> {
     if dep.manager != Manager::Mise || leaf(&dep.file) == ".tool-versions" {
-        return None;
+        return BTreeSet::new();
     }
-    let config = dep.included_by.as_deref().unwrap_or(&dep.file);
-    Some(
-        patchula_manager::mise_lockfile_of(config)
-            .unwrap_or_else(|| join(directory(config), MISE_LOCK)),
-    )
+    if !dep.lockfiles.is_empty() {
+        return dep.lockfiles.iter().cloned().collect();
+    }
+    [patchula_mise::paths::lockfile_of(&dep.file)
+        .unwrap_or_else(|| join(directory(&dep.file), MISE_LOCK))]
+    .into_iter()
+    .collect()
 }
 
 /// Why a `Pipfile.lock` beside a project holds its updates. `pipenv lock`
@@ -272,32 +277,42 @@ pub fn job(
     dep: &Dependency,
     update: &Update,
     paths: &BTreeSet<String>,
+) -> Result<Vec<Job>, String> {
+    if dep.manager != Manager::Mise {
+        return single_job(dep, update, paths).map(|job| job.into_iter().collect());
+    }
+    let mut out = Vec::new();
+    for lock in mise_locks(dep)
+        .into_iter()
+        .filter(|lock| paths.contains(lock))
+    {
+        let mut job = Job::new(
+            Ecosystem::Mise,
+            directory(&lock),
+            Scope::Package {
+                package: dep.name.clone(),
+                current: Some(dep.current.clone()),
+                target: update.new_version.clone().or(update.new_value.clone()),
+            },
+        );
+        job.lockfile = Some(leaf(&lock))
+            .filter(|name| *name != MISE_LOCK)
+            .map(str::to_owned);
+        if dep.registry.is_some() {
+            job.redirected.insert(dep.name.clone());
+        }
+        out.push(job);
+    }
+    Ok(out)
+}
+
+fn single_job(
+    dep: &Dependency,
+    update: &Update,
+    paths: &BTreeSet<String>,
 ) -> Result<Option<Job>, String> {
     let root = match dep.manager {
-        Manager::Mise => {
-            let Some(lock) = mise_lock(dep).filter(|lock| paths.contains(lock)) else {
-                return Ok(None);
-            };
-            let mut job = Job::new(
-                Ecosystem::Mise,
-                directory(&lock),
-                Scope::Package {
-                    package: dep.name.clone(),
-                    current: Some(dep.current.clone()),
-                    target: update.new_version.clone().or(update.new_value.clone()),
-                },
-            );
-            job.lockfile = Some(leaf(&lock))
-                .filter(|name| *name != MISE_LOCK)
-                .map(str::to_owned);
-            // `mise lock` runs on a tools-only configuration, without the
-            // `[env]` that sends the tool to its registry: the job names it.
-            if let Some(registry) = &dep.registry {
-                job.registries
-                    .insert(dep.name.clone(), registry.recorded().to_owned());
-            }
-            return Ok(Some(job));
-        }
+        Manager::Mise => unreachable!("mise jobs are built for each recording lockfile"),
         // Node version files pin the runtime, which no lockfile records.
         Manager::Npm | Manager::Bun if matches!(leaf(&dep.file), ".nvmrc" | ".node-version") => {
             return Ok(None);
@@ -567,7 +582,7 @@ pub fn job(
         // Cargo reads it, and the planner derives Cargo's from the rules;
         // the others still carry it into the plan fingerprint.
         wait_hours: update.policy.as_ref().map_or(0, |policy| policy.wait_hours),
-        registries: BTreeMap::new(),
+        redirected: BTreeSet::new(),
         lockfile: None,
     }))
 }
@@ -616,7 +631,7 @@ impl Refresh {
                     .any(|m| lock_names(*m).supported.contains(&leaf))
                     && enabled(managers)
             }
-            Self::MiseLocks => patchula_manager::mise_lockfile(leaf) && enabled(&[Manager::Mise]),
+            Self::MiseLocks => patchula_mise::paths::lockfile(leaf) && enabled(&[Manager::Mise]),
             Self::LocksBesideManifest(managers) => {
                 managers
                     .iter()
@@ -1079,14 +1094,6 @@ pub struct GeneratedFile {
     pub base: Option<BaseFile>,
     /// The file after the run; `None` when the run deleted it.
     pub content: Option<String>,
-}
-
-/// A repository file as the base commit holds it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BaseFile {
-    pub sha: String,
-    pub mode: String,
-    pub content: String,
 }
 
 /// Why lockfile generation failed: a tool's process failure kept structured

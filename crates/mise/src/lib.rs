@@ -1,42 +1,42 @@
-//! The pinned `mise` runner and its registry snapshot, used by catalog
-//! lookup, lockfile updates and the manager. Tool versions come from
-//! `mise ls-remote --json` run in a sandbox; the snapshot only maps tool
-//! names to registry backends and the GitHub repositories the
-//! mise-versions mirror lists.
+//! What the Count knows about mise without running it: tool-string policy,
+//! the published registry snapshot, and how mise lays configuration out in
+//! a repository (configuration names, includes, task files, lockfiles).
+//! Pure mappings and checks every caller can use without starting mise,
+//! resolving a name or touching the filesystem.
 #![forbid(unsafe_code)]
-mod binary;
-mod lookup;
+pub mod keys;
+pub mod paths;
 mod policy;
+mod redact;
 mod registry;
-mod sandbox;
-mod targets;
+pub mod resolve;
+pub mod tasks;
 
-pub use binary::{Binary, Locate};
-pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
-pub use policy::{bracketed, branch_tool, check, options, split};
-pub use registry::{
-    DEFAULT_GOPROXY, Followed, INDEX_STRATEGIES, PYPI_SIMPLE, backends, followed, github_sources,
-    go_module_candidates, listed_github_repository, npm_package, public_source, python_indexes,
-};
-pub use sandbox::{plugin_backend, sandbox_env};
+pub use policy::{PLUGIN_BACKENDS, bracketed, branch_tool, check, options, plugin_backend, split};
+pub use redact::redacted;
+pub use registry::{backends, github_sources, listed_github_repository, public_source};
 
-/// Refuses a tool argument the Count does not hand mise: a name or options
-/// `check` refuses, or options that point mise at a cloud instance-metadata
-/// endpoint. Every tool argument reaches mise through this, whether mise
-/// lists it or locks it.
-pub async fn admit(tool: &str) -> Result<(), Error> {
-    check(tool)?;
-    targets::check(tool).await
+/// The key mise records a tool under in `mise.lock` and compares two
+/// declarations by: its `BackendArg` short name, which drops bracketed
+/// options and any leading `core:`, and unaliases `nodejs`, `golang` and
+/// `dotnet-core` (`BackendArg::from`, `strip_opts` and `unalias_backend`
+/// in mise's source). Registry shorthands stay as written: `gh` is `gh`.
+/// Only meaningful for a name `check` admits, whose brackets close at its
+/// end.
+pub fn lock_key(tool: &str) -> String {
+    let name = split(tool).0;
+    let name = name.trim_start_matches("core:");
+    match name {
+        "nodejs" => "node",
+        "golang" => "go",
+        "dotnet-core" => "dotnet",
+        name => name,
+    }
+    .to_owned()
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Refused(String),
-    #[error("mise failed: {0}")]
-    Failed(patchula_process::Failure),
-    #[error("mise gave an unreadable listing for {0}")]
-    Unreadable(String),
-    #[error("mise lists no versions of `{0}`")]
-    Empty(String),
 }

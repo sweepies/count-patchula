@@ -16,7 +16,7 @@ bytes = "1"
 futures-util = "0.3"
 patchula-cache = { path = "../cache" }
 patchula-http = { path = "../http" }
-patchula-mise = { path = "../mise" }
+patchula-mise-run = { path = "../mise-run" }
 patchula-process = { path = "../process" }
 reqwest.workspace = true
 serde.workspace = true

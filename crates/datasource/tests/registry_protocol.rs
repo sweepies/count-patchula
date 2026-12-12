@@ -33,7 +33,7 @@ impl Transport for Steps {
 fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> Response {
     Response {
         status: reqwest::StatusCode::from_u16(status).unwrap(),
-        body: body.as_bytes().to_vec(),
+        body: body.as_bytes().to_vec().into(),
         headers: headers
             .iter()
             .map(|(k, v)| {
@@ -233,7 +233,7 @@ async fn rate_limited_catalogs_and_digests_reuse_cache_without_refreshing_it() {
     )
     .unwrap()
     .representation(&patchula_datasource::OCI_TAGS.representation());
-    let fetched = cache.http_get(&key).await.unwrap().unwrap().fetched_at;
+    let fetched = cache.http_get(&key).await.unwrap().unwrap().meta.fetched_at;
     assert_eq!(
         sources
             .lookup(&patchula_config::PackageId::public(Source::Docker, "spec"))
@@ -252,7 +252,7 @@ async fn rate_limited_catalogs_and_digests_reuse_cache_without_refreshing_it() {
     assert_eq!(stale[&StaleKey::CATALOG], fetched);
     assert!(stale.contains_key(&StaleKey::digest("1.0")));
     assert_eq!(
-        cache.http_get(&key).await.unwrap().unwrap().fetched_at,
+        cache.http_get(&key).await.unwrap().unwrap().meta.fetched_at,
         fetched
     );
     assert!(steps.0.lock().unwrap().is_empty());
@@ -500,6 +500,32 @@ async fn validator_free_tags_are_compact_and_survive_a_new_client() {
     );
 }
 
+/// docker.elastic.co answers any page in about the same time, so its tags
+/// are asked for in one page large enough for its biggest images.
+#[tokio::test]
+async fn docker_elastic_co_tags_are_read_in_one_request() {
+    let url = "https://docker.elastic.co/v2/elasticsearch/elasticsearch/tags/list?n=100000";
+    let steps = Arc::new(Steps(Mutex::new(VecDeque::from([(
+        url.into(),
+        response(
+            200,
+            r#"{"tags":["8.15.0","8.15.0-31eb4c2b-SNAPSHOT","9.0.0"]}"#,
+            &[],
+        ),
+    )]))));
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = client(steps.clone(), dir.path())
+        .await
+        .lookup(&patchula_config::PackageId::public(
+            Source::Docker,
+            "docker.elastic.co/elasticsearch/elasticsearch",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(catalog.versions.len(), 3);
+    assert!(steps.0.lock().unwrap().is_empty());
+}
+
 /// A lookup that lists no unversioned names keeps only the tags a version
 /// scheme could read, across pages that hold none of them; an `extract`
 /// lookup (every name) reads the pages again under its own representation
@@ -584,16 +610,9 @@ async fn go_skips_latest_for_tagged_versions_and_preserves_pseudo_version_fallba
                 ),
             ));
         }
-        // Every listed version is dated through `.info`; @latest's
-        // pseudo-version already carries its time.
-        let mut versions: Vec<_> = list.lines().collect();
-        versions.sort_by(|a, b| b.cmp(a));
-        for version in versions {
-            reads.push_back((
-                format!("https://proxy.golang.org/example.org/mod/@v/{version}.info"),
-                response(200, r#"{"Time":"2026-10-01T00:00:00Z"}"#, &[]),
-            ));
-        }
+        // The lookup asks `.info` about nothing: every version is pending
+        // until policy asks for its date. @latest's pseudo-version already
+        // carries its time.
         let steps = Arc::new(Steps(Mutex::new(reads)));
         let dir = tempfile::tempdir().unwrap();
         for _ in 0..2 {
@@ -606,7 +625,11 @@ async fn go_skips_latest_for_tagged_versions_and_preserves_pseudo_version_fallba
                 .await
                 .unwrap();
             assert_eq!(catalog.dist_tags["latest"], expected);
-            assert!(catalog.versions.iter().all(|v| v.published_at.is_some()));
+            assert!(catalog.versions.iter().all(|v| v.pending));
+            assert_eq!(
+                latest.is_some(),
+                catalog.versions.iter().all(|v| v.published_at.is_some())
+            );
         }
         assert!(steps.0.lock().unwrap().is_empty());
     }
@@ -1207,6 +1230,70 @@ async fn an_sbom_attestation_is_found_after_a_provenance_attestation() {
     assert!(steps.0.lock().unwrap().is_empty());
 }
 
+/// A blob that holds no SBOM the Count reads is immutable by its digest, so
+/// the next run reads that verdict from the cache instead of downloading the
+/// blob again.
+#[tokio::test]
+async fn a_blob_that_is_no_sbom_is_not_downloaded_again() {
+    let child = format!("sha256:{}", "c".repeat(64));
+    let unreadable = r#"{"predicateType":"https://spdx.dev/Document","predicate":"{not spdx"}"#;
+    let document = spdx("openssl");
+    let attestation = |blob: &str| {
+        format!(
+            r#"{{"schemaVersion":2,"layers":[{{"mediaType":"application/vnd.in-toto+json","digest":"{}","size":1,"annotations":{{"in-toto.io/predicate-type":"{SPDX_TYPE}"}}}}]}}"#,
+            sha(blob)
+        )
+    };
+    let (first, second) = (attestation(unreadable), attestation(&document));
+    let attached = |manifest: &str| {
+        format!(
+            r#"{{"digest":"{}","platform":{{"os":"unknown","architecture":"unknown"}},"annotations":{{"vnd.docker.reference.type":"attestation-manifest","vnd.docker.reference.digest":"{child}"}}}}"#,
+            sha(manifest)
+        )
+    };
+    let index = format!(
+        r#"{{"manifests":[{{"digest":"{child}","platform":{{"os":"linux","architecture":"amd64"}}}},{},{}]}}"#,
+        attached(&first),
+        attached(&second)
+    );
+    let digest = sha(&index);
+    let steps = Arc::new(Steps(Mutex::new(VecDeque::from([
+        (
+            format!("{BASE}/manifests/{digest}"),
+            response(200, &index, &[]),
+        ),
+        (
+            format!("{BASE}/manifests/{}", sha(&first)),
+            response(200, &first, &[]),
+        ),
+        (
+            format!("{BASE}/blobs/{}", sha(unreadable)),
+            response(200, unreadable, &[]),
+        ),
+        (
+            format!("{BASE}/manifests/{}", sha(&second)),
+            response(200, &second, &[]),
+        ),
+        (
+            format!("{BASE}/blobs/{}", sha(&document)),
+            response(200, &document, &[]),
+        ),
+    ]))));
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let client = client(steps.clone(), dir.path()).await;
+        let found = client
+            .image_sbom("registry.example/spec/image", &digest, "linux/amd64")
+            .await
+            .unwrap();
+        let patchula_datasource::ImageSbom::Found(sbom) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(sbom.source, patchula_words::SbomSource::Attestation);
+        assert!(steps.0.lock().unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_single_manifest_is_matched_to_the_platform_its_config_names() {
     let config = r#"{"architecture":"arm64","os":"linux","variant":"v8","config":{}}"#;
@@ -1409,9 +1496,10 @@ async fn basic_credentials_reach_a_token_service_on_the_registry_origin_only() {
     assert!(steps.0.lock().unwrap().is_empty());
 }
 
-/// A realm on the registry's host but another port, Docker Hub's auth host
-/// at another path, or a GitLab token path off port 443 is not one of the
-/// registry's token services: it is refused before any request to it.
+/// A realm on the registry's host but another port, a host under another
+/// registrable domain, a sibling host over plain HTTP, or a GitLab token
+/// path off port 443 is not one of the registry's token services: it is
+/// refused before any request to it, naming the token service.
 #[tokio::test]
 async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
     for (image, manifest, realm) in [
@@ -1423,7 +1511,23 @@ async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
         (
             "docker.io/library/app",
             "https://registry-1.docker.io/v2/library/app/manifests/1.0",
-            "https://auth.docker.io/elsewhere",
+            "https://auth.docker.com/token",
+        ),
+        (
+            "registry.acme.dev/team/app",
+            "https://registry.acme.dev/v2/team/app/manifests/1.0",
+            "http://auth.acme.dev/token",
+        ),
+        (
+            "registry.acme.dev/team/app",
+            "https://registry.acme.dev/v2/team/app/manifests/1.0",
+            "https://auth.acme.dev:8443/token",
+        ),
+        // `github.io` is a public suffix: its hosts are not siblings.
+        (
+            "acme.github.io/team/app",
+            "https://acme.github.io/v2/team/app/manifests/1.0",
+            "https://evil.github.io/token",
         ),
         (
             "registry.gitlab.acme.dev/team/app",
@@ -1460,15 +1564,75 @@ async fn a_realm_off_the_registry_origin_and_port_443_is_refused() {
                 .collect(),
         )));
         let dir = tempfile::tempdir().unwrap();
+        let refused = auth_client(steps.clone(), dir.path())
+            .await
+            .registry_digest(image, "1.0")
+            .await;
         assert!(
-            auth_client(steps.clone(), dir.path())
-                .await
-                .registry_digest(image, "1.0")
-                .await
-                .is_err(),
-            "{realm}"
+            matches!(
+                &refused,
+                Err(patchula_datasource::Error::RefusedRealm { realm: named, .. })
+                    if realm.starts_with(named.as_str())
+            ),
+            "{realm}: {refused:?}"
         );
         assert!(steps.0.lock().unwrap().is_empty(), "{realm}");
+    }
+}
+
+/// A token service on a sibling host of the registry, under the same
+/// registrable domain, is asked for an anonymous token: neither the
+/// registry's credentials nor an entry of the token service's own reach it.
+#[tokio::test]
+async fn a_sibling_token_service_mints_anonymous_tokens_and_never_receives_credentials() {
+    let manifest = "https://docker.elastic.co/v2/elasticsearch/elasticsearch/manifests/8.15.0";
+    let realm = "https://docker-auth.elastic.co/auth";
+    let digest = format!("sha256:{}", "9".repeat(64));
+    for (credentials, first) in [
+        (Vec::new(), None),
+        (
+            vec![
+                basic("https://docker.elastic.co", "reg", "reg-secret"),
+                basic("https://docker-auth.elastic.co", "ci", "hunter2"),
+            ],
+            Some("Basic cmVnOnJlZy1zZWNyZXQ=".to_owned()),
+        ),
+    ] {
+        let steps = Arc::new(AuthSteps(Mutex::new(VecDeque::from([
+            (
+                manifest.to_owned(),
+                first,
+                response(
+                    401,
+                    "",
+                    &[(
+                        "www-authenticate",
+                        &format!(r#"Bearer realm="{realm}",service="token-service""#),
+                    )],
+                ),
+            ),
+            // No authorization header at all.
+            (
+                format!(
+                    "{realm}?service=token-service&scope=repository%3Aelasticsearch%2Felasticsearch%3Apull"
+                ),
+                None,
+                response(200, r#"{"token":"anonymous","expires_in":300}"#, &[]),
+            ),
+            (
+                manifest.to_owned(),
+                Some("Bearer anonymous".to_owned()),
+                response(200, "", &[("docker-content-digest", digest.as_str())]),
+            ),
+        ]))));
+        let dir = tempfile::tempdir().unwrap();
+        let read = auth_client_with(steps.clone(), dir.path(), credentials)
+            .await
+            .registry_digest("docker.elastic.co/elasticsearch/elasticsearch", "8.15.0")
+            .await
+            .unwrap();
+        assert_eq!(read, digest);
+        assert!(steps.0.lock().unwrap().is_empty());
     }
 }
 
@@ -1660,93 +1824,9 @@ async fn an_npm_package_is_read_from_its_own_registry_with_its_credentials() {
     }
 }
 
-/// A mise npm tool the project's installer fetches from another registry is
-/// read from that registry the way an npm package is: an operator entry's
-/// credentials go only to the registry it covers, a registry the repository
-/// chose gets an anonymous request that fails when the registry is private,
-/// and a credentialed answer never serves an anonymous read. Its versions
-/// are listed as mise lists an npm tool.
-#[tokio::test]
-async fn a_mise_npm_tool_is_read_from_the_registry_its_installer_uses() {
-    let packument = r#"{"name":"@acme/cli","dist-tags":{"latest":"1.0.0"},
-        "versions":{"1.0.0":{"version":"1.0.0"},"1.1.0-beta.1":{"version":"1.1.0-beta.1"},
-            "1.2.0":{"version":"1.2.0","deprecated":"broken"}},
-        "time":{"1.0.0":"2026-01-01T00:00:00.000Z","1.1.0-beta.1":"2026-02-01T00:00:00.000Z",
-            "1.2.0":"2026-03-01T00:00:00.000Z"}}"#;
-    let operator = "https://npm.acme.dev/repo";
-    let chosen = "https://npm.elsewhere.dev";
-    let steps = Arc::new(AuthSteps(Mutex::new(VecDeque::from([
-        (
-            format!("{operator}/@acme%2fcli"),
-            Some("Basic Y2k6aHVudGVyMg==".to_owned()),
-            response(200, packument, &[]),
-        ),
-        (
-            format!("{chosen}/@acme%2fcli"),
-            None,
-            response(401, "", &[]),
-        ),
-    ]))));
-    let dir = tempfile::tempdir().unwrap();
-    let client = auth_client_with(
-        steps.clone(),
-        dir.path(),
-        vec![basic("https://npm.acme.dev", "ci", "hunter2")],
-    )
-    .await;
-    let tool = |registry: &str| {
-        patchula_config::PackageId::new(Source::Mise, Some(registry.into()), "npm:@acme/cli")
-    };
-    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(operator))).await;
-    let catalog = catalog.unwrap();
-    assert!(sent.credentials);
-    let listed: Vec<_> = catalog
-        .versions
-        .iter()
-        .map(|v| (v.version.as_str(), v.prerelease, v.published_at.is_some()))
-        .collect();
-    assert_eq!(
-        listed,
-        [("1.1.0-beta.1", true, true), ("1.0.0", false, true)]
-    );
-    assert!(catalog.dist_tags.is_empty());
-    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(chosen))).await;
-    assert!(catalog.is_err());
-    assert!(!sent.credentials);
-    assert!(steps.0.lock().unwrap().is_empty());
-    // The same cache read without the operator's entry asks again,
-    // anonymously, rather than reuse the credentialed answer.
-    let anonymous = Arc::new(AuthSteps(Mutex::new(VecDeque::from([(
-        format!("{operator}/@acme%2fcli"),
-        None,
-        response(401, "", &[]),
-    )]))));
-    let reader = auth_client_with(anonymous.clone(), dir.path(), Vec::new()).await;
-    assert!(reader.lookup(&tool(operator)).await.is_err());
-    assert!(anonymous.0.lock().unwrap().is_empty());
-    // A tool mise installs with another backend takes no registry, and is
-    // never sent to one.
-    for name in [
-        "cargo:ripgrep",
-        "aqua:jqlang/jq",
-        "biome",
-        "npm:github:acme/cli",
-    ] {
-        let id = patchula_config::PackageId::new(Source::Mise, Some(operator.into()), name);
-        assert!(
-            matches!(
-                client.lookup(&id).await,
-                Err(patchula_datasource::Error::Registry(_))
-            ),
-            "{name}"
-        );
-    }
-}
-
 /// Steps matched by URL rather than order, each with the authorization it
-/// must carry: for lookups that fan out (Go's `.info` dates), where each
-/// URL's own requests and their credentials are under test, not the
-/// interleaving of different URLs.
+/// must carry: each URL's own requests and their credentials are under
+/// test, not the order of different URLs.
 struct AuthByUrl(Mutex<VecDeque<(String, Option<String>, Response)>>);
 impl Transport for AuthByUrl {
     fn send(&self, request: reqwest::Request) -> Exchange<'_> {
@@ -1808,232 +1888,17 @@ fn by_url(steps: Vec<(String, Option<&str>, Response)>) -> Arc<AuthByUrl> {
 }
 const ACME_BASIC: &str = "Basic Y2k6aHVudGVyMg==";
 
-/// A PEP 691 page for `project` with one wheel per `(version, yanked)`.
-fn simple_page(project: &str, versions: &[(&str, bool)]) -> String {
-    let files: Vec<String> = versions
-        .iter()
-        .map(|(version, yanked)| {
-            format!(
-                r#"{{"filename":"{}-{version}-py3-none-any.whl","url":"x","hashes":{{}},"upload-time":"2026-01-01T00:00:00Z","yanked":{yanked}}}"#,
-                project.replace('-', "_")
-            )
-        })
-        .collect();
-    format!(
-        r#"{{"meta":{{"api-version":"1.1"}},"name":"{project}","files":[{}]}}"#,
-        files.join(",")
-    )
-}
-
-/// The operator's Python index in the `pipx:` tests, which their
-/// credentials cover.
-const PIPX_OPERATOR: &str = "https://pypi.acme.dev/simple";
-
-/// `pipx:acme-cli` looked up with the recorded `registry`, answered by
-/// `steps`, each of which must be asked: the catalog, and whether
-/// credentials were sent.
-async fn pipx_lookup(
-    steps: Vec<(String, Option<&str>, Response)>,
-    registry: String,
-) -> (
-    patchula_datasource::Result<patchula_datasource::Catalog>,
-    bool,
-) {
-    let steps = by_url(steps);
-    let dir = tempfile::tempdir().unwrap();
-    let client = by_url_client(
-        steps.clone(),
-        dir.path(),
-        vec![basic("https://pypi.acme.dev", "ci", "hunter2")],
-    )
-    .await;
-    let id = patchula_config::PackageId::new(Source::Mise, Some(registry.into()), "pipx:acme-cli");
-    let (catalog, sent) = patchula_http::tracked(client.lookup(&id)).await;
-    assert!(steps.0.lock().unwrap().is_empty(), "an index was not asked");
-    (catalog, sent.credentials)
-}
-
-/// A `pipx:` tool is read from the Python indexes its installer reads, with
-/// the recorded strategy: `first-index` takes the first index that has the
-/// tool, past any that answers 404, and the unsafe strategies take every
-/// index's versions together. Operator credentials go only to the index
-/// their entry covers, a repository-chosen index gets anonymous requests,
-/// and the versions are listed as mise lists a `pipx:` tool: no fully
-/// yanked releases, PEP 440 prereleases flagged.
-#[tokio::test]
-async fn a_mise_pypi_tool_is_read_from_the_indexes_its_installer_reads() {
-    let operator = PIPX_OPERATOR;
-    let chosen = "https://pypi.elsewhere.dev/simple";
-    let listed = |catalog: patchula_datasource::Catalog| {
-        catalog
-            .versions
-            .into_iter()
-            .map(|v| (v.version, v.prerelease))
-            .collect::<Vec<_>>()
-    };
-    let page = |versions: &[(&str, bool)]| response(200, &simple_page("acme-cli", versions), &[]);
-    let operator_page = || {
-        (
-            format!("{operator}/acme-cli/"),
-            Some(ACME_BASIC),
-            page(&[("1.0.0", false), ("1.1.0b1", false), ("0.9.0", true)]),
-        )
-    };
-    let lookup = pipx_lookup;
-    // The first index has it: with `first-index` the later one is never
-    // asked, whatever it holds.
-    let (catalog, credentials_sent) = lookup(
-        vec![operator_page()],
-        format!("first-index: {operator}, {chosen}"),
-    )
-    .await;
-    assert!(credentials_sent);
-    assert_eq!(
-        listed(catalog.unwrap()),
-        // mise orders a tool's versions loosely, so a PEP 440 prerelease
-        // sorts after every version that orders.
-        [("1.0.0".to_owned(), false), ("1.1.0b1".to_owned(), true)]
-    );
-    // Only the second index has it: uv moves past the first's 404 and
-    // installs from the second, so its versions are the tool's.
-    let (catalog, _) = lookup(
-        vec![
-            (format!("{chosen}/acme-cli/"), None, response(404, "", &[])),
-            operator_page(),
-        ],
-        format!("first-index: {chosen}, {operator}"),
-    )
-    .await;
-    assert_eq!(
-        listed(catalog.unwrap()),
-        [("1.0.0".to_owned(), false), ("1.1.0b1".to_owned(), true)]
-    );
-    // A PyTorch index answers 403 for a package it lacks, which uv moves
-    // past too.
-    let (catalog, _) = lookup(
-        vec![
-            (
-                "https://download.pytorch.org/whl/cpu/acme-cli/".to_owned(),
-                None,
-                response(403, "", &[]),
-            ),
-            operator_page(),
-        ],
-        format!("first-index: https://download.pytorch.org/whl/cpu, {operator}"),
-    )
-    .await;
-    assert!(catalog.is_ok());
-    // The unsafe strategies take every index's versions together.
-    for strategy in ["unsafe-best-match", "unsafe-first-match"] {
-        let (catalog, _) = lookup(
-            vec![
-                operator_page(),
-                (
-                    format!("{chosen}/acme-cli/"),
-                    None,
-                    page(&[("1.0.0", false), ("1.2.0", false)]),
-                ),
-            ],
-            format!("{strategy}: {operator}, {chosen}"),
-        )
-        .await;
-        assert_eq!(
-            listed(catalog.unwrap()),
-            [
-                ("1.2.0".to_owned(), false),
-                ("1.0.0".to_owned(), false),
-                ("1.1.0b1".to_owned(), true)
-            ],
-            "{strategy}"
-        );
-    }
-    // Under the unsafe strategies uv reads an authentication error from any
-    // index as the index lacking the tool, and takes the others' versions.
-    for (strategy, status) in [
-        ("unsafe-best-match", 403),
-        ("unsafe-best-match", 401),
-        ("unsafe-first-match", 407),
-        ("unsafe-first-match", 511),
-    ] {
-        let (catalog, credentials_sent) = lookup(
-            vec![
-                operator_page(),
-                (
-                    format!("{chosen}/acme-cli/"),
-                    None,
-                    response(status, "", &[]),
-                ),
-            ],
-            format!("{strategy}: {operator}, {chosen}"),
-        )
-        .await;
-        assert!(credentials_sent);
-        assert_eq!(
-            listed(catalog.unwrap()),
-            [("1.0.0".to_owned(), false), ("1.1.0b1".to_owned(), true)],
-            "{strategy} {status}"
-        );
-    }
-    // Under `first-index` a 403 from any index but PyTorch's stops uv, and
-    // the lookup with it.
-    let (catalog, _) = lookup(
-        vec![(format!("{chosen}/acme-cli/"), None, response(403, "", &[]))],
-        format!("first-index: {chosen}, {operator}"),
-    )
-    .await;
-    assert!(catalog.is_err());
-    // No index has it.
-    let (catalog, _) = lookup(
-        vec![
-            (format!("{chosen}/acme-cli/"), None, response(404, "", &[])),
-            (
-                format!("{operator}/acme-cli/"),
-                Some(ACME_BASIC),
-                response(404, "", &[]),
-            ),
-        ],
-        format!("first-index: {chosen}, {operator}"),
-    )
-    .await;
-    assert!(matches!(
-        catalog,
-        Err(patchula_datasource::Error::Registry(_))
-    ));
-    // A repository-chosen private index refuses an anonymous read, which
-    // stops uv as it stops the lookup, without sending credentials.
-    let (catalog, credentials_sent) = lookup(
-        vec![(format!("{chosen}/acme-cli/"), None, response(401, "", &[]))],
-        format!("first-index: {chosen}, {operator}"),
-    )
-    .await;
-    assert!(catalog.is_err());
-    assert!(!credentials_sent);
-    // A value the Count cannot request fails without a request.
-    for registry in [
-        format!("first-index: {chosen}, https://$HOST/simple"),
-        "https://user@pypi.acme.dev/simple".to_owned(),
-    ] {
-        let (catalog, _) = lookup(Vec::new(), registry).await;
-        assert!(matches!(
-            catalog,
-            Err(patchula_datasource::Error::Registry(_))
-        ));
-    }
-}
-
-/// A cargo tool, and a crate a manifest takes from another registry, is
-/// read from that registry's sparse index, laid out as crates.io's. An
-/// operator entry's credentials go only to the index it covers; a
-/// repository-chosen index is read anonymously, and a Git index is never
-/// requested.
+/// A crate a manifest takes from another registry is read from that
+/// registry's sparse index, laid out as crates.io's. An operator entry's
+/// credentials go only to the index it covers; a repository-chosen index is
+/// read anonymously, and a Git index is never requested. A mise tool takes
+/// no registry: one recorded for it fails without a request.
 #[tokio::test]
 async fn crates_are_read_from_another_registry_s_sparse_index() {
     let operator = "sparse+https://crates.acme.dev/index/";
     let chosen = "sparse+https://crates.elsewhere.dev/";
     let lines = concat!(
         r#"{"name":"ripgrep","vers":"13.0.0","yanked":false,"pubtime":"2025-01-01T00:00:00Z"}"#,
-        "\n",
-        r#"{"name":"ripgrep","vers":"14.0.0","yanked":true}"#,
         "\n",
         r#"{"name":"ripgrep","vers":"14.1.0-rc.1","yanked":false}"#,
         "\n",
@@ -2043,15 +1908,6 @@ async fn crates_are_read_from_another_registry_s_sparse_index() {
             "https://crates.acme.dev/index/ri/pg/ripgrep".into(),
             Some(ACME_BASIC),
             response(200, lines, &[]),
-        ),
-        (
-            "https://crates.acme.dev/index/se/rd/serde".into(),
-            Some(ACME_BASIC),
-            response(
-                200,
-                r#"{"name":"serde","vers":"1.0.0","yanked":false}"#,
-                &[],
-            ),
         ),
         (
             "https://crates.elsewhere.dev/ri/pg/ripgrep".into(),
@@ -2066,39 +1922,28 @@ async fn crates_are_read_from_another_registry_s_sparse_index() {
         vec![basic("https://crates.acme.dev", "ci", "hunter2")],
     )
     .await;
-    let tool = |registry: &str| {
-        patchula_config::PackageId::new(Source::Mise, Some(registry.into()), "cargo:ripgrep")
+    let manifest = |registry: &str| {
+        patchula_config::PackageId::new(Source::Crates, Some(registry.into()), "ripgrep")
     };
-    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(operator))).await;
+    let (catalog, sent) = patchula_http::tracked(client.lookup(&manifest(operator))).await;
     assert!(sent.credentials);
-    let listed: Vec<_> = catalog
+    let mut listed: Vec<_> = catalog
         .unwrap()
         .versions
         .into_iter()
-        .map(|v| (v.version, v.prerelease, v.published_at.is_some()))
+        .map(|v| v.version)
         .collect();
-    assert_eq!(
-        listed,
-        [
-            ("14.1.0-rc.1".to_owned(), true, false),
-            ("13.0.0".to_owned(), false, true)
-        ]
-    );
-    let manifest = patchula_config::PackageId::new(Source::Crates, Some(operator.into()), "serde");
-    let catalog = client.lookup(&manifest).await.unwrap();
-    assert_eq!(catalog.versions[0].version, "1.0.0");
-    let (catalog, sent) = patchula_http::tracked(client.lookup(&tool(chosen))).await;
+    listed.sort();
+    assert_eq!(listed, ["13.0.0", "14.1.0-rc.1"]);
+    let (catalog, sent) = patchula_http::tracked(client.lookup(&manifest(chosen))).await;
     assert!(catalog.is_err());
     assert!(!sent.credentials);
     assert!(steps.0.lock().unwrap().is_empty());
     for (source, name, registry) in [
-        (
-            Source::Mise,
-            "cargo:ripgrep",
-            "https://github.com/acme/index",
-        ),
-        (Source::Mise, "cargo:ripgrep", "sparse+https://$HOST/index/"),
-        (Source::Crates, "serde", "https://github.com/acme/index"),
+        (Source::Crates, "ripgrep", "https://github.com/acme/index"),
+        (Source::Crates, "ripgrep", "sparse+https://$HOST/index/"),
+        (Source::Mise, "cargo:ripgrep", operator),
+        (Source::Mise, "npm:prettier", "https://npm.acme.dev/repo"),
         (Source::Mise, "aqua:jqlang/jq", operator),
     ] {
         let id = patchula_config::PackageId::new(source, Some(registry.into()), name);
@@ -2109,161 +1954,6 @@ async fn crates_are_read_from_another_registry_s_sparse_index() {
             ),
             "{name} {registry}"
         );
-    }
-}
-
-/// A go tool is read through the module proxies its `GOPROXY` lists, as
-/// mise finds it: each module path the package may be in, deepest first,
-/// asked of the proxies in turn (`|` moves past any failure, `,` past a 404
-/// or 410), its versions listed without their `v` and dated through `.info`.
-/// Operator credentials go only to the proxy their entry covers. A tool no
-/// proxy serves fails, saying so when the list goes on to `direct`.
-#[tokio::test]
-async fn a_mise_go_tool_is_read_through_its_module_proxies() {
-    let operator = "https://goproxy.acme.dev";
-    let chosen = "https://proxy.elsewhere.dev";
-    let module = "github.com/acme/tool";
-    let path = |module: &str, endpoint: &str| format!("{module}/{endpoint}");
-    let info = |time: &str| format!(r#"{{"Version":"x","Time":"{time}"}}"#);
-    let steps = by_url(vec![
-        (
-            format!(
-                "{operator}/{}",
-                path(&format!("{module}/cmd/tool"), "@v/list")
-            ),
-            Some(ACME_BASIC),
-            response(404, "", &[]),
-        ),
-        (
-            format!(
-                "{chosen}/{}",
-                path(&format!("{module}/cmd/tool"), "@v/list")
-            ),
-            None,
-            response(404, "", &[]),
-        ),
-        (
-            format!("{operator}/{}", path(&format!("{module}/cmd"), "@v/list")),
-            Some(ACME_BASIC),
-            response(410, "", &[]),
-        ),
-        (
-            format!("{chosen}/{}", path(&format!("{module}/cmd"), "@v/list")),
-            None,
-            response(404, "", &[]),
-        ),
-        (
-            format!("{operator}/{}", path(module, "@v/list")),
-            Some(ACME_BASIC),
-            response(500, "", &[]),
-        ),
-        (
-            format!("{chosen}/{}", path(module, "@v/list")),
-            None,
-            response(200, "v1.0.0\nv1.1.0-rc.1\nnot-a-version\n", &[]),
-        ),
-        (
-            format!("{operator}/{}", path(module, "@v/v1.0.0.info")),
-            Some(ACME_BASIC),
-            response(200, &info("2026-01-01T00:00:00Z"), &[]),
-        ),
-        (
-            format!("{operator}/{}", path(module, "@v/v1.1.0-rc.1.info")),
-            Some(ACME_BASIC),
-            response(404, "", &[]),
-        ),
-        (
-            format!("{chosen}/{}", path(module, "@v/v1.1.0-rc.1.info")),
-            None,
-            response(200, &info("2026-02-01T00:00:00Z"), &[]),
-        ),
-    ]);
-    let dir = tempfile::tempdir().unwrap();
-    let client = by_url_client(
-        steps.clone(),
-        dir.path(),
-        vec![basic("https://goproxy.acme.dev", "ci", "hunter2")],
-    )
-    .await;
-    let tool = |registry: &str| {
-        patchula_config::PackageId::new(
-            Source::Mise,
-            Some(registry.into()),
-            "go:github.com/acme/tool/cmd/tool",
-        )
-    };
-    let catalog = client
-        .lookup(&tool(&format!("{operator}|{chosen},direct")))
-        .await
-        .unwrap();
-    let listed: Vec<_> = catalog
-        .versions
-        .iter()
-        .map(|v| (v.version.as_str(), v.prerelease, v.published_at.as_deref()))
-        .collect();
-    assert_eq!(
-        listed,
-        [
-            ("1.1.0-rc.1", true, Some("2026-02-01T00:00:00Z")),
-            ("1.0.0", false, Some("2026-01-01T00:00:00Z")),
-        ]
-    );
-    assert!(steps.0.lock().unwrap().is_empty());
-    // No proxy serves any module path: `direct` would go to version
-    // control, which the Count does not read; without it, nothing is found.
-    let misses = |proxy: &str| {
-        patchula_mise::go_module_candidates("github.com/acme/tool/cmd/tool")
-            .into_iter()
-            .map(|module| {
-                (
-                    format!("{proxy}/{module}/@v/list"),
-                    None,
-                    response(404, "", &[]),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    for (registry, direct) in [
-        (format!("{chosen},direct"), true),
-        (format!("{chosen},off,{operator}"), false),
-    ] {
-        let steps = by_url(misses(chosen));
-        let dir = tempfile::tempdir().unwrap();
-        let client = by_url_client(steps.clone(), dir.path(), Vec::new()).await;
-        let error = client.lookup(&tool(&registry)).await.unwrap_err();
-        assert_eq!(
-            matches!(error, patchula_datasource::Error::Registry(_)),
-            direct,
-            "{registry}: {error}"
-        );
-        assert!(steps.0.lock().unwrap().is_empty());
-    }
-    // A failure a `,` does not move past ends the lookup.
-    let steps = by_url(vec![(
-        format!("{chosen}/{module}/cmd/tool/@v/list"),
-        None,
-        response(500, "", &[]),
-    )]);
-    let dir = tempfile::tempdir().unwrap();
-    let client = by_url_client(steps.clone(), dir.path(), Vec::new()).await;
-    assert!(
-        client
-            .lookup(&tool(&format!("{chosen},{operator}")))
-            .await
-            .is_err()
-    );
-    assert!(steps.0.lock().unwrap().is_empty());
-    // Go would try version control before the proxies, and a proxy the
-    // Count cannot request: both fail without a request.
-    for registry in [
-        "file:///opt/goproxy",
-        "https://user@goproxy.acme.dev",
-        "direct,https://goproxy.acme.dev",
-    ] {
-        assert!(matches!(
-            client.lookup(&tool(registry)).await,
-            Err(patchula_datasource::Error::Registry(_))
-        ));
     }
 }
 

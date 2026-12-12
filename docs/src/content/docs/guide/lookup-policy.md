@@ -2,33 +2,36 @@
 title: "Release age and channels"
 description: "How the Count picks the version to propose: update classes, the release-age wait, prereleases, ranges and Node release channels."
 ---
-For each dependency and each update class (major, minor, patch), the Count
-proposes the newest version that is permitted, not deprecated, not yanked and
-old enough. Prereleases are only considered when the current version is
-already a prerelease, or when a rule's `permitted` filter asks for them.
+For each dependency, the Count considers major, minor and patch updates
+separately. He picks the newest permitted release old enough to qualify,
+excluding deprecated and yanked versions. See [security overrides](/guide/security/#the-lowest-fix)
+for exceptions.
 
-A release is a prerelease when its version says so (`2.0.0-rc.1`, `3.0rc1`,
-`1.5-beta1`), or when its source marks it one: a GitHub release flagged as a
-prerelease, listed through mise. A container image tag is a prerelease when
-its suffix starts with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview`
-(`0.12.0-rc.1`, `2.0-RC1`, `1.0.0-beta.2-alpine`); the rest of the suffix is
-its [variant](/guide/versioning/#docker-tags), which every candidate keeps.
-From `0.12.0-rc.1` the Count proposes `0.12.0-rc.2`, then `0.12.0`; from
-`1.0.0-rc.1-alpine`, the release is `1.0.0-alpine`. A `permitted` filter asks for a prerelease
-only on purpose; one that just narrows or excludes versions does not:
+## Prereleases
 
-- A `regex:` filter asks when it matches the prerelease but not the same
-  version without its prerelease part, so the prerelease part is what
-  matched: `regex:-rc\.` and `regex:nightly` ask, `regex:^2\.` does not.
-  A version that is a prerelease only by its source's flag has no
-  prerelease part, so no `regex:` filter asks for it. An image tag's
-  variant is not part of its prerelease part: `regex:-alpine$` does not
-  ask for `1.0.0-rc.1-alpine`.
-- A `semver:` range asks when it names a prerelease version itself and
-  the prerelease is inside it: `semver:>=3.0.0-rc.1` or `semver:[1.0-beta1,2)` ask,
-  `semver:^2` and `semver:[1,2)` do not.
-- A negated filter (`!regex:...`, `!semver:...`) only excludes and never
-  asks.
+The Count recognises prerelease versions (`2.0.0-rc.1`, `3.0rc1`,
+`1.5-beta1`) and upstream prerelease flags. For container tags, suffixes
+starting with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview` identify a
+prerelease. The [image variant](/guide/versioning/#docker-tags) stays
+intact, so `1.0.0-rc.1-alpine` can move to `1.0.0-alpine`.
+
+A stable version normally stays on stable releases. A `permitted` filter
+can opt in explicitly.
+
+| Filter | Opts in? |
+|---|---|
+| `regex:-rc\.` or `regex:nightly` | Yes, when removing the prerelease part removes the match |
+| `regex:^2\.` or `regex:-alpine$` | No. Both can match the stable version too. |
+| `semver:>=3.0.0-rc.1` or `semver:[1.0-beta1,2)` | Yes, for matching prereleases |
+| `semver:^2`, `semver:[1,2)` or a negated filter | No |
+
+A source flag alone has no prerelease text for a regex to match.
+
+An npm prerelease that a stable release on its `major.minor` line has passed
+is never a candidate: from `2.1.0-rc.1`, once `2.1.3` is out, `2.1.2-pre.7`
+is not offered even while `2.1.3` waits out its release age. Prereleases of
+the line's newest patch or later, those on a line with no stable release,
+and those a dist-tag names stay candidates.
 
 The current version comes from the lockfile when there is one. An npm range on
 its own only tells the Count which class an update belongs to; he never
@@ -36,18 +39,16 @@ pretends the range's floor is what you have installed.
 
 ## The release-age wait
 
-`waitHours` defaults to 24, the same as mise's `minimum_release_age`. A release
-with a publication date becomes eligible that many hours after it was
-published. Brand-new releases are where broken and malicious versions tend to
-show up, and a day is usually enough for someone else to notice.
+With the default `waitHours = 24`, a release published at 10:00 UTC today
+becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
 
 - Releases the registry gives no date have no wait. `waitHours = 0` turns
   the wait off.
 - A release whose date the Count could not read, because the request for it
   failed or the registry has not described it yet, waits until a later
   lookup reads one; the report lists it as a notice. Go, Maven and NuGet
-  date every version, not just the newest, so a new patch release on an
-  older line waits like any other.
+  date releases one by one, not just the newest, so a new patch release on
+  an older line waits like any other.
 - [Reference data](/guide/configuration/#reference-data), such as CA root
   bundles, has no wait by default.
 - Versions you already use, and versions pinned in lockfiles, are never held
@@ -60,33 +61,23 @@ show up, and a day is usually enough for someone else to notice.
 
 ### Cargo's cooldown
 
-A repository can commit a publish-age cooldown that its own Cargo enforces:
-`registry.global-min-publish-age`, `registry.min-publish-age` or
-`registries.<name>.min-publish-age` in `.cargo/config.toml` or `.cargo/config`,
-at the root, in a member or in a directory above one inside the repository.
-The Count reads the strictest of every applying value in Cargo's own duration
-grammar (`N seconds/minutes/hours/days/weeks/months`, a month being
-2,629,746 seconds, converted to hours rounding up) and applies it as a floor
-under `waitHours` for the crates.io dependencies the configuration reaches: a
-release inside the window is never proposed, however short the configured
-wait, and a dashboard "create it now" tick cannot beat it either.
+For crates.io updates, Cargo’s committed minimum publish age sets a floor
+under `waitHours`. The Count reads `registry.global-min-publish-age`,
+`registry.min-publish-age` and `registries.<name>.min-publish-age` from
+applicable `.cargo/config.toml` and `.cargo/config` files. The strictest
+duration wins, rounded up to hours. A month is 2,629,746 seconds.
 
-- A committed `resolver.incompatible-publish-age = "allow"` is ignored: the
-  Count stays stricter, never looser.
-- A cooldown configuration the Count cannot read — `include`, unparseable
-  TOML or a value outside the grammar — fails that manifest's crates.io
-  lookups rather than run unprotected, and fails that directory's lockfile
-  jobs rather than run Cargo with no cooldown.
-- Security fixes bypass the floor: a release that fixes an advisory is
-  proposed inside the window anyway, and the report marks it so.
-- The lockfile run's Cargo is told: every invocation gets the committed
-  value (or the job's `waitHours`, whichever is longer) by environment, so
-  direct targets, transitive crates and maintenance all wait the same way,
-  and only the job whose security fix sits inside the window runs
-  `resolver.incompatible-publish-age = "allow"`. A Rust toolchain older
-  than 1.100 ignores the variables — the floor still binds the direct
-  targets lookup picks, but the run warns that transitive crates there do
-  not wait.
+- A dashboard click cannot waive the floor. A committed
+  `resolver.incompatible-publish-age = "allow"` cannot lower it either.
+- Unsupported includes, invalid TOML or invalid durations block affected
+  crates.io lookups and lockfile jobs.
+- Security fixes can bypass the floor. Only a job requiring that exception
+  runs Cargo with `resolver.incompatible-publish-age = "allow"`.
+- The Count passes the longer wait to Cargo for direct and transitive
+  updates and maintenance. Rust before 1.100 ignores those variables.
+  The Count still checks direct targets and warns about transitive crates.
+
+### GitHub release dates
 
 GitHub tags take their date from the matching release's publication time, then
 from an annotated tag's tagger date. A lightweight tag with no release is

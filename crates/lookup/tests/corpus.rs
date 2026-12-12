@@ -106,14 +106,16 @@ fn ladder(dep: &Dependency) -> Catalog {
         return Catalog {
             versions: vec![Version {
                 version: dep.current.clone(),
-                published_at: Some(PUBLISHED.into()),
-                digest: Some(hash(format!("{}:next-revision", dep.package).as_bytes())),
+                published_at: patchula_datasource::Published::parse(PUBLISHED),
+                digest: Some(hash(format!("{}:next-revision", dep.package).as_bytes()).into()),
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             }],
             dist_tags: Default::default(),
+            ..Default::default()
         };
     }
     let text = dep.resolved.as_deref().unwrap_or(&dep.current);
@@ -225,18 +227,20 @@ fn ladder(dep: &Dependency) -> Catalog {
             };
             versions.push(Version {
                 version,
-                published_at: Some(PUBLISHED.into()),
-                digest: Some(digest),
+                published_at: patchula_datasource::Published::parse(PUBLISHED),
+                digest: Some(digest.into()),
                 deprecated: false,
                 yanked: rung.yanked,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             });
         }
     }
     let mut catalog = Catalog {
         versions,
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let newest = |major: u64| {
         rungs
@@ -257,12 +261,13 @@ fn ladder(dep: &Dependency) -> Catalog {
         .versions
         .extend(hand_rungs(dep).iter().map(|version| Version {
             version: (*version).into(),
-            published_at: Some(PUBLISHED.into()),
-            digest: Some(hash(version.as_bytes())),
+            published_at: patchula_datasource::Published::parse(PUBLISHED),
+            digest: Some(hash(version.as_bytes()).into()),
             deprecated: false,
             yanked: false,
             prerelease: false,
             unchecked: false,
+            pending: false,
         }));
     catalog
 }
@@ -302,43 +307,51 @@ fn proposal_text(
     if eval.needs_digest(dep, update) {
         text.push_str("[needs-digest]");
     }
-    jobs.push(match patchula_lockfiles::job(dep, update, paths) {
-        Ok(None) => "-".into(),
-        Ok(Some(Job {
-            ecosystem,
-            directory,
-            scope,
-            exact_version,
-            publish_age_allow: _,
-            wait_hours: _,
-            registries: _,
-            lockfile,
-        })) => {
-            let scope = match &scope {
-                Scope::Directory => "directory".into(),
-                Scope::Package {
-                    package,
-                    current,
-                    target,
-                } => format!(
-                    "{}:{}→{}",
-                    package,
-                    current.as_deref().unwrap_or("-"),
-                    target.as_deref().unwrap_or("-")
-                ),
-            };
-            // A mise environment's lockfile is named beside its directory.
-            let directory = match lockfile {
-                Some(lockfile) => format!("{directory}[{lockfile}]"),
-                None => directory,
-            };
-            format!(
-                "{ecosystem:?}:{directory}:{scope}{}",
-                if exact_version { "=lock" } else { "" }
-            )
-        }
-        Err(error) => format!("err:{error}"),
-    });
+    jobs.push(
+        match patchula_lockfiles::job(dep, update, paths).as_deref() {
+            Ok([]) => "-".into(),
+            Ok(jobs) => jobs
+                .iter()
+                .map(
+                    |Job {
+                         ecosystem,
+                         directory,
+                         scope,
+                         exact_version,
+                         publish_age_allow: _,
+                         wait_hours: _,
+                         redirected: _,
+                         lockfile,
+                     }| {
+                        let scope = match &scope {
+                            Scope::Directory => "directory".into(),
+                            Scope::Package {
+                                package,
+                                current,
+                                target,
+                            } => format!(
+                                "{}:{}→{}",
+                                package,
+                                current.as_deref().unwrap_or("-"),
+                                target.as_deref().unwrap_or("-")
+                            ),
+                        };
+                        // A mise environment's lockfile is named beside its directory.
+                        let directory = match lockfile {
+                            Some(lockfile) => format!("{directory}[{lockfile}]"),
+                            None => directory.clone(),
+                        };
+                        format!(
+                            "{ecosystem:?}:{directory}:{scope}{}",
+                            if *exact_version { "=lock" } else { "" }
+                        )
+                    },
+                )
+                .collect::<Vec<_>>()
+                .join("|"),
+            Err(error) => format!("err:{error}"),
+        },
+    );
     text
 }
 

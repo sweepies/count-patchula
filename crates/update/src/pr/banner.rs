@@ -3,6 +3,7 @@
 //! regenerates lockfiles. The rewrite that ends the rebuild drops it, and
 //! any body still carrying one is rewritten, so a run that stopped
 //! mid-rebuild never leaves it behind.
+use super::block::Block;
 use crate::markers;
 use std::borrow::Cow;
 
@@ -28,7 +29,7 @@ pub(crate) const IMAGE: &str = concat!(
 /// three quoted lines between the marker lines, ending in a blank line so
 /// the section's own text follows as its own block.
 pub(crate) fn banner(rebuild: Rebuild, base: &str) -> String {
-    let base = crate::text::code(patchula_datasource::upstream::truncate(base, 240));
+    let base = crate::text::code(crate::text::truncate(base, 240));
     let doing = match rebuild {
         Rebuild::Recheck => format!("Re-checking against {base}."),
         Rebuild::Lockfiles => format!("Rebuilding on {base} and regenerating its lockfiles."),
@@ -40,103 +41,40 @@ pub(crate) fn banner(rebuild: Rebuild, base: &str) -> String {
     )
 }
 
+/// The banner's marker lines.
+const BLOCK: Block = Block {
+    opens,
+    close: markers::REBASING_END,
+    inner: super::block::quoted,
+};
+
+/// Whether `line` opens a banner.
+fn opens(line: &str) -> bool {
+    line == markers::REBASING
+}
+
 /// Whether his section of `body` carries a banner, or a stray line of one:
 /// a whole line equal to either marker, CRLF or not.
 pub(crate) fn shown(body: &str) -> bool {
-    markers::section(body).is_some_and(|section| section.split_inclusive('\n').any(marker_line))
-}
-
-/// Whether `line` is a banner marker on a line of its own.
-fn marker_line(line: &str) -> bool {
-    let line = bare(line);
-    line == markers::REBASING || line == markers::REBASING_END
-}
-
-/// `line` without its line ending.
-fn bare(line: &str) -> &str {
-    line.strip_suffix('\n')
-        .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
+    BLOCK.shown(body)
 }
 
 /// `body` with `banner` at the top of his section, right after the start
-/// marker's line, and everything else byte for byte as it was. The banner
-/// takes the start line's ending, so a body GitHub keeps with CRLF stays
-/// CRLF. `None` when the body has no section of his, already shows a
-/// banner, or would pass GitHub's limit with it.
+/// marker's line, and everything else byte for byte as it was. `None` when
+/// the body has no section of his, already shows a banner, or would pass
+/// GitHub's limit with it.
 pub(crate) fn with_banner(body: &str, banner: &str) -> Option<String> {
-    let (before, section, after) = markers::regions(body)?;
-    if shown(body) || body.len() + 2 * banner.len() > BANNER_LIMIT {
+    if shown(body) {
         return None;
     }
-    let (head, banner) = match section.strip_prefix(markers::START) {
-        Some(rest) if rest.starts_with("\r\n") => (
-            markers::START.len() + 2,
-            Cow::Owned(banner.replace('\n', "\r\n")),
-        ),
-        Some(rest) if rest.starts_with('\n') => (markers::START.len() + 1, Cow::Borrowed(banner)),
-        // An edit took the line break after the start marker away: the
-        // banner opens on its own line all the same, and the start marker
-        // keeps the line break once the banner comes off.
-        Some(_) => (markers::START.len(), Cow::Owned(format!("\n{banner}"))),
-        None => (0, Cow::Borrowed(banner)),
-    };
-    let (head, rest) = section.split_at(head);
-    Some(format!("{before}{head}{banner}{rest}{after}"))
+    BLOCK.insert(body, banner)
 }
 
 /// `body` without any banner in his section; unchanged when it has none.
-/// Every banner block — its opening line, its quoted lines, its closing
-/// line and the blank line after — comes off whole. A marker line that
-/// bounds no such block, edited or quoted into his section, comes off on
-/// its own: whatever stands between two stray markers is never removed
-/// unless every line of it is quoted.
+/// See [`Block::remove`].
 pub(crate) fn without_banner(body: &str) -> Cow<'_, str> {
-    let Some((before, section, after)) = markers::regions(body) else {
-        return Cow::Borrowed(body);
-    };
-    if !shown(body) {
-        return Cow::Borrowed(body);
-    }
-    let lines: Vec<&str> = section.split_inclusive('\n').collect();
-    let mut kept = String::with_capacity(section.len());
-    let mut at = 0;
-    while at < lines.len() {
-        // The quoted lines after an opening marker, if a closing one ends them.
-        let block = (bare(lines[at]) == markers::REBASING)
-            .then(|| {
-                lines[at + 1..]
-                    .iter()
-                    .take_while(|l| bare(l).starts_with("> "))
-                    .count()
-            })
-            .filter(|&quoted| {
-                quoted > 0
-                    && lines
-                        .get(at + 1 + quoted)
-                        .is_some_and(|l| bare(l) == markers::REBASING_END)
-            });
-        if let Some(quoted) = block {
-            at += quoted + 2;
-            // The blank line that separates the banner from his text.
-            if lines
-                .get(at)
-                .is_some_and(|l| bare(l).is_empty() && l.ends_with('\n'))
-            {
-                at += 1;
-            }
-            continue;
-        }
-        if !marker_line(lines[at]) {
-            kept.push_str(lines[at]);
-        }
-        at += 1;
-    }
-    Cow::Owned(format!("{before}{kept}{after}"))
+    BLOCK.remove(body)
 }
-
-/// GitHub's pull request body limit, with room to spare: a banner that
-/// would take a body past it is left out rather than cut.
-const BANNER_LIMIT: usize = 65_000;
 
 #[cfg(test)]
 mod tests {

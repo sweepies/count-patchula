@@ -8,7 +8,7 @@
 //! UTF-8, NUL, too much nesting in a kept value — is a document error.
 //! The parser is told UTF-8, the encoding serde's parser forces, so
 //! UTF-16 and other encodings fail as undecodable bytes.
-use crate::{Ecosystem, HelmChart, Version, sort, upstream};
+use crate::{Ecosystem, HelmChart, Version, upstream};
 use libyaml_safer::{Encoding, EventData, Parser, ScalarStyle};
 use patchula_http::{CacheError, Derived};
 use std::{
@@ -857,11 +857,11 @@ impl ChartFields {
         );
         Some(ChartVersion {
             version: Version {
-                published_at: self.created,
-                digest: self.digest,
+                digest: self.digest.map(String::into_boxed_str),
                 deprecated: self.deprecated,
                 ..Version::new(version)
-            },
+            }
+            .dated(self.created.as_deref()),
             notes,
         })
     }
@@ -1039,13 +1039,13 @@ fn helm_walk(body: &mut dyn Read) -> std::result::Result<Vec<u8>, CacheError> {
                 }
                 chart.catalog.versions.push(entry.version);
             }
-            sort(&mut chart.catalog.versions, Ecosystem::Npm);
+            chart.catalog.sort(Ecosystem::Npm);
             (name, chart)
         })
         .collect();
     index(charts)
 }
-pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 11, helm);
+pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 15, helm);
 
 /// Where each chart's document sits in an indexed body, as `[start, length]`
 /// past the table.
@@ -1135,14 +1135,16 @@ mod tests {
                     if !notes.is_empty() {
                         chart.notes.insert(v.version.clone(), notes);
                     }
-                    chart.catalog.versions.push(Version {
-                        published_at: v.created,
-                        digest: v.digest,
-                        deprecated: v.deprecated,
-                        ..Version::new(v.version)
-                    });
+                    chart.catalog.versions.push(
+                        Version {
+                            digest: v.digest.map(String::into_boxed_str),
+                            deprecated: v.deprecated,
+                            ..Version::new(v.version)
+                        }
+                        .dated(v.created.as_deref()),
+                    );
                 }
-                sort(&mut chart.catalog.versions, Ecosystem::Npm);
+                chart.catalog.sort(Ecosystem::Npm);
                 (name, chart)
             })
             .collect();

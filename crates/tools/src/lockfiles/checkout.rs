@@ -20,6 +20,22 @@ const SYMLINK_MODE: &str = "120000";
 /// be used.
 pub(super) type CargoConfigs = BTreeMap<String, Result<String, String>>;
 
+/// The repository tree and already checked-out configuration texts the
+/// mise layout resolver reads during checkout.
+struct CheckoutTree<'a> {
+    paths: patchula_mise::resolve::Paths,
+    texts: BTreeMap<&'a str, String>,
+}
+
+impl patchula_mise::resolve::Tree for CheckoutTree<'_> {
+    fn paths(&self) -> &patchula_mise::resolve::Paths {
+        &self.paths
+    }
+    fn text(&self, path: &str) -> Option<&str> {
+        self.texts.get(path).map(String::as_str)
+    }
+}
+
 /// A work's base tree as the checkout left it.
 pub(super) struct Checkout {
     /// The files checked out, as the base commit holds them.
@@ -68,11 +84,8 @@ impl Runner {
         git_dir: &Path,
         args: Vec<String>,
     ) -> Result<Vec<u8>, Failure> {
-        let mut spec = self.command(driver).await?;
+        let mut spec = self.git_command(driver);
         spec.args.extend([
-            "exec".into(),
-            "--".into(),
-            "git".into(),
             "-c".into(),
             "core.hooksPath=/dev/null".into(),
             "-c".into(),
@@ -287,7 +300,8 @@ impl Runner {
                 .jobs
                 .iter()
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
-            let mise_file = mise && super::mise::listed(&scanner, path);
+            let mise_file =
+                mise && (super::mise::listed(&scanner, path) || super::mise::idiomatic_file(path));
             let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;
@@ -323,41 +337,41 @@ impl Runner {
         self.checkout_paths(driver, &clone, base, root, entries.keys())
             .await?;
         // A mise run reads the task files its configurations include from
-        // anywhere, which only their `task_config.includes` name: those the
-        // first checkout left out follow it.
+        // anywhere, which only their `task_config.includes` name, and the
+        // files they name in `include`: those the first checkout left out
+        // follow it.
         if mise {
-            let tree: Vec<&str> = listed.keys().copied().collect();
-            let mut included = BTreeMap::new();
+            let mut texts = BTreeMap::new();
             for path in entries
                 .keys()
-                .filter(|path| path.ends_with(".toml") && patchula_manager::mise_tools_file(path))
+                .filter(|path| path.ends_with(".toml") && patchula_mise::paths::tools_file(path))
             {
-                let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-                    continue;
-                };
-                let Ok(doc) = toml_edit::Document::parse(text) else {
-                    continue;
-                };
-                let Some(named) = doc
-                    .get("task_config")
-                    .and_then(|config| config.get("includes"))
-                    .and_then(toml_edit::Item::as_array)
-                else {
-                    continue;
-                };
-                let named: Vec<&str> = named.iter().filter_map(toml_edit::Value::as_str).collect();
-                let config_root = patchula_manager::mise_config_root(path).unwrap_or_default();
-                for task_file in patchula_manager::mise_task_files(config_root, Some(&named), &tree)
+                if let Ok(text) = std::fs::read_to_string(root.join(path)) {
+                    texts.insert(path.as_str(), text);
+                }
+            }
+            let tree = CheckoutTree {
+                paths: patchula_mise::resolve::Paths::new(
+                    listed
+                        .iter()
+                        .map(|(path, (mode, _, _))| (*path, *mode == SYMLINK_MODE)),
+                ),
+                texts,
+            };
+            let wanted = patchula_mise::resolve::wanted(&tree);
+            let mut included = BTreeMap::new();
+            for path in wanted.fragments.iter().chain(&wanted.task_files) {
+                if !listed.contains_key(path.as_str())
+                    || entries.contains_key(path)
+                    || !safe_path(path)
                 {
-                    if entries.contains_key(task_file) || !safe_path(task_file) {
-                        continue;
-                    }
-                    let (mode, kind, oid) = listed[task_file];
-                    if matches!(mode, "100644" | "100755") && kind == "blob" {
-                        included.insert(task_file.to_owned(), (oid.to_owned(), mode.to_owned()));
-                    } else {
-                        linked.insert(task_file.to_owned(), mode.to_owned());
-                    }
+                    continue;
+                }
+                let (mode, kind, oid) = listed[path.as_str()];
+                if matches!(mode, "100644" | "100755") && kind == "blob" {
+                    included.insert(path.clone(), (oid.to_owned(), mode.to_owned()));
+                } else {
+                    linked.insert(path.clone(), mode.to_owned());
                 }
             }
             self.checkout_paths(driver, &clone, base, root, included.keys())
@@ -376,7 +390,7 @@ impl Runner {
                 BaseFile {
                     sha: sha.clone(),
                     mode: mode.clone(),
-                    content,
+                    content: content.into(),
                 },
             );
         }
@@ -414,9 +428,10 @@ impl Runner {
         })
     }
 
-    /// Check `paths` out of `clone` at `base` into `tree`, 64 to a `git`
-    /// call.
-    async fn checkout_paths(
+    /// Check `paths` out of `clone` at `base` into `tree` in one `git`
+    /// call, so the partial clone fetches every missing blob in one batch
+    /// rather than one round trip per group of paths.
+    pub(super) async fn checkout_paths(
         &self,
         driver: &Path,
         clone: &Path,
@@ -424,20 +439,34 @@ impl Runner {
         tree: &Path,
         paths: impl Iterator<Item = &String>,
     ) -> Result<(), Failure> {
-        let paths: Vec<_> = paths.cloned().collect();
-        for chunk in paths.chunks(64) {
-            // Paths are repository paths, never patterns: a file named
-            // `prod[1].toml` is that file.
-            let mut args = vec![
-                "--literal-pathspecs".into(),
-                format!("--work-tree={}", tree.display()),
-                "checkout".into(),
-                base.to_owned(),
-                "--".into(),
-            ];
-            args.extend_from_slice(chunk);
-            self.git(driver, clone, args).await?;
+        // The paths go to git in a file, each ended by a NUL, so none is
+        // ever read as an option or unquoted, and no count of them can
+        // outgrow the command line.
+        let mut list = Vec::new();
+        for path in paths {
+            list.extend_from_slice(path.as_bytes());
+            list.push(0);
         }
+        if list.is_empty() {
+            return Ok(());
+        }
+        let pathspecs = tempfile::Builder::new()
+            .prefix("pathspecs")
+            .tempfile_in(driver)
+            .map_err(|e| format!("cannot write the checkout paths: {e}"))?;
+        std::fs::write(pathspecs.path(), &list)
+            .map_err(|e| format!("cannot write the checkout paths: {e}"))?;
+        // Paths are repository paths, never patterns: a file named
+        // `prod[1].toml` is that file.
+        let args = vec![
+            "--literal-pathspecs".into(),
+            format!("--work-tree={}", tree.display()),
+            "checkout".into(),
+            format!("--pathspec-from-file={}", pathspecs.path().display()),
+            "--pathspec-file-nul".into(),
+            base.to_owned(),
+        ];
+        self.git(driver, clone, args).await?;
         Ok(())
     }
 

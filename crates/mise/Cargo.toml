@@ -11,15 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-patchula-process = { path = "../process" }
-serde.workspace = true
+globset = "0.4"
 serde_json.workspace = true
-tempfile = "3"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "sync"] }
 toml_edit = "0.25.17"
 url = "2.5.8"
-
-[dev-dependencies]
-patchula-testkit = { path = "../testkit" }
-tokio = { workspace = true, features = ["test-util", "macros", "rt"] }

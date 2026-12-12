@@ -10,8 +10,15 @@ use patchula_lockfiles::{self as contract, Ecosystem, Job, Scope};
 use patchula_words::Manager;
 
 /// `job()` over a snapshot's path set, as callers hold it.
-fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<Job>, String> {
+fn jobs(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Vec<Job>, String> {
     contract::job(dep, update, &snapshot.paths)
+}
+
+/// The one job of the managers and layouts these tests give one, if any.
+fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<Job>, String> {
+    let mut jobs = jobs(dep, update, snapshot)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
 }
 
 fn config() -> Config {
@@ -57,7 +64,7 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
                     contract::BaseFile {
                         sha: blob_sha(c),
                         mode: "100644".into(),
-                        content: c.clone(),
+                        content: c.as_str().into(),
                     },
                 )
             })
@@ -75,16 +82,19 @@ async fn scheduled_refresh_uses_stable_name_windows_weekly_cadence_and_wait_hour
     let snapshot = snapshot(&files);
     let mut config = config();
     let repo = repo();
-    let p = maintenance(&repo, &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let p = maintenance(
+        &repo,
+        &Planning::new(&config, &[], &snapshot).unwrap(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(p.action().branch, "patchula/lock-file-maintenance");
     assert_eq!(p.action().status, BranchStatus::Planned);
     let outside = maintenance(
         &repo,
-        &config,
-        &snapshot,
-        &[],
+        &Planning::new(&config, &[], &snapshot).unwrap(),
         None,
         monday() + chrono::Duration::days(1),
     )
@@ -102,9 +112,14 @@ async fn scheduled_refresh_uses_stable_name_windows_weekly_cadence_and_wait_hour
     for days in [0, 7] {
         config.lockfiles.wait_hours = 200;
         let now = monday() + chrono::Duration::days(days);
-        let mut p = maintenance(&repo, &config, &snapshot, &[], None, now)
-            .unwrap()
-            .unwrap();
+        let mut p = maintenance(
+            &repo,
+            &Planning::new(&config, &[], &snapshot).unwrap(),
+            None,
+            now,
+        )
+        .unwrap()
+        .unwrap();
         defer_completed_refresh(&cache, &mut p, &config, now)
             .await
             .unwrap();
@@ -113,9 +128,7 @@ async fn scheduled_refresh_uses_stable_name_windows_weekly_cadence_and_wait_hour
     config.lockfiles.wait_hours = 0;
     let mut next = maintenance(
         &repo,
-        &config,
-        &snapshot,
-        &[],
+        &Planning::new(&config, &[], &snapshot).unwrap(),
         None,
         monday() + chrono::Duration::days(7),
     )
@@ -150,20 +163,102 @@ fn mise_lock_maintenance_respects_refresh_and_unlocked_manifests_need_no_job() {
     snapshot.paths.insert("mise.lock".into());
     config.lockfiles.refresh = false;
     assert!(
-        maintenance(&repo(), &config, &snapshot, &[], None, monday())
-            .unwrap()
-            .is_none()
+        maintenance(
+            &repo(),
+            &Planning::new(&config, &[], &snapshot).unwrap(),
+            None,
+            monday()
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(
         job(&dep, &update, &snapshot).unwrap().is_some(),
         "ordinary updates must still refresh a committed lock"
     );
     config.lockfiles.refresh = true;
-    let plan = maintenance(&repo(), &config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let plan = maintenance(
+        &repo(),
+        &Planning::new(&config, &[], &snapshot).unwrap(),
+        None,
+        monday(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(plan.lock_jobs().len(), 1);
     assert_eq!(plan.lock_jobs()[0].ecosystem, Ecosystem::Mise);
+}
+
+/// A declaration two configurations share through `include` is recorded
+/// by each one's lockfile: extraction names both, and the plan carries a
+/// job for each.
+#[test]
+fn a_shared_mise_declaration_plans_a_job_for_each_lockfile_recording_it() {
+    let include = "include = [\"../shared.toml\"]\n".to_owned();
+    let files = BTreeMap::from([
+        ("a/mise.toml".to_owned(), include.clone()),
+        ("a/mise.lock".to_owned(), String::new()),
+        ("b/mise.toml".to_owned(), include),
+        ("b/mise.lock".to_owned(), String::new()),
+        (
+            "shared.toml".to_owned(),
+            "[tools]\njq = \"1.7.1\"\n".to_owned(),
+        ),
+    ]);
+    let config = config();
+    let extraction = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap();
+    let dep = extraction
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == "jq")
+        .unwrap_or_else(|| panic!("jq not extracted: {:?}", extraction.dependencies));
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::json!([{
+        "path": dep.file,
+        "dependencies": [{
+            "manager": dep.manager, "name": dep.name, "package": dep.package,
+            "current": {"value": dep.current, "version": dep.resolved, "digest": null},
+            "updates": [{"newValue": "1.8.0", "newVersion": "1.8.0", "newDigest": null,
+                "updateType": "minor", "group": null}],
+            "metadata": {"source": dep.source, "kinds": [dep.kind], "locations": []}
+        }]
+    }]))
+    .unwrap();
+    let plans = crate::plan(
+        &repository,
+        &Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap();
+    assert_eq!(plans.len(), 1);
+    let scope = Scope::Package {
+        package: "jq".into(),
+        current: Some("1.7.1".into()),
+        target: Some("1.8.0".into()),
+    };
+    assert_eq!(
+        plans[0].lock_jobs(),
+        ["a", "b"].map(|directory| Job {
+            ecosystem: Ecosystem::Mise,
+            directory: directory.into(),
+            scope: scope.clone(),
+            exact_version: false,
+            publish_age_allow: false,
+            wait_hours: 0,
+            redirected: Default::default(),
+            lockfile: None,
+        })
+    );
 }
 
 /// Maintenance plans an Actions job for `.github/workflows/actions.lock`
@@ -179,13 +274,18 @@ fn actions_lock_maintenance_needs_the_lockfile() {
     ]);
     let config = config();
     let jobs = |files: &BTreeMap<String, String>| {
-        maintenance(&repo(), &config, &snapshot(files), &[], None, monday())
-            .unwrap()
-            .unwrap()
-            .lock_jobs()
-            .iter()
-            .map(|job| (job.ecosystem, job.directory.clone()))
-            .collect::<Vec<_>>()
+        maintenance(
+            &repo(),
+            &Planning::new(&config, &[], &snapshot(files)).unwrap(),
+            None,
+            monday(),
+        )
+        .unwrap()
+        .unwrap()
+        .lock_jobs()
+        .iter()
+        .map(|job| (job.ecosystem, job.directory.clone()))
+        .collect::<Vec<_>>()
     };
     assert_eq!(jobs(&files), [(Ecosystem::Cargo, String::new())]);
     files.insert(
@@ -205,9 +305,14 @@ fn actions_lock_maintenance_needs_the_lockfile() {
         "version: 'v0.0.3'\n".to_owned(),
     )]);
     assert!(
-        maintenance(&repo(), &config, &snapshot(&elsewhere), &[], None, monday())
-            .unwrap()
-            .is_none()
+        maintenance(
+            &repo(),
+            &Planning::new(&config, &[], &snapshot(&elsewhere)).unwrap(),
+            None,
+            monday()
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -227,7 +332,7 @@ fn lock_jobs_keep_their_serialized_field_layout() {
         exact_version: true,
         publish_age_allow: false,
         wait_hours: 0,
-        registries: Default::default(),
+        redirected: Default::default(),
         lockfile: None,
     };
     assert_eq!(
@@ -241,7 +346,7 @@ fn lock_jobs_keep_their_serialized_field_layout() {
         exact_version: false,
         publish_age_allow: false,
         wait_hours: 0,
-        registries: Default::default(),
+        redirected: Default::default(),
         lockfile: None,
     };
     assert_eq!(
@@ -303,7 +408,6 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
     // The locks beside or above `packages/app/pyproject.toml`; the closest
     // governs it, and an unsupported one beside a supported one still holds.
     for (locks, held) in [
-        (vec!["packages/app/pdm.lock"], false),
         (vec!["packages/app/pylock.toml"], false),
         (vec!["packages/app/Pipfile.lock"], true),
         (vec!["packages/app/uv.lock"], false),
@@ -312,7 +416,6 @@ fn a_python_lockfile_nothing_regenerates_holds_the_update() {
             true,
         ),
         (vec!["Pipfile.lock", "packages/app/uv.lock"], false),
-        (vec!["Pipfile.lock", "packages/app/pdm.lock"], false),
         (vec!["uv.lock", "packages/app/Pipfile.lock"], true),
         (vec!["Pipfile.lock"], true),
     ] {
@@ -388,9 +491,12 @@ fn flake_branches_keep_the_directory_apart_from_the_input() {
     .unwrap();
     let plans = crate::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -444,9 +550,12 @@ fn a_flux_release_regenerates_its_bundle_whole() {
     let snapshot = snapshot(&files);
     let plans = crate::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot,
+        &Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot,
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -501,9 +610,12 @@ fn named_branches(
     .unwrap();
     let plans = crate::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot(files),
+        &Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -554,9 +666,11 @@ fn hk_plans(config: &Config, tool: &str, package: &str, release: &str) -> Vec<Pl
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
     for dep in &dependencies {
@@ -588,9 +702,12 @@ fn hk_plans(config: &Config, tool: &str, package: &str, release: &str) -> Vec<Pl
     .unwrap();
     crate::plan(
         &repository,
-        config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -828,9 +945,12 @@ fn lock_only_plan(
     .unwrap();
     let mut plans = crate::plan(
         &repository,
-        &config,
-        &extraction.dependencies,
-        &snapshot(files),
+        &Planning::new(
+            &config,
+            &extraction.dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -888,7 +1008,7 @@ fn an_in_range_release_is_a_lock_only_plan_for_bundler_composer_and_pyproject() 
                 exact_version: true,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             }],
             "{manager}"
@@ -990,9 +1110,12 @@ fn a_branch_with_a_security_fix_takes_its_commit_prefix() {
         .unwrap();
         let plans = crate::plan(
             &repository,
-            &config,
-            &extraction.dependencies,
-            &snapshot(&files),
+            &Planning::new(
+                &config,
+                &extraction.dependencies.iter().collect::<Vec<_>>(),
+                &snapshot(&files),
+            )
+            .unwrap(),
             false,
             None,
             monday(),
@@ -1073,9 +1196,12 @@ fn a_batched_lock_only_target_is_complete_once_the_lock_holds_the_release() {
     let batch = |version: &str| {
         crate::plan::batch_plan(
             &repo(),
-            &config,
-            &dependencies,
-            &snapshot(&files),
+            &Planning::new(
+                &config,
+                &dependencies.iter().collect::<Vec<_>>(),
+                &snapshot(&files),
+            )
+            .unwrap(),
             batched(vec![cargo_change("zstd-sys", "2", version)]),
             false,
             None,
@@ -1181,9 +1307,12 @@ fn a_batch_moves_every_declaration_of_a_dependency_in_a_file() {
     };
     let plan = crate::plan::batch_plan(
         &repo(),
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![target]),
         false,
         None,
@@ -1239,9 +1368,12 @@ fn a_batch_moves_both_copies_of_a_moved_pkl_release_uri() {
     };
     let plan = crate::plan::batch_plan(
         &repo(),
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![target]),
         false,
         None,
@@ -1289,9 +1421,12 @@ fn a_batch_leaves_disagreeing_declarations_alone() {
     };
     let plan = crate::plan::batch_plan(
         &repo(),
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![target]),
         false,
         None,
@@ -1345,19 +1480,22 @@ fn a_batch_keeps_a_security_fixs_cooldown_on_its_job() {
                 release_age: None,
                 fixes: vec!["GHSA-1".into()],
                 image: None,
-                cooldown: Some(patchula_report::Cooldown {
+                cooldown: Some(Box::new(patchula_report::Cooldown {
                     hours: 336,
                     file: ".cargo/config.toml".into(),
-                }),
+                })),
             }],
             metadata: None,
         }],
     });
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
@@ -1423,9 +1561,12 @@ fn a_batched_fix_waits_only_what_security_apply_says() {
     });
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
@@ -1490,9 +1631,12 @@ fn a_batched_routine_update_keeps_the_routine_wait() {
     });
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
@@ -1569,9 +1713,12 @@ fn a_batched_minor_waits_as_a_minor_not_the_strictest_kind() {
     change.kind = patchula_words::Update::Minor;
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![change]),
         false,
         None,
@@ -1669,9 +1816,12 @@ fn a_batched_fix_keeps_its_advisories() {
     });
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
@@ -1809,9 +1959,12 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
     });
     let plans = crate::plan::plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -1878,9 +2031,12 @@ fn a_batch_drops_a_target_older_than_the_current_version() {
     let batch = |version: &str| {
         crate::plan::batch_plan(
             &repo(),
-            &config,
-            &dependencies,
-            &snapshot(&files),
+            &Planning::new(
+                &config,
+                &dependencies.iter().collect::<Vec<_>>(),
+                &snapshot(&files),
+            )
+            .unwrap(),
             batched(vec![target(version)]),
             false,
             None,
@@ -1922,9 +2078,12 @@ fn a_batch_measures_targets_against_the_locked_release() {
     let batch = |change: crate::plan::Change| {
         crate::plan::batch_plan(
             &repo(),
-            &config,
-            &dependencies,
-            &snapshot(&files),
+            &Planning::new(
+                &config,
+                &dependencies.iter().collect::<Vec<_>>(),
+                &snapshot(&files),
+            )
+            .unwrap(),
             batched(vec![change]),
             false,
             None,
@@ -1983,7 +2142,8 @@ fn mkdep(manager: Manager, file: &str, kind: patchula_words::DependencyKind) -> 
         source: Source::Npm,
         scheme: patchula_words::Scheme::Semver,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     }
 }
@@ -2158,7 +2318,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             };
             let json = serde_json::to_string(&directory).unwrap();
@@ -2180,7 +2340,7 @@ mod goldens {
                 exact_version: true,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             };
             let json = serde_json::to_string(&targeted).unwrap();
@@ -2207,7 +2367,7 @@ mod goldens {
                     exact_version: false,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
@@ -2224,7 +2384,7 @@ mod goldens {
                     exact_version: false,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":"1.0.0","target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
@@ -2241,7 +2401,7 @@ mod goldens {
                     exact_version: false,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":"p","current":null,"target":"2.0.0","lock_only":false,"publish_age_allow":false,"wait_hours":0}"#,
@@ -2254,7 +2414,7 @@ mod goldens {
                     exact_version: true,
                     publish_age_allow: false,
                     wait_hours: 0,
-                    registries: Default::default(),
+                    redirected: Default::default(),
                     lockfile: None,
                 },
                 r#"{"ecosystem":"Node","directory":"","package":null,"current":null,"target":null,"lock_only":true,"publish_age_allow":false,"wait_hours":0}"#,
@@ -2276,7 +2436,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2290,7 +2450,7 @@ mod goldens {
                 exact_version: true,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2300,7 +2460,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2314,7 +2474,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2324,7 +2484,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2338,7 +2498,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2348,7 +2508,7 @@ mod goldens {
                 exact_version: true,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
         ];
@@ -2376,7 +2536,7 @@ mod goldens {
                 exact_version: true,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
             Job {
@@ -2386,7 +2546,7 @@ mod goldens {
                 exact_version: false,
                 publish_age_allow: false,
                 wait_hours: 0,
-                registries: Default::default(),
+                redirected: Default::default(),
                 lockfile: None,
             },
         ];
@@ -2442,9 +2602,14 @@ mod goldens {
             ("main.tf".to_string(), "terraform {}\n".to_string()),
             (".terraform.lock.hcl".to_string(), "# lock\n".to_string()),
         ]);
-        let plan = maintenance(&repo(), &config(), &snapshot(&files), &[], None, monday())
-            .unwrap()
-            .unwrap();
+        let plan = maintenance(
+            &repo(),
+            &Planning::new(&config(), &[], &snapshot(&files)).unwrap(),
+            None,
+            monday(),
+        )
+        .unwrap()
+        .unwrap();
         assert!(plan.is_maintenance());
         assert_eq!(
             plan.fingerprint(),
@@ -2541,9 +2706,12 @@ mod goldens {
         };
         let plan = crate::plan::batch_plan(
             &repo(),
-            &config,
-            &dependencies,
-            &snapshot(&files),
+            &Planning::new(
+                &config,
+                &dependencies.iter().collect::<Vec<_>>(),
+                &snapshot(&files),
+            )
+            .unwrap(),
             batched(vec![target]),
             false,
             None,
@@ -2945,9 +3113,12 @@ fn a_rule_error_holds_a_batched_cargo_job() {
     });
     let plan = crate::plan::batch_plan(
         &repo,
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
@@ -2980,9 +3151,12 @@ fn a_rule_error_holds_lockfile_maintenance() {
         .dependencies;
     let plan = maintenance(
         &repo(),
-        &config,
-        &snapshot(&files),
-        &dependencies,
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         None,
         monday(),
     )
@@ -3024,9 +3198,11 @@ fn proposed_plans(
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let mut package_files = BTreeMap::<&str, Vec<serde_json::Value>>::new();
     for dep in &dependencies {
@@ -3057,9 +3233,12 @@ fn proposed_plans(
     .unwrap();
     crate::plan(
         &repository,
-        config,
-        &dependencies,
-        &snapshot(files),
+        &Planning::new(
+            config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(files),
+        )
+        .unwrap(),
         false,
         None,
         monday(),
@@ -3331,9 +3510,12 @@ fn a_batch_moves_an_inherited_reference_through_its_root_entry() {
     };
     let plan = crate::plan::batch_plan(
         &repo(),
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![target("Cargo.toml"), target("crates/a/Cargo.toml")]),
         false,
         None,
@@ -3516,9 +3698,12 @@ fn a_batch_drops_a_member_whose_root_target_left() {
     };
     let plan = crate::plan::batch_plan(
         &repo(),
-        &config,
-        &dependencies,
-        &snapshot(&files),
+        &Planning::new(
+            &config,
+            &dependencies.iter().collect::<Vec<_>>(),
+            &snapshot(&files),
+        )
+        .unwrap(),
         batched(vec![
             target("Cargo.toml", "1.0"),
             target("crates/a/Cargo.toml", "1.0"),
@@ -3540,4 +3725,148 @@ fn a_batch_drops_a_member_whose_root_target_left() {
         changed_files(&plan),
         BTreeSet::from(["crates/c/Cargo.toml"])
     );
+}
+
+/// `plan_controls` gives each plan's branch, update key and changes exactly
+/// as `plan` builds them, and fails with the same error.
+fn assert_controls_match(
+    repository: &Repository,
+    config: &Config,
+    dependencies: &[Dependency],
+    snapshot: &Snapshot,
+) {
+    let dependencies: Vec<&Dependency> = dependencies.iter().collect();
+    for allow_pending in [false, true] {
+        let plans = crate::plan(
+            repository,
+            &Planning::new(config, &dependencies, snapshot).unwrap(),
+            allow_pending,
+            None,
+            monday(),
+        );
+        let controls =
+            crate::plan_controls(repository, config, &dependencies, snapshot, allow_pending);
+        match (plans, controls) {
+            (Ok(plans), Ok(controls)) => {
+                let expected: Vec<_> = plans
+                    .iter()
+                    .map(|plan| crate::PlanControl {
+                        branch: plan.action().branch.clone(),
+                        update_key: plan.update_key(),
+                        changes: plan.changes().to_vec(),
+                    })
+                    .collect();
+                assert_eq!(controls, expected);
+            }
+            (Err(plan), Err(controls)) => assert_eq!(controls.to_string(), plan.to_string()),
+            (plans, controls) => panic!("plan gave {plans:?}, plan_controls {controls:?}"),
+        }
+    }
+}
+
+/// Ungrouped, grouped, security, windowed, pinned, two-track, held and
+/// failing plans all give the same controls through either entry point.
+#[test]
+fn plan_controls_match_the_plans() {
+    let manifest = |name: &str, deps: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{deps}")
+    };
+    let files = BTreeMap::from([
+        (
+            "Cargo.toml".to_string(),
+            manifest(
+                "app",
+                "tokio = \"1.0\"\nserde = \"1.0\"\nclap = \"4.0\"\nanyhow = \"1.0\"\nregex = \"1.0\"\nlog = \"0.4\"\n",
+            ),
+        ),
+        (
+            "a/Cargo.toml".to_string(),
+            manifest("a", "tokio = \"1.0\"\n"),
+        ),
+    ]);
+    let config = config();
+    let dependencies = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies;
+    let policy = |prefix: &str, windows: serde_json::Value| {
+        serde_json::json!({"waitHours": 0, "windows": windows, "merge": true,
+            "labels": ["dependencies", prefix], "commitPrefix": prefix,
+            "releaseNotes": true, "bodyNotes": ["read me"]})
+    };
+    let update = |value: &str, kind: &str, group: Option<&str>, fixes: &[&str]| {
+        serde_json::json!({"newValue": value, "newVersion": value.trim_start_matches('='),
+            "newDigest": null, "updateType": kind, "group": group, "fixes": fixes,
+            "policy": policy("chore(deps):", serde_json::json!([]))})
+    };
+    let dep = |name: &str, current: &str, updates: Vec<serde_json::Value>| {
+        serde_json::json!({
+            "manager": "cargo", "name": name, "package": name,
+            "current": {"value": current, "version": null, "digest": null},
+            "updates": updates,
+            "metadata": {"source": "crates", "kinds": ["production"], "locations": [],
+                "advisories": [{"id": "GHSA-test", "url": "https://example.com/GHSA-test"}]}
+        })
+    };
+    let mut windowed = update("=2.0.0", "major", None, &[]);
+    windowed["policy"] = policy(
+        "feat(deps):",
+        serde_json::json!([{"cron": ["0 0 1 1 *"], "zone": "UTC"}]),
+    );
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::json!([
+        {"path": "Cargo.toml", "dependencies": [
+            dep("tokio", "1.0", vec![update("=1.40.0", "minor", None, &[])]),
+            dep("serde", "1.0", vec![update("=1.0.200", "minor", Some("rust"), &[])]),
+            dep("clap", "4.0", vec![update("=4.5.0", "minor", Some("rust"), &[])]),
+            dep("anyhow", "1.0", vec![update("=1.0.90", "patch", None, &[]), windowed]),
+            dep("regex", "1.0", vec![update("=1.0.0", "pin", None, &[])]),
+            // The declaration already allows the target: the plan is held.
+            dep("log", "0.4", vec![update("0.4", "minor", None, &[])]),
+        ]},
+        {"path": "a/Cargo.toml", "dependencies": [
+            dep("tokio", "1.0", vec![update("=1.40.0", "minor", None, &["GHSA-test"])]),
+        ]},
+    ]))
+    .unwrap();
+    let snapshot = snapshot(&files);
+    let plans = crate::plan(
+        &repository,
+        &Planning::new(&config, &dependencies.iter().collect::<Vec<_>>(), &snapshot).unwrap(),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap();
+    assert!(plans.len() >= 5, "{plans:#?}");
+    assert!(plans.iter().any(|plan| plan.is_grouped()));
+    assert!(plans.iter().any(|plan| plan.action().reason.is_some()));
+    assert_controls_match(&repository, &config, &dependencies, &snapshot);
+
+    // A rule that cannot be evaluated holds the Cargo jobs.
+    assert_controls_match(
+        &repository,
+        &broken_current_rule(),
+        &dependencies,
+        &snapshot,
+    );
+
+    // A manifest whose mode the bot does not write is held.
+    let mut linked = snapshot.clone();
+    linked.files.get_mut("Cargo.toml").unwrap().mode = "120000".into();
+    assert_controls_match(&repository, &config, &dependencies, &linked);
+
+    // A manifest whose text was not kept fails both.
+    let refs: Vec<_> = dependencies.iter().collect();
+    let mut unread = snapshot.clone();
+    unread.files.remove("a/Cargo.toml");
+    assert!(crate::plan_controls(&repository, &config, &refs, &unread, false).is_err());
+    assert_controls_match(&repository, &config, &dependencies, &unread);
+
+    // A report without its extraction commit fails both.
+    let mut uncommitted = repository.clone();
+    uncommitted.commit = None;
+    assert!(crate::plan_controls(&uncommitted, &config, &refs, &snapshot, false).is_err());
+    assert_controls_match(&uncommitted, &config, &dependencies, &snapshot);
 }

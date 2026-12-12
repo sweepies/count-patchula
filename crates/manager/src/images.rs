@@ -1,8 +1,7 @@
 use crate::*;
 use regex::Regex;
 
-/// `digest_pointer` is the pointer of the sibling field holding the image
-/// digest when the located value is the tag alone.
+/// `digest` says where the image's digest is written.
 pub(super) fn dependency(
     manager: Manager,
     path: &str,
@@ -10,13 +9,13 @@ pub(super) fn dependency(
     image: &str,
     location: Location,
     syntax: Syntax,
-    digest_pointer: Option<String>,
+    digest: DigestField,
 ) -> Option<Dependency> {
     let image = image.trim_matches(['\'', '"']);
     if image.contains(['$', ' ', '{']) || image == "scratch" {
         return None;
     }
-    let (image, digest) = image
+    let (image, pin) = image
         .split_once('@')
         .map_or((image, None), |(v, d)| (v, Some(d.to_owned())));
     let (package, tag) = image
@@ -33,8 +32,7 @@ pub(super) fn dependency(
         location,
         form: EditForm::Image {
             syntax,
-            digest_pointer,
-            digest_field: DigestField::Existing,
+            digest,
             comment: false,
         },
         name: package.into(),
@@ -42,11 +40,12 @@ pub(super) fn dependency(
         kind: DependencyKind::ContainerImage,
         current: tag.into(),
         resolved: (tag != "latest").then(|| tag.into()),
-        digest,
+        digest: pin,
         source: Source::Docker,
         scheme: Scheme::Docker,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     })
 }
@@ -172,7 +171,7 @@ pub(super) fn dockerfile(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>
                     &expanded,
                     location,
                     Syntax::Bare,
-                    None,
+                    DigestField::Reference,
                 ) {
                     out.push(dep);
                 }

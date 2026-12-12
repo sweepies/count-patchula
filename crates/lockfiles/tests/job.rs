@@ -1,7 +1,7 @@
 //! `job()`'s dispatch names a manager on every arm and guard; these cases
 //! pin each one's answer — the work it yields, the formats it refuses, and
 //! the declarations no lockfile records.
-use patchula_lockfiles::{Ecosystem, Job, Scope, job};
+use patchula_lockfiles::{Ecosystem, Job, Scope, job as jobs};
 use patchula_manager::Dependency;
 use patchula_report::Update;
 use patchula_words::{DependencyKind, Manager, Source, Update as UpdateKind};
@@ -35,6 +35,13 @@ fn paths(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|p| (*p).to_owned()).collect()
 }
 
+/// The one job of this suite's one-lockfile cases, if any.
+fn job(dep: &Dependency, update: &Update, paths: &BTreeSet<String>) -> Result<Option<Job>, String> {
+    let mut jobs = jobs(dep, update, paths)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
+}
+
 #[test]
 fn a_mise_tool_is_locked_by_a_mise_lock_at_its_config_root() {
     let dep = dependency(Manager::Mise, "tools/mise.toml");
@@ -52,28 +59,26 @@ fn a_mise_tool_is_locked_by_a_mise_lock_at_its_config_root() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         })
     );
 }
 
-/// `mise lock` runs without the `[env]` that sends a tool to another
-/// registry, so the job names that registry for the run to resolve it from.
+/// A mise tool whose lookup failed closed may install from a source the
+/// project's configuration sets, which `mise lock` runs without: the job
+/// names it, so the run refuses to resolve it elsewhere.
 #[test]
-fn a_mise_tool_from_another_registry_is_locked_from_it() {
+fn a_redirected_mise_tool_is_named_on_its_job() {
     let dep = Dependency {
-        registry: Some("https://npm.acme.dev".into()),
+        registry: Some("[settings in tools/mise.toml may move where mise installs it from]".into()),
         ..dependency(Manager::Mise, "tools/mise.toml")
     };
     assert_eq!(job(&dep, &update(), &paths(&[])).unwrap(), None);
     let job = job(&dep, &update(), &paths(&["tools/mise.lock"]))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        job.registries,
-        [(dep.name.clone(), "https://npm.acme.dev".to_owned())].into()
-    );
+    assert_eq!(job.redirected, [dep.name.clone()].into());
 }
 
 #[test]
@@ -286,15 +291,12 @@ fn python_version_files_have_no_lock_work_and_unsupported_locks_hold() {
             .map(|j| (j.ecosystem, j.directory)),
         Some((Ecosystem::Python, "app".into()))
     );
-    for lock in ["app/pdm.lock", "app/pylock.toml"] {
-        assert_eq!(
-            job(&dep, &update(), &paths(&[lock]))
-                .unwrap()
-                .map(|j| (j.ecosystem, j.directory)),
-            Some((Ecosystem::Python, "app".into())),
-            "{lock}"
-        );
-    }
+    assert_eq!(
+        job(&dep, &update(), &paths(&["app/pylock.toml"]))
+            .unwrap()
+            .map(|j| (j.ecosystem, j.directory)),
+        Some((Ecosystem::Python, "app".into()))
+    );
     assert_eq!(
         job(&dep, &update(), &paths(&["app/Pipfile.lock"])),
         Err(patchula_lockfiles::PIPFILE_LOCK_REFUSED.into())
@@ -343,7 +345,7 @@ fn a_flake_input_is_moved_by_name() {
             exact_version: false,
             publish_age_allow: false,
             wait_hours: 0,
-            registries: Default::default(),
+            redirected: Default::default(),
             lockfile: None,
         })
     );

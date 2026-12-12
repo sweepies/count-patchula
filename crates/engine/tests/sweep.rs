@@ -120,7 +120,8 @@ async fn an_unchanged_repository_is_quiet_with_only_the_probe() {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at(instant))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
     }
     let requests = fake.github.requests();
@@ -151,7 +152,8 @@ async fn a_lost_push_is_caught_by_the_next_probe() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     // The run reads the push, and the sweep after it is quiet again.
     engine
@@ -161,7 +163,8 @@ async fn a_lost_push_is_caught_by_the_next_probe() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     check_transcript();
 }
@@ -204,12 +207,14 @@ async fn a_held_back_release_runs_exactly_at_its_due() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:59:59Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -296,12 +301,14 @@ async fn a_per_hour_hold_frees_as_the_counted_prs_age_out() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:59:59Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -336,7 +343,8 @@ async fn a_changed_answer_forces_a_full_run() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     // Published long ago, it is eligible at once: the update lands in the row.
     tag(
@@ -349,7 +357,8 @@ async fn a_changed_answer_forces_a_full_run() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:30:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -385,7 +394,8 @@ async fn a_repository_without_a_config_settles_until_one_appears() {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at(instant))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
     }
     let requests = fake.github.requests();
@@ -400,7 +410,8 @@ async fn a_repository_without_a_config_settles_until_one_appears() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-16T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -445,7 +456,8 @@ async fn a_config_added_to_a_settled_repository_takes_the_config_path() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     check_transcript();
 }
@@ -458,7 +470,8 @@ async fn an_unseen_repository_runs() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T00:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -552,7 +565,7 @@ async fn a_same_named_dependency_from_another_source_does_not_classify_a_digest(
         fake.hosts.script(host, |_, _| patchula_http::Response {
             status: reqwest::StatusCode::NOT_FOUND,
             headers: Default::default(),
-            body: b"{}".to_vec(),
+            body: b"{}".to_vec().into(),
             stale: None,
         });
     }
@@ -640,7 +653,8 @@ async fn a_writing_run_is_not_run_again_by_the_probe() {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at(instant))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
     }
     assert_eq!(probes(&fake.github), 2);
@@ -657,7 +671,8 @@ async fn a_lost_pull_request_close_is_caught() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -671,7 +686,8 @@ async fn lost_edit(settled: bool) {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert_eq!(quiet, quiet_set(&["demo/app"]));
     }
     let number = pull(&fake);
@@ -680,7 +696,8 @@ async fn lost_edit(settled: bool) {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -703,7 +720,8 @@ async fn a_lost_dashboard_tick_is_caught() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     {
         let mut state = fake.github.state();
@@ -713,7 +731,8 @@ async fn a_lost_dashboard_tick_is_caught() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     check_transcript();
 }
@@ -774,13 +793,15 @@ async fn a_lost_check_delivery_is_caught_and_the_pull_request_merges() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
     checks_pass(&fake);
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     engine
         .run_at(options(), false, false, at("2026-10-15T02:00:00Z"))
@@ -803,7 +824,8 @@ async fn passing_checks_run_the_repository_once_per_head() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T01:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert!(quiet.is_empty());
     engine
         .run_at(options(), false, false, at("2026-10-15T01:00:00Z"))
@@ -814,7 +836,8 @@ async fn passing_checks_run_the_repository_once_per_head() {
         let quiet = engine
             .sweep_quiet(&["demo/app".into()], at(instant))
             .await
-            .unwrap();
+            .unwrap()
+            .repositories;
         assert_eq!(quiet, quiet_set(&["demo/app"]), "{instant}");
     }
     check_transcript();
@@ -863,7 +886,683 @@ async fn a_dashboard_the_run_closed_is_not_run_again() {
     let quiet = engine
         .sweep_quiet(&["demo/app".into()], at("2026-10-15T02:00:00Z"))
         .await
-        .unwrap();
+        .unwrap()
+        .repositories;
     assert_eq!(quiet, quiet_set(&["demo/app"]));
+    check_transcript();
+}
+
+// The skip: on the server, a repository whose every input is watched is
+// quiet without a lookup while its settled input rows hold what the watch
+// rows hold, each confirmed within its bound. Test builds check every skip
+// against the lookup it saved (the shadow), so each test below also proves
+// the lookup would have answered the same.
+
+/// One npm dependency, read through the watched catalog and no digest.
+fn npm(dashboard: bool, wait: u32) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "patchula.pkl".into(),
+            format!(
+                "amends \"PatchulaConfig.pkl\"\nprs {{ dashboard = {dashboard} }}\ndefaults {{ waitHours = {wait}\n releaseNotes = false }}\nmanagers = new Listing {{ \"npm\" }}\n"
+            ),
+        ),
+        (
+            "package.json".into(),
+            "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}\n".into(),
+        ),
+    ])
+}
+
+/// npm, and its mirror at `mirror.example`, serving left-pad at 1.0.0 and
+/// each release in `releases`, dated; `latest` is the last that is not a
+/// prerelease.
+fn registry(hosts: &Hosts, releases: Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    for host in ["registry.npmjs.org", "mirror.example"] {
+        npm_host(hosts, host, releases.clone());
+    }
+}
+
+fn npm_host(hosts: &Hosts, host: &str, releases: Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    hosts.script(host, move |request, _| {
+        assert_eq!(request.url().path(), "/left-pad");
+        let mut versions = serde_json::Map::new();
+        let mut time = serde_json::Map::new();
+        let mut latest = "1.0.0".to_owned();
+        versions.insert("1.0.0".into(), json!({}));
+        time.insert("1.0.0".into(), json!("2026-01-01T00:00:00Z"));
+        for (version, published) in releases.lock().unwrap().iter() {
+            versions.insert(version.clone(), json!({}));
+            time.insert(version.clone(), json!(published));
+            if !version.contains('-') {
+                latest.clone_from(version);
+            }
+        }
+        patchula_http::Response {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body: serde_json::to_vec(&json!({
+                "name": "left-pad",
+                "dist-tags": {"latest": latest},
+                "versions": versions,
+                "time": time,
+            }))
+            .unwrap()
+            .into(),
+            stale: None,
+        }
+    });
+}
+
+/// The no-wait bound of the server engines below: an hour.
+const POLL_MS: i64 = 3_600_000;
+
+/// A server installation: `demo/app` with `files`, its npm releases, its
+/// engine (watching for installation 1, with the poll interval `poll_ms`)
+/// and the cache it shares.
+struct Server {
+    fake: Arc<Sandbox>,
+    releases: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    cache: Cache,
+    engine: Engine,
+}
+
+impl Server {
+    async fn new(files: BTreeMap<String, String>) -> Self {
+        let fake = sandbox(files);
+        let releases = Arc::new(std::sync::Mutex::new(Vec::new()));
+        registry(&fake.hosts, releases.clone());
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        cache
+            .repositories_added(1, vec![("demo/app".into(), false)], 0)
+            .await
+            .unwrap();
+        let engine = Self::engine(&fake, &cache, POLL_MS);
+        Self {
+            fake,
+            releases,
+            cache,
+            engine,
+        }
+    }
+
+    fn engine(fake: &Arc<Sandbox>, cache: &Cache, poll_ms: i64) -> Engine {
+        Self::engine_with(fake, cache, poll_ms, Vec::new())
+    }
+
+    /// A server engine with the operator registry entries `credentials`.
+    fn engine_with(
+        fake: &Arc<Sandbox>,
+        cache: &Cache,
+        poll_ms: i64,
+        credentials: Vec<patchula_http::Credential>,
+    ) -> Engine {
+        let options = patchula_http::Options {
+            credentials,
+            ..Default::default()
+        };
+        let mut engine =
+            Engine::with_http_options("offline-token", cache.clone(), 4, fake.clone(), options)
+                .unwrap()
+                .with_versions_host(false);
+        engine.set_watch(Some(patchula_engine::Watch {
+            installation: 1,
+            poll_ms,
+        }));
+        engine
+    }
+
+    /// A full run at `instant`, its inputs settled with its claim as the
+    /// server settles them.
+    async fn run(&self, instant: &str) {
+        let now = at(instant);
+        let ran = self
+            .engine
+            .run_settled_at(options(), false, false, now)
+            .await
+            .unwrap();
+        let repo = &ran.report.repositories[0];
+        assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
+        self.settle(ran.settled, now).await;
+    }
+
+    /// Settles `settled` with a claim on `demo/app` that finishes done.
+    async fn settle(&self, settled: patchula_engine::Settled, now: chrono::DateTime<chrono::Utc>) {
+        let now = now.timestamp_millis();
+        self.cache
+            .enqueue(
+                None,
+                vec![patchula_cache::queue::Work::repository(1, "demo/app")],
+                now,
+                0,
+            )
+            .await
+            .unwrap();
+        let claims = self.cache.claim_batch(now, 10).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        let finished = claims
+            .into_iter()
+            .map(|claim| (claim, patchula_cache::queue::Finish::Done))
+            .collect();
+        self.cache
+            .finish_work(finished, settled, now, 0)
+            .await
+            .unwrap();
+    }
+
+    /// The sweep at `instant`; what it settles is settled as the server
+    /// would.
+    async fn sweep(&self, instant: &str) -> patchula_engine::Quiet {
+        let mut quiet = self
+            .engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        if !quiet.settled.is_empty() {
+            self.settle(std::mem::take(&mut quiet.settled), at(instant))
+                .await;
+        }
+        quiet
+    }
+
+    /// The poller's pass over every catalog row at `instant`, as the
+    /// server's poller makes it: the view read again and stored, and the
+    /// row moved to what it read.
+    async fn poll(&self, instant: &str) {
+        let now = at(instant);
+        let due: Vec<_> = self
+            .cache
+            .due_watches(i64::MAX - 1, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.kind == patchula_cache::watch::Kind::Catalog)
+            .collect();
+        assert!(!due.is_empty());
+        let mut polls = Vec::new();
+        for row in due {
+            let found = self
+                .engine
+                .poll_catalogs(std::slice::from_ref(&row.key), row.scope.is_empty(), now)
+                .await
+                .unwrap();
+            polls.push((row.id, found.into_iter().next().unwrap()));
+        }
+        self.cache
+            .polled(polls, now.timestamp_millis())
+            .await
+            .unwrap();
+    }
+}
+
+/// Whether the sweep found `demo/app` quiet, and whether without a lookup.
+fn verdict(quiet: &patchula_engine::Quiet) -> (bool, bool) {
+    (
+        quiet.repositories.contains("demo/app"),
+        quiet.skipped.contains("demo/app"),
+    )
+}
+
+/// Nothing changed: the sweep skips the lookup, and a lookup the shadow
+/// runs answers the same. A sweep's lookup that found the answer standing
+/// settles what it read, so the sweep after it skips again.
+#[tokio::test]
+async fn unchanged_inputs_skip_the_lookup() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    let inputs = server.cache.standing(1, "demo/app".into()).await.unwrap();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (true, true)
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:59:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A watch row whose content moved (a poll found a new release) stops the
+/// skip: the lookup runs, and a release it would propose runs the
+/// repository in full.
+#[tokio::test]
+async fn a_changed_catalog_stops_the_skip() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, true)
+    );
+    server
+        .releases
+        .lock()
+        .unwrap()
+        .push(("1.1.0".into(), "2026-02-01T00:00:00Z".into()));
+    server.poll("2026-10-15T00:20:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A catalog whose content moved without changing the answer costs one
+/// lookup: it finds the answer standing and settles what it read, and the
+/// next sweep skips again.
+#[tokio::test]
+async fn a_lookup_that_finds_the_answer_standing_restores_the_skip() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    // A prerelease of a version nobody proposes: the catalog's content
+    // moves, the answer does not.
+    server
+        .releases
+        .lock()
+        .unwrap()
+        .push(("2.0.0-beta.1".into(), "2026-02-01T00:00:00Z".into()));
+    server.poll("2026-10-15T00:20:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (true, false)
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:40:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A push moves the head: the probe runs the repository in full before any
+/// input is compared.
+#[tokio::test]
+async fn a_changed_head_stops_the_skip() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    let mut files = npm(false, 0);
+    files.insert("README.md".into(), "# app\n".into());
+    server
+        .fake
+        .github
+        .seed_files("main", "pushed", &files, vec![]);
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A watch row past its bound is not vouched for: the sweep looks up, and
+/// a poll that confirms the content restores the skip.
+#[tokio::test]
+async fn a_stale_input_stops_the_skip() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T01:00:01Z").await),
+        (true, false)
+    );
+    server.poll("2026-10-15T02:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T02:10:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// A git ref the poller never reads (the action's tag, read on every run)
+/// is read again in the sweep's prefetch: while it answers the commit the
+/// answer read, the lookup is skipped; once the tag moves, the lookup runs,
+/// and the answer it stores is skipped with again.
+#[tokio::test]
+async fn a_moved_tag_stops_the_skip() {
+    let server = Server::new(files(NOWAIT)).await;
+    tag(
+        &server.fake.github,
+        "actions/checkout",
+        "v20.0.0",
+        &"d".repeat(40),
+        "2026-01-01T00:00:00Z",
+    );
+    server.run("2026-10-15T00:00:00Z").await;
+    let inputs = server.cache.standing(1, "demo/app".into()).await.unwrap();
+    assert!(
+        inputs.iter().any(|input| matches!(
+            input.kind,
+            Some(patchula_cache::watch::Kind::Ref | patchula_cache::watch::Kind::Tag)
+        )),
+        "{inputs:?}"
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    {
+        let mut state = server.fake.github.state();
+        let repo = state.repositories.get_mut("actions/checkout").unwrap();
+        let moved = "e".repeat(40);
+        repo.refs.insert("refs/tags/v20.0.0".into(), moved.clone());
+        repo.commits.insert(moved.clone(), json!({"sha": moved}));
+    }
+    assert!(!verdict(&server.sweep("2026-10-15T00:30:00Z").await).1);
+    check_transcript();
+}
+
+/// `registry.example/spec/base`: tag `1.0` at the digest `current` holds,
+/// and the content of every image in `images`. Anything else is not found.
+fn image_registry(
+    hosts: &Hosts,
+    current: Arc<std::sync::Mutex<String>>,
+    images: BTreeMap<String, String>,
+) {
+    hosts.script("registry.example", move |request, _| {
+        let path = request.url().path();
+        let respond = |status: u16, body: Vec<u8>| patchula_http::Response {
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            headers: Default::default(),
+            body: body.into(),
+            stale: None,
+        };
+        if path == "/v2/spec/base/tags/list" {
+            return respond(200, serde_json::to_vec(&json!({"tags": ["1.0"]})).unwrap());
+        }
+        let current = current.lock().unwrap().clone();
+        if current == "fail" {
+            return respond(500, Vec::new());
+        }
+        if path == "/v2/spec/base/manifests/1.0" {
+            let mut response = respond(200, Vec::new());
+            response
+                .headers
+                .insert("docker-content-digest", current.parse().unwrap());
+            return response;
+        }
+        match images.get(path) {
+            Some(body) => respond(200, body.clone().into_bytes()),
+            None => respond(404, Vec::new()),
+        }
+    });
+}
+
+/// An image index for `linux/amd64`, with its SBOM as an attestation
+/// inside the index when `attested`: its digest and the registry paths
+/// that serve it.
+fn image(seed: &str, attested: bool) -> (String, BTreeMap<String, String>) {
+    use sha2::Digest as _;
+    let sha = |text: &str| {
+        let hex: String = sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{hex}")
+    };
+    let spdx = json!({
+        "_type": "https://in-toto.io/Statement/v0.1",
+        "predicateType": "https://spdx.dev/Document",
+        "subject": [],
+        "predicate": {"spdxVersion": "SPDX-2.3",
+            "creationInfo": {"creators": ["Organization: Docker, Inc", "Tool: docker-scout-1.18.1"]},
+            "packages": [{"name": "openssl", "externalRefs": [{"referenceType": "purl",
+                "referenceLocator": "pkg:deb/debian/openssl@1?os_name=debian&os_version=12"}]}]}
+    })
+    .to_string();
+    let child = sha(&format!("{seed}{spdx}"));
+    let attestation = format!(
+        r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"application/vnd.in-toto+json","digest":"{}","size":{},"annotations":{{"in-toto.io/predicate-type":"https://spdx.dev/Document"}}}}]}}"#,
+        sha(&spdx),
+        spdx.len()
+    );
+    let mut manifests =
+        vec![json!({"digest": child, "platform": {"os": "linux", "architecture": "amd64"}})];
+    if attested {
+        manifests.push(json!({"digest": sha(&attestation),
+            "platform": {"os": "unknown", "architecture": "unknown"},
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                "vnd.docker.reference.digest": child}}));
+    }
+    let index = json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": manifests,
+    })
+    .to_string();
+    let digest = sha(&index);
+    let paths = BTreeMap::from([
+        (format!("/v2/spec/base/manifests/{digest}"), index),
+        (
+            format!("/v2/spec/base/manifests/{}", sha(&attestation)),
+            attestation,
+        ),
+        (format!("/v2/spec/base/blobs/{}", sha(&spdx)), spdx),
+    ]);
+    (digest, paths)
+}
+
+/// `demo/app` pinning `registry.example/spec/base:1.0` at `digest`, read
+/// with no release-age wait.
+fn pinned(digest: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = false }\ndefaults { waitHours = 0\n releaseNotes = false }\nmanagers = new Listing { \"dockerfile\" }\n".into(),
+        ),
+        (
+            "Dockerfile".into(),
+            format!("FROM registry.example/spec/base:1.0@{digest}\n"),
+        ),
+    ])
+}
+
+/// A server installation pinning an image whose tag is at `current`.
+async fn image_server(
+    images: BTreeMap<String, String>,
+    pin: &str,
+    current: &Arc<std::sync::Mutex<String>>,
+) -> Server {
+    let server = Server::new(pinned(pin)).await;
+    image_registry(&server.fake.hosts, current.clone(), images);
+    server
+}
+
+/// An image tag the poller never reads is read again in the sweep's
+/// prefetch: while it answers the digest the answer read, the lookup is
+/// skipped; once the tag moves to another digest, the lookup runs and
+/// proposes it.
+#[tokio::test]
+async fn a_moved_image_digest_stops_the_skip() {
+    let (old, mut images) = image("old", false);
+    let (new, more) = image("new", false);
+    images.extend(more);
+    let current = Arc::new(std::sync::Mutex::new(old.clone()));
+    let server = image_server(images, &old, &current).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    *current.lock().unwrap() = new;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A digest read that fails in the sweep's prefetch vouches for nothing:
+/// the lookup runs.
+#[tokio::test]
+async fn a_failed_digest_read_stops_the_skip() {
+    let (old, images) = image("old", false);
+    let current = Arc::new(std::sync::Mutex::new(old.clone()));
+    let server = image_server(images, &old, &current).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    *current.lock().unwrap() = "fail".into();
+    assert!(!verdict(&server.sweep("2026-10-15T00:30:00Z").await).1);
+    check_transcript();
+}
+
+/// A server installation pinning an image built with `attested`, with
+/// advisories read, so the image's SBOM is part of its answer.
+async fn sbom_server(attested: bool) -> Server {
+    let (pin, images) = image("pinned", attested);
+    let current = Arc::new(std::sync::Mutex::new(pin.clone()));
+    let mut server = image_server(images, &pin, &current).await;
+    server.fake.hosts.script("api.osv.dev", |request, body| {
+        assert_eq!(request.url().path(), "/v1/querybatch");
+        let queries = body["queries"].as_array().map_or(0, Vec::len);
+        patchula_http::Response {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body: serde_json::to_vec(&json!({ "results": vec![json!({}); queries] }))
+                .unwrap()
+                .into(),
+            stale: None,
+        }
+    });
+    server.engine = Server::engine(&server.fake, &server.cache, POLL_MS).with_advisories();
+    server
+}
+
+/// An SBOM carried inside the content-addressed index is fixed by the
+/// image's digest, so the sweep skips on it.
+#[tokio::test]
+async fn an_sbom_inside_the_index_allows_the_skip() {
+    let server = sbom_server(true).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
+/// An image whose SBOM the Count cannot find may publish one later under
+/// the same digest, as a referrer or a cosign tag: its lookup always runs.
+#[tokio::test]
+async fn a_missing_sbom_stops_the_skip() {
+    let server = sbom_server(false).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, false)
+    );
+    check_transcript();
+}
+
+/// A held-back release's eligibility is time alone changing the answer:
+/// the skip holds an instant before it and the repository runs at it.
+#[tokio::test]
+async fn a_release_age_window_passing_stops_the_skip() {
+    let server = Server::new(npm(false, 2)).await;
+    server
+        .releases
+        .lock()
+        .unwrap()
+        .push(("1.1.0".into(), "2026-10-14T23:00:00Z".into()));
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:59:59Z").await),
+        (true, true)
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T01:00:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// An answer computed under other operator settings (here the poll
+/// interval that bounds a no-wait catalog) is looked up before it is
+/// skipped with, and a config change arrives as a push, which the probe
+/// catches.
+#[tokio::test]
+async fn a_settings_or_config_change_stops_the_skip() {
+    let mut server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    server.engine = Server::engine(&server.fake, &server.cache, POLL_MS / 2);
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, false)
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (true, true)
+    );
+    let files = npm(false, 6);
+    server
+        .fake
+        .github
+        .seed_files("main", "pushed", &files, vec![]);
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:25:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A registry entry that starts mirroring npm sends the same reads
+/// elsewhere without changing its scope: the stored answer is looked up
+/// again before it is skipped with.
+#[tokio::test]
+async fn a_mirror_change_stops_the_skip() {
+    let entry = || {
+        patchula_http::Credential::new("https://mirror.example", patchula_http::Auth::Anonymous)
+            .unwrap()
+    };
+    let mut server = Server::new(npm(false, 0)).await;
+    server.engine = Server::engine_with(&server.fake, &server.cache, POLL_MS, vec![entry()]);
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, true)
+    );
+    let mirror = entry().mirroring("https://registry.npmjs.org").unwrap();
+    assert_eq!(mirror.scope(), entry().scope());
+    server.engine = Server::engine_with(&server.fake, &server.cache, POLL_MS, vec![mirror]);
+    assert!(!verdict(&server.sweep("2026-10-15T00:20:00Z").await).1);
+    check_transcript();
+}
+
+/// A dashboard tick whose webhook never arrived moves the issue's
+/// `updatedAt`: the probe runs the repository in full.
+#[tokio::test]
+async fn a_dashboard_tick_stops_the_skip() {
+    let server = Server::new(npm(true, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, true)
+    );
+    {
+        let mut state = server.fake.github.state();
+        let issue = state.repo_mut().issues.values_mut().next().unwrap();
+        issue["updatedAt"] = json!("2100-01-01T00:00:00Z");
+    }
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:20:00Z").await),
+        (false, false)
+    );
+    check_transcript();
+}
+
+/// A stored answer is looked up again a day after it was last computed,
+/// whatever its input rows say.
+#[tokio::test]
+async fn a_day_old_answer_is_looked_up_again() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    server.poll("2026-10-16T00:00:00Z").await;
+    assert_eq!(
+        verdict(&server.sweep("2026-10-16T00:10:00Z").await),
+        (true, false)
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-16T00:20:00Z").await),
+        (true, true)
+    );
     check_transcript();
 }

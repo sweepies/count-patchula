@@ -47,7 +47,7 @@ fn versions(
     serde_json::to_vec(&listed).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const PACKAGIST_P2: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("packagist-p2", 6, versions);
+    patchula_http::Derived::new("packagist-p2", 9, versions);
 
 /// One package version's metadata as a release: its version and time, and
 /// none for a branch (`dev-…` or `….x-dev`), which no tag pins.
@@ -56,13 +56,7 @@ fn release(fields: &BTreeMap<String, Value>) -> Option<Version> {
     if version.starts_with("dev-") || version.ends_with("-dev") {
         return None;
     }
-    Some(Version {
-        published_at: fields
-            .get("time")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        ..Version::new(version.to_owned())
-    })
+    Some(Version::new(version.to_owned()).dated(fields.get("time").and_then(Value::as_str)))
 }
 
 /// Packages a document lists in full, by lowercased name: Composer 1's
@@ -188,7 +182,7 @@ impl<'de> Deserialize<'de> for Keys {
     }
 }
 pub(crate) const COMPOSER_ROOT: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-root", 2, root);
+    patchula_http::Derived::new("composer-root", 5, root);
 
 /// What an included file lists: the packages it lists in full, and the
 /// files it includes in turn, which Composer reads from the same base.
@@ -214,7 +208,7 @@ fn include(
     serde_json::to_vec(&included).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const COMPOSER_INCLUDE: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("composer-include", 2, include);
+    patchula_http::Derived::new("composer-include", 5, include);
 
 /// Whether `url` names Packagist's repository.
 fn packagist_url(url: &str) -> bool {
@@ -226,12 +220,14 @@ fn packagist_url(url: &str) -> bool {
 
 impl Client {
     pub(crate) async fn packagist(&self, package: &str) -> Result<Catalog> {
-        let mut versions = self.packagist_listed(package).await?.unwrap_or_default();
-        sort(&mut versions, Ecosystem::Composer);
-        Ok(Catalog {
+        let versions = self.packagist_listed(package).await?.unwrap_or_default();
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Composer);
+        Ok(catalog)
     }
     /// A package's releases on Packagist: none when its metadata document
     /// does not list it.
@@ -323,11 +319,13 @@ impl Client {
                 ))
             }));
         }
-        sort(&mut versions, Ecosystem::Composer);
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Composer);
+        Ok(catalog)
     }
     /// A package's releases in the Composer repository at `url`, read as
     /// Composer 2 reads it: none when the repository does not have it. A
@@ -531,10 +529,10 @@ mod tests {
         let body = br#"{"packages":{"monolog/monolog":[{"name":"monolog/monolog","version":"3.7.0","version_normalized":"3.7.0.0","time":"2024-06-28T09:40:51+00:00"},{"version":"3.6.0","time":"2024-04-12T21:02:21+00:00"}]},"minified":"composer/2.0"}"#;
         let versions = derived(body, "monolog/monolog");
         assert_eq!(versions.len(), 2);
-        assert_eq!(versions[0].version, "3.7.0");
+        assert_eq!(&*versions[0].version, "3.7.0");
         assert_eq!(
-            versions[1].published_at.as_deref(),
-            Some("2024-04-12T21:02:21+00:00")
+            versions[1].published_at,
+            crate::Published::parse("2024-04-12T21:02:21+00:00")
         );
     }
 
@@ -548,8 +546,8 @@ mod tests {
             .into_iter()
             .map(|v| v.published_at)
             .collect();
-        let feb = Some("2026-02-01T00:00:00+00:00".to_owned());
-        assert_eq!(times, [feb.clone(), feb, None]);
+        let feb = crate::Published::parse("2026-02-01T00:00:00+00:00");
+        assert_eq!(times, [feb, feb, None]);
         assert_eq!(derived(body, "acme/b")[0].published_at, None);
         let body = br#"{"packages":{"acme/a":[{"version":"2.0.0","time":"2026-02-01T00:00:00+00:00"},{"version":"1.0.0"}]}}"#;
         assert_eq!(derived(body, "acme/a")[1].published_at, None);

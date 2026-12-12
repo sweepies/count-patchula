@@ -3,7 +3,7 @@
 use super::*;
 use std::cmp::Ordering;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
     Number(String),
     Qualifier(String),
@@ -162,8 +162,16 @@ fn items(version: &str) -> Item {
     Item::List(root)
 }
 
-pub(super) fn order(a: &str, b: &str) -> Ordering {
-    compare(&items(a), &items(b))
+/// A version's compare key: its normalised item tree, and the release
+/// variant [`variant`] reads from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Key {
+    items: Item,
+    pub(super) variant: Option<String>,
+}
+
+pub(super) fn order(a: &Key, b: &Key) -> Ordering {
+    compare(&a.items, &b.items)
 }
 
 /// Leading numbers as semver for update classification; pre-release
@@ -209,7 +217,16 @@ pub(super) fn parse(value: &str) -> Result<Parsed> {
     if pre {
         version.pre = semver::Prerelease::new("pre").expect("static prerelease");
     }
-    Ok(Parsed(version, None, Some(value.into())))
+    let key = Key {
+        items: items(value),
+        variant: variant(value),
+    };
+    Ok(Parsed(
+        version,
+        None,
+        Some(value.into()),
+        super::Keyed::Maven(key),
+    ))
 }
 
 /// The release variant a version belongs to (Guava's `jre`/`android`,
@@ -243,12 +260,13 @@ pub fn variant(version: &str) -> Option<String> {
 
 /// Bare versions are exact; `[a,b)`-style ranges may be joined by commas.
 pub(super) fn matches(range: &str, version: &Parsed) -> Result<bool> {
-    let current = version.2.as_deref().expect("Maven parsed version");
+    let current = &version.maven().expect("Maven parsed version").items;
+    let against = |bound: &str| compare(current, &items(bound));
     let range = range.trim();
     if !range.starts_with(['[', '(']) {
-        return Ok(order(range, current).is_eq());
+        return Ok(against(range).is_eq());
     }
-    intervals(range, current, order)
+    intervals(range, against)
 }
 
 /// A single interval extended to include `target`: its upper bound becomes the
@@ -269,11 +287,8 @@ pub(super) fn widen(range: &str, target: &str) -> Option<String> {
 }
 
 /// Interval sets such as `[1.0,2.0)` or `(,1.0],[1.2,)`, shared with NuGet.
-pub(super) fn intervals(
-    range: &str,
-    current: &str,
-    order: fn(&str, &str) -> Ordering,
-) -> Result<bool> {
+/// `against` orders the version asked about against one bound's text.
+pub(super) fn intervals(range: &str, against: impl Fn(&str) -> Ordering) -> Result<bool> {
     let mut rest = range;
     while !rest.is_empty() {
         let close = rest
@@ -284,17 +299,17 @@ pub(super) fn intervals(
         let inclusive_high = set.ends_with(']');
         let body = &set[1..set.len() - 1];
         let ok = match body.split_once(',') {
-            None => order(body.trim(), current).is_eq(),
+            None => against(body.trim()).is_eq(),
             Some((low, high)) => {
                 let (low, high) = (low.trim(), high.trim());
                 (low.is_empty()
-                    || match order(current, low) {
+                    || match against(low) {
                         Ordering::Greater => true,
                         Ordering::Equal => inclusive_low,
                         Ordering::Less => false,
                     })
                     && (high.is_empty()
-                        || match order(current, high) {
+                        || match against(high) {
                             Ordering::Less => true,
                             Ordering::Equal => inclusive_high,
                             Ordering::Greater => false,
@@ -312,6 +327,9 @@ pub(super) fn intervals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn order(a: &str, b: &str) -> Ordering {
+        compare(&items(a), &items(b))
+    }
     #[test]
     fn specification_end_result_examples() {
         use Ordering::*;

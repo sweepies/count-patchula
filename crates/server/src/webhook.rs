@@ -528,7 +528,7 @@ async fn track(
     payload: &Payload,
     settings: &Settings,
 ) -> patchula_cache::Result<Option<(u64, Vec<String>)>> {
-    let Some(id) = payload.installation.as_ref().and_then(|i| i.id) else {
+    let Some(id) = payload.allowed_installation(settings) else {
         return Ok(None);
     };
     let mut unread = Vec::new();
@@ -610,7 +610,9 @@ async fn track(
         _ => {}
     }
     if let (Some(repo), Some(private)) = (
-        repository.and_then(name),
+        repository
+            .and_then(name)
+            .filter(|repo| settings.allows(id, repo)),
         repository.and_then(|repo| repo.private),
     ) && cache.repository_delivered(id, &repo, private).await?
     {

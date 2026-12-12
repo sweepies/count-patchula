@@ -1,4 +1,4 @@
-use crate::{Error, HttpEntry, Opened, Options, Origin, Release, ReleaseList, Result};
+use crate::{Error, HttpEntry, HttpMeta, Opened, Options, Origin, Release, ReleaseList, Result};
 
 /// Each migration sets `user_version` to its own number; a cache at version
 /// N runs the ones after it.
@@ -25,7 +25,38 @@ pub(crate) const MIGRATIONS: [&str; 21] = [
     include_str!("migrations/020.sql"),
     include_str!("migrations/021.sql"),
 ];
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, params};
+
+/// Statements each connection keeps prepared. Above the number of distinct
+/// statements this crate runs on one connection, so none is prepared twice.
+const STATEMENT_CACHE: usize = 128;
+
+/// `execute` and `query_row` through the connection's statement cache, so a
+/// statement run once per lookup or row is prepared once per connection.
+pub(crate) trait Cached {
+    fn execute_cached(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize>;
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        row: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T>;
+}
+
+impl Cached for Connection {
+    fn execute_cached(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        row: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.prepare_cached(sql)?.query_row(params, row)
+    }
+}
 
 /// The state rows under a tabled name (`?1`: `[name, current key]` pairs)
 /// whose namespace is not the name's current key, returning each deleted
@@ -73,6 +104,7 @@ pub(super) fn is_corrupt(error: &Error) -> bool {
 
 fn initialize(mut conn: Connection) -> Result<Connection> {
     conn.busy_timeout(Duration::from_secs(5))?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     let integrity: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if integrity != "ok" {
         return Err(Error::Corrupt);
@@ -101,6 +133,7 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Ok(Self {
             conn,
             path: path.into(),
@@ -114,8 +147,8 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         for key in keys {
-            tx.execute("UPDATE access_clock SET value=value+1", [])?;
-            tx.execute(
+            tx.execute_cached("UPDATE access_clock SET value=value+1", [])?;
+            tx.execute_cached(
                 "UPDATE http SET last_access=(SELECT value FROM access_clock) WHERE key=?1",
                 [key],
             )?;
@@ -176,15 +209,15 @@ impl Store {
         evicted: u64,
     ) -> Result<Opened> {
         let count = |sql: &str| -> Result<u64> {
-            let count: i64 = self.conn.query_row(sql, [], |row| row.get(0))?;
+            let count: i64 = self.conn.query_row_cached(sql, [], |row| row.get(0))?;
             Ok(u64::try_from(count).unwrap_or(0))
         };
         let now = now();
         let last: Option<i64> = self
             .conn
-            .query_row("SELECT at FROM opened", [], |row| row.get(0))
+            .query_row_cached("SELECT at FROM opened", [], |row| row.get(0))
             .optional()?;
-        self.conn.execute(
+        self.conn.execute_cached(
             "INSERT INTO opened(id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at=excluded.at",
             [now],
         )?;
@@ -226,7 +259,7 @@ impl Store {
     }
 
     pub fn http_get(&mut self, key: &str) -> Result<Option<HttpEntry>> {
-        let entry = self.conn.query_row("SELECT status, etag, last_modified, headers, body, fetched_at, expires_at, cache_control FROM http WHERE key=?1", [key], |row| {
+        let entry = self.conn.query_row_cached("SELECT status, etag, last_modified, headers, body, fetched_at, expires_at, cache_control FROM http WHERE key=?1", [key], |row| {
             Ok((row.get::<_, u16>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, String>(3)?, row.get::<_, Vec<u8>>(4)?, row.get::<_, i64>(5)?, row.get::<_, Option<i64>>(6)?, row.get::<_, Option<String>>(7)?))
         }).optional()?;
         let Some((
@@ -251,13 +284,15 @@ impl Store {
         };
         Ok(Some(HttpEntry {
             status,
-            etag,
-            last_modified,
-            headers: serde_json::from_str(&headers)?,
-            body,
-            fetched_at,
-            expires_at,
-            cache_control,
+            body: body.into(),
+            meta: HttpMeta {
+                etag,
+                last_modified,
+                headers: serde_json::from_str(&headers)?,
+                fetched_at,
+                expires_at,
+                cache_control,
+            },
         }))
     }
 
@@ -269,30 +304,31 @@ impl Store {
     pub fn http_put_many(&mut self, entries: &[(&str, &HttpEntry)]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (key, entry) in entries {
-            let body = zstd::stream::encode_all(entry.body.as_slice(), 3)?;
-            let headers = serde_json::to_string(&entry.headers)?;
+            let body = zstd::stream::encode_all(&entry.body[..], 3)?;
+            let meta = &entry.meta;
+            let headers = serde_json::to_string(&meta.headers)?;
             tx.prepare_cached("UPDATE access_clock SET value=value+1")?
                 .execute([])?;
             tx.prepare_cached("INSERT INTO http(key,status,etag,last_modified,headers,body,fetched_at,expires_at,cache_control,last_access) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,(SELECT value FROM access_clock)) ON CONFLICT(key) DO UPDATE SET status=excluded.status,etag=excluded.etag,last_modified=excluded.last_modified,headers=excluded.headers,body=excluded.body,fetched_at=excluded.fetched_at,expires_at=excluded.expires_at,cache_control=excluded.cache_control,last_access=excluded.last_access")?
-                .execute(params![key, entry.status, entry.etag, entry.last_modified, headers, body, entry.fetched_at, entry.expires_at, entry.cache_control])?;
+                .execute(params![key, entry.status, meta.etag, meta.last_modified, headers, body, meta.fetched_at, meta.expires_at, meta.cache_control])?;
         }
         tx.commit()?;
         self.evict().map(|_| ())
     }
 
     /// Write a 304's metadata over the entry, leaving its body untouched.
-    pub fn http_refresh(&mut self, key: &str, entry: &HttpEntry) -> Result<()> {
-        self.conn.execute(
+    pub fn http_refresh(&mut self, key: &str, meta: &HttpMeta) -> Result<()> {
+        self.conn.execute_cached(
             "UPDATE http SET etag=?2,last_modified=?3,headers=?4,fetched_at=?5,expires_at=?6,\
              cache_control=?7 WHERE key=?1",
             params![
                 key,
-                entry.etag,
-                entry.last_modified,
-                serde_json::to_string(&entry.headers)?,
-                entry.fetched_at,
-                entry.expires_at,
-                entry.cache_control
+                meta.etag,
+                meta.last_modified,
+                serde_json::to_string(&meta.headers)?,
+                meta.fetched_at,
+                meta.expires_at,
+                meta.cache_control
             ],
         )?;
         Ok(())
@@ -300,14 +336,14 @@ impl Store {
 
     pub fn http_remove(&mut self, key: &str) -> Result<()> {
         self.conn
-            .execute("DELETE FROM http WHERE key = ?1", [key])?;
+            .execute_cached("DELETE FROM http WHERE key = ?1", [key])?;
         Ok(())
     }
 
     pub fn state(&self, namespace: &str, scope: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn
-            .query_row(
+            .query_row_cached(
                 "SELECT value FROM state WHERE namespace=?1 AND scope=?2",
                 params![namespace, scope],
                 |row| row.get(0),
@@ -316,7 +352,7 @@ impl Store {
     }
 
     pub fn set_state(&mut self, namespace: &str, scope: &str, value: &[u8]) -> Result<()> {
-        self.conn.execute(
+        self.conn.execute_cached(
             "INSERT INTO state(namespace,scope,value) VALUES (?1,?2,?3) \
              ON CONFLICT(namespace,scope) DO UPDATE SET value=excluded.value",
             params![namespace, scope, value],
@@ -327,7 +363,7 @@ impl Store {
     pub fn set_states(&mut self, namespace: &str, rows: &[(String, Vec<u8>)]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (scope, value) in rows {
-            tx.execute(
+            tx.execute_cached(
                 "INSERT INTO state(namespace,scope,value) VALUES (?1,?2,?3) \
                  ON CONFLICT(namespace,scope) DO UPDATE SET value=excluded.value",
                 params![namespace, scope, value],
@@ -338,7 +374,7 @@ impl Store {
     }
 
     pub fn clear_state(&mut self, namespace: &str, scope: &str) -> Result<()> {
-        self.conn.execute(
+        self.conn.execute_cached(
             "DELETE FROM state WHERE namespace=?1 AND scope=?2",
             params![namespace, scope],
         )?;
@@ -380,7 +416,7 @@ impl Store {
     fn evict(&self) -> Result<u64> {
         let over = |conn: &Connection| -> Result<bool> {
             let total: i64 =
-                conn.query_row("SELECT total FROM http_bytes", [], |row| row.get(0))?;
+                conn.query_row_cached("SELECT total FROM http_bytes", [], |row| row.get(0))?;
             Ok(u64::try_from(total).unwrap_or(0) > self.options.http_body_budget)
         };
         if !over(&self.conn)? {
@@ -392,8 +428,9 @@ impl Store {
         )?;
         let mut evicted = 0;
         {
-            let mut oldest = tx.prepare("SELECT key FROM http ORDER BY last_access,key LIMIT 1")?;
-            let mut delete = tx.prepare("DELETE FROM http WHERE key=?1")?;
+            let mut oldest =
+                tx.prepare_cached("SELECT key FROM http ORDER BY last_access,key LIMIT 1")?;
+            let mut delete = tx.prepare_cached("DELETE FROM http WHERE key=?1")?;
             while over(&tx)? {
                 let Some(key) = oldest
                     .query_row([], |row| row.get::<_, String>(0))
@@ -413,7 +450,7 @@ impl Store {
     pub fn release_head(&self, source: &str, package: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row(
+            .query_row_cached(
                 "SELECT newest FROM release_heads WHERE source=?1 AND package=?2",
                 params![source, package],
                 |row| row.get(0),
@@ -423,7 +460,7 @@ impl Store {
 
     pub fn releases(&self, source: &str, package: &str) -> Result<ReleaseList> {
         let newest = self.release_head(source, package)?;
-        let mut query = self.conn.prepare("SELECT version,published_at,digest FROM releases WHERE source=?1 AND package=?2 ORDER BY position")?;
+        let mut query = self.conn.prepare_cached("SELECT version,published_at,digest FROM releases WHERE source=?1 AND package=?2 ORDER BY position")?;
         let releases = query
             .query_map(params![source, package], |row| {
                 Ok(Release {
@@ -449,10 +486,10 @@ impl Store {
         let mut seen = HashSet::new();
         let mut incoming = Vec::new();
         for release in page {
-            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM releases WHERE source=?1 AND package=?2 AND version=?3)", params![source,package,release.version], |row| row.get(0))?;
+            let known: bool = tx.query_row_cached("SELECT EXISTS(SELECT 1 FROM releases WHERE source=?1 AND package=?2 AND version=?3)", params![source,package,release.version], |row| row.get(0))?;
             if known {
                 reached_known = true;
-                tx.execute("UPDATE releases SET published_at=COALESCE(?4,published_at),digest=COALESCE(?5,digest) WHERE source=?1 AND package=?2 AND version=?3", params![source,package,release.version,release.published_at,release.digest])?;
+                tx.execute_cached("UPDATE releases SET published_at=COALESCE(?4,published_at),digest=COALESCE(?5,digest) WHERE source=?1 AND package=?2 AND version=?3", params![source,package,release.version,release.published_at,release.digest])?;
                 break;
             }
             if seen.insert(&release.version) {
@@ -461,17 +498,17 @@ impl Store {
         }
         let start = if let Some(anchor) = after {
             let position: i64 = tx
-                .query_row(
+                .query_row_cached(
                     "SELECT position FROM releases WHERE source=?1 AND package=?2 AND version=?3",
                     params![source, package, anchor],
                     |row| row.get(0),
                 )
                 .optional()?
                 .ok_or(Error::ReleaseAnchor)?;
-            tx.execute("UPDATE releases SET position=position+?3 WHERE source=?1 AND package=?2 AND position>?4", params![source,package,incoming.len() as i64,position])?;
+            tx.execute_cached("UPDATE releases SET position=position+?3 WHERE source=?1 AND package=?2 AND position>?4", params![source,package,incoming.len() as i64,position])?;
             position + 1
         } else {
-            let minimum: i64 = tx.query_row(
+            let minimum: i64 = tx.query_row_cached(
                 "SELECT COALESCE(MIN(position),0) FROM releases WHERE source=?1 AND package=?2",
                 params![source, package],
                 |row| row.get(0),
@@ -479,11 +516,11 @@ impl Store {
             minimum - incoming.len() as i64
         };
         for (index, release) in incoming.iter().enumerate() {
-            tx.execute("INSERT INTO releases(source,package,version,published_at,digest,position) VALUES (?1,?2,?3,?4,?5,?6)", params![source,package,release.version,release.published_at,release.digest,start+index as i64])?;
+            tx.execute_cached("INSERT INTO releases(source,package,version,published_at,digest,position) VALUES (?1,?2,?3,?4,?5,?6)", params![source,package,release.version,release.published_at,release.digest,start+index as i64])?;
         }
-        let newest: Option<String> = tx.query_row("SELECT version FROM releases WHERE source=?1 AND package=?2 ORDER BY position LIMIT 1", params![source,package], |row| row.get(0)).optional()?;
+        let newest: Option<String> = tx.query_row_cached("SELECT version FROM releases WHERE source=?1 AND package=?2 ORDER BY position LIMIT 1", params![source,package], |row| row.get(0)).optional()?;
         if let Some(newest) = newest {
-            tx.execute("INSERT INTO release_heads(source,package,newest) VALUES (?1,?2,?3) ON CONFLICT(source,package) DO UPDATE SET newest=excluded.newest", params![source,package,newest])?;
+            tx.execute_cached("INSERT INTO release_heads(source,package,newest) VALUES (?1,?2,?3) ON CONFLICT(source,package) DO UPDATE SET newest=excluded.newest", params![source,package,newest])?;
         }
         tx.commit()?;
         Ok(reached_known)

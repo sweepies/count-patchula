@@ -26,7 +26,7 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
                 &image.value,
                 Location::new(text, start, end, "/image".into()),
                 Syntax::InnerToken,
-                None,
+                DigestField::Reference,
             )
         {
             out.push(dep);
@@ -70,7 +70,8 @@ pub(super) fn extract(path: &str, text: &Lines<'_>) -> Result<Vec<Dependency>, S
                 source: Source::Docker,
                 scheme: Scheme::Docker,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         }

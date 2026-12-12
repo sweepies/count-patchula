@@ -41,16 +41,18 @@ fn key(name: &str) -> HttpKey {
 fn entry(body: Vec<u8>) -> HttpEntry {
     HttpEntry {
         status: 200,
-        etag: Some("\"v1\"".into()),
-        last_modified: Some("Wed, 14 Oct 2026 00:00:00 GMT".into()),
-        headers: BTreeMap::from([(
-            "link".into(),
-            "<https://example.com/?page=2>; rel=\"next\"".into(),
-        )]),
-        body,
-        fetched_at: 100,
-        expires_at: Some(200),
-        cache_control: Some("max-age=100".into()),
+        body: body.into(),
+        meta: patchula_cache::HttpMeta {
+            etag: Some("\"v1\"".into()),
+            last_modified: Some("Wed, 14 Oct 2026 00:00:00 GMT".into()),
+            headers: BTreeMap::from([(
+                "link".into(),
+                "<https://example.com/?page=2>; rel=\"next\"".into(),
+            )]),
+            fetched_at: 100,
+            expires_at: Some(200),
+            cache_control: Some("max-age=100".into()),
+        },
     }
 }
 fn releases(versions: &[&str]) -> Vec<Release> {
@@ -75,7 +77,7 @@ async fn conditional_refresh_preserves_compressed_body_and_updates_only_metadata
     let cache = cache(&directory).await;
     let key = key("large-registry");
     let original = entry(vec![b'x'; 1024 * 1024]);
-    cache.http_put(&key, &original).await.unwrap();
+    cache.http_put(&key, original.clone()).await.unwrap();
     let conn = rusqlite::Connection::open(directory.path().join("cache.sqlite")).unwrap();
     let body = || {
         conn.query_row("SELECT body FROM http", [], |row| row.get::<_, Vec<u8>>(0))
@@ -83,13 +85,14 @@ async fn conditional_refresh_preserves_compressed_body_and_updates_only_metadata
     };
     let before = body();
     let mut refreshed = original.clone();
-    refreshed.body = b"a 304 has no replacement body".to_vec();
-    refreshed.etag = Some("new-validator".into());
-    refreshed.fetched_at = 300;
-    refreshed.expires_at = Some(400);
-    cache.http_refresh(&key, &refreshed).await.unwrap();
+    refreshed.meta.etag = Some("new-validator".into());
+    refreshed.meta.fetched_at = 300;
+    refreshed.meta.expires_at = Some(400);
+    cache
+        .http_refresh(&key, refreshed.meta.clone())
+        .await
+        .unwrap();
     assert_eq!(body(), before);
-    refreshed.body = original.body;
     assert_eq!(cache.http_get(&key).await.unwrap(), Some(refreshed));
 }
 
@@ -103,7 +106,7 @@ async fn concurrent_readers_and_writers_share_persistent_wal() {
         tasks.push(tokio::spawn(async move {
             let key = key(&format!("package-{index}"));
             let entry = entry(format!("body-{index}").into_bytes());
-            cache.http_put(&key, &entry).await.unwrap();
+            cache.http_put(&key, entry.clone()).await.unwrap();
             assert_eq!(cache.http_get(&key).await.unwrap(), Some(entry));
             let scope = item_scope(&format!("owner/repo-{index}"));
             let item = Item {
@@ -213,7 +216,7 @@ async fn corrupt_file_is_quarantined_and_rebuilt_without_losing_the_batch() {
     assert!(cache.opened().cold());
     assert!(cache.http_get(&key("x")).await.unwrap().is_none());
     cache
-        .http_put(&key("x"), &entry(b"fresh".to_vec()))
+        .http_put(&key("x"), entry(b"fresh".to_vec()))
         .await
         .unwrap();
     assert!(cache.http_get(&key("x")).await.unwrap().is_some());
@@ -259,7 +262,7 @@ async fn migrates_previous_schema_without_discarding_http_or_release_data() {
     let cache = cache(&directory).await;
     assert_eq!(
         cache.http_get(&key("old")).await.unwrap().unwrap().body,
-        b"old body"
+        &b"old body"[..]
     );
     assert_eq!(
         cache
@@ -321,21 +324,18 @@ async fn the_body_byte_counter_tracks_every_write_and_bounds_the_table() {
     let second = Cache::open(&path, options).await.unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     first
-        .http_put(&key("a"), &entry(body(1, 4096)))
+        .http_put(&key("a"), entry(body(1, 4096)))
         .await
         .unwrap();
     second
-        .http_put(&key("b"), &entry(body(2, 4096)))
+        .http_put(&key("b"), entry(body(2, 4096)))
         .await
         .unwrap();
     assert!(counted_bytes(&conn) > 0);
-    first
-        .http_put(&key("a"), &entry(body(3, 64)))
-        .await
-        .unwrap();
+    first.http_put(&key("a"), entry(body(3, 64))).await.unwrap();
     counted_bytes(&conn);
     second
-        .http_refresh(&key("b"), &entry(Vec::new()))
+        .http_refresh(&key("b"), entry(Vec::new()).meta)
         .await
         .unwrap();
     counted_bytes(&conn);
@@ -344,7 +344,7 @@ async fn the_body_byte_counter_tracks_every_write_and_bounds_the_table() {
     for i in 0..40 {
         let cache = if i % 2 == 0 { &first } else { &second };
         cache
-            .http_put(&key(&format!("k{i}")), &entry(body(i + 10, 4096)))
+            .http_put(&key(&format!("k{i}")), entry(body(i + 10, 4096)))
             .await
             .unwrap();
         let total = counted_bytes(&conn);
@@ -371,11 +371,11 @@ async fn eviction_uses_compressed_body_budget_and_recent_access() {
     .await
     .unwrap();
     cache
-        .http_put(&key("one"), &entry(body.clone()))
+        .http_put(&key("one"), entry(body.clone()))
         .await
         .unwrap();
     cache
-        .http_put(&key("two"), &entry(body.clone()))
+        .http_put(&key("two"), entry(body.clone()))
         .await
         .unwrap();
     cache.http_get(&key("one")).await.unwrap();
@@ -383,7 +383,7 @@ async fn eviction_uses_compressed_body_budget_and_recent_access() {
         .merge_releases("github", "pkg", &releases(&["1"]))
         .await
         .unwrap();
-    cache.http_put(&key("three"), &entry(body)).await.unwrap();
+    cache.http_put(&key("three"), entry(body)).await.unwrap();
     assert!(cache.http_get(&key("two")).await.unwrap().is_none());
     assert!(cache.http_get(&key("one")).await.unwrap().is_some());
     assert!(cache.http_get(&key("three")).await.unwrap().is_some());
@@ -699,7 +699,7 @@ async fn opening_reports_how_warm_the_cache_is() {
     assert_eq!(cache.opened().origin, patchula_cache::Origin::Created);
     assert!(cache.opened().cold());
     cache
-        .http_put(&key("x"), &entry(b"fresh".to_vec()))
+        .http_put(&key("x"), entry(b"fresh".to_vec()))
         .await
         .unwrap();
     drop(cache);

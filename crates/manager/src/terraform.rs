@@ -185,7 +185,8 @@ fn add<'a>(
         source: Source::Terraform,
         scheme: Scheme::Hashicorp,
         extract: None,
-        included_by: None,
+        lockfiles: Vec::new(),
+        subpath: None,
         registry: None,
     });
     out.last_mut()
@@ -214,7 +215,7 @@ fn hosted(host: &str, rest: &str) -> (Option<Registry>, String) {
     let registry = if plain {
         format!("https://{host}")
     } else {
-        crate::redacted(&host)
+        patchula_mise::redacted(&host)
     };
     (Some(Registry::Named(registry)), rest.to_owned())
 }

@@ -85,38 +85,20 @@ pub(crate) const NODE_SETTINGS: &[&str] = &[".npmrc", ".yarnrc.yml"];
 pub(crate) const NODE_MANIFEST: &[&str] = &["package.json"];
 /// Python's lockfiles, in the order a run regenerates them: a
 /// `pylock.toml` uv exported is exported again from the new `uv.lock`.
-pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pdm.lock", "pylock.toml"];
+pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pylock.toml"];
 pub(crate) const PNPM_WORKSPACE: &[&str] = &["pnpm-workspace.yaml"];
 pub(crate) const BUN_LOCK: &[&str] = &["bun.lock"];
 /// Bun's own settings, which can name registries beside `NODE_SETTINGS`.
 pub(crate) const BUN_SETTINGS: &[&str] = &["bunfig.toml"];
 /// Python's settings files: `pyproject.toml`'s tool tables and the tool's
 /// own config, including `poetry.toml`, which `poetry lock` reads for its
-/// repositories, and `pdm.toml`, which `pdm lock` reads for its indexes,
-/// with PDM's legacy `.pdm.toml` over it. `pixi.toml` and `hatch.toml` are
-/// read for the indexes they name.
-pub(crate) const PYTHON_SETTINGS: &[&str] = &[
-    "pyproject.toml",
-    "uv.toml",
-    "poetry.toml",
-    "pdm.toml",
-    ".pdm.toml",
-    "pixi.toml",
-    "hatch.toml",
-];
+/// repositories.
+pub(crate) const PYTHON_SETTINGS: &[&str] = &["pyproject.toml", "uv.toml", "poetry.toml"];
 /// pip's own configuration, which `settings` covers but no index lookup
 /// reads.
 const PIP_SETTINGS: &[&str] = &["pip.conf", "pip.ini"];
-/// The Python files a tool run reads but never modifies; `pdm.toml` is
-/// PDM's project configuration, whose indexes its run follows, and a
-/// legacy `.pdm.toml` is checked out so the PDM run can refuse it.
-const PYTHON_READ: &[&str] = &[
-    ".python-version",
-    "uv.toml",
-    "poetry.toml",
-    "pdm.toml",
-    ".pdm.toml",
-];
+/// The Python files a tool run reads but never modifies.
+const PYTHON_READ: &[&str] = &[".python-version", "uv.toml", "poetry.toml"];
 /// A chart's locks: `helm dependency update` writes `requirements.lock`
 /// for a chart of `apiVersion: v1` and `Chart.lock` for any other.
 const HELM_LOCKS: &[&str] = &["Chart.lock", "requirements.lock"];
@@ -167,8 +149,9 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     let mut roles = EcoRoles::default();
     // A mise dependency sidecar is mise's to write, whatever its name says
     // to other ecosystems. A file mise does not write there has no role.
-    if crate::mise::sidecar(path) {
-        roles.writable = manager == Manager::Mise && named(crate::mise::SIDECAR_FILES, path);
+    if patchula_mise::paths::sidecar(path) {
+        roles.writable =
+            manager == Manager::Mise && named(patchula_mise::paths::SIDECAR_FILES, path);
         return roles;
     }
     match manager {
@@ -267,10 +250,11 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
         }
         Manager::Mise => {
             // A package backend mise runs in the project reads its settings.
-            roles.registry = crate::mise::config_file(path) || crate::mise::backend_settings(path);
-            roles.settings = crate::mise::config_file(path);
-            roles.read = crate::mise::tools_file(path);
-            roles.writable = crate::mise::lockfile(path);
+            roles.registry =
+                patchula_mise::paths::config_file(path) || crate::mise::backend_settings(path);
+            roles.settings = patchula_mise::paths::config_file(path);
+            roles.read = patchula_mise::paths::tools_file(path);
+            roles.writable = patchula_mise::paths::lockfile(path);
         }
         Manager::Nix => {
             roles.writable = named(lock_names(Manager::Nix).supported, path);
@@ -570,24 +554,14 @@ mod tests {
         /// in the hygiene check, not in the `public` partition's boundary.
         const UNSCANNED: &[(&[&str], &str)] = &[
             (
-                &["pdm.toml", ".pdm.toml"],
-                "not scanned yet: PDM repository passwords",
-            ),
-            (
                 &[".bundle/config"],
                 "not scanned yet: BUNDLE_<HOST> credentials",
             ),
             (&["settings.xml"], "not scanned yet: Maven server passwords"),
-            (&["pixi.toml"], "names channels and indexes only"),
-            (
-                &["hatch.toml"],
-                "Hatch reads publish credentials from user config",
-            ),
             (
                 &[
                     "uv.lock",
                     "poetry.lock",
-                    "pdm.lock",
                     "pylock.toml",
                     "Chart.lock",
                     "requirements.lock",

@@ -8,7 +8,7 @@ pub use advisories::{
 mod candidates;
 pub use candidates::Candidates;
 mod catalog;
-pub use catalog::{Catalog, Version};
+pub use catalog::{Catalog, Published, Sorted, Version};
 pub(crate) use catalog::{sha256_hex, sort};
 mod compact;
 pub use compact::NPM_CATALOG;
@@ -51,7 +51,7 @@ use patchula_words::{LookupErrorKind, Source};
 pub use rules::{cached, http_options, registry_rules};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 mod versions_host;
 
 #[derive(Debug, thiserror::Error)]
@@ -65,7 +65,7 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Mise(#[from] patchula_mise::Error),
+    Mise(#[from] patchula_mise_run::Error),
     #[error("mise lookups need the Count's tool store, which this cache does not have")]
     NoMise,
     #[error("flake input lookups need the Count's tool store, which this cache does not have")]
@@ -79,8 +79,19 @@ pub enum Error {
     PklDerived,
     #[error("invalid package identity or upstream payload")]
     Invalid,
+    /// A repository has no ref of this name: GitHub's commit endpoint
+    /// answers 422 for one, where the GraphQL lookup reads no object.
+    #[error("ref {0} not found")]
+    RefNotFound(String),
     #[error("{0}")]
     Registry(String),
+    /// A registry's 401 named a token service the Count does not ask: not
+    /// on the registry's origin, not one of its known token services, and
+    /// not an HTTPS host on port 443 under the registry's registrable domain.
+    #[error(
+        "the registry {registry} names the token service {realm}, which the Count does not ask for a token: it is neither the registry's own nor an HTTPS host under the registry's domain"
+    )]
+    RefusedRealm { registry: String, realm: String },
     #[error("registry rate limit reached; retry after {0} seconds")]
     RateLimit(u64),
     #[error(
@@ -103,13 +114,13 @@ impl Error {
             Error::Http(CacheError::Document)
             | Error::Github(GithubError::Json | GithubError::Decode { .. })
             | Error::Json(_)
-            | Error::Mise(patchula_mise::Error::Unreadable(_)) => LookupErrorKind::Parse,
+            | Error::Mise(patchula_mise_run::Error::Unreadable(_)) => LookupErrorKind::Parse,
             Error::Github(GithubError::RateLimit)
             | Error::Http(CacheError::Throttled(_))
             | Error::RateLimit(_) => LookupErrorKind::RateLimit,
-            Error::Mise(patchula_mise::Error::Empty(_)) | Error::NoReleases { .. } => {
-                LookupErrorKind::NotFound
-            }
+            Error::Mise(patchula_mise_run::Error::Empty(_))
+            | Error::NoReleases { .. }
+            | Error::RefNotFound(_) => LookupErrorKind::NotFound,
             Error::Http(
                 CacheError::Worker
                 | CacheError::Configuration
@@ -130,13 +141,16 @@ impl Error {
                 | GithubError::MissingBody,
             )
             | Error::Cache(_)
-            | Error::Mise(patchula_mise::Error::Refused(_) | patchula_mise::Error::Failed(_))
+            | Error::Mise(
+                patchula_mise_run::Error::Refused(_) | patchula_mise_run::Error::Failed(_),
+            )
             | Error::NoMise
             | Error::NoNix
             | Error::Nix(_)
             | Error::PklDerived
             | Error::Invalid
-            | Error::Registry(_) => LookupErrorKind::Other,
+            | Error::Registry(_)
+            | Error::RefusedRealm { .. } => LookupErrorKind::Other,
         }
     }
 }
@@ -313,7 +327,7 @@ pub struct Client {
     pub cache: Cache,
     tokens: docker::Tokens,
     use_versions_host: bool,
-    mise: Option<std::sync::Arc<patchula_mise::Lookup>>,
+    mise: Option<std::sync::Arc<patchula_mise_run::Lookup>>,
     /// The repository mise lookups are made for.
     mise_repository: Option<MiseRepository>,
     /// A batch key's access, which the lookup's own must match.
@@ -398,13 +412,11 @@ impl Client {
     /// https URL; crates a Cargo sparse index (`sparse+https://…/`); Composer
     /// a repository or a `composer: ` list of them; NuGet a v3 feed or a
     /// `merged: ` list of feeds; RubyGems a gem source; Terraform a registry
-    /// host (`patchula_config::takes_registry`); and a mise tool the source
-    /// its backend's package manager installs from (`mise_followed`). An
-    /// ambiguous or unusable registry fails without a request.
+    /// host (`patchula_config::takes_registry`). An ambiguous or unusable
+    /// registry fails without a request.
     pub async fn lookup(&self, id: &PackageId) -> Result<Catalog> {
         let (source, registry, package) = (id.source, id.registry.as_ref(), id.name.as_str());
         let mut index = None;
-        let mut followed = None;
         if let Some(registry) = registry {
             match registry {
                 Registry::Ambiguous { indexes, .. } => {
@@ -412,11 +424,6 @@ impl Client {
                         "{package} could come from several registries ({}); commit a lockfile that records where it comes from",
                         indexes.join(", ")
                     )));
-                }
-                // A mise tool's source is read by its backend, which checks
-                // every URL in it as below.
-                Registry::Named(url) if source == Source::Mise => {
-                    followed = Some(url.as_str());
                 }
                 Registry::Named(url) => {
                     let takes_one = match source {
@@ -465,10 +472,7 @@ impl Client {
                 Some(index) => self.pypi_index(index, package).await,
                 None => self.pypi(package).await,
             },
-            Source::Mise => match followed {
-                Some(registry) => self.mise_followed(registry, package).await,
-                None => self.mise(package).await,
-            },
+            Source::Mise => self.mise(package).await,
             Source::GithubRunners => runners(package),
             Source::Docker => self.docker(package).await,
             Source::Oci => self.oci(package).await,
@@ -504,7 +508,7 @@ impl Client {
                 &compact::NPM_CATALOG,
             )
             .await?;
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
     /// A crate's versions from crates.io's sparse index, or from the Cargo
     /// sparse index `index` (`sparse+https://…/`) names, which lays its files
@@ -534,7 +538,7 @@ impl Client {
                 &compact::CRATES_CATALOG,
             )
             .await?;
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
     async fn go(&self, package: &str) -> Result<Catalog> {
         let escaped = escape_go(package)?;
@@ -574,18 +578,55 @@ impl Client {
                     .body,
             )?;
             let latest_version = latest["Version"].as_str().ok_or(Error::Invalid)?.to_owned();
-            versions.push(Version {
-                published_at: latest["Time"].as_str().map(str::to_owned),
-                ..Version::new(latest_version.clone())
-            });
+            versions.push(Version::new(latest_version.clone()).dated(latest["Time"].as_str()));
             latest_version
         };
         sort(&mut versions, Ecosystem::Go);
-        // Each candidate version is dated through `.info`, once: the answer
-        // is kept, so a warm lookup asks only about versions it has not
-        // seen, including a patch release on an older line. The proxy lists
-        // some versions it cannot describe (404); those are not installable
-        // releases and are dropped.
+        // Every version is pending: policy asks for the dates it reads, and
+        // `date_pending` asks `.info` about those alone, newest first per
+        // track. The listing alone makes the catalog, so its hash compares
+        // across runs and the poller whatever was dated.
+        for version in &mut versions {
+            version.pending = true;
+        }
+        let mut catalog = Catalog {
+            versions,
+            dist_tags: BTreeMap::from([("latest".into(), latest_version)]),
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Go);
+        Ok(catalog)
+    }
+    /// Settle the pending versions (`Version::pending`) of `catalog`,
+    /// `id`'s, as a lookup that dated the client's candidates up front
+    /// would have, asking only about the ones in `wanted`: the store's
+    /// answers apply, versions outside the candidates are unchecked, and
+    /// the wanted ones it has no answer for are asked about now. Versions
+    /// the source cannot describe are dropped; a failed request leaves its
+    /// version unchecked, so policy holds it. Returns whether a request
+    /// failed. A catalog of any other source has nothing pending.
+    pub async fn date_pending(
+        &self,
+        id: &PackageId,
+        catalog: &mut Catalog,
+        wanted: &BTreeSet<String>,
+    ) -> Result<bool> {
+        if !catalog.versions.iter().any(|v| v.pending) {
+            return Ok(false);
+        }
+        match id.source {
+            Source::Go => self.date_go(&id.name, catalog, wanted).await,
+            _ => Err(Error::Invalid),
+        }
+    }
+    async fn date_go(
+        &self,
+        package: &str,
+        catalog: &mut Catalog,
+        wanted: &BTreeSet<String>,
+    ) -> Result<bool> {
+        let escaped = escape_go(package)?;
+        let prefix = format!("https://proxy.golang.org/{escaped}/@v");
         let scope = dates::DatesScope {
             source: Source::Go,
             package: package.into(),
@@ -594,7 +635,9 @@ impl Client {
                 .plain_credential(&format!("{prefix}/"))
                 .map(|entry| entry.scope().to_owned()),
         };
-        self.date_versions(&scope, &mut versions, |version| {
+        // The proxy lists some versions it cannot describe (404); those are
+        // not installable releases and are dropped.
+        self.settle_dates(&scope, &mut catalog.versions, wanted, |version| {
             let url = format!("{prefix}/{version}.info");
             async move {
                 #[derive(Deserialize)]
@@ -618,11 +661,7 @@ impl Client {
                 }
             }
         })
-        .await?;
-        Ok(Catalog {
-            versions,
-            dist_tags: BTreeMap::from([("latest".into(), latest_version)]),
-        })
+        .await
     }
     async fn pypi(&self, package: &str) -> Result<Catalog> {
         let package = registries::normalize_python(package)?;
@@ -641,7 +680,7 @@ impl Client {
             }
             Err(e) => return Err(e.into()),
         };
-        Ok(serde_json::from_slice(&response.body)?)
+        Ok(compact::decode(&response.body)?)
     }
 }
 fn runners(package: &str) -> Result<Catalog> {
@@ -658,6 +697,7 @@ fn runners(package: &str) -> Result<Catalog> {
     Ok(Catalog {
         versions,
         dist_tags: BTreeMap::new(),
+        ..Default::default()
     })
 }
 /// The child manifest an image index offers for `os`/`architecture`/
@@ -710,7 +750,7 @@ mod tests {
             LookupErrorKind::NotFound
         );
         assert_eq!(
-            Error::Mise(patchula_mise::Error::Empty("t".into())).kind(),
+            Error::Mise(patchula_mise_run::Error::Empty("t".into())).kind(),
             LookupErrorKind::NotFound
         );
         assert_eq!(Error::Invalid.kind(), LookupErrorKind::Other);

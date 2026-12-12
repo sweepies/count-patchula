@@ -30,27 +30,24 @@ fn info(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_h
         if version.is_empty() {
             return Err(patchula_http::CacheError::Document);
         }
-        let created = line
-            .split_once('|')
-            .and_then(|(_, requirements)| {
-                requirements
-                    .split(',')
-                    .find_map(|r| r.strip_prefix("created_at:"))
-            })
-            .map(str::to_owned);
-        match versions.iter_mut().find(|v| v.version == version) {
-            Some(seen) if platform.is_none() => seen.published_at = created,
+        let created = line.split_once('|').and_then(|(_, requirements)| {
+            requirements
+                .split(',')
+                .find_map(|r| r.strip_prefix("created_at:"))
+        });
+        match versions.iter_mut().find(|v| &*v.version == version) {
+            // The plain build's date replaces a platform build's.
+            Some(seen) if platform.is_none() => {
+                *seen = Version::new(version.to_owned()).dated(created);
+            }
             Some(_) => {}
-            None => versions.push(Version {
-                published_at: created,
-                ..Version::new(version.to_owned())
-            }),
+            None => versions.push(Version::new(version.to_owned()).dated(created)),
         }
     }
     serde_json::to_vec(&versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_INFO: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-info", 2, info);
+    patchula_http::Derived::new("rubygems-info", 5, info);
 
 fn versions(
     body: &mut dyn std::io::Read,
@@ -72,10 +69,7 @@ fn versions(
         let ruby = build.platform.as_deref() == Some("ruby");
         // Prefer the plain `ruby` platform's date for a version.
         if ruby || !seen.contains_key(&number) {
-            let version = Version {
-                published_at: build.created_at,
-                ..Version::new(number.clone())
-            };
+            let version = Version::new(number.clone()).dated(build.created_at.as_deref());
             seen.insert(number, version);
         }
     }
@@ -83,7 +77,7 @@ fn versions(
         .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const RUBYGEMS_VERSIONS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("rubygems-versions", 6, versions);
+    patchula_http::Derived::new("rubygems-versions", 9, versions);
 
 impl Client {
     pub(crate) async fn rubygems(&self, package: &str) -> Result<Catalog> {
@@ -96,12 +90,14 @@ impl Client {
                 &RUBYGEMS_VERSIONS,
             )
             .await?;
-        let mut versions: Vec<Version> = serde_json::from_slice(&response.body)?;
-        sort(&mut versions, Ecosystem::Rubygems);
-        Ok(Catalog {
+        let versions: Vec<Version> = serde_json::from_slice(&response.body)?;
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Rubygems);
+        Ok(catalog)
     }
     /// A gem's versions from the gem source `source`, an https URL, read
     /// through its compact index as Bundler reads it.
@@ -115,12 +111,14 @@ impl Client {
                 &RUBYGEMS_INFO,
             )
             .await?;
-        let mut versions: Vec<Version> = serde_json::from_slice(&response.body)?;
-        sort(&mut versions, Ecosystem::Rubygems);
-        Ok(Catalog {
+        let versions: Vec<Version> = serde_json::from_slice(&response.body)?;
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Rubygems);
+        Ok(catalog)
     }
 }
 

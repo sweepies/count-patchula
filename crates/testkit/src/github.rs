@@ -58,7 +58,7 @@ pub fn json(status: u16, body: Value) -> Response {
     Response {
         status: StatusCode::from_u16(status).unwrap(),
         headers: Default::default(),
-        body: serde_json::to_vec(&body).unwrap(),
+        body: bytes::Bytes::from(serde_json::to_vec(&body).unwrap()),
         stale: None,
     }
 }
@@ -2740,7 +2740,7 @@ impl FakeGitHub {
                     Some(content) if raw => Response {
                         status: StatusCode::OK,
                         headers: Default::default(),
-                        body: content.as_bytes().to_vec(),
+                        body: bytes::Bytes::from(content.as_bytes().to_vec()),
                         stale: None,
                     },
                     Some(content) => json(

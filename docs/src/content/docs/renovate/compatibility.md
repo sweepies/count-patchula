@@ -41,7 +41,7 @@ Managers the Count supports, under Renovate's names:
 | `terraform` | `terraform` | the public registry and registries on other hosts; no git modules |
 | `terraform-version` | `terraform` | |
 | `pip_requirements`, `pip-compile` | none | not supported on purpose: each file is [listed as skipped](/renovate/departures/#pip-requirements), recommending uv |
-| `pep621`, `poetry` | `pyproject` | `uv.lock` and uv-exported `pylock.toml` regenerated; `poetry.lock` and `pdm.lock` [refused](/renovate/departures/#refused-lockfiles); PDM, Rye, Pixi and Hatch indexes followed |
+| `pep621`, `poetry` | `pyproject` | `uv.lock` and uv-exported `pylock.toml` regenerated; `poetry.lock` [refused](/renovate/departures/#refused-lockfiles); PDM, Rye, Pixi and Hatch [not read](/renovate/departures/#python-project-managers) |
 | `pyenv` | `pyproject` | `.python-version` |
 | `pre-commit` | `pre-commit` | GitHub, GitLab, Codeberg, Gitea and Forgejo hooks |
 | `devcontainer` | `devcontainer` | |
@@ -132,18 +132,19 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 | Lockfile | Count Patchula |
 |---|---|
-| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; with npm, git and forge dependencies are [refused](/guide/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
+| `package-lock.json` | aube by default, npm with `npmEngine = "npm"`; format v1 locks (`lockfileVersion: 1`, npm 6) are [refused](/troubleshooting/lockfiles/#what-is-refused); with npm, git and forge dependencies are [refused](/troubleshooting/lockfiles/#what-is-refused); npm always moves a [lockfile-only package](/guide/lockfiles/#lockfile-only-packages) |
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube |
-| `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/guide/lockfiles/#what-is-refused) |
+| `yarn.lock` | aube for Classic, Yarn for Berry; Berry git, forge and `exec:` dependencies are [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `bun.lock` | Bun |
 | `Cargo.lock`, `go.sum`, `.terraform.lock.hcl` | yes |
-| `uv.lock` | yes, without building; what needs a build is [refused](/guide/lockfiles/#what-is-refused) |
-| `poetry.lock`, `pdm.lock` | no; Poetry and PDM can build packages and load plugins while they lock, so updates that would move one are skipped ([why](/guide/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
-| `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/guide/lockfiles/#what-is-refused) |
+| `uv.lock` | yes, without building; what needs a build is [refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `poetry.lock` | no; Poetry can build packages and load plugins while it locks, so updates that would move one are skipped ([why](/troubleshooting/lockfiles/#what-is-refused)); use uv for a maintained Python lock |
+| `pdm.lock` | no; not read, and an update leaves it as it was ([why](/renovate/departures/#python-project-managers)) |
+| `pylock.toml` | when uv exported it: the `uv export` its header records, run again; one pip wrote is [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `Chart.lock`, `requirements.lock` | yes, with `helm dependency update`; the chart archives it downloads are not kept |
-| `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/guide/lockfiles/#what-is-refused) |
-| `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/guide/lockfiles/#what-is-refused)) |
-| `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/guide/lockfiles/#what-is-refused) |
+| `PklProject.deps.json` | yes, with `pkl project resolve` on a `PklProject` the Count renders; a project with local dependencies, or one another project depends on locally, is [refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `Pipfile.lock` | no; `pipenv lock` builds path, editable and VCS dependencies, so updates beside it hold ([why](/troubleshooting/lockfiles/#what-is-refused)) |
+| `Gemfile.lock` | yes, from a Gemfile the Count renders; `gemspec`, `path:`, `git:` and other unrendered forms are [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `composer.lock` | yes |
 | `packages.lock.json` | no; updates that would move it are skipped, since `dotnet restore` runs MSBuild code |
 | `mise.lock`, `flake.lock`, `apm.lock.yaml` | yes |
@@ -167,6 +168,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `schedule`, `timezone` | cron `windows` with a zone; no natural-language schedules |
 | `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default) |
 | `rebaseWhen` | `rebase`: `conflicts` or `behind` |
+| "Edited/Blocked" notification on a PR whose branch someone else changed | a [tainted callout](/guide/pull-requests/#tainted-branches); the Count also leaves an obsolete PR on such a branch open instead of closing it |
 | rebase/retry checkbox in the PR body | the re-check box; a [rebasing banner](/guide/pull-requests/#the-rebasing-banner) shows while it runs, and while lockfiles are regenerated, much like Dependabot's "Dependabot is rebasing this PR" |
 | `automerge` | `merge`: native auto-merge, or a checked fallback on a later run, with [tooling warnings](/guide/auto-merge/#tooling-warnings) when CI, required checks or delivery are missing |
 | `dependencyDashboard`, dashboard approval | `dashboard`; a held-back update can be created from it |
@@ -177,8 +179,25 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
 | none, for OS packages in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |
 | JSONata managers, custom datasources | none |
-| `hostRules`, private registries | operator [`registries`](/guide/sources/#private-registries) with basic or bearer credentials, and [`mirrorOf`](/guide/sources/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, Cargo sparse registries, and the Go module proxies a mise tool is sent to; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
-| `registryUrls`, `.npmrc`, uv and Poetry indexes, Gemfile sources, Composer repositories, NuGet sources, Maven and Gradle repositories, Cargo alternate registries and source replacement | npm reads `.npmrc` and `.yarnrc.yml`, and Bun's `bunfig.toml` too, Python takes each package's index from `uv.lock` or `poetry.lock` ([registries](/guide/sources/#package-registries)), and an unrecorded package in a project with a private index fails its lookup instead of guessing; a gem takes the source a plain Gemfile names or the `remote:` its `Gemfile.lock` records, read through its compact index; a PHP package takes the registry `composer.lock` records, else the Composer repositories `composer.json` configures, in Composer's order with `canonical`, `only` and `exclude`, then Packagist, and a VCS or artifact repository it would reach fails the lookup; a NuGet package comes from every v3 feed `nuget.config` gives a restore, merged as NuGet merges configs, or the feeds its `packageSourceMapping` maps it to; a Terraform provider or module on another host comes from that host's registry; Maven and Gradle artifacts come from Maven Central, Google's Maven repository or the Gradle Plugin Portal only when no build file names another repository, and private repositories fail every lookup of that build for now; a crate from an alternate registry is looked up in the sparse index the repository's `.cargo/config.toml` defines for it, and a crate replaced by a source other than a vendored directory fails its lookup; npm, PyPI, Packagist, NuGet, RubyGems and Terraform extractors take a `registry` template; `npmrc` and `npmToken` options have no equivalent |
+| `hostRules`, private registries | operator [`registries`](/guide/private-registries/) with basic or bearer credentials, and [`mirrorOf`](/guide/private-registries/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
+| `registryUrls` and project registry settings | [Registry selection by ecosystem](#registry-selection). There is no equivalent to `npmrc` or `npmToken`. |
 | `postUpgradeTasks` | none, on purpose |
 | `gitAuthor` | none; commits are made through the API and signed by GitHub |
 | Merge confidence, abandonment detection, replacement PRs, draft PRs | none |
+
+## Registry selection
+
+Keep credentials in [operator settings](/guide/private-registries/).
+The repository determines which registry a package uses.
+
+| Ecosystem | Where to configure it |
+|---|---|
+| [npm, Yarn and Bun](/ecosystems/javascript/#registry) | `.npmrc`, `.yarnrc.yml` and `bunfig.toml` |
+| [Python](/ecosystems/python/#registry) | The package’s recorded index in the project or workspace lock |
+| [RubyGems](/ecosystems/ruby/#registry) | A literal Gemfile source or `Gemfile.lock` remote |
+| [Composer](/ecosystems/php/#registry) | `composer.lock` and the ordered repositories in `composer.json` |
+| [NuGet](/ecosystems/dotnet/#registry) | Enabled v3 feeds and `packageSourceMapping` |
+| [Terraform](/ecosystems/terraform/#registry) | The host in the provider or module address |
+| [Maven and Gradle](/ecosystems/java/#registry) | Supported public repositories only |
+| [Cargo](/ecosystems/rust/#registry) | Sparse alternate registries in Cargo configuration |
+| [Custom extractors](/guide/extractors/#registry) | A `registry` template for supported sources |

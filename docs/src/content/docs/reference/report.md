@@ -60,7 +60,7 @@ update; version 3 added an image rebuild's `image` check.
 | `packageFiles` | Files with dependencies, each with a `path` and `dependencies` |
 | `warnings` | Optional. Files skipped, stale registry data and similar; see [below](#warnings) |
 | `skipped` | Optional. Declarations that are not read as versions, such as images built from variables: `manager`, `path`, `line`, `value` and `reason` |
-| `notices` | Optional. Newer versions that are reported and never proposed: a [Copier template](/guide/managers/#copier)'s tags, which only `copier update` applies, and a release whose declaration cannot be rewritten to allow it without guessing, such as a Composer `^1 \| ^2` needing 3.0. Each has `manager`, `path`, `line`, `name`, `package`, `current`, `available`, and `compareUrl` when the host has a compare page; the second kind also has a `reason` |
+| `notices` | Optional. Newer versions that are reported and never proposed: a [Copier template](/ecosystems/developer-tools/#copier)'s tags, which only `copier update` applies, and a release whose declaration cannot be rewritten to allow it without guessing, such as a Composer `^1 \| ^2` needing 3.0. Each has `manager`, `path`, `line`, `name`, `package`, `current`, `available`, and `compareUrl` when the host has a compare page; the second kind also has a `reason` |
 | `lookupFailures` | Optional. Dependencies whose lookup failed; see [below](#lookup-failures) |
 | `tooling` | Optional. [Tooling warnings](/guide/auto-merge/#tooling-warnings) that hold on a live run, one per rule: `rule`, optional `detail` (`native` for `merge-without-ci`, `reviews-only` or `tagged-release`), the `branches` it applies to, and optional `silenced` with the reason from `warnings.quiet` |
 | `defaultBranch`, `commit` | Optional. The branch and commit that were read |
@@ -151,7 +151,7 @@ when this list is not empty.
 |---|---|
 | `newValue`, `newVersion`, `newDigest` | The target; at least one is set. A `null` `newValue` with a `newVersion` is a lockfile-only update: only a lockfile changes. For a direct dependency that is a release its declaration already allows; a transitive package, which has no declaration, moves the same way |
 | `updateType` | `major`, `minor`, `patch`, `digest` or `pin` |
-| `group` | The group name from configuration, the built-in [Pkl repository group](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies) (`owner/repo`), or null |
+| `group` | The group name from configuration, the built-in [Pkl repository group](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) (`owner/repo`), or null |
 | `policy` | Optional. The policy that applies: versions, wait, windows, merge, labels. `waitHours` is the effective wait: a committed Cargo cooldown is already folded in |
 | `releaseAge` | Optional. `publishedAt` and the `evaluatedAt` it was judged against |
 | `fixes` | Optional. IDs of the current version's advisories that the target no longer has |
@@ -172,7 +172,7 @@ when this list is not empty.
 | `image` | Optional. For a pinned image, the current digest's warning state, in the same shape as an update's `image` |
 | `advisories` | Optional. OSV advisories affecting the current version: `id`, `aliases` (CVE IDs among them), `severity`, `summary`, `url` and `fixedIn`, the lowest fixed release above the current one |
 | `stale` | Registry data used past its freshness because the registry was rate-limited, with the time it was fetched |
-| `credentialed` | Optional, `true` when a request made to look the dependency up, read its digests or read its image carried an operator registry's credentials or a registry account's token, directly or through a mirror; such a dependency's lookup data is withheld from the [repository API](/guide/server/#repository-api) |
+| `credentialed` | Optional, `true` when a request made to look the dependency up, read its digests or read its image carried an operator registry's credentials or a registry account's token, directly or through a mirror; such a dependency's lookup data is withheld from the [repository API](/server/api/) |
 
 ## Actions
 
@@ -180,7 +180,7 @@ when this list is not empty.
 
 ```json
 "actions": {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "dryRun": true,
   "branches": [{
     "repository": "owner/repo",
@@ -207,18 +207,29 @@ when this list is not empty.
 ```
 
 A branch's status is one of `planned`, `created`, `updated`, `rebased`,
-`unchanged`, `merged`, `deleted`, `skipped`, `stale`, `protected` and `error`.
-`stale` means the default branch changed or moved after the Count read it, so
-nothing was written; the server runs the repository again. A pull request's
-status is one of `planned`, `created`, `updated`, `unchanged`, `closed`,
-`merged`, `skipped`, `stale`, `protected` and `error`; `stale` means a
-publish race — the PR changed under the run, or its head did not show the
-published commit — so a rerun retries it. A dry run never reports a write
+`unchanged`, `merged`, `deleted`, `skipped`, `stale`, `protected`, `tainted`
+and `error`. `stale` means the default branch changed or moved after the
+Count read it, so nothing was written; the server runs the repository again.
+`tainted` means someone else took the branch: it carries commits that are not
+his, or its tip was replaced (see [tainted
+branches](/guide/pull-requests/#tainted-branches)). `protected` means he left
+it alone for another reason, such as another account's pull request open on
+it. A pull request's status is one of `planned`, `created`, `updated`,
+`unchanged`, `closed`, `merged`, `skipped`, `stale`, `protected`, `tainted`
+and `error`; `stale` means a publish race — the PR changed under the run, or
+its head did not show the published commit — so a rerun retries it, and
+`tainted` marks the PR of a tainted branch, including an obsolete PR left
+open because its branch is tainted. A dry run never reports a write
 (`created`, `updated`, `rebased`, `closed`, `merged` or `deleted`) and has no
 `commit`. A published branch has its `commit` and `verified: true`.
 
-`skipped`, `stale`, `protected` and `error` always carry a `reason`. A `protected` or
-`error` action makes its repository an `error`, and the CLI exits with 1.
+`skipped`, `stale`, `protected`, `tainted` and `error` always carry a
+`reason`. A `protected` or `error` action makes its repository an `error`, and
+the CLI exits with 1. A `tainted` action does not.
+
+The `actions` object's own `schemaVersion` is 4. Version 4 added the `tainted`
+branch and pull request status; version 3 added `stale` pull request actions,
+and version 2 gave branches and pull requests their own statuses.
 
 `blobSha` is the Git blob SHA of the new file, and `diff` is a unified diff
 against the base commit.

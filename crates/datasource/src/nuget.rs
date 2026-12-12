@@ -29,7 +29,7 @@ fn listing(
     serde_json::to_vec(&index.versions).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_FLAT: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-flat", 6, listing);
+    patchula_http::Derived::new("nuget-flat", 9, listing);
 
 /// A registration leaf: one version's catalog entry. Only the fields the
 /// catalog keeps are read.
@@ -113,7 +113,7 @@ fn registration(
     serde_json::to_vec(&pages).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_REGISTRATION: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-registration", 6, registration);
+    patchula_http::Derived::new("nuget-registration", 9, registration);
 fn page(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_http::CacheError> {
     #[derive(Deserialize)]
     struct Linked {
@@ -125,7 +125,7 @@ fn page(body: &mut dyn std::io::Read) -> std::result::Result<Vec<u8>, patchula_h
     serde_json::to_vec(&entries(page.items)).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_REGISTRATION_PAGE: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-registration-page", 6, page);
+    patchula_http::Derived::new("nuget-registration-page", 9, page);
 
 /// The resources of a feed's service index the Count reads: the flat
 /// container's base, and the registrations' base when the feed has one.
@@ -175,7 +175,7 @@ fn service_index(
     serde_json::to_vec(&resources).map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const NUGET_SERVICE_INDEX: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("nuget-service-index", 2, service_index);
+    patchula_http::Derived::new("nuget-service-index", 5, service_index);
 
 /// nuget.org's service index, which the public lookup does not read: its
 /// resources are known.
@@ -244,11 +244,13 @@ impl Client {
         if !found {
             return Err(missing.unwrap_or(Error::Invalid));
         }
-        sort(&mut versions, Ecosystem::Nuget);
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Nuget);
+        Ok(catalog)
     }
     /// A package's versions from the v3 feed whose service index is `index`.
     async fn nuget_feed(&self, index: &str, package: &str) -> Result<Catalog> {
@@ -291,12 +293,14 @@ impl Client {
             .await?;
         let listed: Vec<String> = serde_json::from_slice(&response.body)?;
         let Some(registrations) = registrations else {
-            let mut versions: Vec<Version> = listed.into_iter().map(Version::new).collect();
-            sort(&mut versions, Ecosystem::Nuget);
-            return Ok(Catalog {
+            let versions: Vec<Version> = listed.into_iter().map(Version::new).collect();
+            let mut catalog = Catalog {
                 versions,
                 dist_tags: BTreeMap::new(),
-            });
+                ..Default::default()
+            };
+            catalog.sort(Ecosystem::Nuget);
+            return Ok(catalog);
         };
         let pages: Vec<Page> = serde_json::from_slice(
             &self
@@ -357,26 +361,28 @@ impl Client {
             .into_iter()
             .map(|e| (identity(&e.version), e))
             .collect();
-        let mut versions: Vec<Version> = listed
+        let versions: Vec<Version> = listed
             .into_iter()
             .map(|version| {
                 // A version the registration does not describe yet (it
                 // trails the flat container) is unchecked, which policy holds.
                 match known.get(&identity(&version)) {
                     Some(entry) => Version {
-                        published_at: entry.published.clone(),
                         deprecated: entry.deprecated,
                         yanked: !entry.listed,
                         ..Version::new(version)
-                    },
+                    }
+                    .dated(entry.published.as_deref()),
                     None => Version::unchecked(version),
                 }
             })
             .collect();
-        sort(&mut versions, Ecosystem::Nuget);
-        Ok(Catalog {
+        let mut catalog = Catalog {
             versions,
             dist_tags: BTreeMap::new(),
-        })
+            ..Default::default()
+        };
+        catalog.sort(Ecosystem::Nuget);
+        Ok(catalog)
     }
 }

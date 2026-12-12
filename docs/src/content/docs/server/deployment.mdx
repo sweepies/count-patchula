@@ -1,0 +1,220 @@
+---
+title: "Deployment"
+description: "Run the server in a container, on Railway or as a systemd service."
+---
+
+import { Steps } from "@astrojs/starlight/components";
+
+Prepare the [App credentials and settings](/server/settings/) first. Choose a [container](#container-image), [Railway](#hosting-on-railway) or [systemd](#systemd). After startup, check [readiness](/server/monitoring/).
+
+## Container image
+
+Each release publishes an image for linux/amd64 and linux/arm64 to the GitHub
+Container Registry:
+
+```text
+ghcr.io/sweepies/count-patchula:X.Y.Z
+```
+
+The tags are each release's version without the `v`, and `latest`. A
+prerelease, which comes before each release, is tagged with its own version,
+such as `X.Y.Z-rc.1`, and `rc`, which always points at the newest prerelease;
+it moves neither `latest` nor `X.Y.Z`. There are no minor, major or edge tags,
+so pin the version and upgrade on purpose.
+
+The image is built with [apko](https://github.com/chainguard-dev/apko) from
+[Wolfi](https://wolfi.dev) packages. It holds `patchula`, `git`, `curl` and
+[packslip](https://packslip.dev), on Wolfi's glibc, and starts `patchula serve`
+as user and group 10001. Lockfile tools are not in the image: mise installs
+each one into the volume the first time a repository needs it (see [what the
+runner needs](/installation/#what-the-runner-needs)). The image sets no
+`HEALTHCHECK` or `EXPOSE`; configure the [health check](/server/monitoring/#health-check) and
+publish 8080 yourself.
+
+Each build takes Wolfi's current packages, so a release picks up Wolfi's
+fixes, and rebuilding an old commit later gives a different image. The image a
+tag publishes is exactly the one the release smoke-tested, and its
+[provenance attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations)
+records the commit and workflow run that built it. The release workflow
+attests that provenance, and each platform's SPDX SBOM from apko, in GitHub and
+in the registry. Check the provenance with:
+
+```sh
+gh attestation verify oci://ghcr.io/sweepies/count-patchula:X.Y.Z --repo sweepies/count-patchula
+```
+
+A platform's SBOM is attested to that platform's image, so name it by digest
+and add `--predicate-type https://spdx.dev/Document/v2.3`.
+
+`/var/lib/patchula` is a volume. It holds the server cache and queue, the
+partial clones, mise and the tool store, so a new container picks up where the
+last one stopped. A new named volume takes the directory's owner; a bind mount
+must be writable by user 10001.
+
+| Variable | Image default |
+|---|---|
+| `PATCHULA_LISTEN` | `0.0.0.0:8080` |
+| `PATCHULA_SETTINGS` | `/etc/patchula/settings.pkl`, which only amends `PatchulaSettings.pkl` |
+| `PATCHULA_SERVER_CACHE` | `/var/lib/patchula` |
+| `PATCHULA_TOOLS_DIR` | `/var/lib/patchula/tools` |
+| `RUSTUP_HOME` | `/var/lib/patchula/rustup` |
+
+The credentials have no default. Mount your [settings](/server/settings/#settings) file over
+`/etc/patchula/settings.pkl`, or point `PATCHULA_SETTINGS` at another path.
+
+```sh
+docker run --detach --name patchula \
+  --publish 127.0.0.1:8080:8080 \
+  --stop-timeout 75 \
+  --health-cmd 'curl --fail --silent --output /dev/null http://127.0.0.1:8080/healthz' \
+  --health-start-period 30s \
+  --volume patchula:/var/lib/patchula \
+  --volume /etc/patchula/settings.pkl:/etc/patchula/settings.pkl:ro \
+  --volume /etc/patchula/app.pem:/run/secrets/app.pem:ro \
+  --volume /etc/patchula/webhook-secret:/run/secrets/webhook-secret:ro \
+  --env PATCHULA_APP_ID=12345 \
+  --env PATCHULA_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem \
+  --env PATCHULA_WEBHOOK_SECRET_FILE=/run/secrets/webhook-secret \
+  ghcr.io/sweepies/count-patchula:X.Y.Z
+```
+
+The mounted secret files must be readable by user 10001. To pass the values
+instead, use `--env PATCHULA_APP_PRIVATE_KEY` and `--env
+PATCHULA_WEBHOOK_SECRET` with no value, which read them from your shell.
+`--stop-timeout 75` keeps the stop signal's grace period longer than the
+60-second drain, because Docker's default of 10 seconds would kill a running
+batch.
+
+The lockfile runner works in the container's temporary directory, so a
+read-only root filesystem needs a writable `/tmp`.
+
+### mise on first start
+
+When there is no `mise` on `PATH`, as in the image, `patchula serve` makes sure
+the tool store has the mise version the Count pins before it signs in to
+GitHub. If it is missing, it runs packslip:
+
+```sh
+packslip install github.com/jdx/mise --version <pinned> --pin ps1_nlhmwtfeufglxv5myvwvronk7a
+```
+
+packslip checks the release's signature against mise's GitHub repository and
+that signer fingerprint, then unpacks it into
+`$PATCHULA_TOOLS_DIR/patchula-mise/<version>/`, as user 10001. That takes about
+15 seconds, once per volume; later starts find it there and log the same
+`lockfile tools run with this mise` line. When an upgrade pins a newer mise, the
+next start installs it and removes the old one.
+
+If the install fails, for example without network access, the server logs
+`cannot install mise yet` with packslip's reason and keeps running: webhooks,
+lookups and branches without lockfiles work. The next job that needs mise, a
+lockfile or a `mise` tool lookup, installs it again, so a network failure at
+start heals without a restart; until an install succeeds, those jobs fail
+with packslip's reason. Jobs that need mise at once wait for one install.
+packslip asks GitHub's API for the release; set `GITHUB_TOKEN` (any token, no
+scopes needed) if the host shares an address that runs out of GitHub's
+anonymous API limit.
+
+packslip installs only beneath directories that no one but their owner can
+write, unless they carry the sticky bit. A volume root that user 10001 owns
+but others can write, such as a `0777` directory a provisioner creates, is
+fine: the server removes its group and world write before packslip runs. One
+that another user owns can't be fixed from inside the container. Many
+Kubernetes storage drivers create the volume root for root, and `fsGroup`
+then makes it group-writable (`root:10001`, mode `2775`). There the server
+logs `cannot install mise yet` naming the directory, and mise lookups and
+lockfiles fail. Give the volume to user 10001 once, for example with an init
+container. It runs as root, so it overrides a pod-level `runAsNonRoot: true`,
+and a namespace that enforces the restricted Pod Security Standard rejects it:
+there, chown the volume another way.
+
+```yaml
+initContainers:
+  - name: volume-owner
+    image: busybox
+    command: ["chown", "10001:10001", "/var/lib/patchula"]
+    securityContext:
+      runAsUser: 0
+      runAsNonRoot: false
+    volumeMounts:
+      - name: data
+        mountPath: /var/lib/patchula
+```
+
+### Offline hosts
+
+A host that cannot reach GitHub needs a volume that already holds mise. Fill
+one on a connected machine, with the same image version, and copy it over:
+
+```sh
+docker run --rm --volume patchula:/var/lib/patchula \
+  --entrypoint patchula ghcr.io/sweepies/count-patchula:X.Y.Z tools install
+```
+
+`patchula tools install` installs mise the same way, then prewarms every
+pinned lockfile tool into the store, so the offline host needs no downloads
+for the default tool versions either.
+
+## Hosting on Railway
+
+To deploy the container on [Railway](https://railway.com), use a persistent volume for the server state.
+
+<Steps>
+
+1. Create a service from the Docker image
+   `ghcr.io/sweepies/count-patchula:X.Y.Z` (see [the container
+   image](#container-image)). It starts `patchula serve` and already listens on
+   `0.0.0.0:8080`.
+2. Give the service a public domain on port 8080. Railway terminates HTTPS, so
+   the App's webhook URL is `https://<domain>/webhook`.
+3. Attach a volume mounted at `/var/lib/patchula`, so the cache, queue and tool
+   store survive deploys. Railway mounts volumes owned by root, which user
+   10001 cannot write, so set `RAILWAY_RUN_UID=0` in the service's variables,
+   as [Railway's volume reference](https://docs.railway.com/volumes/reference)
+   describes.
+4. Put `PATCHULA_APP_ID`, `PATCHULA_APP_PRIVATE_KEY` and
+   `PATCHULA_WEBHOOK_SECRET` in the service's variables.
+
+</Steps>
+
+:::caution[Leave Serverless off]
+Leave Railway's Serverless setting (formerly App Sleeping) off, under the
+service's Settings, Deploy. The server checks its App with GitHub every 30
+seconds, so it would never sleep, and one that did would miss its sweeps.
+:::
+
+## systemd
+
+Install mise or packslip for the service user, on the `PATH` in
+`/etc/patchula/environment`; the server needs it like any
+[runner](/installation/#what-the-runner-needs).
+
+```ini
+[Unit]
+Description=Count Patchula GitHub webhook server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=patchula
+Group=patchula
+StateDirectory=patchula
+WorkingDirectory=/var/lib/patchula
+EnvironmentFile=/etc/patchula/environment
+LoadCredential=app.pem:/etc/patchula/app.pem
+LoadCredential=webhook-secret:/etc/patchula/webhook-secret
+ExecStart=/usr/local/bin/patchula serve --settings /etc/patchula/settings.pkl --cache /var/lib/patchula --private-key-file %d/app.pem --webhook-secret-file %d/webhook-secret --shutdown-timeout-secs 60
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=75
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/patchula/environment` needs `PATCHULA_APP_ID` and that `PATH`. Keep the
+stop timeout longer than the drain deadline.

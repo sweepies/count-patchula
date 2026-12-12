@@ -219,7 +219,7 @@ fn migration_preserves_critical_intent() {
     let config = load(&workspace().join("examples/kubernetes-infra.pkl")).unwrap();
     assert_eq!(config.rules[3].select.updates, [Update::Major]);
     assert_eq!(config.rules[3].apply.active, Some(false));
-    assert_eq!(config.files.len(), 3);
+    assert_eq!(config.files.len(), 1);
     let config = load(&workspace().join("examples/preserve-ranges.pkl")).unwrap();
     assert_eq!(config.defaults.versions, VersionPolicy::Preserve);
     let (_directory, path) = fixture("");
@@ -469,10 +469,9 @@ fn the_concurrent_pr_limit_can_be_lifted_with_null() {
 
 /// The Count keeps his own repository on the schema's policy: the dashboard, 10
 /// open PRs and preserved Cargo ranges all come from the schema. His config only
-/// adds the lockfile jobs' default tools to the mise manager's files, a rule
-/// for them after the built-in rules, an extractor for the mise release its
-/// workflows install, and a group that moves hk's tool and its Pkl package
-/// together.
+/// adds a daily window, auto-merge for patch updates, the lockfile jobs' default
+/// tools to the mise manager's files with a rule for them, and an extractor for
+/// the mise release its workflows install.
 #[test]
 fn the_repositorys_own_config_keeps_the_schema_policy() {
     let (_directory, path) = fixture("");
@@ -480,12 +479,9 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     let mut defaults = serde_json::to_value(load(&path).unwrap()).unwrap();
     let files = own["files"].take();
     assert_eq!(files[0]["manager"], "mise", "{files}");
-    assert!(
-        files[0]["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p == "crates/tools/src/lockfiles/defaults.toml"),
+    assert_eq!(
+        files[0]["paths"],
+        serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"]),
         "{files}"
     );
     defaults["files"].take();
@@ -502,9 +498,20 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     // Tools installed outside mise's registry are never looked up there.
     // hk's mise tool and Pkl package share the built-in `jdx/hk` group, so
     // no rule groups them.
-    let [unlisted] = &rules[built_in.len()..] else {
-        panic!("one rule after the built-in ones: {rules:?}");
+    let [patches, unlisted] = &rules[built_in.len()..] else {
+        panic!("two rules after the built-in ones: {rules:?}");
     };
+    // Patch updates merge on their own.
+    assert_eq!(patches["select"]["updates"], serde_json::json!(["patch"]));
+    assert_eq!(patches["apply"]["merge"].as_bool(), Some(true));
+    // Updates are proposed once a day.
+    let windows = own["defaults"]["windows"].take();
+    assert_eq!(
+        windows[0]["cron"],
+        serde_json::json!(["0 3 * * *"]),
+        "{windows}"
+    );
+    defaults["defaults"]["windows"].take();
     assert_eq!(
         unlisted["select"]["packages"],
         serde_json::json!(["mise", "php", "composer"])
@@ -514,14 +521,6 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"])
     );
     assert_eq!(unlisted["apply"]["active"].as_bool(), Some(false));
-    assert!(
-        files[0]["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p == "tasks.toml"),
-        "{files}"
-    );
     assert_eq!(own, defaults);
 }
 

@@ -17,6 +17,7 @@ patchula-manager = { path = "../manager" }
 patchula-github = { path = "../github" }
 patchula-http = { path = "../http" }
 patchula-mise = { path = "../mise" }
+patchula-mise-run = { path = "../mise-run" }
 patchula-process = { path = "../process" }
 patchula-versioning = { path = "../versioning" }
 patchula-words = { path = "../words" }

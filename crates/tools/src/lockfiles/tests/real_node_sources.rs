@@ -417,9 +417,7 @@ async fn run_with(
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor.clone());
     let mut snapshot = snapshot(&files);
-    let mut p = maintenance(&repo(), config, &snapshot, &[], None, monday())
-        .unwrap()
-        .unwrap();
+    let mut p = refresh(config, &snapshot).unwrap().unwrap();
     p = Draft::from(p).update().build();
     prepare_one(&runner, &mut p, &mut snapshot, config).await;
     let calls = executor.calls.lock().unwrap();

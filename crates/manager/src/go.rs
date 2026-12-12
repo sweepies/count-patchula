@@ -78,7 +78,8 @@ pub(super) fn extract(
                 source: Source::Go,
                 scheme: Scheme::Go,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: replacements
                     .as_ref()
                     .err()
@@ -111,7 +112,8 @@ pub(super) fn extract(
                 source: Source::Mise,
                 scheme: Scheme::Loose,
                 extract: None,
-                included_by: None,
+                lockfiles: Vec::new(),
+                subpath: None,
                 registry: None,
             });
         }

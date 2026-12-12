@@ -14,7 +14,7 @@ with a config you understand.
 the Count does without being asked: exact pins (Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and move the lockfile for releases a range already allows), digest pins for actions and
 images, semantic commit prefixes, the dependency dashboard and one PR per
 update, except that a Pkl package
-[shares one](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies)
+[shares one](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies)
 with its repository's other dependencies. A config with nothing in it is close.
 
 ```pkl
@@ -34,7 +34,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `enabledManagers` | `managers` (Renovate names differ: `gomod` is `go`, `docker-compose` is `compose`, `pep621` and `poetry` are `pyproject` (`pip_requirements` has no equivalent), `helmv3` is `helm`) |
 | `ignoreDeps` | `ignore`, with globs and regexes |
 | `ignorePaths` | `exclude` |
-| `managerFilePatterns` | `files` |
+| `managerFilePatterns` | `files` (adds to the manager's built-in files, as Renovate does; narrow with `exclude`) |
 | `packageRules` | `rules` |
 | `matchPackageNames` | `select { packages { ... } }` |
 | `matchDepNames` | `select { dependencies { ... } }` |
@@ -137,7 +137,7 @@ directory has a dozen real configs translated this way.
 Presets, onboarding, config migration, `postUpgradeTasks`, replacement PRs and
 platforms other than GitHub have no equivalent. Of `hostRules`, only the
 credentials for supported lookups carry over, as operator
-[`registries`](/guide/sources/#private-registries) in the settings file rather
+[`registries`](/guide/private-registries/) in the settings file rather
 than the repository config. `vulnerabilityAlerts` reads Dependabot alerts; the Count checks
 [OSV.dev advisories](/guide/security/) instead, on by default. The
 [compatibility matrix](/renovate/compatibility/) lists everything. A `# renovate:` comment used

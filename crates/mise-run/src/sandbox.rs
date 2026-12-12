@@ -43,7 +43,7 @@ pub fn sandbox_env(home: &Path, data: &Path) -> BTreeMap<OsString, OsString> {
         ("MISE_YES", "1".into()),
         (
             "MISE_DISABLE_BACKENDS",
-            crate::policy::PLUGIN_BACKENDS.join(",").into(),
+            patchula_mise::PLUGIN_BACKENDS.join(",").into(),
         ),
         ("MISE_COLOR", "0".into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
@@ -81,11 +81,4 @@ pub fn sandbox_env(home: &Path, data: &Path) -> BTreeMap<OsString, OsString> {
     .into_iter()
     .map(|(k, v)| (k.into(), v))
     .collect()
-}
-
-/// Whether `full`, a backend as mise records it beside a tool's installs
-/// (`vfox:jdx/vfox-yarn`), is a plugin backend no mise of the Count runs.
-pub fn plugin_backend(full: &str) -> bool {
-    full.split_once(':')
-        .is_some_and(|(backend, _)| crate::policy::PLUGIN_BACKENDS.contains(&backend))
 }

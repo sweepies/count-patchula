@@ -5,11 +5,13 @@
 use super::*;
 use std::cmp::Ordering;
 
-#[derive(Debug, PartialEq, Eq)]
-enum Segment {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Segment {
     Number(u64),
     Text(String),
 }
+/// A version's compare key: its segments.
+pub(super) type Key = Vec<Segment>;
 
 fn segments(version: &str) -> Vec<Segment> {
     // A hyphen means a prerelease, as in `1.0.0-rc1` == `1.0.0.pre.rc1`.
@@ -40,8 +42,7 @@ fn segment(token: String, digits: bool) -> Segment {
     }
 }
 
-pub(super) fn order(a: &str, b: &str) -> Ordering {
-    let (a, b) = (segments(a), segments(b));
+pub(super) fn order(a: &[Segment], b: &[Segment]) -> Ordering {
     for i in 0..a.len().max(b.len()) {
         let order = match (a.get(i), b.get(i)) {
             (Some(Segment::Number(x)), Some(Segment::Number(y))) => x.cmp(y),
@@ -88,7 +89,12 @@ pub(super) fn parse(value: &str) -> Result<Parsed> {
     if parts.iter().any(|s| matches!(s, Segment::Text(_))) {
         version.pre = semver::Prerelease::new("pre").expect("static prerelease");
     }
-    Ok(Parsed(version, None, Some(value.into())))
+    Ok(Parsed(
+        version,
+        None,
+        Some(value.into()),
+        super::Keyed::Rubygems(parts),
+    ))
 }
 
 /// The upper bound of `~> version`: drop the last numeric segment (and any
@@ -131,10 +137,10 @@ fn clause(text: &str) -> Result<(&str, &str)> {
 }
 
 pub(super) fn matches(requirement: &str, version: &Parsed) -> Result<bool> {
-    let current = version.2.as_deref().expect("RubyGems parsed version");
+    let current = version.rubygems().expect("RubyGems parsed version");
     for part in requirement.split(',') {
         let (op, base) = clause(part)?;
-        let order = order(current, base);
+        let order = order(current, &segments(base));
         let ok = match op {
             "=" => order.is_eq(),
             "!=" => !order.is_eq(),
@@ -142,7 +148,9 @@ pub(super) fn matches(requirement: &str, version: &Parsed) -> Result<bool> {
             "<=" => !order.is_gt(),
             ">" => order.is_gt(),
             ">=" => !order.is_lt(),
-            _ => !order.is_lt() && self::order(current, &pessimistic_upper(base)).is_lt(),
+            _ => {
+                !order.is_lt() && self::order(current, &segments(&pessimistic_upper(base))).is_lt()
+            }
         };
         if !ok {
             return Ok(false);
@@ -197,6 +205,9 @@ pub(super) fn new_range(current: &str, target: &str, policy: VersionPolicy) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn order(a: &str, b: &str) -> Ordering {
+        super::order(&segments(a), &segments(b))
+    }
     #[test]
     fn gem_order_requirements_and_rewrites() {
         use Ordering::*;

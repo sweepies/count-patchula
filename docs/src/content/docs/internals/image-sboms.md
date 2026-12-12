@@ -83,9 +83,13 @@ mirror](/internals/cache/#docker-hub-mirror). Registry tokens, retries and
 rate limits go through the same client as every other registry read.
 
 SPDX 2.x is read on its own, in an in-toto statement, in a DSSE envelope
-around one, or in a Sigstore bundle (`dsseEnvelope`) around that. The blob is
+around one, or in a Sigstore bundle (`dsseEnvelope`) around that. An in-toto
+predicate may also hold the document serialized as a JSON string, as cosign's
+attestations (distroless's among them) do. The blob is
 reduced once, when fetched, by the `sbom-os` derived representation of the
-[HTTP cache](/internals/cache/): its digest, in-toto subjects, generator (SPDX
+[HTTP cache](/internals/cache/). A blob that holds no SPDX 2.x document is
+stored as just its digest, so it is never downloaded again to learn the same;
+one that does keeps its digest, in-toto subjects, generator (SPDX
 `creationInfo.creators`), the count of OS packages, the package types and
 namespace (preferring a distro namespace over `unknown`), the distro, and the
 set of source packages to query. File entries, which make up most of a Docker
@@ -173,7 +177,7 @@ by digest as fresh for ten years once it has been read successfully, and stores
 it even when the registry says `no-store` or `Vary` (quay.io does), since the
 bytes are public and checked against their digest. The exception does not cover
 a read made with an account's token or a [private
-registry](/guide/sources/#private-registries) entry's credentials, whose bytes
+registry](/guide/private-registries/) entry's credentials, whose bytes
 may be private; those follow the registry's `no-store`, and are cached under
 their entry. A 404 for a digest, an OCI 1.1 `/referrers/` endpoint (whether the
 registry lacks the endpoint or has no referrers yet), a `sha256-<hex>` referrer

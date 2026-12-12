@@ -321,21 +321,23 @@ fn a_fix_skips_the_release_age_wait_and_group_but_other_releases_still_wait() {
         &[],
     ))];
     let now = chrono::Utc::now();
-    let hour_ago = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let hour_ago = patchula_datasource::Published::from_datetime(now - chrono::Duration::hours(1));
     let catalog = patchula_datasource::Catalog {
         versions: ["4.17.11", "4.17.12", "5.0.0"]
             .iter()
             .map(|v| patchula_datasource::Version {
                 version: (*v).into(),
-                published_at: Some(hour_ago.clone()),
+                published_at: hour_ago,
                 digest: None,
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let none = Default::default();
     let plain = eval
@@ -394,9 +396,11 @@ fn the_lowest_release_fixing_the_most_is_proposed_past_permitted_filters() {
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             })
             .collect(),
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let targets = |permitted: Option<&str>, lowest_fix: bool| {
         let mut config =
@@ -555,12 +559,15 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let catalog = patchula_datasource::Catalog {
         versions: vec![
@@ -570,6 +577,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
             version("0.5.0", 500),  // past the cooldown, fixes nothing
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let none = Default::default();
     // Without the advisory the floor holds everything the rules would not.
@@ -602,7 +610,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
         .unwrap();
     assert_eq!(fix.fixes, ["GHSA-test"]);
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: 336,
             file: ".cargo/config.toml".into(),
@@ -618,6 +626,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
     let catalog = patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", 400)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let secure = eval
         .evaluate_with(&dep, &catalog, now, &none, Some((&q, &found)))
@@ -641,7 +650,7 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
         .find(|u| u.new_version.as_deref() == Some("0.3.23"))
         .unwrap();
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: u32::MAX,
             file: ".cargo/config.toml".into(),
@@ -679,29 +688,36 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
         versions: vec![
             patchula_datasource::Version {
                 version: "0.3.20".into(),
-                published_at: Some((now - chrono::Duration::hours(4000)).to_rfc3339()),
+                published_at: patchula_datasource::Published::from_datetime(
+                    now - chrono::Duration::hours(4000),
+                ),
                 digest: None,
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             },
             patchula_datasource::Version {
                 version: "0.3.23".into(),
-                published_at: ago.map(|h| (now - chrono::Duration::hours(h)).to_rfc3339()),
+                published_at: ago.and_then(|h| {
+                    patchula_datasource::Published::from_datetime(now - chrono::Duration::hours(h))
+                }),
                 digest: None,
                 deprecated: false,
                 yanked: false,
                 prerelease: false,
                 unchecked: false,
+                pending: false,
             },
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     let fix = transitive_fix(&eval, &dep, &q, &found, Some(&catalog(Some(100))), now).unwrap();
     assert_eq!(fix.new_version.as_deref(), Some("0.3.23"));
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: 336,
             file: ".cargo/config.toml".into(),
@@ -725,7 +741,7 @@ fn a_transitive_fix_inside_the_cooldown_is_marked_the_same_way() {
     });
     let fix = transitive_fix(&eval, &dep, &q, &found, Some(&catalog(Some(400))), now).unwrap();
     assert_eq!(
-        fix.cooldown,
+        fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {
             hours: u32::MAX,
             file: ".cargo/config.toml".into(),
@@ -756,12 +772,15 @@ fn a_transitive_crates_catalog_only_dates_its_fix() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let catalog = patchula_datasource::Catalog {
         versions: vec![
@@ -770,6 +789,7 @@ fn a_transitive_crates_catalog_only_dates_its_fix() {
             version("0.4.0", 500),
         ],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // The catalog exists to date the advisory's fix; routine evaluation
     // never sees it, so there are no Patch, Minor or Major proposals and
@@ -808,16 +828,20 @@ fn a_transitive_fix_waits_out_security_applys_wait() {
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let catalog = |ago: i64| patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", ago)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // A fix inside `security.apply`'s wait is held, not proposed: Cargo
     // would only refuse it.
@@ -862,16 +886,20 @@ fn a_transitive_fix_inside_a_committed_cooldown_still_waits_for_security_apply()
     let now = chrono::Utc::now();
     let version = |v: &str, ago: i64| patchula_datasource::Version {
         version: v.into(),
-        published_at: Some((now - chrono::Duration::hours(ago)).to_rfc3339()),
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
         digest: None,
         deprecated: false,
         yanked: false,
         prerelease: false,
         unchecked: false,
+        pending: false,
     };
     let catalog = |ago: i64| patchula_datasource::Catalog {
         versions: vec![version("0.3.20", 4000), version("0.3.23", ago)],
         dist_tags: Default::default(),
+        ..Default::default()
     };
     // `security.apply`'s wait is longer than the committed cooldown: past
     // the cooldown but inside the wait, the fix is still held rather than

@@ -11,17 +11,7 @@ pub mod flux_bundle;
 pub use actions::replacement as action_replacement;
 pub use actions::runner_replacement;
 pub use edit::{Edit, apply, edits};
-pub use mise::{
-    config_root as mise_config_root, in_task_directory as mise_task_directory, included_files,
-    layer as mise_config_layer, loaded_by_name as mise_loaded_by_name,
-    local_config as mise_local_config, lockfile as mise_lockfile, lockfile_of as mise_lockfile_of,
-    owner_root as mise_owner_root, sidecar as mise_sidecar, task_files_of as mise_task_files,
-    task_header_entries as mise_task_header_entries,
-    task_header_refusal as mise_task_header_refusal, task_tools_refusal as mise_task_tools_refusal,
-    tools_file as mise_tools_file,
-};
 mod cargo;
-mod chart_values;
 mod composer;
 mod credentials;
 pub use cargo::crates_io;
@@ -33,6 +23,8 @@ mod gitlabci;
 mod go;
 mod gradle;
 mod gradle_vars;
+mod hashing;
+pub use hashing::{hash, hash_json};
 pub mod helm;
 mod images;
 mod locked;
@@ -69,7 +61,6 @@ use patchula_config::{Config, PackageId, Registry};
 use patchula_report::{Scope, Warning};
 use patchula_words::{DependencyKind, Manager, Scheme, Source};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,12 +91,12 @@ impl Location {
 ///
 /// It also keeps the file's YAML documents and scalar locations, parsed the
 /// first time a manager asks, so every manager that reads one file as YAML
-/// shares one parse of each.
+/// shares one parse of each, dropped with the file's `Lines`.
 pub(crate) struct Lines<'a> {
     text: &'a str,
     /// Byte offset of each line's first byte: 0, then one past each '\n'.
     starts: Vec<usize>,
-    documents: std::cell::OnceCell<Result<std::borrow::Cow<'a, [serde_yaml_ng::Value]>, String>>,
+    documents: std::cell::OnceCell<Result<Vec<serde_yaml_ng::Value>, String>>,
     spans: std::cell::OnceCell<YamlSpans>,
 }
 type YamlSpans = Result<(BTreeMap<String, Location>, yaml_locations::Aliases), String>;
@@ -120,26 +111,9 @@ impl<'a> Lines<'a> {
             spans: std::cell::OnceCell::new(),
         }
     }
-    /// `text` with its YAML documents already parsed, when `documents` has
-    /// them: what [`yaml::docs`] gave for the same text.
-    pub(crate) fn with_documents(
-        text: &'a str,
-        documents: Option<&'a [serde_yaml_ng::Value]>,
-    ) -> Self {
-        let lines = Self::new(text);
-        if let Some(documents) = documents {
-            let _ = lines
-                .documents
-                .set(Ok(std::borrow::Cow::Borrowed(documents)));
-        }
-        lines
-    }
     /// The file's YAML documents, as [`yaml::docs`] parses them.
     pub(crate) fn yaml_documents(&self) -> Result<&[serde_yaml_ng::Value], String> {
-        match self
-            .documents
-            .get_or_init(|| yaml::docs(self.text).map(std::borrow::Cow::Owned))
-        {
+        match self.documents.get_or_init(|| yaml::docs(self.text)) {
             Ok(documents) => Ok(documents),
             Err(e) => Err(e.clone()),
         }
@@ -214,14 +188,12 @@ impl From<Location> for patchula_report::Location {
 pub enum EditForm {
     /// A scalar in `syntax`.
     Scalar(Syntax),
-    /// A container image or OCI reference. `digest_pointer` is the pointer of
-    /// the sibling field holding the digest when the tag is edited on its own;
-    /// `digest_field` says whether that field may be added when absent;
-    /// `comment` keeps a trailing ` #` comment inside the located range.
+    /// A container image or OCI reference. `digest` says where its digest
+    /// is written; `comment` keeps a trailing ` #` comment inside the
+    /// located range.
     Image {
         syntax: Syntax,
-        digest_pointer: Option<String>,
-        digest_field: DigestField,
+        digest: DigestField,
         comment: bool,
     },
     /// A value inside a generated file, spelled in `syntax`: it moves only
@@ -235,30 +207,23 @@ pub enum EditForm {
     /// that entry does; the location is the reference itself.
     Inherited { file: String, pointer: String },
 }
-/// Whether an image's separate digest field may be added beside its tag.
+/// Where an image's digest is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DigestField {
-    /// Only a field already there is filled or replaced.
-    Existing,
-    /// The field is added beside the tag when absent: the tool reading the
-    /// tag reads it there.
-    Insert,
-    /// The field is absent, and nothing shows the tool reading the tag would
-    /// read one, for this reason: the image is never pinned to a digest.
-    Unread(String),
+    /// After the tag in the located value, which holds the whole
+    /// reference: `nginx:1.27.0@sha256:…`.
+    Reference,
+    /// After the tag in the located value, which holds the tag alone:
+    /// `1.27.0@sha256:…`.
+    Tag,
+    /// In the sibling field of the tag at this pointer, filled or replaced
+    /// only when it is there.
+    Existing(String),
+    /// In the sibling field of the tag at this pointer, added beside the
+    /// tag when absent: the tool reading the tag reads it there.
+    Insert(String),
 }
 impl EditForm {
-    /// Why the dependency cannot be pinned to a digest: its form has no
-    /// field to hold one that the tool reads.
-    pub fn unpinnable(&self) -> Option<&str> {
-        match self {
-            Self::Image {
-                digest_field: DigestField::Unread(reason),
-                ..
-            } => Some(reason),
-            _ => None,
-        }
-    }
     /// The syntax the located value is spelled in; `None` for an
     /// inherited reference, which locates no value.
     pub fn syntax(&self) -> Option<Syntax> {
@@ -332,8 +297,16 @@ pub struct Dependency {
     pub source: Source,
     pub scheme: Scheme,
     pub extract: Option<String>,
-    /// The mise config that includes this file as a TOML task file.
-    pub included_by: Option<String>,
+    /// The repository lockfiles that record this dependency, when the
+    /// manager knows them at extraction. Empty where the lockfile follows
+    /// from the dependency's own file, and for every manager that does not
+    /// know one.
+    pub lockfiles: Vec<String>,
+    /// The directory inside the package's repository the dependency names:
+    /// an action at `owner/repo/actions/deploy` records `actions/deploy`,
+    /// whose own releases may be tagged `deploy/v1.2.3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
     /// The registry to look the package up in, when it is not the source's
     /// public one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -487,7 +460,7 @@ impl Dependency {
 /// A dependency declaration's identity: the fields that say which declared
 /// package a report entry or a change belongs to, borrowed from whichever
 /// type holds them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Declaration<'a> {
     pub file: &'a str,
     pub manager: Manager,
@@ -502,7 +475,11 @@ pub struct Declaration<'a> {
     /// The registry the package is looked up in, when it is not the public one.
     pub registry: Option<&'a str>,
 }
-impl Declaration<'_> {
+/// A report row can omit its source. Join on every other declaration field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeclarationMatch<'a>(Declaration<'a>);
+
+impl<'a> Declaration<'a> {
     /// The declaration's key: the JSON of its fields, hashed. A missing
     /// source or registry serializes as `""`/absent, as the report and
     /// extracted recipes write it. The bytes are frozen: update identities
@@ -524,53 +501,19 @@ impl Declaration<'_> {
         }
         hash(parts.to_string().as_bytes())
     }
-    /// Whether `other` names the same extracted dependency. The datasource is
-    /// left out: a report entry's metadata may not state one, so the report
-    /// join does not compare it.
-    pub fn equivalent(&self, other: &Self) -> bool {
-        self.file == other.file
-            && self.manager == other.manager
-            && self.name == other.name
-            && self.package == other.package
-            && self.current == other.current
-            && self.digest == other.digest
-            && self.registry == other.registry
+    pub fn match_key(self) -> DeclarationMatch<'a> {
+        DeclarationMatch(Self {
+            source: None,
+            ..self
+        })
     }
 }
-/// The lowercase hex SHA-256 of `bytes`: what declaration keys, plan
-/// fingerprints and receipt hashes are made with.
 /// Whether `text` ends with `suffix`, an ASCII lowercase suffix, compared
 /// ASCII case-insensitively: `text.to_ascii_lowercase().ends_with(suffix)`
 /// without the copy.
 pub(crate) fn ends_with_lowercase(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len()
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
-}
-pub fn hash(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-/// [`hash`] of `value`'s JSON, streamed into the digest rather than built
-/// as one buffer: the same answer as hashing `serde_json::to_vec(value)`.
-pub fn hash_json<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
-    struct Sink(Sha256);
-    impl std::io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = std::io::BufWriter::with_capacity(1 << 16, Sink(Sha256::new()));
-    serde_json::to_writer(&mut writer, value)?;
-    let digest = writer
-        .into_inner()
-        .map_err(|e| serde_json::Error::io(e.into_error()))?;
-    Ok(hex(&digest.0.finalize()))
-}
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Extraction {
@@ -641,10 +584,11 @@ pub type Files = BTreeMap<String, Text>;
 
 /// A file as the Count holds it: its text, or why the Count has none. An
 /// unread file is not an absent one: it may say anything, so whatever it
-/// could steer must fail rather than fall back to a default.
+/// could steer must fail rather than fall back to a default. The text is
+/// shared with the snapshot's copy of the same file rather than held twice.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Text {
-    Read(String),
+    Read(std::sync::Arc<str>),
     Unread(Unread),
 }
 impl Text {
@@ -661,17 +605,17 @@ impl Text {
 pub fn all_read(files: &BTreeMap<String, String>) -> Files {
     files
         .iter()
-        .map(|(path, text)| (path.clone(), Text::Read(text.clone())))
+        .map(|(path, text)| (path.clone(), Text::from(text.as_str())))
         .collect()
 }
 impl From<String> for Text {
     fn from(text: String) -> Self {
-        Self::Read(text)
+        Self::Read(text.into())
     }
 }
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Self::Read(text.to_owned())
+        Self::Read(text.into())
     }
 }
 /// A predicate for the paths among the tree a later round must read.
@@ -687,7 +631,7 @@ pub(crate) type Finisher<'a> = Box<dyn FnMut(&mut Extraction) -> Result<(), Stri
 /// finishes. One type per ecosystem implements it; managers that share an
 /// implementation share a type with a manager parameter.
 pub(crate) trait Ecosystem {
-    /// The default file rule, used unless `files` config overrides it.
+    /// The built-in file rule, which `files` entries add to.
     fn selected(&self, config: &Config, path: &str) -> bool;
     /// Whether another format shares `path`'s name with this ecosystem's
     /// files, so a selected file of that name may not be one of its own:
@@ -778,12 +722,12 @@ impl<'a> Prepared<'a> {
     }
 }
 
-/// State several ecosystems share: the YAML family parses each selected
-/// file once for all five managers, npm's registry settings serve the node
-/// extractor, custom extractors and locked packages, and NuGet's feeds serve
-/// NuGet and mise's dotnet redirects.
+/// State several ecosystems share: the YAML family's Flux repositories,
+/// which a release in any file resolves through, npm's registry settings
+/// serve the node extractor, custom extractors and locked packages, and
+/// NuGet's feeds serve NuGet and mise's dotnet redirects.
 pub(crate) struct Shared<'a> {
-    pub yaml: Option<yaml::Docs<'a>>,
+    pub yaml: Option<yaml::Family>,
     pub npmrcs: BTreeMap<&'a str, npm::Npmrc>,
     pub feeds: Option<nuget::Feeds>,
 }
@@ -1048,16 +992,19 @@ impl Scanner {
         self.enabled(manager) && !self.excluded(path) && self.selects(manager, path)
     }
     /// Whether `manager`'s file patterns take `path`, before whether the
-    /// manager is enabled and whether `exclude` leaves the path out.
+    /// manager is enabled and whether `exclude` leaves the path out: its
+    /// built-in selection and the paths every `files` entry for it adds.
     fn selects(&self, manager: Manager, path: &str) -> bool {
         // mise's own dependency sidecars are no project of any manager.
-        if mise::sidecar(path) {
+        if patchula_mise::paths::sidecar(path) {
             return false;
         }
-        if let Some(files) = self.config.files.iter().find(|f| f.manager == manager) {
-            return files.paths.matches(path);
-        }
         ecosystem(manager).selected(&self.config, path)
+            || self
+                .config
+                .files
+                .iter()
+                .any(|f| f.manager == manager && f.paths.matches(path))
     }
     pub fn extract(&self, files: &Files) -> Result<Extraction, String> {
         let mut result = Extraction::default();
@@ -1106,14 +1053,9 @@ impl Scanner {
                     continue;
                 }
             };
-            // The YAML family's documents for this file, which every other
-            // manager reading it as YAML shares.
-            let documents = shared
-                .yaml
-                .as_ref()
-                .and_then(|yaml| yaml.documents.get(path.as_str()))
-                .map(Vec::as_slice);
-            let text = Lines::with_documents(text, documents);
+            // Every manager reading the file as YAML shares one parse,
+            // dropped before the next file.
+            let text = Lines::new(text);
             for (manager, eco) in &mut prepared {
                 let Some(extract) = eco.extract.as_mut() else {
                     continue;
@@ -1175,60 +1117,14 @@ pub mod testing {
             source,
             scheme: Scheme::Semver,
             extract: None,
-            included_by: None,
+            lockfiles: Vec::new(),
+            subpath: None,
             registry: None,
             cooldown: None,
         }
     }
 }
 
-/// A registry value as recorded when the Count cannot use it: any user,
-/// password or query removed, so a secret in it never reaches a report.
-pub(crate) fn redacted(value: &str) -> String {
-    const UNREADABLE: &str = "<unreadable URL>";
-    if !value.contains("://") {
-        // A path or name; one with an `@` may be a URL with a user in it, and
-        // a query or fragment may hold a token.
-        return match value.split_once(['?', '#']) {
-            _ if value.contains('@') => UNREADABLE.into(),
-            Some((kept, _)) => format!("{kept} (credentials removed)"),
-            None => value.to_owned(),
-        };
-    }
-    let Ok(mut url) = url::Url::parse(value) else {
-        return UNREADABLE.into();
-    };
-    let user = !url.username().is_empty() || url.password().is_some();
-    // An `@` that did not end a user means a password holding `/`, `?` or `#`
-    // ended the host early, leaving part of itself where the host should be.
-    if value.contains('@') && !user {
-        return UNREADABLE.into();
-    }
-    // A user ends at the last `@`; a parser that ended it sooner took part
-    // of the password for the host.
-    if let Some((_, after)) = value.rsplit_once('@')
-        && !after
-            .to_ascii_lowercase()
-            .starts_with(url.host_str().unwrap_or("\0"))
-    {
-        return UNREADABLE.into();
-    }
-    let secret = user || url.query().is_some() || url.fragment().is_some();
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_query(None);
-    url.set_fragment(None);
-    let kept = url.as_str().trim_end_matches('/');
-    // Or it ended the host early and left the rest of itself in the path.
-    if kept.contains('@') {
-        return UNREADABLE.into();
-    }
-    if secret {
-        format!("{kept} (credentials removed)")
-    } else {
-        kept.to_owned()
-    }
-}
 /// A registry URL a repository names: an `https://` scheme in any case, a
 /// non-empty host, and no user, query, fragment, space or `$` to expand.
 /// Normalised to a lowercase scheme, without a trailing slash or surrounding
@@ -1393,14 +1289,6 @@ mod tests {
             ("sub/dir/uv.toml", true, true, Some("sub/dir/uv.toml"), true, true, "pyproject"),
             ("poetry.toml", true, true, Some("poetry.toml"), true, true, "pyproject"),
             ("sub/dir/poetry.toml", true, true, Some("sub/dir/poetry.toml"), true, true, "pyproject"),
-            ("pdm.toml", true, true, Some("pdm.toml"), false, true, "pyproject"),
-            ("sub/dir/pdm.toml", true, true, Some("sub/dir/pdm.toml"), false, true, "pyproject"),
-            (".pdm.toml", true, true, Some(".pdm.toml"), false, true, "pyproject"),
-            ("sub/dir/.pdm.toml", true, true, Some("sub/dir/.pdm.toml"), false, true, "pyproject"),
-            ("pixi.toml", true, true, Some("pixi.toml"), false, true, "pyproject"),
-            ("sub/dir/pixi.toml", true, true, Some("sub/dir/pixi.toml"), false, true, "pyproject"),
-            ("hatch.toml", true, true, Some("hatch.toml"), false, true, "pyproject"),
-            ("sub/dir/hatch.toml", true, true, Some("sub/dir/hatch.toml"), false, true, "pyproject"),
             ("uv.lock", true, false, None, false, true, "pyproject"),
             ("sub/dir/uv.lock", true, false, None, false, true, "pyproject"),
             ("poetry.lock", true, false, None, false, true, "pyproject"),
@@ -1419,8 +1307,6 @@ mod tests {
             ("sub/dir/Pipfile", false, false, None, false, false, ""),
             ("Pipfile.lock", false, false, None, false, false, ""),
             ("sub/dir/Pipfile.lock", false, false, None, false, false, ""),
-            ("pdm.lock", true, false, None, false, true, "pyproject"),
-            ("sub/dir/pdm.lock", true, false, None, false, true, "pyproject"),
             ("pylock.toml", true, false, None, false, true, "pyproject"),
             ("sub/dir/pylock.toml", true, false, None, false, true, "pyproject"),
             ("Gemfile", true, false, None, true, true, ""),
@@ -1660,7 +1546,7 @@ mod tests {
                 "{path}: credential_scope"
             );
             assert_eq!(
-                super::public::verdict(path, &super::Text::Read(String::new()), &files).is_some(),
+                super::public::verdict(path, &super::Text::from(""), &files).is_some(),
                 verdict,
                 "{path}: public verdict"
             );
@@ -1724,7 +1610,7 @@ mod tests {
             ] {
                 // As redacted, and as the Python reader records an index.
                 let parsed = crate::pypi::named(&value).recorded();
-                for recorded in [Some(super::redacted(&value)), parsed]
+                for recorded in [Some(patchula_mise::redacted(&value)), parsed]
                     .into_iter()
                     .flatten()
                 {
@@ -1744,7 +1630,7 @@ mod tests {
 /// against the real uv.
 pub mod known {
     pub use crate::pypi::settings::{
-        PIXI_OPTIONS_KEYS, UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
+        UV_IRRELEVANT, UV_PIP_IRRELEVANT, UV_PIP_READ, UV_READ, UV_SOURCE_KEYS,
     };
 }
 
@@ -1767,6 +1653,8 @@ pub(crate) fn read_text<'a>(files: &'a Files, path: &str) -> &'a str {
 pub enum Unread {
     /// The read failed.
     Failed,
+    /// The path is a symbolic link, which is never read through.
+    Link,
     /// The include chain reached it after the read rounds ran out.
     TooDeep,
 }
@@ -1775,6 +1663,7 @@ impl Unread {
     pub fn why(self) -> &'static str {
         match self {
             Self::Failed => "the Count could not read it",
+            Self::Link => "it is a symbolic link, which the Count does not follow",
             Self::TooDeep => "the include chain was too deep to reach it",
         }
     }
@@ -1783,6 +1672,7 @@ impl Unread {
     pub fn reason(self, path: &str) -> String {
         match self {
             Self::Failed => format!("{path}, which the Count cannot read"),
+            Self::Link => format!("{path}, a symbolic link the Count does not follow"),
             Self::TooDeep => format!(
                 "include chain deeper than {MORE_ROUNDS} rounds starting at {path}; the remaining files were not read"
             ),

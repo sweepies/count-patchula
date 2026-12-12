@@ -806,11 +806,11 @@ pub(crate) enum Closure {
     Batched(u64),
 }
 /// The body a closure leaves behind: what the PR said, less any rebasing
-/// banner, cut to make room, then the closure's marker. For a batched PR, a
-/// note pointing to the batch PR sits at the top of his section so closing
-/// needs no separate comment. The marker keeps the closure from reading as
-/// an ordinary close: a batched closure never suppresses, and an obsolete
-/// one is still his.
+/// banner or tainted callout, cut to make room, then the closure's marker.
+/// For a batched PR, a note pointing to the batch PR sits at the top of his
+/// section so closing needs no separate comment. The marker keeps the
+/// closure from reading as an ordinary close: a batched closure never
+/// suppresses, and an obsolete one is still his.
 pub(crate) fn closure(body: &str, why: Closure) -> String {
     let (marker, note) = match why {
         Closure::Obsolete => (markers::OBSOLETE, None),
@@ -822,6 +822,7 @@ pub(crate) fn closure(body: &str, why: Closure) -> String {
         ),
     };
     let body = crate::pr::banner::without_banner(body);
+    let body = crate::pr::taint::without_callout(&body).into_owned();
     let extra = note
         .as_ref()
         .map_or(0, |n| n.len() + usize::from(insert_top_adds_newline(&body)));
@@ -866,8 +867,7 @@ pub(crate) fn same_owner(a: &str, b: &str) -> bool {
 /// The title a plan's PR gets: its commit message on one line, in GitHub's
 /// limit.
 pub(crate) fn title(plan: &Plan) -> String {
-    patchula_datasource::upstream::truncate(&plan.action().message.replace(['\n', '\r'], " "), 250)
-        .to_owned()
+    crate::text::truncate(&plan.action().message.replace(['\n', '\r'], " "), 250).to_owned()
 }
 /// The body with its re-check box unticked: the acknowledgement after a
 /// tick was honoured.
@@ -1387,12 +1387,12 @@ fn safe(text: &str) -> String {
 }
 /// Text as an inline code span, cut to 240 bytes.
 fn code(text: &str) -> String {
-    crate::text::code(patchula_datasource::upstream::truncate(text, 240))
+    crate::text::code(crate::text::truncate(text, 240))
 }
 /// A table cell of generated text: package names, versions, files. Those are
 /// data and stay as they are.
 fn cell(text: &str) -> String {
-    patchula_datasource::upstream::truncate(
+    crate::text::truncate(
         &safe(text).replace('|', "\\|").replace(['\n', '\r'], " "),
         240,
     )
@@ -1408,7 +1408,7 @@ fn code_cell(text: &str) -> String {
 /// own, its backslashes escaped before its pipes so neither ends the cell,
 /// and no cut splits an escape.
 pub(crate) fn prose_cell(text: &str) -> String {
-    let text = patchula_datasource::upstream::truncate(text, 240).replace(['\n', '\r'], " ");
+    let text = crate::text::truncate(text, 240).replace(['\n', '\r'], " ");
     crate::text::inert(&text)
         .replace('\\', "\\\\")
         .replace('|', "\\|")
@@ -1419,7 +1419,7 @@ pub(crate) fn prose_cell(text: &str) -> String {
 /// inert, with no tag, and its backslashes escaped before the pipes and
 /// brackets, so no bracket can end the label early.
 pub(crate) fn id_cell(id: &str) -> String {
-    let id = patchula_datasource::upstream::truncate(id, 240).replace(['\n', '\r'], " ");
+    let id = crate::text::truncate(id, 240).replace(['\n', '\r'], " ");
     crate::text::inert(&id)
         .replace('\\', "\\\\")
         .replace('|', "\\|")

@@ -35,9 +35,11 @@ mod state_parity;
 pub use plan::testing;
 mod write;
 pub use plan::{
-    Blob, Change, Hold, Plan, Snapshot, actions_locked_workflows, blob_sha, branch_name, lock_all,
-    plan, unified,
+    Change, Hold, Plan, PlanControl, Planning, actions_locked_workflows, blob_sha, branch_name,
+    lock_all, plan, plan_controls, repository_evaluator, unified,
 };
+mod snapshot;
+pub use snapshot::{Blob, Snapshot};
 pub use write::{REF_UPDATE, Receipted, apply_all};
 
 pub mod pull_requests;

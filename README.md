@@ -81,11 +81,15 @@ method, coverage and notes.
 
 ## Get started
 
-```sh
-mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
-```
+**We recommend the [GitHub App server](https://count-patchula.sweepy.dev/guide/server/).**
+One process keeps caches warm, shares work across repositories and acts on
+dashboard and PR checkboxes between scheduled runs. The Count renews his
+own GitHub tokens and installs the lockfile tools he needs.
 
-Other ways to install him are on the [installation page](https://count-patchula.sweepy.dev/installation/).
+[Set up the server](https://count-patchula.sweepy.dev/guide/server/#set-up-a-server)
+on your own host or [Railway](https://count-patchula.sweepy.dev/server/deployment/#hosting-on-railway).
+Each release includes a [container image](https://count-patchula.sweepy.dev/server/deployment/#container-image)
+for linux/amd64 and linux/arm64.
 
 Invite the Count into a repository with `patchula.pkl`:
 
@@ -93,30 +97,25 @@ Invite the Count into a repository with `patchula.pkl`:
 amends "PatchulaConfig.pkl"
 ```
 
-That is a complete config: every default applies, including a dependency
-dashboard issue. Then, with a GitHub App installation token in `PATCHULA_TOKEN`:
+That is a complete config. Once the App has access, push the file to the
+default branch to trigger a run. Look for the dependency dashboard in the
+repository’s issues. You can also [run commands on the server](https://count-patchula.sweepy.dev/server/remote/)
+from your terminal.
+
+### Try the CLI
+
+To preview the changes before you deploy, save `patchula.pkl` in your
+checkout, sign in with the GitHub CLI and run the preview.
 
 ```sh
-patchula run --dry-run acme/my-app   # look first
-patchula run acme/my-app             # then let him bite
+mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
+patchula run --dry-run --dir .
 ```
 
-Lockfile tools, and the versions of the tools in `mise.toml`, come from
-[mise](https://mise.jdx.dev), so it needs to be on the `PATH`, or
-[packslip](https://packslip.dev) to install the Count's own pinned mise. See
-[getting started](https://count-patchula.sweepy.dev/getting-started/).
-
-The CLI is the quickest way to try him, and the [GitHub
-Action](https://count-patchula.sweepy.dev/guide/github-actions/) runs him on a
-schedule. The recommended way to run him is the [GitHub App
-server](https://count-patchula.sweepy.dev/guide/server/): one long-running
-process keeps every cache warm, batches work across repositories, and acts on
-PR checkboxes the moment you tick them. It idles cheaply between batches, so
-usage-billed hosts such as Railway suit it well. Each release publishes it as
-a [container image](https://count-patchula.sweepy.dev/guide/server/#container-image),
-`ghcr.io/sweepies/count-patchula`, for linux/amd64 and linux/arm64. Once it is up, `patchula remote
-run` runs on it from your machine, signed in with GitHub, with no
-token or toolchain of your own.
+See [installation](https://count-patchula.sweepy.dev/installation/) for other
+ways to install the CLI and [getting started](https://count-patchula.sweepy.dev/getting-started/#open-pull-requests)
+to publish changes. The [GitHub Action](https://count-patchula.sweepy.dev/guide/github-actions/)
+can run the Count on a schedule if you don’t want to host a service.
 
 ## Coming from Renovate
 

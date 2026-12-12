@@ -1,5 +1,5 @@
 //! Version lists from the pinned mise, run in a sandbox.
-use crate::{Binary, Error, policy, sandbox_env};
+use crate::{Binary, Error, sandbox_env};
 use patchula_process::{CommandSpec, Executor, Failure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -153,8 +153,7 @@ impl Lookup {
         env.insert("MISE_GITHUB_GH_CLI_TOKENS".into(), "0".into());
         // Safe mode: a template in a tool's options, which the repository
         // chose, renders without `exec()` or file reads. A lookup hands mise
-        // no netrc login, which safe mode would withhold: the Count reads a
-        // followed registry itself.
+        // no netrc login, which safe mode would withhold.
         env.insert("MISE_SAFE".into(), "1".into());
         if let Some(token) = token {
             env.insert("MISE_GITHUB_TOKEN".into(), token.into());
@@ -221,7 +220,7 @@ impl Lookup {
     /// are listed so the Count's own policy decides who is offered one.
     pub async fn ls_remote(&self, query: &Query<'_>) -> Result<Vec<Release>, Error> {
         if let Some(prefix) = query.prefix {
-            policy::check(prefix)?;
+            patchula_mise::check(prefix).map_err(Error::from)?;
         }
         crate::admit(query.tool).await?;
         let _slot = self

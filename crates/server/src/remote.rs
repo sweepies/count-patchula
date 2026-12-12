@@ -51,8 +51,14 @@ pub(crate) trait Runner: Send + Sync + 'static {
         mode: Mode,
         login: &'a str,
         settings: &'a Settings,
-    ) -> BoxFuture<'a, Result<Report, &'static str>>;
+    ) -> BoxFuture<'a, Result<Arc<Report>, &'static str>>;
 }
+
+/// Serialized report bytes the server holds for collection across every
+/// finished job. Past it, the oldest reports are dropped first and their
+/// jobs answer as failed, so uncollected reports cannot grow memory without
+/// bound while `MAX_JOBS` still counts the jobs themselves.
+const MAX_RETAINED_REPORT_BYTES: usize = 128 << 20;
 
 #[derive(Clone)]
 pub(crate) struct Api(Arc<Inner>);
@@ -84,11 +90,19 @@ struct Job {
 }
 /// A job runs until its task ends, then holds its outcome and when it ended.
 /// The task records an outcome on every exit, a panic included, so no job
-/// stays running after its task is gone.
+/// stays running after its task is gone. A complete job keeps its report's
+/// serialized size, which the retention budget counts.
 enum JobState {
     Running,
-    Complete { report: Box<Report>, at: i64 },
-    Failed { error: &'static str, at: i64 },
+    Complete {
+        report: Arc<Report>,
+        bytes: usize,
+        at: i64,
+    },
+    Failed {
+        error: &'static str,
+        at: i64,
+    },
 }
 impl JobState {
     fn finished(&self) -> Option<i64> {
@@ -97,6 +111,72 @@ impl JobState {
             Self::Complete { at, .. } | Self::Failed { at, .. } => Some(*at),
         }
     }
+}
+
+/// Drops finished jobs past `JOB_TTL_SECONDS`, then, while the complete
+/// jobs' reports total more than `budget` bytes, drops the oldest report
+/// first. A job whose report was dropped stays as a failure until its own
+/// TTL, so a poll for it says why instead of claiming a restart.
+fn prune(jobs: &mut BTreeMap<String, Job>, now: i64, budget: usize) {
+    jobs.retain(|_, job| {
+        job.state
+            .finished()
+            .is_none_or(|at| at + JOB_TTL_SECONDS > now)
+    });
+    let mut total: usize = jobs
+        .values()
+        .map(|job| match job.state {
+            JobState::Complete { bytes, .. } => bytes,
+            _ => 0,
+        })
+        .sum();
+    if total <= budget {
+        return;
+    }
+    let mut complete: Vec<(i64, String)> = jobs
+        .iter()
+        .filter_map(|(id, job)| match job.state {
+            JobState::Complete { at, .. } => Some((at, id.clone())),
+            _ => None,
+        })
+        .collect();
+    complete.sort_unstable();
+    for (_, id) in complete {
+        if total <= budget {
+            break;
+        }
+        let Some(job) = jobs.get_mut(&id) else {
+            continue;
+        };
+        if let JobState::Complete { bytes, at, .. } = job.state {
+            total -= bytes;
+            job.state = JobState::Failed {
+                error: "the server dropped this run's report to stay within its memory budget; \
+                        it holds finished reports only until they are collected",
+                at,
+            };
+            tracing::warn!(target: "patchula_server", job = %id, bytes, "remote run report dropped over the retention budget");
+        }
+    }
+}
+
+/// The report's length as JSON, the size a poll sends and the budget counts.
+fn serialized_len(report: &Report) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing to a counter cannot fail; a report that cannot serialize
+    // counts as nothing and fails again when polled.
+    let _ = serde_json::to_writer(&mut count, report);
+    count.0
 }
 
 pub(crate) struct Parts {
@@ -258,11 +338,7 @@ async fn start(
     let id = {
         let now = patchula_cache::clock::unix_secs();
         let mut jobs = api.0.jobs.lock().await;
-        jobs.retain(|_, job| {
-            job.state
-                .finished()
-                .is_none_or(|at| at + JOB_TTL_SECONDS > now)
-        });
+        prune(&mut jobs, now, MAX_RETAINED_REPORT_BYTES);
         if jobs
             .values()
             .any(|job| job.login == login && matches!(job.state, JobState::Running))
@@ -315,17 +391,17 @@ async fn start(
             Err(_) => Err("the run exceeded the server's time limit"),
         };
         let success = result.is_ok();
+        // Measured before the lock: a large report takes a while to walk.
+        let result = result.map(|report| (serialized_len(&report), report));
         let at = patchula_cache::clock::unix_secs();
         let mut jobs = job.0.jobs.lock().await;
         if let Some(entry) = jobs.get_mut(&job_id) {
             entry.state = match result {
-                Ok(report) => JobState::Complete {
-                    report: Box::new(report),
-                    at,
-                },
+                Ok((bytes, report)) => JobState::Complete { report, bytes, at },
                 Err(error) => JobState::Failed { error, at },
             };
         }
+        prune(&mut jobs, at, MAX_RETAINED_REPORT_BYTES);
         tracing::info!(target: "patchula_server", installation, user = %login, success, "remote run finished");
     });
     drop(tasks);
@@ -338,7 +414,14 @@ async fn status(
     headers: HeaderMap,
 ) -> Result<Json<JobStatus>, Reject> {
     let login = api.user(&headers).await?.login;
-    let jobs = api.0.jobs.lock().await;
+    let mut jobs = api.0.jobs.lock().await;
+    // A finished job past its TTL is gone even when no new run came along
+    // to prune it.
+    prune(
+        &mut jobs,
+        patchula_cache::clock::unix_secs(),
+        MAX_RETAINED_REPORT_BYTES,
+    );
     let job = jobs
         .get(&id)
         .filter(|job| job.login == login)
@@ -352,7 +435,7 @@ async fn status(
     Ok(Json(match &job.state {
         JobState::Running => JobStatus::Running,
         JobState::Complete { report, .. } => JobStatus::Complete {
-            report: report.as_ref().clone(),
+            report: report.clone(),
         },
         JobState::Failed { error, .. } => JobStatus::Failed {
             error: (*error).to_owned(),
