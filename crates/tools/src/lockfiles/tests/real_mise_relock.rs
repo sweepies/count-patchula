@@ -53,7 +53,7 @@ const CASES: &[Case] = &[
         key: "github:junegunn/fzf",
         backend: "github:junegunn/fzf",
         v1: "0.50.0",
-        v2: "0.51.0",
+        v2: "0.60.0",
     },
     Case {
         tool: "pipx:cowsay",

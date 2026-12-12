@@ -135,7 +135,7 @@ tool unpinned, the runner uses the version in
 | Tool | Default |
 |---|---|
 | Node | 26.14.0 |
-| aube | 2.11.2 |
+| aube | 2.11.3 |
 | Yarn | 4.19.0 (Berry) |
 | Bun | 1.4.5 |
 | Rust | 1.100.1 |
