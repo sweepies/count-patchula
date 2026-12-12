@@ -14,15 +14,16 @@ async fn prepare_one(runner: &Runner, plan: &mut Plan, snapshot: &mut Snapshot, 
     patchula_update::lock_all(runner, std::slice::from_mut(plan), snapshot, config, &|| {}).await;
 }
 
-/// `job()` over a snapshot's path set, as callers hold it.
+/// The one job `job()` gives over a snapshot's path set, as callers hold
+/// it, if any.
 fn job(
     dep: &patchula_manager::Dependency,
     update: &Update,
     snapshot: &Snapshot,
 ) -> Result<Option<Job>, String> {
-    Ok(contract::job(dep, update, &snapshot.paths)?
-        .into_iter()
-        .next())
+    let mut jobs = contract::job(dep, update, &snapshot.paths)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
 }
 
 /// `validate_targets` for a plan's work, as callers held it; it reads no

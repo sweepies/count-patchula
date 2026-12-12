@@ -3,6 +3,7 @@
 //! paths. mise decides which of them it reads and where it locks their
 //! tools; it reads no byte the Count did not write.
 use super::*;
+use patchula_mise::resolve::templated;
 
 /// One tool declaration the scratch tree makes, by the manifest name and
 /// the declaration as written.
@@ -16,7 +17,7 @@ pub(in crate::lockfiles) struct Declaration {
 struct LayoutTree<'a> {
     root: &'a Path,
     baseline: &'a BTreeMap<String, BaseFile>,
-    paths: Vec<&'a str>,
+    paths: patchula_mise::resolve::Paths,
     texts: BTreeMap<&'a str, std::cell::OnceCell<String>>,
 }
 
@@ -25,7 +26,7 @@ impl<'a> LayoutTree<'a> {
         Self {
             root,
             baseline,
-            paths: baseline.keys().map(String::as_str).collect(),
+            paths: super::layout_paths(baseline),
             texts: baseline
                 .keys()
                 .map(|path| (path.as_str(), std::cell::OnceCell::new()))
@@ -35,8 +36,8 @@ impl<'a> LayoutTree<'a> {
 }
 
 impl patchula_mise::resolve::Tree for LayoutTree<'_> {
-    fn paths(&self) -> Vec<&str> {
-        self.paths.clone()
+    fn paths(&self) -> &patchula_mise::resolve::Paths {
+        &self.paths
     }
     fn text(&self, path: &str) -> Option<&str> {
         let cell = self.texts.get(path)?;
@@ -45,22 +46,6 @@ impl patchula_mise::resolve::Tree for LayoutTree<'_> {
                 .unwrap_or_else(|_| self.baseline[path].content.to_string())
         });
         Some(text.as_str())
-    }
-    fn kind(&self, path: &str) -> patchula_mise::resolve::EntryKind {
-        use patchula_mise::resolve::EntryKind;
-        match self.baseline.get(path) {
-            Some(file) if file.mode == "120000" => EntryKind::Link,
-            Some(_) => EntryKind::File,
-            None if path.is_empty()
-                || self
-                    .paths
-                    .iter()
-                    .any(|candidate| candidate.starts_with(&format!("{path}/"))) =>
-            {
-                EntryKind::Dir
-            }
-            None => EntryKind::Missing,
-        }
     }
 }
 
@@ -84,12 +69,6 @@ pub(in crate::lockfiles) struct Tree {
     /// The platforms `lockfile_platforms` names, which mise locks for in
     /// place of those the lockfile records.
     pub(in crate::lockfiles) platforms: Option<Vec<String>>,
-}
-
-/// A tool option or include path that renders as a template, which the
-/// Count never hands mise.
-fn templated(text: &str) -> bool {
-    text.contains("{{") || text.contains("{%") || text.contains("{#")
 }
 
 /// `value` rebuilt from what it decodes to, with no decor and no escape:
@@ -367,29 +346,31 @@ fn config(
             );
         }
         let mut table = toml_edit::Table::new();
-        // The first configuration layer that declares a canonical name is
-        // the one mise keeps, whether or not the tree writes it. Two
-        // spellings in one layer both stay: mise reads them together, and
-        // the lock reader refuses their ambiguity rather than guessing.
-        let mut declared = BTreeSet::new();
-        for tools in parts
+        // The layer mise keeps a tool from is the first that declares it,
+        // whether or not the tree writes it; a shadowed declaration is never
+        // admitted. Two spellings in one layer both stay: mise reads them
+        // together, and the lock reader refuses their ambiguity rather than
+        // guessing.
+        let layers: Vec<&dyn toml_edit::TableLike> = parts
             .iter()
             .filter_map(|part| part.get("tools").and_then(toml_edit::Item::as_table_like))
-        {
-            let mut layer = BTreeSet::new();
+            .collect();
+        let shadowed = patchula_mise::resolve::shadowed(
+            layers
+                .iter()
+                .map(|tools| tools.iter().map(|(name, _)| name)),
+        );
+        for (tools, shadowed) in layers.into_iter().zip(shadowed) {
             for (name, spec) in tools.iter() {
-                let key = patchula_mise::lock_key(name);
-                if declared.contains(&key) {
+                if shadowed.contains(&patchula_mise::lock_key(name)) {
                     continue;
                 }
-                layer.insert(key);
                 let Some(value) = decoded(spec) else { continue };
                 let spec = toml_edit::Item::Value(value);
                 if !templated(name) && keep(name, &spec) {
                     table.insert(name, spec);
                 }
             }
-            declared.extend(layer);
         }
         if !table.is_empty() {
             tools_out = Some(table);
@@ -461,13 +442,12 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
     // mise merges the entries into one table, a later one over an earlier,
     // so the last `extends` names the template. A `tools` it refuses is
     // dropped whole, and the template still applies.
-    let tables = || headers.iter().map(|doc| doc.as_table());
-    let header = patchula_mise::tasks::merged_header(tables());
+    let header = patchula_mise::tasks::merged_header(headers.iter().map(|doc| doc.as_table()));
     let extends = header
         .get("extends")
         .and_then(toml_edit::Item::as_str)
         .filter(|name| !templated(name));
-    let tools = if patchula_mise::tasks::task_header_refusal(tables()).is_some() {
+    let tools = if patchula_mise::tasks::header_refusal(&header).is_some() {
         None
     } else {
         header
@@ -497,32 +477,19 @@ fn file_task(text: &str, keep: &mut Keep<'_>) -> Option<String> {
 
 /// The text of each file the configuration at `path` names in `include`,
 /// in the order written, as `text_of` gives a file of the checkout. `None`
-/// when the Count does not follow one of them: an entry that is no literal
-/// path inside the repository (`mise_config_includes`), a file the checkout
-/// does not hold or that does not parse, or one with a key mise refuses in
-/// an included file (`mise_fragment_refusal`).
-#[cfg(test)]
-fn fragments(
+/// when the Count does not follow one of them (`Layout::refusals`): an
+/// entry that is no literal path inside the repository, a file the
+/// checkout does not hold or that does not parse, or one with a key mise
+/// refuses in an included file.
+fn included_texts(
+    layout: &patchula_mise::resolve::Layout,
     path: &str,
-    text: &str,
-    text_of: &dyn Fn(&str) -> Option<String>,
+    text_of: impl Fn(&str) -> String,
 ) -> Option<Vec<String>> {
-    let doc = toml_edit::Document::parse(text).ok()?;
-    let probe = BTreeMap::from([
-        ("config/tools.toml".to_owned(), "[tools]\n".to_owned()),
-        ("config/settings.toml".to_owned(), "[settings]\n".to_owned()),
-        ("config/broken.toml".to_owned(), "[tools\n".to_owned()),
-    ]);
-    patchula_mise::resolve::config_includes(&probe, path, doc.as_table())
-        .into_iter()
-        .map(|named| {
-            let text = text_of(&named.ok()?)?;
-            let fragment = toml_edit::Document::parse(text.as_str()).ok()?;
-            patchula_mise::keys::fragment_refusal(fragment.as_table())
-                .is_none()
-                .then_some(text)
-        })
-        .collect()
+    if layout.refusals(path).is_some() {
+        return None;
+    }
+    Some(layout.included(path).map(text_of).collect())
 }
 
 /// How the scratch tree takes a repository file.
@@ -756,18 +723,7 @@ pub(in crate::lockfiles) async fn tree(
             continue;
         };
         fragment_paths.extend(config.includes.iter().flatten().cloned());
-        included.insert(
-            path.as_str(),
-            if layout.refusals(path).is_some() {
-                None
-            } else {
-                config
-                    .includes
-                    .iter()
-                    .map(|named| named.as_ref().ok().map(|path| text_of(path)))
-                    .collect()
-            },
-        );
+        included.insert(path.as_str(), included_texts(&layout, path, text_of));
     }
     let files: Vec<(&String, Kind, String)> = files
         .into_iter()
@@ -1024,21 +980,35 @@ mod tests {
     /// holds whose keys mise takes in an included file, is followed.
     #[test]
     fn an_include_is_followed_only_to_a_checked_file() {
-        let held = |path: &str| match path {
-            "config/tools.toml" => Some("[tools]\njq = '1'\n".to_owned()),
-            "config/settings.toml" => Some("[settings]\nexperimental = true\n".to_owned()),
-            "config/broken.toml" => Some("[tools\n".to_owned()),
-            _ => None,
+        let empty = tempfile::tempdir().unwrap();
+        let of = |path: &str, text: &str| {
+            let baseline: BTreeMap<String, BaseFile> = [
+                (path, text),
+                ("config/tools.toml", "[tools]\njq = '1'\n"),
+                ("config/settings.toml", "[settings]\nexperimental = true\n"),
+                ("config/broken.toml", "[tools\n"),
+            ]
+            .into_iter()
+            .map(|(path, text)| {
+                (
+                    path.to_owned(),
+                    BaseFile {
+                        sha: String::new(),
+                        mode: "100644".into(),
+                        content: text.into(),
+                    },
+                )
+            })
+            .collect();
+            // Nothing is checked out: every text is the baseline's.
+            let layout = patchula_mise::resolve::resolve(&LayoutTree::new(empty.path(), &baseline));
+            included_texts(&layout, path, |path| baseline[path].content.to_string())
+                .map(|texts| texts.len())
         };
-        let of = |include: &str| {
-            fragments("mise.toml", &format!("include = {include}\n"), &held).map(|f| f.len())
-        };
-        assert_eq!(of("['config/tools.toml']"), Some(1));
-        assert_eq!(of("'config/tools.toml'"), Some(1));
-        assert_eq!(
-            fragments("mise.toml", "[tools]\n", &held).map(|f| f.len()),
-            Some(0)
-        );
+        let config = |include: &str| of("mise.toml", &format!("include = {include}\n"));
+        assert_eq!(config("['config/tools.toml']"), Some(1));
+        assert_eq!(config("'config/tools.toml'"), Some(1));
+        assert_eq!(of("mise.toml", "[tools]\n"), Some(0));
         for include in [
             "['config/missing.toml']",
             "['config/settings.toml']",
@@ -1051,15 +1021,10 @@ mod tests {
             "['{{ env.HOME }}/tools.toml']",
             "[1]",
         ] {
-            assert_eq!(of(include), None, "{include}");
+            assert_eq!(config(include), None, "{include}");
         }
         assert_eq!(
-            fragments(
-                "app/mise.toml",
-                "include = ['../config/tools.toml']\n",
-                &held
-            )
-            .map(|f| f.len()),
+            of("app/mise.toml", "include = ['../config/tools.toml']\n"),
             Some(1)
         );
     }

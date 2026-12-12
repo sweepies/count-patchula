@@ -14,9 +14,11 @@ fn jobs(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Vec<Jo
     contract::job(dep, update, &snapshot.paths)
 }
 
-/// The first job, for the managers and layouts these tests give one.
+/// The one job of the managers and layouts these tests give one, if any.
 fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<Job>, String> {
-    Ok(jobs(dep, update, snapshot)?.into_iter().next())
+    let mut jobs = jobs(dep, update, snapshot)?;
+    assert!(jobs.len() <= 1, "{jobs:?}");
+    Ok(jobs.pop())
 }
 
 fn config() -> Config {
@@ -169,6 +171,75 @@ fn mise_lock_maintenance_respects_refresh_and_unlocked_manifests_need_no_job() {
         .unwrap();
     assert_eq!(plan.lock_jobs().len(), 1);
     assert_eq!(plan.lock_jobs()[0].ecosystem, Ecosystem::Mise);
+}
+
+/// A declaration two configurations share through `include` is recorded
+/// by each one's lockfile: extraction names both, and the plan carries a
+/// job for each.
+#[test]
+fn a_shared_mise_declaration_plans_a_job_for_each_lockfile_recording_it() {
+    let include = "include = [\"../shared.toml\"]\n".to_owned();
+    let files = BTreeMap::from([
+        ("a/mise.toml".to_owned(), include.clone()),
+        ("a/mise.lock".to_owned(), String::new()),
+        ("b/mise.toml".to_owned(), include),
+        ("b/mise.lock".to_owned(), String::new()),
+        (
+            "shared.toml".to_owned(),
+            "[tools]\njq = \"1.7.1\"\n".to_owned(),
+        ),
+    ]);
+    let config = config();
+    let extraction = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap();
+    let dep = extraction
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == "jq")
+        .unwrap_or_else(|| panic!("jq not extracted: {:?}", extraction.dependencies));
+    let mut repository = repo();
+    repository.package_files = serde_json::from_value(serde_json::json!([{
+        "path": dep.file,
+        "dependencies": [{
+            "manager": dep.manager, "name": dep.name, "package": dep.package,
+            "current": {"value": dep.current, "version": dep.resolved, "digest": null},
+            "updates": [{"newValue": "1.8.0", "newVersion": "1.8.0", "newDigest": null,
+                "updateType": "minor", "group": null}],
+            "metadata": {"source": dep.source, "kinds": [dep.kind], "locations": []}
+        }]
+    }]))
+    .unwrap();
+    let plans = crate::plan(
+        &repository,
+        &config,
+        &extraction.dependencies.iter().collect::<Vec<_>>(),
+        &snapshot(&files),
+        false,
+        None,
+        monday(),
+    )
+    .unwrap();
+    assert_eq!(plans.len(), 1);
+    let scope = Scope::Package {
+        package: "jq".into(),
+        current: Some("1.7.1".into()),
+        target: Some("1.8.0".into()),
+    };
+    assert_eq!(
+        plans[0].lock_jobs(),
+        ["a", "b"].map(|directory| Job {
+            ecosystem: Ecosystem::Mise,
+            directory: directory.into(),
+            scope: scope.clone(),
+            exact_version: false,
+            publish_age_allow: false,
+            wait_hours: 0,
+            redirected: Default::default(),
+            lockfile: None,
+        })
+    );
 }
 
 /// Maintenance plans an Actions job for `.github/workflows/actions.lock`

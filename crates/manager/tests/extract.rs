@@ -3003,40 +3003,6 @@ fn mise_task_files_are_found_by_what_includes_them_not_by_their_names() {
     );
 }
 
-/// An include reaches a file, a glob's matches or a directory's TOML files at
-/// any depth, from the including file's directory, and never leaves the
-/// repository.
-#[test]
-fn mise_includes_resolve_from_the_including_directory_inside_the_repository() {
-    let paths = [
-        "tasks.toml",
-        "sub/tasks.toml",
-        "sub/deep/more.toml",
-        "sub/notes.md",
-        "other/a.toml",
-        "other/nested/b.toml",
-    ];
-    let found = |directory: &str, include: &str| {
-        let tree: std::collections::BTreeMap<_, _> = paths
-            .iter()
-            .map(|path| (path.to_string(), String::new()))
-            .collect();
-        patchula_mise::resolve::included_files(&tree, directory, include).0
-    };
-    assert_eq!(found("", "tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("", "./sub/../tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("sub", "../tasks.toml"), ["tasks.toml"]);
-    assert_eq!(found("", "sub"), ["sub/tasks.toml", "sub/deep/more.toml"]);
-    assert_eq!(found("", "sub/*.toml"), ["sub/tasks.toml"]);
-    assert_eq!(
-        found("", "other/**/*.toml"),
-        ["other/a.toml", "other/nested/b.toml"]
-    );
-    assert!(found("", "../tasks.toml").is_empty());
-    assert!(found("sub", "../../tasks.toml").is_empty());
-    assert!(found("", "/tasks.toml").is_empty());
-}
-
 /// Task and tool names are JSON Pointer tokens, so `/` and `~` are escaped.
 #[test]
 fn mise_pointers_escape_slashes_and_tildes_in_names() {
@@ -3058,41 +3024,6 @@ fn mise_pointers_escape_slashes_and_tildes_in_names() {
             "/tasks/a~1b~0c/tools/github:org~1other"
         ]
     );
-}
-
-/// `.` and `./` include the repository root like any directory, at any depth,
-/// except what mise reads as configuration: `mise.toml`, `mise.local.toml` and
-/// hidden files.
-#[test]
-fn mise_includes_of_the_repository_root_reach_every_task_file_below_it() {
-    let paths = [
-        "mise.toml",
-        ".mise.toml",
-        "mise.local.toml",
-        "tasks.toml",
-        "sub/mise.toml",
-        "sub/deep/more.toml",
-        "sub/.hidden.toml",
-        ".hidden/tasks.toml",
-        "sub/.private/deep.toml",
-        "README.md",
-    ];
-    let found = |directory: &str, include: &str| {
-        let tree: std::collections::BTreeMap<_, _> = paths
-            .iter()
-            .map(|path| (path.to_string(), String::new()))
-            .collect();
-        patchula_mise::resolve::included_files(&tree, directory, include).0
-    };
-    let everything = ["tasks.toml", "sub/deep/more.toml"];
-    assert_eq!(found("", "."), everything);
-    assert_eq!(found("", "./"), everything);
-    assert_eq!(found("sub", ".."), everything);
-    assert_eq!(found("sub", "./deep"), ["sub/deep/more.toml"]);
-    // A hidden directory is skipped like a hidden file, unless it is the include.
-    assert_eq!(found("", ".hidden"), [".hidden/tasks.toml"]);
-    // Naming a file asks for that file, whatever it is called.
-    assert_eq!(found("", "mise.local.toml"), ["mise.local.toml"]);
 }
 
 #[test]

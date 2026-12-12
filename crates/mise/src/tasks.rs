@@ -249,13 +249,11 @@ pub fn header_tool_replaced(
     })
 }
 
-/// Why mise drops a file task's `tools`, from its header's entries: mise
-/// merges every entry into one table before it reads them
-/// (`merged_header`), so two entries can make a tool mise refuses.
-pub fn task_header_refusal<'a>(
-    entries: impl IntoIterator<Item = &'a toml_edit::Table>,
-) -> Option<String> {
-    task_tools_refusal(merged_header(entries).get("tools")?)
+/// Why mise drops a file task's `tools`, from its header's entries merged
+/// as mise merges them before it reads them (`merged_header`): two entries
+/// can make a tool mise refuses.
+pub fn header_refusal(header: &toml_edit::Table) -> Option<String> {
+    task_tools_refusal(header.get("tools")?)
 }
 
 #[cfg(test)]
@@ -270,7 +268,7 @@ mod tests {
         let entries = |lines: &[&str]| -> Option<String> {
             let docs: Vec<toml_edit::DocumentMut> =
                 lines.iter().map(|line| line.parse().unwrap()).collect();
-            task_header_refusal(docs.iter().map(|doc| doc.as_table()))
+            header_refusal(&merged_header(docs.iter().map(|doc| doc.as_table())))
         };
         assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.gh.path = \"/x\""]).is_some());
         assert!(entries(&["tools.gh.version = \"2.0.0\"", "tools.uv = \"0.13.1\""]).is_none());
