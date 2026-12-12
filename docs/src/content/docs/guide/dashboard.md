@@ -6,6 +6,11 @@ Open **Count Patchula's dependency dashboard** in your repository’s issues
 to see what needs attention. You can rename the issue. The Count recognises
 his own issue by its author and hidden marker.
 
+If GitHub Issues is disabled, the Count skips the dashboard and reports a
+warning. He still updates pull requests. When you enable Issues again, the
+next run can create or update the dashboard. If you plan to leave Issues
+off, set `prs { dashboard = false }` to silence the warning.
+
 ## What it shows
 
 | If you want to… | Look for |

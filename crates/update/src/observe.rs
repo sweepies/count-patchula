@@ -23,6 +23,8 @@ pub struct Observation {
     pub head: Option<String>,
     /// Each branch under `prefix`, by full short name, with its tip.
     pub refs: Vec<ObservedRef>,
+    /// Toggling Issues can leave the list empty on both sides of a sweep.
+    pub issues_disabled: bool,
     /// Every open issue of his: `(number, updatedAt)`.
     pub issues: Vec<(i64, Option<String>)>,
 }
@@ -89,6 +91,7 @@ impl Observation {
                 prefix: prefix.to_owned(),
                 branch: inventory.default_branch.name.clone(),
                 head: inventory.default_branch.oid.clone(),
+                issues_disabled: inventory.issues_disabled,
                 refs,
                 issues,
             }
@@ -169,6 +172,9 @@ pub fn compare(
 ) -> Compared {
     if probed.branch != observed.branch || probed.head != observed.head {
         return Compared::Different(Difference::Head);
+    }
+    if probed.issues_disabled != observed.issues_disabled {
+        return Compared::Different(Difference::Dashboard);
     }
     let Some(wrote) = wrote else {
         if refs_read {
@@ -337,7 +343,7 @@ pub fn selection(index: usize, prefix: &str, first: usize, actor: &str, checks: 
             "$p{index}: String!, $q{index}: String, $f{index}: Int!, $a{index}: IssueFilters"
         ),
         fields: format!(
-            "nameWithOwner defaultBranchRef {{ name target {{ oid }} }} \
+            "nameWithOwner hasIssuesEnabled defaultBranchRef {{ name target {{ oid }} }} \
              refs(refPrefix: $p{index}, query: $q{index}, first: $f{index}) {{ \
              pageInfo {{ hasNextPage }} nodes {{ name target {{ oid }} \
              associatedPullRequests(states: [OPEN], first: 2) {{ pageInfo {{ hasNextPage }} \
@@ -474,6 +480,7 @@ pub fn read(repo: &serde_json::Value, prefix: &str, capped: bool) -> Read {
                 .as_str()
                 .map(str::to_owned),
             refs: if refs_read { seen } else { Vec::new() },
+            issues_disabled: repo["hasIssuesEnabled"].as_bool() == Some(false),
             issues: issues["nodes"]
                 .as_array()
                 .into_iter()
@@ -506,6 +513,7 @@ mod tests {
                 pulls: vec![(1, "t".into(), Some("2027-01-01T00:00:00Z".into()))],
                 more: false,
             }],
+            issues_disabled: false,
             issues: vec![(7, Some("2027-01-01T00:00:00Z".into()))],
         }
     }

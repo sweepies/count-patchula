@@ -367,6 +367,9 @@ fn checkbox(label: &str, action: &Action) -> String {
 /// carries the dashboard marker, and at most one may exist. An unreadable
 /// issue page proves neither absence nor uniqueness, so it is an error.
 pub fn issue(inventory: &Inventory) -> Result<Option<&crate::receipts::Issue>, Error> {
+    if inventory.issues_disabled {
+        return Ok(None);
+    }
     if !inventory.issues.complete {
         return Err(Error::Refused("incomplete issue inventory".into()));
     }
@@ -1526,11 +1529,11 @@ pub async fn reconcile(
     repo: &Repository,
     config: &Config,
     inventory: &Inventory,
-    body: String,
+    body: impl FnOnce() -> String,
 ) -> Result<Option<u64>, Error> {
     let existing = issue(inventory)?;
     let path = format!("repos/{}/issues", repo.repository);
-    if !config.prs.dashboard {
+    if inventory.issues_disabled || !config.prs.dashboard {
         let closed = existing.as_ref().map(|existing| existing.number as u64);
         if let Some(existing) = existing {
             client
@@ -1540,12 +1543,13 @@ pub async fn reconcile(
                 )
                 .await?;
         }
-        // A closed dashboard is no longer the repository's dashboard.
+        // The public API must not link to a closed or inaccessible issue.
         cache
             .clear_state::<Receipt>(&crate::repository_scope(&repo.repository))
             .await?;
         return Ok(closed);
     }
+    let body = body();
     let digest = content_hash(&body);
     let mut wrote = true;
     let number = if let Some(existing) = existing {

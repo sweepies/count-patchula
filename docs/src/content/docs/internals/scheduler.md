@@ -197,16 +197,18 @@ is acted on at once.
 
 ## Lost webhooks
 
-Every sweep probes the repositories it would skip: one batched GraphQL
-query per sweep batch (`server.batchSize` repositories, 32 by default)
-reads each repository's default-branch head, the Count's branches under
-his prefix with their first two open pull requests, his open issues with
-their `updatedAt`, and, for a repository without a config, whether
-`patchula.pkl` exists. Owner, name, prefix and login are variables, never
-query text. A repository whose answer differs from what its last run left
-runs in full, so a push, a pull request merge, close or edit, a dashboard
-tick or an added config whose webhook was lost is acted on within one
-sweep, about an hour.
+Every sweep probes the repositories it would skip with one GraphQL query
+per batch (`server.batchSize` repositories, 32 by default). For configured
+repositories it reads the default-branch head, checks whether
+GitHub Issues is enabled, reads the Count's open issues and their
+`updatedAt`, and lists branches under his prefix with their first two
+open pull requests. For repositories without a config it checks whether
+`patchula.pkl` exists. Owner, name, prefix and login are query variables.
+
+A change triggers a full run. The next sweep catches a missed push,
+PR merge, closure or edit, dashboard tick or new config within about
+an hour. It also catches a change to the Issues setting even if the
+repository has no open issues.
 
 A check run finishing changes none of that. So a run records which of
 its open pull requests the Count merges himself once their checks pass

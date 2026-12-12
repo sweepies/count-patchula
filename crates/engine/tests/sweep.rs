@@ -604,9 +604,7 @@ async fn a_same_named_dependency_from_another_source_does_not_classify_a_digest(
 /// writes the dashboard issue.
 const DASHBOARD: &str = "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0\n releaseNotes = false }\nmanagers = new Listing { \"github-actions\" }\n";
 
-/// A repository whose first run wrote two branches (the update and the
-/// pins), their pull requests and the dashboard.
-async fn written() -> (Arc<Sandbox>, Engine) {
+fn dashboard_sandbox() -> Arc<Sandbox> {
     let fake = sandbox(files(DASHBOARD));
     tag(
         &fake.github,
@@ -622,6 +620,96 @@ async fn written() -> (Arc<Sandbox>, Engine) {
         &"e".repeat(40),
         "2026-01-02T00:00:00Z",
     );
+    fake
+}
+
+#[tokio::test]
+async fn disabled_issues_leave_prs_working_and_reenabling_wakes_the_sweep() {
+    let fake = dashboard_sandbox();
+    fake.github.state().repo_mut().issues_enabled = false;
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-token", cache.clone(), 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false);
+    let run = |instant| engine.run_at(options(), false, false, at(instant));
+    let report = run("2026-10-15T00:00:00Z").await.unwrap();
+    let repo = &report.repositories[0];
+    assert_eq!(repo.status, patchula_report::Status::Complete);
+    assert!(
+        repo.warnings
+            .iter()
+            .any(|w| w.scope == patchula_report::Scope::Run)
+    );
+    assert_eq!(fake.github.state().repo().prs.len(), 2);
+    assert!(fake.github.state().repo().issues.is_empty());
+
+    for (instant, enabled) in [
+        ("2026-10-15T01:00:00Z", false),
+        ("2026-10-15T02:00:00Z", true),
+    ] {
+        fake.github.state().repo_mut().issues_enabled = enabled;
+        let quiet = engine
+            .sweep_quiet(&["demo/app".into()], at(instant))
+            .await
+            .unwrap();
+        assert_eq!(quiet.repositories.is_empty(), enabled);
+    }
+    let report = run("2026-10-15T02:00:00Z").await.unwrap();
+    assert!(report.repositories[0].warnings.is_empty());
+    assert_eq!(fake.github.state().repo().issues.len(), 1);
+    assert!(
+        patchula_update::dashboard::issue_number(&cache, "demo/app")
+            .await
+            .is_some()
+    );
+
+    fake.github.state().repo_mut().issues_enabled = false;
+    fake.github.state().log.clear();
+    let report = run("2026-10-15T03:00:00Z").await.unwrap();
+    assert_eq!(
+        report.repositories[0].status,
+        patchula_report::Status::Complete
+    );
+    assert!(fake.github.writes().is_empty());
+    assert!(
+        patchula_update::dashboard::issue_number(&cache, "demo/app")
+            .await
+            .is_none()
+    );
+    check_transcript();
+}
+
+#[tokio::test]
+async fn an_unexpected_dashboard_410_still_fails_the_repository() {
+    let fake = sandbox(BTreeMap::from([(
+        "patchula.pkl".into(),
+        DASHBOARD.to_owned(),
+    )]));
+    fake.github
+        .on(patchula_testkit::github::Matcher::Route {
+            method: reqwest::Method::POST,
+            path: "/repos/demo/app/issues".into(),
+        })
+        .respond(410, json!({"message":"Gone"}));
+    let engine = engine(fake.clone()).await;
+    let report = engine.run(options(), false, false).await.unwrap();
+    assert!(
+        fake.github
+            .requests()
+            .iter()
+            .any(|(method, path)| { method == "POST" && path == "/repos/demo/app/issues" })
+    );
+    assert_eq!(
+        report.repositories[0].status,
+        patchula_report::Status::Error
+    );
+    check_transcript();
+}
+
+/// A repository whose first run wrote two branches (the update and the
+/// pins), their pull requests and the dashboard.
+async fn written() -> (Arc<Sandbox>, Engine) {
+    let fake = dashboard_sandbox();
     let engine = engine(fake.clone()).await;
     let report = engine
         .run_at(options(), false, false, at("2026-10-15T00:00:00Z"))
