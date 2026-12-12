@@ -14,7 +14,7 @@ with a config you understand.
 the Count does without being asked: exact pins (Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and move the lockfile for releases a range already allows), digest pins for actions and
 images, semantic commit prefixes, the dependency dashboard and one PR per
 update, except that a Pkl package
-[shares one](/guide/managers/#pkl-packages-move-with-their-repositorys-other-dependencies)
+[shares one](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies)
 with its repository's other dependencies. A config with nothing in it is close.
 
 ```pkl
@@ -137,7 +137,7 @@ directory has a dozen real configs translated this way.
 Presets, onboarding, config migration, `postUpgradeTasks`, replacement PRs and
 platforms other than GitHub have no equivalent. Of `hostRules`, only the
 credentials for supported lookups carry over, as operator
-[`registries`](/guide/sources/#private-registries) in the settings file rather
+[`registries`](/guide/private-registries/) in the settings file rather
 than the repository config. `vulnerabilityAlerts` reads Dependabot alerts; the Count checks
 [OSV.dev advisories](/guide/security/) instead, on by default. The
 [compatibility matrix](/renovate/compatibility/) lists everything. A `# renovate:` comment used

@@ -2,10 +2,8 @@
 title: "Applying updates locally"
 description: "Write dependency updates into a local checkout with patchula apply, for scripts, Makefiles and pre-commit hooks. No branches or PRs."
 ---
-`patchula apply` looks up the working tree in the current directory and writes
-the updates into its files, with no branches and no pull requests. It is for
-scripts, Makefiles and pre-commit hooks: pin and update a checkout's CI refs,
-images and packages, then review and commit the change yourself.
+Use `patchula apply` to update files in the current working tree. Review
+the diff and commit it yourself. It’s also suitable for scripts and hooks.
 
 ```sh
 patchula apply                                  # write every update
@@ -17,7 +15,7 @@ patchula apply --manager github-actions --type pin --type digest
 It reads the working tree the way [`lookup`](/reference/cli/#patchula-lookup)
 does with no repository named: the `patchula.pkl` here, or `--config`,
 uncommitted changes included. It takes the same cache, settings and concurrency
-flags, and needs a [token](/guide/how-it-works/#tokens) for the lookups like
+flags, and needs a [token](/guide/local/#tokens) for the lookups like
 every other command. It always runs on this machine, and repository arguments
 and `--all-repos` are refused.
 
@@ -50,7 +48,7 @@ writes the rest:
   update;
 - an update the file already allows, such as a new release inside a range
   like `~> 6.0`, where only the lockfile would change;
-- a new Flux release for a [generated Flux bundle](/guide/managers/#flux-bundles),
+- a new Flux release for a [generated Flux bundle](/ecosystems/containers/#flux-bundles),
   which only regenerating the whole file moves; the Count's pull request does
   that;
 - a declaration that changed between the lookup and the write.
@@ -74,7 +72,7 @@ as `notices`; see [Managers](/guide/managers/).
 | Flag | Selects |
 |---|---|
 | `--manager MANAGER` | updates from this [manager](/guide/managers/), such as `github-actions` or `dockerfile` |
-| `--dependency PATTERN` | dependencies whose name as written, or registry package, matches; patterns take `glob:`, `regex:` and `!` as in [config selectors](/guide/configuration/#rules) |
+| `--dependency PATTERN` | dependencies whose name as written, or registry package, matches; patterns take `glob:`, `regex:` and `!` as in [config selectors](/guide/rules/) |
 | `--type TYPE` | `major`, `minor`, `patch`, `pin` or `digest` updates |
 
 Each flag can be repeated, and repeats widen it: `--type pin --type digest`

@@ -177,7 +177,7 @@ by digest as fresh for ten years once it has been read successfully, and stores
 it even when the registry says `no-store` or `Vary` (quay.io does), since the
 bytes are public and checked against their digest. The exception does not cover
 a read made with an account's token or a [private
-registry](/guide/sources/#private-registries) entry's credentials, whose bytes
+registry](/guide/private-registries/) entry's credentials, whose bytes
 may be private; those follow the registry's `no-store`, and are cached under
 their entry. A 404 for a digest, an OCI 1.1 `/referrers/` endpoint (whether the
 registry lacks the endpoint or has no referrers yet), a `sha256-<hex>` referrer

@@ -39,16 +39,13 @@ describes.
 - `widen` extends the range to include the new version, where the syntax can
   express that (see below), and otherwise behaves as `preserve`.
 
-A constraint that cannot be rewritten to allow the new version without guessing
-(`>=1.0 <2.0` needing `3.0`, or a Bundler `">= 1, < 2"` needing 2) is not a
-failed lookup. The Count found the release; he just will not invent a
-declaration for it. The release is reported as a
-[notice](/reference/report/) with the reason, listed on the dashboard under
-"Newer versions not proposed", and the dependency's other updates go ahead.
+If moving to 3.0 requires guessing how to rewrite `>=1.0 <2.0`, the Count
+reports a [notice](/reference/report/) under **Newer versions not proposed**
+on the dashboard. Other updates can proceed.
 
-Under `preserve` a shifted range keeps the precision it was declared with:
-`~=2.28` becomes `~=3.1`, not `~=3.1.4`, and Terraform's `~> 6.0` becomes
-`~> 7.1`. A specifier that needs the whole version, such as `==2.28`, takes it.
+`preserve` keeps the original precision where possible. For example,
+`~=2.28` becomes `~=3.1` and Terraform’s `~> 6.0` becomes `~> 7.1`.
+Exact specifiers such as `==2.28` take the full target version.
 
 ### What `widen` does per ecosystem
 
@@ -110,7 +107,7 @@ update starts from is the locked one, not the range's floor.
 With no committed lockfile there is nothing to change, so a release inside the
 range is not an update. npm and Bun lockfiles have no such command: if you set
 `versions = "preserve"` for them, an in-range release is still left out, and
-only the [scheduled lockfile refresh](/guide/lockfiles/#lockfile-maintenance)
+only the [scheduled lockfile refresh](/guide/lockfile-maintenance/)
 moves the lock.
 
 To go back to pins everywhere, add a rule after the built-in one:

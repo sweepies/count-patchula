@@ -2,9 +2,18 @@
 title: "SQLite cache"
 description: "How the SQLite cache is laid out: HTTP entries, releases and state, registry tokens, host limits and freshness floors."
 ---
-`patchula-cache` uses rusqlite with bundled SQLite, so the system
-SQLite's version and features never matter. HTTP bodies are stored with Zstd
-level 3.
+`patchula-cache` uses bundled SQLite. Start with the kind of work you’re
+trying to explain.
+
+| Question | Where to look |
+|---|---|
+| Why was a response fetched again? | [HTTP entries](#http-entries) and [freshness floors](#freshness-floors) |
+| What invalidated a config or extraction? | [Repository state](#repository-state) and [versioning](#when-to-bump-a-version) |
+| Can repositories share this listing? | [Catalog views](#catalog-views-and-release-age) and [mise listings](#mise-listings) |
+| Can the server skip a sweep? | [Watch and input rows](#watch-and-input-rows) |
+| Why did the writer read branch history? | [Write receipts](#write-receipts) |
+
+HTTP bodies use Zstd level 3.
 
 ## Layout
 
@@ -13,7 +22,7 @@ A cache is a directory. `Cache::open_dir` creates it and opens
 clones for lockfile tools go in `worktrees/` and the tool store in `tools/`,
 unless `PATCHULA_TOOLS_DIR` moves it. The package caches the tools share
 between runs go in `tool-caches/`, partitioned as
-[lockfiles](/guide/lockfiles/#tool-caches) describes: `public` for a run whose
+[lockfiles](/internals/tools/#tool-caches) describes: `public` for a run whose
 files are provably public-only, `installation-<hash>` for an installation's
 other runs, and `private-<hash of the entries' scopes>` for runs given operator
 credentials, with no read-only lower layer between them. Pruning is
@@ -64,6 +73,8 @@ An entry stores the status, validators, selected response headers such as
 Expiry keeps validators. An invalid compressed body is a miss, and its
 validators are never sent.
 
+### Compact response bodies
+
 Large registry bodies use a versioned local `representation` in the key. npm,
 Cargo sparse indexes, PyPI, GitHub REST release heads and Git trees store a
 derived document with only the fields the Count reads, never the raw response.
@@ -101,6 +112,9 @@ stores none. The cursor is public when no operator entry, with or
 without credentials, covers the image's `tags/list` URL, the catalog views'
 rule, and otherwise scoped to the credential scope and the entry that covers
 it.
+
+### Derivation and versioning
+
 Derivation runs on `spawn_blocking`; a successful derived response streams
 straight into its derive worker, so the raw document is never held whole.
 The request's host permit is held until its body is read, so in-flight bodies
@@ -140,6 +154,8 @@ file. Entries written
 under the retired `name+build` scheme are never read again and are deleted
 when the cache opens; raw and derived namespaces never share validators.
 
+### Pruning old keys
+
 Opening the cache also prunes superseded keys. The build script emits each
 tabled name's version (the row's, which the parity test holds equal to the
 code's) beside its fingerprint, so the cache knows the one key this build
@@ -163,6 +179,8 @@ body and would page every body in. Instead the `opened` table (migration
 017) holds the time of the last open, which each open reads and replaces, so
 the summary says how long the cache sat unused.
 
+### HTTP body budget
+
 The default 256 MiB budget counts compressed HTTP body bytes. An access clock
 approximates LRU and evicts whole HTTP rows, validators included, until the
 cache fits, also on open after the budget is lowered. A write within the
@@ -182,113 +200,81 @@ inserted version to `merge_release_page` as `after`, which tells a refresh
 prefix apart from initial pagination. The newest item is also kept in
 `release_heads`.
 
-Sources that date one version per request (Go's `.info`, a Maven POM's
-`Last-Modified`) keep each answer as `release-dates` state, per package and
-per operator registry entry that answered, a mirror standing in included: a
-version's date, or that the registry cannot serve it. A Maven lookup asks
-about its candidates (the versions policy can read a date of, see
-[sources](/guide/sources/#dates-and-release-age)) with no answer yet, wherever
-they sort. A Go lookup asks about none: it lists every version pending
-(`Version::pending`), and the engine's [settle
-stage](/internals/engine/#reading-a-repository) asks only about the
-candidates evaluation reads. A failed request stores nothing, so the
-version stays unchecked and the next lookup asks again. These requests bypass the HTTP table: the
-answer is kept here, so writing the response there too would only cost a
-writer transaction and budget an npm packument could use. They still take
-the host's permit, honour its cooldown, retry a 429 like a registry read, and
-carry the operator entry's credentials.
+### Release dates
 
-Typed values the Count keeps between runs (hints, extractions, catalog views,
-receipts and the like) live in `state`; the server queue, installations and
-repositories keep their own tables, indexed (migration 018) by the times
-their prunes read and by the claim, priority and availability the next-work
-pick orders by. The [watch and input rows](#watch-and-input-rows) have their
-own tables and indexes (migration 020). A state row is one value, keyed by a
-namespace and a canonical-JSON scope. The value is JSON, or postcard for a
-type that sets `BINARY`; a type that sets `COMPRESSED` keeps it
-zstd-compressed. A write serializes through the encoder, so it never holds the
-whole serialized document; a read decompresses the row whole and parses the
-slice, which is much faster than parsing through the streaming decoder.
-Catalog views, which for an image with hundreds of thousands of tags run to
-tens of megabytes of JSON, set both: postcard is smaller and faster to read
-and write than JSON. Postcard is not self-describing, so a row written
-for another shape could decode into the wrong value rather than fail. A binary
-state must therefore be code-versioned (the cache refuses to compile one that
-is not), and its row in `tests/state-versions.tsv` hashes the codec,
-`crates/cache/src/codec.rs`, and lists `postcard`, so a change to its shape,
-its encoding or the postcard release misses instead. A postcard row must
-decode as exactly one value: trailing bytes are a miss. A `State`
-implementation names its `NAMESPACE` and `VERSION`, forming `name@v{VERSION}`
-(with a dependency fingerprint for a code-versioned state, below), and
-declares the `Scope` struct whose named fields say what the entry is about.
-A stored value that fails to decode is a miss, logged at debug level;
-database errors remain errors. Each call site owns its value and
-scope types, so a change to a stored shape bumps `VERSION` or `NAMESPACE`
-rather than silently reusing entries written for the old one. The exception
-is a shape that reads both ways: auto-merge history rows went from whole REST
-pull requests to the five fields its readers use, and each shape decodes as
-the other, so they stay at version 1.
+The `release-dates` state records each known publication date or confirmed
+missing version by package and operator registry entry, including mirrors.
+Maven checks the POM’s `Last-Modified` for candidates that lack an answer.
+Go first lists pending versions. [Policy evaluation](/internals/engine/#release-dates-and-policy)
+requests `.info` only for the versions it needs.
 
-The `config` entry for a commit includes the result of checking imported
-modules for committed credentials. Its version covers the file roles and
-parsers used for those checks. The Count checks the modules before consulting
-`config-files`, so that entry depends only on how he hashes and evaluates
-the modules. A change to mise tool extraction invalidates neither entry.
+A failed request stores nothing and a later lookup retries it. Date requests
+bypass the HTTP table to avoid storing the answer twice. They still use the
+host permit, cooldown, 429 retry policy and configured registry credentials.
 
-The states derived from a repository's files (`config`, `config-files`,
-`files`, `extract` and `extract-texts`) keep one row per repository, scoped
-by its name alone.
-The value holds the key it answers for (the commit, or the hash of the files
-read, with the config's hash), a read under any other key misses, and a write
-replaces the row, so a repository's rows stay one per state however many
-commits it is scanned at. The commit a read asks for still comes from a head
-read under the run's own credential, as it did when the commit was part of
-the scope. `files`, `extract` and `extract-texts`, which can hold megabytes,
-are kept zstd-compressed (`COMPRESSED`). `extract-texts` holds the texts of
-the same extraction that only planning reads, apart from `extract`, so a
-`lookup` or the quiet sweep never reads them. It is written before `extract`,
-and a run that finds it missing or answering for another commit extracts
-again.
+### Typed state
 
-A value derived from an immutable input by this build's code — an evaluated
-config, an extraction, a parsed changelog, a `not-ours` verdict — sets
-`CODE_VERSIONED` instead, and `VERSION` names the deriving code: a new
-release keeps the cached entries of every state whose derivation code did not
-change, and a change to one state's derivation misses only its namespace.
-`tests/state-versions.tsv` guards the contract — it hashes the source files
-and source trees (an entry ending `/` covers every file under it, so a file
-added to a listed tree fails too) the derivation reads, and the owning crate's
-parity test fails when the code moves without a version bump; the maintenance
-step is to bump the `VERSION` and update the row in the same commit. The row's
-listed Cargo.lock packages key the entry the way they key a derived
-representation: the namespace is `name@v{VERSION}~{fingerprint}`, so a
-dependency bump misses exactly the states that list the crate, with no
-version bump. Exempt states carry no fingerprint. A derivation may only read code in its row's listed
-files and trees; over-include rather than miss, and batch cosmetic edits in
-listed files. Keep a derivation out of files that hold another state's
-`VERSION`, since such a file changes on every bump of that state: the engine's
-catalog lookups live in `catalogs.rs`, apart from the extraction and config
-states in `extract.rs` and `repo_config.rs` and `catalog-controls` in `controls.rs`, so an extraction,
-config or control bump keeps every cached catalog. Keep it out of busy files
-too: what the extraction and config states store is derived in the engine's
-`extract.rs` and `repo_config.rs`, the update crate's `snapshot.rs` and `tooling/inputs.rs`, and the
-lockfile crate's `base.rs`, apart from the engine's `lib.rs`, the planner and
-the tooling warnings, so a change to those keeps every cached extraction.
-The parity test also scans every `impl State` in the workspace's non-test sources — `#[cfg(test)]` modules and `tests/`
-directories do not count — and requires each to be either a row in
-`tests/state-versions.tsv` or an entry with a reason in
-`tests/state-exempt.tsv`; an unlisted state, a listing whose impl is gone
-and a flag that disagrees with the table all fail, so states in crates
-without a parity test of their own stay covered. The rule for which table
-a state lands in: a value this build's code derives from an input whose
-key does not capture the decoded result, kept without a TTL — a permanent
-memo — is code-versioned. A state refetched within a bounded freshness
-window, or holding facts that are not code-derived — receipts, history,
-permits, run timestamps, hints — is exempt; a stale hint only costs a
-wasted read and never a wrong answer. Entries written under the
-retired `name@vN+build` scheme are never read again and are deleted when the
-cache opens, and so are a code-versioned state's entries under any key but
-its current one (see the prune above).
+Each `State` implementation owns a namespace, version, scope type and
+value type. The key combines the versioned namespace and a canonical JSON
+scope. The server keeps its queue, installations, repositories and
+[watch rows](#watch-and-input-rows) in separate indexed tables.
+
+- **Encoding.** JSON is the default. `BINARY` uses postcard for large
+  values such as catalog views. `COMPRESSED` enables zstd for either format.
+  Writes stream through the encoder. Reads decompress before parsing.
+- **Decoding.** Invalid data, including trailing bytes after a postcard
+  value, counts as a cache miss and logs at debug level. Database errors
+  still propagate.
+- **Binary compatibility.** Postcard relies on the expected shape. The
+  compiler requires binary states to be code-versioned. Their rows must
+  cover `crates/cache/src/codec.rs` and list `postcard` as a dependency.
+
+### Repository state
+
+Each repository keeps at most one row per state below. The value records
+which commit or content hash it answers for. A different key misses and
+the next write replaces that row. The caller still reads the head with
+the requesting credential.
+
+| State | What a hit can reuse |
+|---|---|
+| `config` | The result for a commit, including module discovery, credential checks and the absence of a config |
+| `config-files` | Pkl evaluation for the same module contents and schema, after checking each module for committed credentials |
+| `files` | Extraction results keyed by selected file contents and configuration |
+| `extract` | Declarations, lockfile relationships, paths, modes, blob identifiers and text needed during lookup |
+| `extract-texts` | Additional texts for planning edits and checking tooling evidence |
+
+`config` covers file roles and parsers used to inspect imported modules.
+`config-files` only needs the hashing and evaluation inputs. Changes
+confined to mise tool extraction leave both entries usable.
+
+The last three states use compression. Saving `extract-texts` before
+`extract` lets lookups and quiet sweeps skip large planning texts. A write
+that finds those texts missing or from a different commit extracts again.
+
+### When to bump a version
+
+A permanent result derived from an input that doesn’t identify the decoded
+answer needs `CODE_VERSIONED`. Examples include evaluated Pkl, extracted
+dependencies and parsed changelogs. Receipts, history, permits and timestamps
+record observed facts. A bounded freshness period or a hint that only
+schedules work can also justify an exemption.
+
+1. List each production `impl State` in `tests/state-versions.tsv` or explain
+   the exemption in `tests/state-exempt.tsv`. The parity check rejects missing
+   or stale entries and flags that disagree with the tables.
+2. Include every source file that affects the result. A trailing `/` covers
+   a whole tree, including new files. When a covered file changes, bump
+   `VERSION` and update the hash together. Also version incompatible
+   changes to stored shapes.
+3. List the relevant `Cargo.lock` packages. The cache build script adds
+   their version fingerprint to `name@v{VERSION}~{fingerprint}`. A listed
+   dependency upgrade changes the key automatically.
+
+Keep unrelated derivations in separate files. For example, `catalogs.rs`,
+`extract.rs`, `repo_config.rs` and `controls.rs` isolate the engine’s catalog,
+extraction, configuration and control versions. A bump to one can then
+preserve the others. Opening the cache prunes obsolete keys.
 
 ## Schema and corruption
 
@@ -409,7 +395,7 @@ the same access controls as other batch cache data.
 
 ## Registry credentials
 
-A response read with a [private registry](/guide/sources/#private-registries)
+A response read with a [private registry](/guide/private-registries/)
 entry's credentials is keyed by that entry's prefix and a one-way digest of its
 credentials as well as the request, so a read without the entry, with another
 one, or after its secret or account changes never sees it. The key never holds
@@ -449,6 +435,8 @@ HEADs always go to Docker Hub.
 
 ## Write receipts
 
+### What a receipt proves
+
 A successful branch and PR reconciliation stores a `verified-write-receipts`
 state entry per repository and branch prefix: the commit and tree OIDs, the
 base, the planned update,
@@ -459,6 +447,9 @@ differs from the base the commit records), never credentials. A plan held for `p
 was never written, gets a held receipt instead: the actor and the planned
 update. Warm runs read a fresh GraphQL inventory
 of heads and open PRs, and an exact match skips history, tree and PR reads.
+
+### When the branch inventory can narrow
+
 A stored receipt is proof every branch the Count wrote shared the prefix, so
 the refs walk passes it as `refs(query:)`: GitHub's filter is a
 case-insensitive substring match, and the client keeps only the names that

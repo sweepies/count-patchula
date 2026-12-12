@@ -1,0 +1,30 @@
+---
+title: "Creating a GitHub App"
+description: "Choose repository permissions, subscribe to events and install the App."
+---
+
+Create a GitHub App under your account or organisation. Use the public HTTPS address of the server with `/webhook` as the webhook URL. If you still need a host, choose a [deployment method](/server/deployment/) first.
+
+## Permissions and subscriptions
+
+The App needs:
+
+- repository permissions: contents write, pull requests write, issues write
+  (dashboard and labels), workflows write (workflow updates), and checks and
+  commit statuses read (merge fallback);
+- events: push, issues, pull request, installation, installation repositories,
+  check suite, check run and repository (which keeps the
+  [repository API](/server/api/) current);
+- a webhook secret;
+- **Enable Device Flow** ticked, so people can [run from their
+  machines](/server/remote/).
+
+A repository or organisation webhook can point at the server instead of the
+App's own webhook URL, using the same secret.
+
+## Connect the installation
+
+1. Generate a private key for the App. Keep the PEM file and webhook secret with the operator credentials.
+2. Install the App on the organisation or account and select the repositories to maintain.
+3. [Configure the App credentials and access](/server/settings/). Review the installation and repository allowlists before starting the server.
+4. [Deploy the server](/server/deployment/), check [readiness](/server/monitoring/) and [opt in your first repository](/getting-started/#add-a-config).

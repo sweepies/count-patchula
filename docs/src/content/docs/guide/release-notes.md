@@ -2,9 +2,9 @@
 title: "Release notes"
 description: "How update PRs gather release notes and changelogs for every version between the current and proposed one."
 ---
-Every update PR carries the release notes for each version between what you
-have and what it proposes, newest first. `defaults { releaseNotes = false }`
-turns them off; pin-only rows never fetch any.
+When upstream notes are available, the PR lists them newest first for
+releases between the current and proposed versions. Pin-only changes skip
+this lookup. Set `defaults { releaseNotes = false }` to disable it.
 
 ## Finding the upstream
 

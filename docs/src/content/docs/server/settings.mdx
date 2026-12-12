@@ -1,0 +1,60 @@
+---
+title: "Settings and credentials"
+description: "Configure the server, load the App key and webhook secret and verify operator settings."
+---
+
+## Settings
+
+Operator settings are a Pkl file that amends the bundled `PatchulaSettings.pkl`,
+the same file the CLI reads. They are separate from repository configs, which
+amend `PatchulaConfig.pkl`. Only the server reads the `server` section.
+
+```pkl
+// /etc/patchula/settings.pkl
+amends "PatchulaSettings.pkl"
+
+concurrency = 8
+server {
+  allowedInstallations { 123456 }
+  allowedRepositories { "acme/my-app" }
+  sweepCron = "0 0 * * * *"   // hourly; six fields, seconds first
+  pollSecs = 3600             // catalogs with no wait are re-read hourly
+  reportDirectory = "/var/lib/patchula/reports"
+}
+```
+
+```sh
+patchula config settings-schema           # print the schema
+patchula config check-settings /etc/patchula/settings.pkl
+```
+
+Empty allowlists allow everything the App can see. The file, and every local
+module it imports, is re-read about once a second, and evaluated again only
+when one of them changed. An invalid edit keeps the last good settings, logs a sanitised
+error and makes `/readyz` fail until it is fixed; a running batch keeps the
+snapshot it started with. A change to the `http` section takes effect at each
+installation's next batch. Every setting is in the [settings
+reference](/reference/settings/).
+
+## Credentials and startup
+
+```sh
+export PATCHULA_APP_ID=12345
+export PATCHULA_APP_PRIVATE_KEY_FILE=/etc/patchula/app.pem
+export PATCHULA_WEBHOOK_SECRET_FILE=/etc/patchula/webhook-secret
+export PATCHULA_SETTINGS=/etc/patchula/settings.pkl
+export PATCHULA_SERVER_CACHE=/var/lib/patchula
+patchula serve
+```
+
+`PATCHULA_APP_PRIVATE_KEY` and `PATCHULA_WEBHOOK_SECRET` can hold the values
+directly instead, but not both a file and a value for the same secret. Secrets
+never appear in settings or command-line arguments, and no key, JWT, token,
+signature or request body is ever logged. Installation tokens live in memory,
+are renewed two minutes before they expire, and never touch SQLite. A
+token GitHub refuses with 401, such as one revoked or minted before the
+owner approved new permissions, is dropped and the request sent once more
+with a fresh one. Keep the
+host clock synchronised; JWTs are issued 60 seconds in the past.
+
+See [Monitoring](/server/monitoring/) for readiness checks and saved reports.

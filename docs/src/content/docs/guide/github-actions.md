@@ -1,22 +1,21 @@
 ---
-title: "GitHub Actions"
+title: "Run with GitHub Actions"
 description: "Run Count Patchula on a schedule with the GitHub Action, for one repository or a whole organization, and the action's inputs."
 ---
-The repository is also a GitHub Action. It installs the Count with mise,
-keeps his cache between runs, and runs `patchula run`. A repository is updated
-when it invites him with a `patchula.pkl` (see [getting
-started](/getting-started/)), or when an organization runner supplies its config
-with `--config-dir`.
+Use the GitHub Action if you want scheduled updates without hosting a
+service. For updates as you push and [dashboard actions](/guide/dashboard/#checkboxes)
+between scheduled runs, we recommend the [GitHub App server](/guide/server/).
 
-For a handful of repositories this is the simplest setup. For more, or for PR
-checkboxes that act straight away, run the [GitHub App server](/guide/server/)
-instead.
+The Action installs the Count with mise, restores the cache and runs
+`patchula run`. Commit `patchula.pkl` in
+each repository or supply configs centrally with `--config-dir`.
+To update the actions used by your workflows, see [GitHub Actions dependencies](/ecosystems/github-actions/).
 
 :::caution[Use a GitHub App token]
 Both setups use a GitHub App installation token. Pull requests opened with a
 workflow's own `GITHUB_TOKEN` do not trigger other workflows, so your checks
 would never run on them and auto-merge would wait forever. The App needs the
-permissions listed under [creating the App](/guide/server/#create-the-github-app).
+permissions listed under [creating the App](/server/app/).
 :::
 
 ## One repository
@@ -171,7 +170,7 @@ The action runs Count Patchula 0.9.0 or later, the first release with
 step with an error naming the binary rather than running it.
 
 Where a repository keeps
-[`.github/workflows/actions.lock`](/guide/managers/#actions-lock), the
+[`.github/workflows/actions.lock`](/ecosystems/github-actions/#actions-lock), the
 lockfile tool authenticates with the token the run was given — the
 `token` input's token — scoped to the repository when the App can mint one.
 
