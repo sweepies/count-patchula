@@ -30,7 +30,7 @@ necessary to keep their meaning. For example, `tag: 1.9` can become
 | <span id="python">[`pyproject`](/ecosystems/python/)</span> | `pyproject.toml`, `.python-version`, `uv.toml` indexes | `uv.lock`, a uv-exported `pylock.toml`; `poetry.lock` is refused, and `Pipfile.lock` holds the update |
 | [`pre-commit`](/ecosystems/developer-tools/#pre-commit) | `.pre-commit-config.yaml` | |
 | [`devcontainer`](/ecosystems/developer-tools/#dev-containers) | `devcontainer.json`, `.devcontainer.json` | |
-| [`woodpecker`](/ecosystems/ci/#woodpecker) | `.woodpecker.yml`, `.woodpecker.yaml`, `.woodpecker/*.yml` and `*.yaml` | |
+| <span id="woodpecker">[`woodpecker`](/ecosystems/ci/#woodpecker)</span> | `.woodpecker.yml`, `.woodpecker.yaml`, `.woodpecker/*.yml` and `*.yaml` | |
 | <span id="copier">[`copier`](/ecosystems/developer-tools/#copier)</span> | `.copier-answers.yml`, `.copier-answers.yaml`, `.copier-answers.*.yml` and `*.yaml` | none: newer template versions are [reported, not applied](/ecosystems/developer-tools/#copier) |
 | <span id="maven-and-gradle">[`maven`](/ecosystems/java/)</span> | `pom.xml` | |
 | [`gradle`](/ecosystems/java/) | `*.gradle`, `*.gradle.kts`, `gradle.properties`, `gradle/*.versions.toml`, the wrapper | the wrapper checksum; `gradle.lockfile` holds the update |
@@ -38,7 +38,7 @@ necessary to keep their meaning. For example, `tag: 1.9` can become
 | [`bundler`](/ecosystems/ruby/) | `Gemfile`, `.ruby-version` | `Gemfile.lock` |
 | [`composer`](/ecosystems/php/) | `composer.json` | `composer.lock` |
 | <span id="gitlab-ci">[`gitlabci`](/ecosystems/ci/)</span> | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
-| <span id="woodpecker">[`gitlabci-include`](/ecosystems/ci/)</span> | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
+| [`gitlabci-include`](/ecosystems/ci/) | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
 | <span id="nix">[`nix`](/ecosystems/nix/)</span> | `flake.lock` beside a `flake.nix` | `flake.lock` |
 | <span id="apm">[`apm`](/ecosystems/apm/)</span> | `apm.yml`, `apm.yaml` | `apm.lock.yaml` |
 | <span id="pkl">[`pkl`](/ecosystems/pkl/)</span> | `*.pkl` except the root `patchula.pkl`, and `PklProject` | `PklProject.deps.json` |
