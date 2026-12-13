@@ -1,9 +1,7 @@
 use super::*;
 
-/// An extraction one release writes is read by the next: the
-/// namespace carries the guarded version and no build stamp. One
-/// written under the previous version — what the parity guard's bump
-/// produces — is missed.
+/// A release keeps an extraction with the same inputs and format.
+/// An entry under a previous format cannot replace it.
 #[tokio::test]
 async fn a_saved_extraction_survives_a_release() {
     #[derive(Serialize, Deserialize)]

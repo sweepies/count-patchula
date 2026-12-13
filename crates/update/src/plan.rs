@@ -1,5 +1,6 @@
 use crate::Snapshot;
 use crate::error::PlanError;
+use crate::identity::update_key;
 use futures_util::StreamExt;
 use patchula_config::{Config, PackageId, Registry, split_package};
 use patchula_lockfiles as contract;
@@ -736,21 +737,6 @@ impl Change {
     pub fn id(&self) -> PackageId {
         PackageId::new(self.source, self.registry.clone(), &self.package)
     }
-    /// Whether the change updates this declaration: same file, source,
-    /// package and registry. The registry counts — same-named packages from
-    /// different registries are different declarations.
-    pub fn touches(
-        &self,
-        file: &str,
-        source: Source,
-        package: &str,
-        registry: Option<&str>,
-    ) -> bool {
-        self.file == file
-            && self.source == source
-            && self.package == package
-            && self.registry.as_ref().map(Registry::recorded) == registry
-    }
     /// Whether `update` proposes exactly this change's target.
     pub fn same_target(&self, update: &Update) -> bool {
         update.new_value == self.value
@@ -1479,19 +1465,6 @@ fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
         .collect::<BTreeSet<Change>>()
         .into_iter()
         .collect()
-}
-
-/// The update key of a branch moving `changes`: see [`Plan::update_key`].
-fn update_key(branch: &str, changes: &[Change]) -> String {
-    let targets: BTreeSet<_> = changes
-        .iter()
-        .map(|c| (&c.source, &c.package, &c.value, &c.version, &c.digest))
-        .collect();
-    hash(
-        serde_json::to_string(&(branch, targets))
-            .expect("serializable targets")
-            .as_bytes(),
-    )
 }
 
 /// What a branch written with its lockfile pending is, as its report

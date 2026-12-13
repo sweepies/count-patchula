@@ -136,6 +136,11 @@ impl Write<'_> {
         if work.report.status != Status::Complete {
             return Ok(Written::default());
         }
+        // Manifest-only testing can group updates differently. The saved
+        // controls must still describe the normal, lockfile-aware branches.
+        if self.allow_lockfile_pending {
+            self.engine.save_lookup_controls(work).await?;
+        }
         let mut written = Written::default();
         let mut controls = std::mem::take(&mut work.controls);
         let mut snapshot = std::mem::take(&mut work.snapshot);
@@ -186,7 +191,20 @@ impl Write<'_> {
             dependencies: &dependencies,
             snapshot: &snapshot,
         };
-        let mut plans = match self.plans(repo, &planning, since) {
+        let plans = patchula_update::plan(
+            repo,
+            &planning,
+            self.allow_lockfile_pending,
+            since,
+            self.now,
+        );
+        if !self.allow_lockfile_pending {
+            let index = plans
+                .as_ref()
+                .map(|plans| crate::control_index::ControlIndex::plans(plans, &dependencies));
+            self.engine.save_controls(repo, index).await?;
+        }
+        let mut plans = match plans.map_err(|e| StepFailure::Repo(e.to_string())) {
             Ok(plans) => plans,
             Err(failure) => {
                 failed(repo, failure);
@@ -659,17 +677,6 @@ impl Write<'_> {
                 );
             }
         }
-    }
-
-    /// The repository's branch plans from its report row.
-    fn plans(
-        &self,
-        repo: &Repository,
-        planning: &Planning<'_>,
-        since: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> std::result::Result<Vec<Plan>, StepFailure> {
-        patchula_update::plan(repo, planning, self.allow_lockfile_pending, since, self.now)
-            .map_err(|e| StepFailure::Repo(e.to_string()))
     }
 
     /// The lockfile-maintenance plan, when one is due. A planning failure

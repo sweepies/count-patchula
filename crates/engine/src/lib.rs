@@ -1,8 +1,11 @@
 //! Batch lookup and branch-writing engine shared by the CLI and the server.
 #![forbid(unsafe_code)]
 mod catalogs;
+mod control_index;
 mod controls;
+mod evaluated_config;
 mod extract;
+mod file_extraction;
 mod inputs;
 mod lookup;
 mod overrides;
@@ -23,6 +26,7 @@ pub use sweep::{QUIET_RUN, ReplayTime, replay_time, replaying, report_hash};
 pub use write::{recheck_changes, rechecked};
 
 use catalogs::{CatalogCandidates, Catalogs, LookupKey, MiseVias};
+use evaluated_config::schema_hash;
 use extract::Extracted;
 use futures_util::{StreamExt, stream};
 use patchula_cache::{Cache, State};
@@ -39,7 +43,6 @@ use patchula_report::{
 use patchula_words::{
     DependencyKind, LookupErrorKind, Recheck, ResolutionKind, Source, Update as UpdateKind,
 };
-use repo_config::schema_hash;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -529,24 +532,6 @@ fn image_side(
 struct LastRun(i64);
 #[derive(Serialize, Deserialize)]
 struct BranchHint(String);
-/// Every held-back target `held` names for the dependency `key`: the
-/// summary version and each blocked release in its class, as `(version,
-/// update kind, target)`.
-fn held_targets<'a>(
-    key: &'a str,
-    held: &'a patchula_report::HeldBack,
-) -> impl Iterator<Item = (&'a str, &'a str, String)> + 'a {
-    let kind = held.update_type.as_str();
-    std::iter::once(&held.version)
-        .chain(&held.versions)
-        .map(move |version| {
-            (
-                version.as_str(),
-                kind,
-                patchula_update::identity::held_target(key, version, kind),
-            )
-        })
-}
 /// Every repository an installation's token reaches. One unreadable
 /// entry fails the listing: a silently skipped repository would never be
 /// updated and never be reported.
@@ -1899,7 +1884,30 @@ mod tests {
         assert!(!looked_controls.is_empty());
         assert_eq!(looked_controls, controls(&planned));
 
+        // A normal run must repopulate the same retry index from its actual
+        // plans, even when the lookup projection is no longer cached.
+        let scope = engine.credential_scope(&looked.report.repository);
+        let projected = engine
+            .cache
+            .state::<control_index::ControlIndex>(&scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!projected.branches.is_empty());
+        engine
+            .cache
+            .clear_state::<control_index::ControlIndex>(&scope)
+            .await
+            .unwrap();
         let dry = engine.run_at(options(), true, false, now).await.unwrap();
+        assert_eq!(
+            engine
+                .cache
+                .state::<control_index::ControlIndex>(&scope)
+                .await
+                .unwrap(),
+            Some(projected)
+        );
         let branches = &dry.actions.unwrap().branches;
         assert_eq!(branches.len(), 1, "{branches:?}");
         assert_eq!(branches[0].files[0].path, "package.json");

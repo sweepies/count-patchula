@@ -681,10 +681,14 @@ impl Engine {
         self.assemble_reports(&mut work, &lookups, sent, now).await;
         let catalogs = lookups.catalogs.len() as u64;
         let reused = lookups.evidence.values().filter(|e| e.reused).count() as u64;
-        // Nothing after the reports reads a catalog: free them before the
-        // controls plan.
+        // Nothing after the reports reads a catalog.
         drop(lookups);
-        self.save_catalog_controls(&work).await?;
+        // Runs save their controls from the plans they actually build.
+        if !plans {
+            for repo in &work {
+                self.save_lookup_controls(repo).await?;
+            }
+        }
         let policy = proposal_cpu_time + micros(started);
         Ok(LookupTail {
             catalogs,
@@ -1351,7 +1355,11 @@ impl Engine {
                                         held.extend(
                                             p.held_back
                                                 .iter()
-                                                .flat_map(|h| crate::held_targets(&dep_key, h))
+                                                .flat_map(|h| {
+                                                    patchula_update::identity::held_targets(
+                                                        &dep_key, h,
+                                                    )
+                                                })
                                                 .map(|(.., t)| t),
                                         );
                                     }
@@ -2091,7 +2099,7 @@ pub(super) fn age_overrides(
     let mut permits = Vec::new();
     let overrides = held_back
         .iter()
-        .flat_map(|h| crate::held_targets(&dep_key, h))
+        .flat_map(|h| patchula_update::identity::held_targets(&dep_key, h))
         .filter(|(.., target)| {
             controls.create.contains(target) || controls.age_permits.contains(target)
         })

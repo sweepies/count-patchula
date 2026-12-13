@@ -17,15 +17,18 @@ fn states() -> std::collections::BTreeMap<&'static str, u32> {
             extract::CachedTexts::VERSION,
         ),
         (
-            extract::FileExtraction::NAMESPACE,
-            extract::FileExtraction::VERSION,
+            file_extraction::FileExtraction::NAMESPACE,
+            file_extraction::FileExtraction::VERSION,
         ),
         (
-            repo_config::EvaluatedConfig::NAMESPACE,
-            repo_config::EvaluatedConfig::VERSION,
+            evaluated_config::EvaluatedConfig::NAMESPACE,
+            evaluated_config::EvaluatedConfig::VERSION,
         ),
         (catalogs::Saved::NAMESPACE, catalogs::Saved::VERSION),
-        (controls::Controls::NAMESPACE, controls::Controls::VERSION),
+        (
+            control_index::ControlIndex::NAMESPACE,
+            control_index::ControlIndex::VERSION,
+        ),
     ]
     .into_iter()
     .collect()

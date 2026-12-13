@@ -257,10 +257,15 @@ schedules work can also justify an exemption.
    format or its interpretation changes. Ordinary edits to listed sources
    and dependency upgrades need no manual hash or version change.
 
-Keep unrelated derivations in separate files. For example, `catalogs.rs`,
-`extract.rs`, `repo_config.rs` and `controls.rs` isolate the engine’s catalog,
-extraction, configuration and control versions. A bump to one can then
-preserve the others. Opening the cache prunes obsolete keys.
+A cache keyed by file contents can reuse a result across changes to file
+discovery. The engine keeps scanning in `file_extraction.rs` and evaluation
+in `evaluated_config.rs`. The commit-level entries also cover discovery.
+The extraction and its planning texts share inputs so they expire together.
+
+The retry index in `control_index.rs` records the branches and targets
+offered in a run. Its inputs cover how the Count matches declarations and
+computes keys. A change to branch grouping leaves existing clicks tied to
+the declarations the user saw.
 
 ## Schema and corruption
 
