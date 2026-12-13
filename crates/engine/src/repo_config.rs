@@ -11,30 +11,12 @@ pub(super) struct RepoConfig {
     schema_hash: String,
     config: Option<Config>,
 }
-/// The config the modules `files_hash` names evaluate to.
-#[derive(Serialize, Deserialize)]
-pub(super) struct EvaluatedConfig {
-    files_hash: String,
-    schema_hash: String,
-    config: Config,
-}
-/// The config schema's hash, which config-derived state is keyed by.
-pub(super) fn schema_hash() -> String {
-    patchula_manager::hash(patchula_config::SCHEMA.as_bytes())
-}
 impl State for RepoConfig {
     const NAMESPACE: &'static str = "config";
     const VERSION: u32 = 101;
     const CODE_VERSIONED: bool = true;
     type Scope = patchula_cache::RepositoryScope;
 }
-impl State for EvaluatedConfig {
-    const NAMESPACE: &'static str = "config-files";
-    const VERSION: u32 = 101;
-    const CODE_VERSIONED: bool = true;
-    type Scope = patchula_cache::RepositoryScope;
-}
-
 impl Engine {
     async fn file(&self, repo: &str, sha: &str) -> Result<String> {
         String::from_utf8(self.blob(repo, sha).await?)
@@ -140,29 +122,6 @@ impl Engine {
             }
         }
         let path = format!("/repo/{path}");
-        // Evaluation is a function of the modules read, so the same modules
-        // on another commit reuse it. CODE_VERSIONED covers the decoding and
-        // validation the schema text does not.
-        let scope = repository_scope(repo);
-        let files_hash = patchula_manager::hash_json(&(&path, &files))?;
-        if let Some(saved) = self.cache.state::<EvaluatedConfig>(&scope).await?
-            && saved.files_hash == files_hash
-            && saved.schema_hash == schema_hash()
-        {
-            return Ok(saved.config);
-        }
-        let config = tokio::task::spawn_blocking(move || {
-            patchula_config::load_files(&path, files).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| Error::Invalid(e.to_string()))?
-        .map_err(Error::Invalid)?;
-        let saved = EvaluatedConfig {
-            files_hash,
-            schema_hash: schema_hash(),
-            config,
-        };
-        self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.config)
+        self.evaluate_config(repo, path, files).await
     }
 }

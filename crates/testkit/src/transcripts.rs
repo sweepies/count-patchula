@@ -37,13 +37,17 @@ use std::{
 /// Set to `1` to rewrite the transcript snapshots instead of checking them.
 pub const UPDATE_VAR: &str = "PATCHULA_UPDATE_TRANSCRIPTS";
 
-struct Log(Vec<String>);
+#[derive(Default)]
+struct Log {
+    requests: Vec<String>,
+    documents: BTreeMap<String, String>,
+}
 
 thread_local! {
     /// Requests recorded on this thread, one normalized line each, in the
     /// order the fake answered them. Tests run one per thread, so the log
     /// is the test's transcript.
-    static TRANSCRIPT: RefCell<Log> = const { RefCell::new(Log(Vec::new())) };
+    static TRANSCRIPT: RefCell<Log> = const { RefCell::new(Log { requests: Vec::new(), documents: BTreeMap::new() }) };
     /// The check flags of every `FakeGitHub` created on this thread, marked
     /// by [`check`]. A fake's `Drop` panics on a flag never marked, so a
     /// test cannot drop its fake without its requests entering a checked
@@ -59,7 +63,7 @@ pub(crate) fn watch(flag: &Arc<AtomicBool>) {
 /// Record one request a fake is about to answer. Called from the fake's
 /// `Transport::send` on the test's own thread; current-thread runtimes keep
 /// every request on it.
-pub fn record(request: &reqwest::Request, body: &Value) {
+pub(crate) fn record(request: &reqwest::Request, body: &Value, operation: Option<&str>) {
     let url = request.url();
     let mut target = url.host_str().unwrap_or_default().to_owned();
     if let Some(port) = url.port() {
@@ -76,9 +80,30 @@ pub fn record(request: &reqwest::Request, body: &Value) {
     } else {
         "-"
     };
-    let body = serde_json::to_string(body).unwrap_or_default();
-    let line = format!("{}\t{target}\t{graphql}\t{body}", request.method());
-    TRANSCRIPT.with(|log| log.borrow_mut().0.push(normalize(&line)));
+    TRANSCRIPT.with(|log| {
+        let mut log = log.borrow_mut();
+        // Only a fixed document has a one-to-one relationship with its
+        // operation name. Generated queries (Probe, ClosedPulls, etc.)
+        // must keep their exact selection in the individual test.
+        let line = match operation {
+            Some(
+                name @ ("InventoryQuery" | "ChecksQuery" | "RepositoryHeadQuery" | "ReleasesQuery"),
+            ) => {
+                let hash = crate::hex(&sha2::Sha256::digest(graphql.as_bytes()));
+                if let Some(previous) = log.documents.insert(name.to_owned(), hash.clone()) {
+                    assert_eq!(previous, hash, "multiple documents for {name}");
+                }
+                let mut envelope = body.clone();
+                envelope
+                    .as_object_mut()
+                    .expect("GraphQL request")
+                    .remove("query");
+                format!("{}\t{target}\t{name}\t{envelope}", request.method())
+            }
+            _ => format!("{}\t{target}\t{graphql}\t{body}", request.method()),
+        };
+        log.requests.push(normalize(&line));
+    });
 }
 
 /// Wall-clock timestamps are the volatile value request bodies can carry:
@@ -211,13 +236,27 @@ pub fn check(path: &Path) {
             flag.store(true, Ordering::Relaxed);
         }
     });
-    let requests = TRANSCRIPT.with(|log| std::mem::take(&mut log.borrow_mut().0));
+    let Log {
+        requests,
+        documents,
+    } = TRANSCRIPT.take();
     let test = std::thread::current()
         .name()
         .expect("libtest runs each test on a thread named for it")
         .to_owned();
+    let updating = std::env::var_os(UPDATE_VAR).is_some_and(|value| value == "1");
+    if !documents.is_empty() {
+        let queries = crate::versions::root().join("tests/graphql-queries.tsv");
+        for (name, hash) in documents {
+            if updating {
+                update(&queries, &name, &hash);
+            } else {
+                verify(&queries, &name, "GraphQL document", &hash);
+            }
+        }
+    }
     let hash = digest(&requests);
-    if std::env::var_os(UPDATE_VAR).is_some_and(|value| value == "1") {
+    if updating {
         update(path, &test, &hash);
     } else {
         verify(path, &test, "request transcript", &hash);
@@ -234,7 +273,7 @@ pub fn discard() {
             flag.store(true, Ordering::Relaxed);
         }
     });
-    TRANSCRIPT.with(|log| log.borrow_mut().0.clear());
+    TRANSCRIPT.take();
 }
 
 /// Compare this test's run depths with its snapshot line, or record the
@@ -294,4 +333,44 @@ pub fn depth(
         "run depth for `{test}` changed\n  {} expects {expected}, got {depth}\nif the change is intended run `mise run transcripts:snapshot`",
         path.display()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_queries_separate_the_document_from_variables_and_call_count() {
+        fn snapshot(
+            name: &str,
+            fields: &str,
+            owner: &str,
+            count: usize,
+        ) -> (String, BTreeMap<String, String>) {
+            let request = reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://api.github.com/graphql".parse().unwrap(),
+            );
+            let body = serde_json::json!({
+                "query": format!("query {name} {{ viewer {{ {fields} }} }}"),
+                "variables": {"owner": owner},
+            });
+            for _ in 0..count {
+                record(&request, &body, Some(name));
+            }
+            let log = TRANSCRIPT.take();
+            (digest(&log.requests), log.documents)
+        }
+        let (calls, docs) = snapshot("InventoryQuery", "id", "a", 1);
+        let (expanded, changed) = snapshot("InventoryQuery", "id login", "a", 1);
+        assert_eq!(calls, expanded);
+        assert_ne!(docs, changed);
+        assert_ne!(calls, snapshot("InventoryQuery", "id", "b", 1).0);
+        assert_ne!(calls, snapshot("InventoryQuery", "id", "a", 2).0);
+        assert_ne!(calls, snapshot("ChecksQuery", "id", "a", 1).0);
+        assert_ne!(
+            snapshot("Probe", "id", "a", 1).0,
+            snapshot("Probe", "login", "a", 1).0
+        );
+    }
 }

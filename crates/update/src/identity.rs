@@ -1,8 +1,12 @@
 //! Dependency identity: the key recipes every persisted record — plans,
 //! dashboard rows, cache bookkeeping — shares, kept together so they change
 //! with the identity, not with any one consumer.
+use crate::Change;
+use patchula_config::Registry;
 use patchula_manager::{Declaration, hash};
 use patchula_report::Dependency;
+use patchula_words::Source;
+use std::collections::BTreeSet;
 
 /// The declaration a report dependency describes.
 pub(crate) fn declaration<'a>(file: &'a str, dep: &'a Dependency) -> Declaration<'a> {
@@ -44,4 +48,48 @@ pub fn held_target(dependency: &str, version: &str, kind: &str) -> String {
 }
 pub fn held_key(file: &str, dep: &Dependency, version: &str, kind: &str) -> String {
     held_target(&dependency_key(file, dep), version, kind)
+}
+
+/// The update key of a branch moving `changes`: see [`crate::Plan::update_key`].
+pub(crate) fn update_key(branch: &str, changes: &[Change]) -> String {
+    let targets: BTreeSet<_> = changes
+        .iter()
+        .map(|c| (&c.source, &c.package, &c.value, &c.version, &c.digest))
+        .collect();
+    hash(
+        serde_json::to_string(&(branch, targets))
+            .expect("serializable targets")
+            .as_bytes(),
+    )
+}
+
+impl Change {
+    /// Whether the change updates this declaration: same file, source,
+    /// package and registry. The registry counts — same-named packages from
+    /// different registries are different declarations.
+    pub fn touches(
+        &self,
+        file: &str,
+        source: Source,
+        package: &str,
+        registry: Option<&str>,
+    ) -> bool {
+        self.file == file
+            && self.source == source
+            && self.package == package
+            && self.registry.as_ref().map(Registry::recorded) == registry
+    }
+}
+
+/// Every held-back target `held` names for the dependency `key`: the
+/// summary version and each blocked release in its class, as `(version,
+/// update kind, target)`.
+pub fn held_targets<'a>(
+    key: &'a str,
+    held: &'a patchula_report::HeldBack,
+) -> impl Iterator<Item = (&'a str, &'a str, String)> + 'a {
+    let kind = held.update_type.as_str();
+    std::iter::once(&held.version)
+        .chain(&held.versions)
+        .map(move |version| (version.as_str(), kind, held_target(key, version, kind)))
 }

@@ -90,11 +90,15 @@ parameters it does not model, and `repository.pullRequests` resolves
 `Hosts` fronts it for a test's other endpoints — OSV, npm, registries —
 so one transport covers a whole run.
 
-Every request the fake sees feeds a per-test transcript: the request
-multiset is normalised, hashed and compared against `tests/transcripts.tsv`
-beside the suite. `mise run transcripts:snapshot` rewrites the snapshots;
-a request change that leaves the snapshot stale fails the test, so a port
-that alters what a suite asks is a deliberate, reviewed diff.
+Each test pins its requests in the suite’s `tests/transcripts.tsv`. The
+hash covers normalized requests, including repeated calls, in sorted order
+because concurrent requests can arrive in either order.
+
+For fixed GraphQL queries the test pins the operation name, variables and
+other request fields. The workspace’s `tests/graphql-queries.tsv` pins the
+document once per operation. Adding an inventory field changes one row.
+Generated queries such as `Probe` can select different fields under one
+name, so each test still pins their full text, as it does for mutations.
 
 `settings.latency` sleeps a fixed time on Tokio's paused clock before the
 fake answers, and `Hosts::set_latency` charges the same latency on the
@@ -107,7 +111,7 @@ after it began, and an elapsed that does not divide by the latency fails
 too — a wobble means a wait reached the run without the clock seeing it,
 not noise to tolerate. A deterministic extra request moves the pin a wave
 and fails it the way a changed request fails a transcript; so does an
-improvement. `mise run transcripts:snapshot` rewrites both files.
+improvement. `mise run transcripts:snapshot` rewrites the transcripts, query documents and depth pins.
 
 Exactness is a property of the runtime, not a tolerance in the check.
 Tokio's paused clock auto-advances when the runtime looks idle, and a

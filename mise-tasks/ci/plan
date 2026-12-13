@@ -478,6 +478,8 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
     {closure: $EXAMPLE_READERS} | effect
   } else if $path in [tests/corpus-extraction.tsv tests/corpus-proposals.tsv] or (starts-with-any $path "tests/corpus/" "mise-tasks/corpus/") {
     {corpus: true, only: $CORPUS_READERS} | effect
+  } else if $path == tests/graphql-queries.tsv {
+    {closure: [patchula-testkit]} | effect
   } else if $path in [tests/derived-versions.tsv tests/state-versions.tsv tests/state-exempt.tsv] {
     {closure: [patchula-cache]} | effect
   } else if $path in [mise.toml tasks.toml mise.lock] {

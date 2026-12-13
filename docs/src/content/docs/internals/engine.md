@@ -123,6 +123,12 @@ batches and Cargo maintenance. The [dashboard](/guide/dashboard/) model
 matches package warnings by source and package before rendering Markdown.
 Retry actions also identify the manager.
 
+The Count records which dependencies each retry action should refresh
+from the ordinary branch plans, before batching and maintenance. A
+read-only lookup projects the same actions without editing files.
+Manifest-only testing also uses that projection because allowing a
+pending lockfile can change branch grouping.
+
 ## Quiet sweeps
 
 Only a batch claimed solely by the scheduled sweep can take this shortcut.

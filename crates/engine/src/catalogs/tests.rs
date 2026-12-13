@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::Controls;
+use crate::control_index::ControlIndex;
 use patchula_http::{Exchange, Response};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -513,7 +513,7 @@ async fn checkbox_controls_refresh_only_the_selected_dependency_and_failures_do_
     let config = config();
     let dependencies = dependencies(&config);
     let first = patchula_update::identity::extracted_key(&dependencies[0]);
-    let mapping = Controls {
+    let mapping = ControlIndex {
         branches: BTreeMap::from([(
             "patchula/fixture-2.x".into(),
             BTreeSet::from([first.clone()]),
@@ -599,7 +599,7 @@ async fn a_failed_plan_keeps_the_saved_controls() {
     let config = config();
     let dependencies = dependencies(&config);
     let first = patchula_update::identity::extracted_key(&dependencies[0]);
-    let saved = Controls {
+    let saved = ControlIndex {
         branches: BTreeMap::from([(
             "patchula/fixture-2.x".into(),
             BTreeSet::from([first.clone()]),
@@ -647,10 +647,10 @@ async fn a_failed_plan_keeps_the_saved_controls() {
         )
         .is_err()
     );
-    engine.save_catalog_controls(&[work]).await.unwrap();
+    engine.save_lookup_controls(&work).await.unwrap();
     let kept = engine
         .cache
-        .state::<Controls>(&engine.credential_scope("demo/app"))
+        .state::<ControlIndex>(&engine.credential_scope("demo/app"))
         .await
         .unwrap()
         .unwrap();

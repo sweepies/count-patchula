@@ -1,67 +1,50 @@
-# Every persisted derived body, versioned by its compaction code rather than
-# the release. Columns: representation name, version, comma-separated source
-# files whose text produces the derived bytes (the owning crate's file
-# first), comma-separated Cargo.lock packages whose locked versions the
-# derive's bytes depend on (`-` when none), and the sha256 of the sources
-# (each file as `path\0bytes\0`, in listed order).
-#
-# The version lives at the `Derived::new` or `representation` call site; the
-# parity test in the owning crate (derive_parity.rs) checks this table and
-# that every `Derived::new("<name>"` in the crate's sources is registered.
-# When a transform's source changes, the test fails naming the new hash:
-# bump the version and update this row in the same commit. A row must list
-# every file the derive reads bytes through; whole files are hashed, so a
-# formatting or comment edit in a listed file also needs the bump (batch
-# cosmetic edits in these files). `crates/http/src/derive.rs` is in every
-# transform's set because it feeds and parses the body.
-#
-# The listed packages are not hashed here. The cache's build script
-# fingerprints their locked versions into the representation
-# (`name@vN~<fingerprint>`), so a dependency bump misses exactly the bodies
-# whose row lists it, with no version bump. The parity test only checks
-# that every listed package is in Cargo.lock, so a typo fails.
-#
-# name	version	sources	deps	sha256
-npm-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,postcard,semver,serde,serde_json	6ce9b35ce9fa811bcc507cb7d20bd251cc432844ee7b5347417cb7a9fe996748
-crates-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	postcard,serde,serde_json	fc6ac6efa16c3fb2d03bc129c83640523255b9454a494c5660d776f3544ecdf9
-pypi-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,postcard,semver,serde,serde_json	d171d1fb3302c293a2a050747ba6628470e3678bbd6c4856a5ac31f0e3070399
-terraform-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json	df323807e143cad6c1afb86a4599c92584be953da6b99770384a1691259de342
-terraform-services	1	crates/datasource/src/terraform.rs,crates/http/src/derive.rs	serde,serde_json	923bc1edd08e95752a9b89515a0e87bfcf40ffe4f2400a4c22bf0a0a29968cc0
-helm-index	15	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json	4e9f6825b461fb833d2a705ac3144812be8596b0e02df77d821a7fc76792b06f
-pypi-index-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json	4dc0a91ff421ea47d80117d8334ffefedcf61f6a067d0c2d3f3053076c51055c
-pypi-simple-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json	4dc0a91ff421ea47d80117d8334ffefedcf61f6a067d0c2d3f3053076c51055c
-nuget-flat	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	f864e3a18321714be8abb77cb2df6bc7a0981b066eab0813204252cc04a60531
-nuget-registration	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	f864e3a18321714be8abb77cb2df6bc7a0981b066eab0813204252cc04a60531
-nuget-registration-page	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	f864e3a18321714be8abb77cb2df6bc7a0981b066eab0813204252cc04a60531
-nuget-service-index	5	crates/datasource/src/nuget.rs,crates/http/src/derive.rs	serde,serde_json	e782c63ea8a40c8928f02ba4fc7a4c4f2808badd5cb0f801c92f987e4cace069
-maven-metadata	10	crates/datasource/src/maven.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	2d76b70b1bbefcf503df9ad08dca690d3d33e12fc7a632bcfe772ed0585e23c6
-packagist-p2	9	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	aa4e3490f946e5aa1f05c9b6f5eb3023147f99e1e2a600b54cd9551487fa4ec7
-composer-root	5	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	aa4e3490f946e5aa1f05c9b6f5eb3023147f99e1e2a600b54cd9551487fa4ec7
-composer-include	5	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	aa4e3490f946e5aa1f05c9b6f5eb3023147f99e1e2a600b54cd9551487fa4ec7
-rubygems-versions	9	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	71fca76d6b7d675fd6dfa8fd574d078076723c2ca7e153bb9076fbb9156489b3
-rubygems-info	5	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	71fca76d6b7d675fd6dfa8fd574d078076723c2ca7e153bb9076fbb9156489b3
-forge-gitlab-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	5c8eea2ff9c5e6ea302fd45728ade995a73d049016ef658ae8ef81eb0252a3e3
-forge-gitea-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json	5c8eea2ff9c5e6ea302fd45728ade995a73d049016ef658ae8ef81eb0252a3e3
-oci-config-notes	16	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2	3ac247f8c95e925bf63e6507aec416d32dcf84deb8ee284a804d90da94ed95c4
-oci-tags	16	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	c835be7cddb8d8509486071a9b17bbe56d18fc164f05c0d33da2507fc1188e08
-image-platform	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2	d4c20a38b86aa31e5c9c42ed965348b29eb358d87a13b6fd271cea4c60982ed3
-sbom-os	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2	d4c20a38b86aa31e5c9c42ed965348b29eb358d87a13b6fd271cea4c60982ed3
-github-release-head	27	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json	0d86bc2f12ad263d37d161beee016a01075921c57dc0ae822776e79fcf9be122
-mise-versions	2	crates/datasource/src/mirror.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json	155a5a2f226aefaef3432fcf90f92169039ac0a033b4ec87349e974529c04ab2
-anonymous-registry-pull-token	16	crates/datasource/src/docker.rs	chrono,serde,serde_json	51b07c5c5dbb2f4cc3baa1a4ce0afc6259054c37e4ebd5e72e1439f53942254d
-notes-adapter-listing	16	crates/notes/src/adapters.rs,crates/http/src/derive.rs	serde,serde_json	af124036425ba0c5f50902262d8b6a1ac20dc1979034e5b5217f331e175a6dd9
-parsed-postgres-sgml	16	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json	ee502e2b37cfc60e32c18933691d8ea87795fe0ac7511d1c01c0f793c8e9be88
-parsed-go-history	16	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json	ee502e2b37cfc60e32c18933691d8ea87795fe0ac7511d1c01c0f793c8e9be88
-notes-changelog-directory	4	crates/notes/src/changelog.rs,crates/http/src/derive.rs	serde,serde_json	fa7c45ac379418811f62bf668443632bc78e6088742a8df2bfe36746116d31f3
-parsed-changelog	4	crates/notes/src/changelog.rs,crates/notes/src/markdown.rs,crates/http/src/derive.rs	base64,regex,serde,serde_json	c7fda2a4d215daa52a5974e3282b7014b939bf4b62c46d67d5746548fb9faf87
-notes-gitlab-releases	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
-notes-gitea-releases	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
-notes-forge-tags	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
-notes-forge-files	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json	511cbafea107c1c7f74f1f461ff72d97cec204ef43d4a0c6855424c83ab41c86
-notes-forge-changelog	6	crates/notes/src/forge.rs,crates/notes/src/changelog.rs,crates/notes/src/markdown.rs,crates/http/src/derive.rs	regex,serde,serde_json	f76d283107e8e022d8fce262b69a86b6dc5fee9817891dcfac87939f3dbf8281
-notes-source-npm	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	2b653a678408e7251bdc7b86e8ae65cfbf95c414788ae882a6f4e781ea040dab
-notes-source-crates	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	2b653a678408e7251bdc7b86e8ae65cfbf95c414788ae882a6f4e781ea040dab
-notes-source-pypi	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url	2b653a678408e7251bdc7b86e8ae65cfbf95c414788ae882a6f4e781ea040dab
-git-tree	1	crates/github/src/compact_tree.rs,crates/http/src/derive.rs	serde,serde_json	b6d9f69a7dd7d0310907addd60039a59df31f71ec13035578f2116a47d7f90b0
-oci-version-tags	8	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json	c835be7cddb8d8509486071a9b17bbe56d18fc164f05c0d33da2507fc1188e08
-pkl-metadata	1	crates/datasource/src/pkl_metadata.rs,crates/http/src/derive.rs	serde,serde_json,sha2	3a121046e9ec31be27687ed5be6c9cc4edff829cde7326b60c2d1a38964bc6a0
+# Every derived HTTP representation. Include the common body reader in
+# crates/http/src/derive.rs when it feeds the transform.
+# The first source identifies the owning crate. List all inputs to the
+# derivation, including shared code. A trailing / covers the whole tree.
+# The build fingerprints those sources and the listed Cargo.lock packages
+# (- for none). Bump the version here and in Rust for format changes.
+# name	version	sources	deps
+npm-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	nodejs-semver,postcard,semver,serde,serde_json
+crates-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	postcard,serde,serde_json
+pypi-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,postcard,semver,serde,serde_json
+terraform-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json
+terraform-services	1	crates/datasource/src/terraform.rs,crates/http/src/derive.rs	serde,serde_json
+helm-index	15	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json
+pypi-index-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json
+pypi-simple-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json
+nuget-flat	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+nuget-registration	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+nuget-registration-page	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+nuget-service-index	5	crates/datasource/src/nuget.rs,crates/http/src/derive.rs	serde,serde_json
+maven-metadata	10	crates/datasource/src/maven.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+packagist-p2	9	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+composer-root	5	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+composer-include	5	crates/datasource/src/packagist.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+rubygems-versions	9	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+rubygems-info	5	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+forge-gitlab-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+forge-gitea-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
+oci-config-notes	16	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2
+oci-tags	16	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json
+image-platform	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2
+sbom-os	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2
+github-release-head	27	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json
+mise-versions	2	crates/datasource/src/mirror.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json
+anonymous-registry-pull-token	16	crates/datasource/src/docker.rs	chrono,serde,serde_json
+notes-adapter-listing	16	crates/notes/src/adapters.rs,crates/http/src/derive.rs	serde,serde_json
+parsed-postgres-sgml	16	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json
+parsed-go-history	16	crates/notes/src/adapters.rs,crates/notes/src/changelog.rs,crates/http/src/derive.rs	base64,serde,serde_json
+notes-changelog-directory	4	crates/notes/src/changelog.rs,crates/http/src/derive.rs	serde,serde_json
+parsed-changelog	4	crates/notes/src/changelog.rs,crates/notes/src/markdown.rs,crates/http/src/derive.rs	base64,regex,serde,serde_json
+notes-gitlab-releases	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json
+notes-gitea-releases	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json
+notes-forge-tags	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json
+notes-forge-files	6	crates/notes/src/forge.rs,crates/http/src/derive.rs	serde,serde_json
+notes-forge-changelog	6	crates/notes/src/forge.rs,crates/notes/src/changelog.rs,crates/notes/src/markdown.rs,crates/http/src/derive.rs	regex,serde,serde_json
+notes-source-npm	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url
+notes-source-crates	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url
+notes-source-pypi	9	crates/notes/src/source.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,url
+git-tree	1	crates/github/src/compact_tree.rs,crates/http/src/derive.rs	serde,serde_json
+oci-version-tags	8	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json
+pkl-metadata	1	crates/datasource/src/pkl_metadata.rs,crates/http/src/derive.rs	serde,serde_json,sha2
