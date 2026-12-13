@@ -233,7 +233,8 @@ impl Lookup {
         args.extend(query.prefix);
         let out = self
             .run(query.token, query.versions_host, |spec| {
-                spec.env.insert("MISE_MINIMUM_RELEASE_AGE".into(), "0".into());
+                spec.env
+                    .insert("MISE_MINIMUM_RELEASE_AGE".into(), "0".into());
                 self.exec(spec, &args)
             })
             .await?;

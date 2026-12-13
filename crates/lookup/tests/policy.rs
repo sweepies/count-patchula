@@ -1249,7 +1249,7 @@ fn a_mise_release_can_wait_or_be_proposed_from_the_same_listing() {
     versions.versions[0].published_at =
         patchula_datasource::Published::parse("2026-10-15T11:00:00Z");
     let now = instant("2026-10-15T12:00:00Z");
-    let evaluate = |cfg| {
+    let evaluate = |cfg: &patchula_config::Config| {
         Evaluator::new(cfg, Default::default())
             .unwrap()
             .evaluate_at(&dep, &versions, now)
