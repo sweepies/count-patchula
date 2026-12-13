@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 /// Every `Derived` the crate registers. The pull token's representation is
-/// registered beside them in `every_derive_versions_its_compaction_source`.
+/// registered beside them in `every_derive_registers_its_format_version`.
 fn derives() -> Vec<Registered> {
     vec![
         erase(crate::compact::NPM_CATALOG),
@@ -50,14 +50,8 @@ async fn every_derive_reads_a_streamed_body_the_same() {
     streams_the_same(&derives()).await;
 }
 
-/// A derived body is versioned by its compaction code, not the release:
-/// `tests/derived-versions.tsv` hashes the files that produce its bytes,
-/// and every `Derived::new` in the crate
-/// must be registered in `derives()`. A change to one must bump its
-/// `Derived`'s version and update the row in the same commit; this failure
-/// names the new hash.
 #[test]
-fn every_derive_versions_its_compaction_source() {
+fn every_derive_registers_its_format_version() {
     let mut registered: std::collections::BTreeMap<&'static str, u32> = derives()
         .into_iter()
         .map(|(name, version, _)| (name, version))
@@ -69,12 +63,8 @@ fn every_derive_versions_its_compaction_source() {
     patchula_testkit::derived::check("datasource", &registered);
 }
 
-/// The crate's code-versioned states are pinned the same way:
-/// `tests/state-versions.tsv` hashes the decoding and mapping sources the
-/// stored values are read through, and a change to one must bump the
-/// state's `VERSION` and update the row in the same commit.
 #[test]
-fn every_code_versioned_state_versions_its_source() {
+fn every_code_versioned_state_registers_its_format_version() {
     let registered: std::collections::BTreeMap<&'static str, u32> = [
         (
             crate::github::SourceHead::NAMESPACE,
