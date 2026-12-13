@@ -2890,6 +2890,7 @@ impl Transport for FakeGitHub {
         // A shadow run's request (`site::UNCOUNTED`) is answered from the
         // same state and rules, but never logged, booked, charged latency or
         // allowed to spend a rule or fire a mutation.
+        let mut ctx = Ctx::new(request.method().clone(), &path, &body);
         let uncounted = patchula_http::site::uncounted(&request);
         let mut state = self.state.lock().unwrap();
         let latency = if uncounted {
@@ -2901,9 +2902,13 @@ impl Transport for FakeGitHub {
             state
                 .log
                 .push((request.method().to_string(), path.clone(), body.clone()));
-            transcripts::record(&request, &body);
+            let operation = if !ctx.mutation && ctx.ops.len() == 1 {
+                ctx.operations.first().map(String::as_str)
+            } else {
+                None
+            };
+            transcripts::record(&request, &body, operation);
         }
-        let mut ctx = Ctx::new(request.method().clone(), &path, &body);
         ctx.uncounted = uncounted;
         // `respond` answers before the handler — the request never happened.
         // `then_fail` arms now and swaps the status after it.
@@ -3095,7 +3100,7 @@ impl Transport for Hosts {
             "authorization never leaves api.github.com"
         );
         if !uncounted {
-            transcripts::record(&request, &body);
+            transcripts::record(&request, &body, None);
         }
         let route = self
             .routes
