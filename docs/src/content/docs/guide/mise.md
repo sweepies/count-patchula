@@ -169,7 +169,10 @@ a nested tool path or a publisher’s domain. See [which file changes](#which-fi
 - **Options.** A tool’s table options or bracketed options travel with the
   lookup, including `api_url` and `version_list_url`. Each declaration has
   its own options. An array uses the first version’s options for listing.
-- **Release policy.** [Prerelease rules](/guide/lookup-policy/) apply to
+- **Release policy.** The Count disables mise’s default 24-hour wait when
+  listing versions. His [release-age rules](/guide/lookup-policy/#the-release-age-wait)
+  decide when to propose each update, so `waitHours = 0` lets a tool update
+  as soon as a lookup finds the release. [Prerelease rules](/guide/lookup-policy/) apply to
   versions marked as prereleases even when the version looks stable.
   Versions without dates, including some `go:` releases, have no age wait.
   The Count skips versions he cannot order and reports unclassifiable pins.
