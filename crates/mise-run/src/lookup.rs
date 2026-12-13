@@ -216,8 +216,8 @@ impl Lookup {
         ]);
         spec.args.extend(args.iter().map(|a| (*a).to_owned()));
     }
-    /// `mise ls-remote --json --prerelease`, as mise lists the tool. Prereleases
-    /// are listed so the Count's own policy decides who is offered one.
+    /// List prereleases and recent releases so the Count can apply each
+    /// dependency's prerelease policy and release-age wait to the same listing.
     pub async fn ls_remote(&self, query: &Query<'_>) -> Result<Vec<Release>, Error> {
         if let Some(prefix) = query.prefix {
             patchula_mise::check(prefix).map_err(Error::from)?;
@@ -233,6 +233,8 @@ impl Lookup {
         args.extend(query.prefix);
         let out = self
             .run(query.token, query.versions_host, |spec| {
+                spec.env
+                    .insert("MISE_MINIMUM_RELEASE_AGE".into(), "0".into());
                 self.exec(spec, &args)
             })
             .await?;

@@ -115,6 +115,9 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
         ]
     );
     assert_eq!(ask.timeout.as_secs(), 180);
+    // Only listings need releases younger than mise's default one-day wait.
+    assert_eq!(ask.env["MISE_MINIMUM_RELEASE_AGE"], "0");
+    assert!(!install.env.contains_key("MISE_MINIMUM_RELEASE_AGE"));
     for call in &calls {
         assert_eq!(call.program, Path::new("/usr/local/bin/mise"));
         // A fresh directory with nothing in it, apart from the home beside it.
@@ -176,6 +179,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
             "MISE_YES",
             "MISE_DISABLE_BACKENDS",
             "MISE_AUTO_INSTALL",
+            "MISE_MINIMUM_RELEASE_AGE",
             "MISE_USE_VERSIONS_HOST",
             "MISE_GITHUB_TOKEN",
             "MISE_GITHUB_GH_CLI_TOKENS",

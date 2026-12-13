@@ -1243,6 +1243,37 @@ const PRETTIER: &[&str] = &[
 ];
 
 #[test]
+fn a_mise_release_can_wait_or_be_proposed_from_the_same_listing() {
+    let dep = prettier_tool("3.0.0");
+    let mut versions = catalog(&["3.0.1"]);
+    versions.versions[0].published_at =
+        patchula_datasource::Published::parse("2026-10-15T11:00:00Z");
+    let now = instant("2026-10-15T12:00:00Z");
+    let evaluate = |cfg: &patchula_config::Config| {
+        Evaluator::new(cfg, Default::default())
+            .unwrap()
+            .evaluate_at(&dep, &versions, now)
+            .unwrap()
+    };
+    let held = evaluate(&config("defaults"));
+    assert!(held.updates.is_empty());
+    assert_eq!(held.held_back[0].eligible_at, "2026-10-16T11:00:00Z");
+
+    let path = "/repo/patchula.pkl";
+    let rule = r#"amends "PatchulaConfig.pkl"
+        rules {
+          new Rule {
+            select { packages { "npm:prettier" } }
+            apply { waitHours = 0 }
+          }
+        }"#;
+    let cfg = patchula_config::load_files(path, [(path.into(), rule.into())].into()).unwrap();
+    let immediate = evaluate(&cfg);
+    assert!(immediate.held_back.is_empty());
+    assert_eq!(immediate.updates[0].new_version.as_deref(), Some("3.0.1"));
+}
+
+#[test]
 fn a_stable_mise_pin_is_not_offered_a_prerelease_from_the_listing() {
     let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
     let proposals = eval

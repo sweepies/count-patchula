@@ -74,7 +74,8 @@ impl FetchedAt for Listing {
 }
 impl State for Listing {
     const NAMESPACE: &'static str = "mise-ls-remote";
-    const VERSION: u32 = 3;
+    // Earlier listings omitted releases younger than mise's default wait.
+    const VERSION: u32 = 4;
     type Scope = ListingScope;
 }
 
