@@ -2299,9 +2299,34 @@ async fn real_go_update_downloads_when_tidy_fails() {
         warnings.iter().any(|w| w.contains("go mod tidy failed")),
         "{warnings:?}"
     );
-    assert!(p.contents()["go.mod"].contains("v1.1.0"));
     assert!(
         p.contents()["go.sum"].contains(&format!("{GO_FIXTURE} v1.1.0 h1:")),
+        "{:?}",
+        p.contents().get("go.sum")
+    );
+}
+
+/// Real `go mod tidy` drops a require no package imports, which would lose
+/// the update; go.mod keeps what `go get` wrote, `go mod download` stands in
+/// and the run warns.
+#[tokio::test]
+async fn real_go_update_keeps_a_require_tidy_would_drop() {
+    let files = go_files("v1.0.0", &[]);
+    let (p, warnings) = real_go_update(files).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("would drop") && w.contains(GO_FIXTURE)),
+        "{warnings:?}"
+    );
+    assert!(
+        p.contents()["go.mod"].contains(&format!("require {GO_FIXTURE} v1.1.0")),
+        "{}",
+        p.contents()["go.mod"]
+    );
+    assert!(
+        p.contents()["go.sum"].contains(&format!("{GO_FIXTURE} v1.1.0/go.mod h1:")),
         "{:?}",
         p.contents().get("go.sum")
     );
@@ -9620,7 +9645,7 @@ async fn go_downloads_and_warns_when_tidy_fails() {
     });
     let temp = tempfile::tempdir().unwrap();
     let runner = test_runner(temp.path(), executor);
-    let mut snapshot = snapshot(&files);
+    let snapshot = snapshot(&files);
     let config = config();
     let mut plans = vec![refresh(&config, &snapshot).unwrap().unwrap()];
     let warnings = patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {}).await;

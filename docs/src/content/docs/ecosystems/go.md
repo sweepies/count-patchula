@@ -16,8 +16,10 @@ and corrects `// indirect` comments.
 
 Tidy loads every package of the module, tests included. It fails when one
 imports a package that is not committed, such as generated code a build step
-writes. Then the Count runs `go mod download` instead and the run warns that
-`go.sum` may keep checksums of the replaced versions.
+writes. It also drops a requirement no package imports, which would undo an
+update to it. In either case the Count keeps what `go get` wrote, runs
+`go mod download` instead and the run warns that `go.sum` is not tidied: it
+may keep checksums of the replaced versions.
 
 ## Replaced and local modules
 

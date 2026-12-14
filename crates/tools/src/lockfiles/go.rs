@@ -1,5 +1,5 @@
 //! `go.sum` through `go get` and `go mod tidy` (or `go mod download` where
-//! tidy fails), with Go from mise and credentials for Go and Git in
+//! tidy's result cannot stand), with Go from mise and credentials for Go and Git in
 //! `~/.netrc`, gone when the run finishes.
 use super::*;
 
@@ -45,8 +45,10 @@ impl Runner {
     /// moves with `go get`, then `go mod tidy` drops the checksums of the
     /// versions they replaced, which `go get` leaves behind. Where tidy
     /// fails, as it does when the module imports a package that is generated
-    /// but not committed, `go mod download` runs instead and the branch
-    /// warns that go.sum may keep stale lines.
+    /// but not committed, or would drop a require the update moves because
+    /// no package imports it, go.mod and go.sum go back to what `go get`
+    /// left, `go mod download` runs instead and the run warns that go.sum is
+    /// not tidied.
     pub(super) async fn go_locks(
         &self,
         context: context::Context<'_>,
@@ -74,41 +76,76 @@ impl Runner {
             env: &env,
             credentials: &credentials,
         };
-        let mut calls = Vec::new();
+        let go_call = |args: &[String]| {
+            let mut call = vec!["-C".to_string(), dir.clone()];
+            call.extend(args.iter().cloned());
+            call
+        };
+        let mut targets = Vec::new();
+        let mut gets = Vec::new();
         for job in jobs {
             if let Some(package) = job.package() {
-                calls.push(vec![
-                    "-C".into(),
-                    dir.clone(),
-                    "get".into(),
-                    format!("{package}@{}", job.target().ok_or("missing Go target")?),
-                ]);
+                let target = job.target().ok_or("missing Go target")?;
+                gets.push(go_call(&["get".into(), format!("{package}@{target}")]));
+                targets.push((package, target));
             }
         }
-        let tidy = calls.len();
-        calls.push(vec!["-C".into(), dir.clone(), "mod".into(), "tidy".into()]);
-        match self.go_calls(&run, &calls).await {
-            Ok(()) => Ok(()),
-            // Every `go get` finished; only tidy failed.
-            Err((step, error)) if step == tidy => {
-                let download = vec!["-C".into(), dir, "mod".into(), "download".into()];
-                self.go_calls(&run, &[download])
-                    .await
-                    .map_err(|(_, error)| error)?;
-                warnings.push(format!(
-                    "{}: go mod tidy failed, so go.sum may keep checksums of \
-                     versions the update replaced: {error}",
-                    context::join(context.directory, "go.mod"),
-                ));
-                Ok(())
+        self.go_calls(&run, &gets).await?;
+        // What `go get` left, for when tidy's result is not kept.
+        let files = ["go.mod", "go.sum"].map(|name| {
+            let path = cwd.join(name);
+            let text = std::fs::read_to_string(&path).ok();
+            (path, text)
+        });
+        let tidied = self
+            .go_calls(&run, &[go_call(&["mod".into(), "tidy".into()])])
+            .await;
+        let reason = match tidied {
+            Err(error) => format!("go mod tidy failed: {error}"),
+            Ok(()) => {
+                let text =
+                    std::fs::read_to_string(cwd.join("go.mod")).map_err(|e| e.to_string())?;
+                let dropped: Vec<_> = targets
+                    .iter()
+                    .filter(|(package, target)| !requires(&text, package, target))
+                    .map(|(package, _)| *package)
+                    .collect();
+                if dropped.is_empty() {
+                    return Ok(());
+                }
+                format!(
+                    "go mod tidy would drop {}, which no package imports",
+                    dropped.join(", ")
+                )
             }
-            Err((_, error)) => Err(error),
+        };
+        for (path, text) in &files {
+            match text {
+                Some(text) => std::fs::write(path, text),
+                None => std::fs::remove_file(path).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                }),
+            }
+            .map_err(|e| e.to_string())?;
         }
+        self.go_calls(&run, &[go_call(&["mod".into(), "download".into()])])
+            .await?;
+        warnings.push(format!(
+            "{}: {reason}, so go.sum is not tidied",
+            context::join(context.directory, "go.mod"),
+        ));
+        Ok(())
     }
 
-    /// Run `calls` in order. A failure carries the index of the call that
-    /// failed in the last attempt.
-    async fn go_calls(&self, run: &Go<'_>, calls: &[Vec<String>]) -> Result<(), (usize, Failure)> {
+    /// Run `calls` in order, each in the public partition first.
+    async fn go_calls(&self, run: &Go<'_>, calls: &[Vec<String>]) -> Result<(), Failure> {
+        if calls.is_empty() {
+            return Ok(());
+        }
         // What a Go run may fetch is bounded by GOPROXY, not
         // by file verdicts. In the `public` partition it is
         // `https://proxy.golang.org` alone — never `direct`,
@@ -134,7 +171,7 @@ impl Runner {
         }
         for (public, extra) in attempts {
             let mut failed = None;
-            for (step, args) in calls.iter().enumerate() {
+            for args in calls {
                 let mut env = run.env.to_vec();
                 env.extend(extra.iter().cloned());
                 let result = self
@@ -154,7 +191,7 @@ impl Runner {
                     )
                     .await;
                 if let Err(error) = result {
-                    failed = Some((step, error));
+                    failed = Some(error);
                     break;
                 }
             }
@@ -176,4 +213,15 @@ struct Go<'a> {
     go: &'a str,
     env: &'a [(String, String)],
     credentials: &'a credentials::Held,
+}
+
+/// Whether `go.mod` requires `module` at exactly `version`, on a `require`
+/// line or inside a `require` block.
+fn requires(go_mod: &str, module: &str, version: &str) -> bool {
+    go_mod.lines().any(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("require").unwrap_or(line);
+        let mut words = line.split_whitespace();
+        words.next() == Some(module) && words.next() == Some(version)
+    })
 }

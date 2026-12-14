@@ -136,7 +136,7 @@ See [GitHub Actions](/guide/github-actions/).
 ### Go modules are tidied {#go-mod-tidy}
 
 - **Renovate:** Runs `go mod tidy` only with `postUpdateOptions: ["gomodTidy"]`
-- **The Count:** Always runs `go mod tidy` after `go get`, and falls back to `go mod download` with a warning when tidy fails
+- **The Count:** Always runs `go mod tidy` after `go get`, and falls back to `go mod download` with a warning when tidy fails or would drop the updated requirement
 - **Why:** `go get` keeps the replaced version's `go.sum` lines, which fails CI that checks tidiness. See [go.sum](/ecosystems/go/#gosum)
 
 ### Template and test POMs are not build POMs {#maven-template-poms}
