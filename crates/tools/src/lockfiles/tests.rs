@@ -711,9 +711,7 @@ fn config_with(lockfiles: &str) -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            format!(
-                "amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; tidyGo = true; {lockfiles} }}\n"
-            ),
+            format!("amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; {lockfiles} }}\n"),
         )]),
     )
     .unwrap()
@@ -2190,6 +2188,123 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
             assert!(p.contents()["Cargo.lock"].contains("2.0.0"));
         }
     }
+}
+
+/// The fixture module's `go.mod` at `version`, imported by `main.go` with
+/// `imports`.
+fn go_files(version: &str, imports: &[&str]) -> BTreeMap<String, String> {
+    let imports: String = imports
+        .iter()
+        .map(|i| format!("import _ \"{i}\"\n"))
+        .collect();
+    BTreeMap::from([
+        (
+            "go.mod".into(),
+            format!("module example.com/fixture\n\ngo 1.22\n\nrequire {GO_FIXTURE} {version}\n"),
+        ),
+        ("go.sum".into(), "\n".into()),
+        (
+            "main.go".into(),
+            format!("package main\n{imports}func main() {{}}\n"),
+        ),
+    ])
+}
+
+/// Real Go moves the fixture module from v1.0.0 to v1.1.0 in `files`; the
+/// plan and the run's warnings.
+async fn real_go_update(files: BTreeMap<String, String>) -> (Plan, Vec<String>) {
+    let old = files["go.mod"].clone();
+    let new = old.replace("v1.0.0", "v1.1.0");
+    let executor = fixture(files.clone(), false, true);
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor);
+    let snapshot = snapshot(&files);
+    let config = config();
+    let p = refresh(&config, &snapshot).unwrap().unwrap();
+    let mut draft = Draft::from(p);
+    draft.lock_jobs_mut()[0].scope = Scope::Package {
+        package: GO_FIXTURE.into(),
+        current: Some("v1.0.0".into()),
+        target: Some("v1.1.0".into()),
+    };
+    let p = draft
+        .update()
+        .edit(
+            "go.mod",
+            new,
+            FileAction {
+                path: "go.mod".into(),
+                blob_sha: blob_sha(&old),
+                diff: String::new(),
+            },
+        )
+        .change(patchula_update::Change {
+            registry: None,
+            source: "go".parse().unwrap(),
+            package: GO_FIXTURE.into(),
+            file: "go.mod".into(),
+            current: "v1.0.0".into(),
+            current_version: None,
+            value: Some("v1.1.0".into()),
+            version: Some("v1.1.0".into()),
+            digest: None,
+            kind: patchula_words::Update::Minor,
+            merge: false,
+            labels: Vec::new(),
+            release_notes: false,
+            body_notes: Vec::new(),
+            advisories: Vec::new(),
+            image: None,
+            via: Vec::new(),
+        })
+        .build();
+    let mut plans = vec![p];
+    let warnings = patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {}).await;
+    (plans.pop().unwrap(), warnings)
+}
+
+/// `go get` keeps the replaced version's go.sum lines; the tidy after it
+/// drops them, so the result passes `go mod tidy -diff`.
+#[tokio::test]
+async fn real_go_update_drops_the_replaced_versions_sums() {
+    // Real sums for v1.0.0 from a refresh of the untouched module.
+    let mut files = go_files("v1.0.0", &[GO_FIXTURE]);
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
+    let runner_dir = tempfile::tempdir().unwrap();
+    let runner = test_runner(runner_dir.path(), fixture(files.clone(), false, true));
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    let sums = p.contents()["go.sum"].clone();
+    assert!(sums.contains(&format!("{GO_FIXTURE} v1.0.0 h1:")), "{sums}");
+    files.insert("go.sum".into(), sums);
+
+    let (p, warnings) = real_go_update(files).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let sums = &p.contents()["go.sum"];
+    assert!(sums.contains(&format!("{GO_FIXTURE} v1.1.0 h1:")), "{sums}");
+    assert!(!sums.contains("v1.0.0"), "{sums}");
+}
+
+/// A module importing a package that is not committed fails real
+/// `go mod tidy`; `go mod download` stands in and the run warns.
+#[tokio::test]
+async fn real_go_update_downloads_when_tidy_fails() {
+    let files = go_files("v1.0.0", &[GO_FIXTURE, "example.com/fixture/gen"]);
+    let (p, warnings) = real_go_update(files).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(
+        warnings.iter().any(|w| w.contains("go mod tidy failed")),
+        "{warnings:?}"
+    );
+    assert!(p.contents()["go.mod"].contains("v1.1.0"));
+    assert!(
+        p.contents()["go.sum"].contains(&format!("{GO_FIXTURE} v1.1.0 h1:")),
+        "{:?}",
+        p.contents().get("go.sum")
+    );
 }
 
 /// Stands in for cargo as `cargo update` behaves when a crate crosses a
@@ -9416,10 +9531,10 @@ async fn packages_lock_json_is_refused_without_running_dotnet() {
     }
 }
 
-/// Go runs `go mod download` unless asked to tidy, and GOPRIVATE plus a
-/// `.netrc` carry the credentials of basic entries to the tool.
+/// Go tidies the module, and GOPRIVATE plus a `.netrc` carry the credentials
+/// of basic entries to the tool.
 #[tokio::test]
-async fn go_gets_private_hosts_through_netrc_and_downloads() {
+async fn go_gets_private_hosts_through_netrc_and_tidies() {
     let files = BTreeMap::from([
         ("go.mod".into(), "module acme.dev/x\n\ngo 1.21\n".into()),
         ("go.sum".into(), "sums\n".into()),
@@ -9441,7 +9556,7 @@ async fn go_gets_private_hosts_through_netrc_and_downloads() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true; tidyGo = false; }".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true; }".into(),
         )]),
     )
     .unwrap();
@@ -9461,9 +9576,69 @@ async fn go_gets_private_hosts_through_netrc_and_downloads() {
     assert!(
         calls
             .iter()
-            .any(|args| args.windows(2).any(|w| w == ["mod", "download"])),
+            .any(|args| args.windows(2).any(|w| w == ["mod", "tidy"])),
         "{calls:?}"
     );
+}
+
+/// Go as the fixture runs it, except that `go mod tidy` fails as it does
+/// when the module imports a package that is not committed.
+struct UntidyGo {
+    inner: Arc<Fixture>,
+}
+impl Executor for UntidyGo {
+    fn run(
+        &self,
+        spec: CommandSpec,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
+        if spec.args.windows(2).any(|w| w == ["mod", "tidy"]) {
+            self.inner.calls.lock().unwrap().push(spec.args);
+            return Box::pin(async {
+                Err(Failure::Exited {
+                    status: "exit status: 1".into(),
+                    stdout: String::new(),
+                    stderr: "no required module provides package acme.dev/x/gen".into(),
+                })
+            });
+        }
+        self.inner.run(spec)
+    }
+}
+
+/// A failed `go mod tidy` falls back to `go mod download` and the run warns
+/// that go.sum may keep stale lines, rather than failing the branch.
+#[tokio::test]
+async fn go_downloads_and_warns_when_tidy_fails() {
+    let files = BTreeMap::from([
+        ("go.mod".into(), "module acme.dev/x\n\ngo 1.21\n".into()),
+        ("go.sum".into(), "sums\n".into()),
+    ]);
+    let inner = fixture(files.clone(), false, false);
+    let executor = Arc::new(UntidyGo {
+        inner: inner.clone(),
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor);
+    let mut snapshot = snapshot(&files);
+    let config = config();
+    let mut plans = vec![refresh(&config, &snapshot).unwrap().unwrap()];
+    let warnings = patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {}).await;
+    let p = &plans[0];
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("go mod tidy failed") && w.contains("acme.dev/x/gen")),
+        "{warnings:?}"
+    );
+    let calls = inner.calls.lock().unwrap();
+    let step = |words: [&str; 2]| {
+        calls
+            .iter()
+            .position(|args| args.windows(2).any(|w| w == words))
+    };
+    let (tidy, download) = (step(["mod", "tidy"]), step(["mod", "download"]));
+    assert!(tidy.is_some() && download > tidy, "{tidy:?} {download:?}");
 }
 
 /// A directory-scope cargo job refreshes the whole workspace lockfile.

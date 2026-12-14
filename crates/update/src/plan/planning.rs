@@ -29,9 +29,7 @@ fn config_with(lockfiles: &str) -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            format!(
-                "amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; tidyGo = true; {lockfiles} }}\n"
-            ),
+            format!("amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; {lockfiles} }}\n"),
         )]),
     )
     .unwrap()
@@ -1670,7 +1668,7 @@ fn a_batched_minor_waits_as_a_minor_not_the_strictest_kind() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true; tidyGo = true }\nrules { new Rule { select { updates { \"major\" } } apply { waitHours = 720 } } }\n"
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nrules { new Rule { select { updates { \"major\" } } apply { waitHours = 720 } } }\n"
                 .into(),
         )]),
     )
@@ -3054,7 +3052,7 @@ fn broken_current_rule() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true; tidyGo = true }\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
                 .into(),
         )]),
     )

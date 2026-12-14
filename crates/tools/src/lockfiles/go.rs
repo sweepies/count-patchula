@@ -1,6 +1,6 @@
-//! `go.sum` through `go get`/`go mod tidy` (or `go mod download`), with Go
-//! from mise and credentials for Go and Git in `~/.netrc`, gone when the
-//! run finishes.
+//! `go.sum` through `go get` and `go mod tidy` (or `go mod download` where
+//! tidy fails), with Go from mise and credentials for Go and Git in
+//! `~/.netrc`, gone when the run finishes.
 use super::*;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
@@ -42,13 +42,19 @@ pub(super) fn go_version(cwd: &Path, pinned: &str) -> Result<String, String> {
 
 impl Runner {
     /// Regenerate the go.sum of one directory: each targeted job's module
-    /// moves with `go get`, then the module graph is tidied or downloaded.
+    /// moves with `go get`, then `go mod tidy` drops the checksums of the
+    /// versions they replaced, which `go get` leaves behind. Where tidy
+    /// fails, as it does when the module imports a package that is generated
+    /// but not committed, `go mod download` runs instead and the branch
+    /// warns that go.sum may keep stale lines.
     pub(super) async fn go_locks(
         &self,
         context: context::Context<'_>,
         jobs: &[&Job],
+        warnings: &mut Vec<String>,
     ) -> Result<(), Failure> {
         let cwd = context.cwd();
+        let dir = cwd.to_string_lossy().into_owned();
         let go = go_version(&cwd, &context.version("go")?)?;
         // Credentials for Go and Git in `~/.netrc`, gone when Go
         // finishes, and their hosts private to Go.
@@ -62,27 +68,47 @@ impl Runner {
         if !hosts.is_empty() {
             env.push(("GOPRIVATE".to_string(), hosts.join(",")));
         }
+        let run = Go {
+            context: &context,
+            go: &go,
+            env: &env,
+            credentials: &credentials,
+        };
         let mut calls = Vec::new();
         for job in jobs {
             if let Some(package) = job.package() {
                 calls.push(vec![
                     "-C".into(),
-                    cwd.to_string_lossy().into_owned(),
+                    dir.clone(),
                     "get".into(),
                     format!("{package}@{}", job.target().ok_or("missing Go target")?),
                 ]);
             }
         }
-        calls.push(vec![
-            "-C".into(),
-            cwd.to_string_lossy().into_owned(),
-            "mod".into(),
-            if context.config.lockfiles.tidy_go {
-                "tidy".into()
-            } else {
-                "download".into()
-            },
-        ]);
+        let tidy = calls.len();
+        calls.push(vec!["-C".into(), dir.clone(), "mod".into(), "tidy".into()]);
+        match self.go_calls(&run, &calls).await {
+            Ok(()) => Ok(()),
+            // Every `go get` finished; only tidy failed.
+            Err((step, error)) if step == tidy => {
+                let download = vec!["-C".into(), dir, "mod".into(), "download".into()];
+                self.go_calls(&run, &[download])
+                    .await
+                    .map_err(|(_, error)| error)?;
+                warnings.push(format!(
+                    "{}: go mod tidy failed, so go.sum may keep checksums of \
+                     versions the update replaced: {error}",
+                    context::join(context.directory, "go.mod"),
+                ));
+                Ok(())
+            }
+            Err((_, error)) => Err(error),
+        }
+    }
+
+    /// Run `calls` in order. A failure carries the index of the call that
+    /// failed in the last attempt.
+    async fn go_calls(&self, run: &Go<'_>, calls: &[Vec<String>]) -> Result<(), (usize, Failure)> {
         // What a Go run may fetch is bounded by GOPROXY, not
         // by file verdicts. In the `public` partition it is
         // `https://proxy.golang.org` alone — never `direct`,
@@ -97,7 +123,7 @@ impl Runner {
         // working. A credentialed run goes straight to its
         // credential partition with that environment.
         let mut attempts = vec![(false, Vec::new())];
-        if credentials.scopes().is_empty() {
+        if run.credentials.scopes().is_empty() {
             attempts.insert(
                 0,
                 (
@@ -108,19 +134,19 @@ impl Runner {
         }
         for (public, extra) in attempts {
             let mut failed = None;
-            for args in &calls {
-                let mut run_env = env.clone();
-                run_env.extend(extra.iter().cloned());
+            for (step, args) in calls.iter().enumerate() {
+                let mut env = run.env.to_vec();
+                env.extend(extra.iter().cloned());
                 let result = self
                     .tool(
-                        context.driver,
+                        run.context.driver,
                         Invocation {
                             descriptor: &DESCRIPTOR,
-                            tools: vec![("go".into(), go.clone())],
+                            tools: vec![("go".into(), run.go.into())],
                             bin: caches::Bin::Go,
                             cwd: None,
-                            env: run_env,
-                            held: credentials.clone(),
+                            env,
+                            held: run.credentials.clone(),
                             refused: None,
                             public,
                             args: args.clone(),
@@ -128,7 +154,7 @@ impl Runner {
                     )
                     .await;
                 if let Err(error) = result {
-                    failed = Some(error);
+                    failed = Some((step, error));
                     break;
                 }
             }
@@ -142,4 +168,12 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+/// What every Go call of one directory shares.
+struct Go<'a> {
+    context: &'a context::Context<'a>,
+    go: &'a str,
+    env: &'a [(String, String)],
+    credentials: &'a credentials::Held,
 }

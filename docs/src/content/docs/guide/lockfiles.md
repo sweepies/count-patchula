@@ -18,7 +18,7 @@ without a manifest edit.
 | `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile` |
 | `bun.lock` | Bun | `bun install --lockfile-only --ignore-scripts` |
 | `Cargo.lock` | Cargo | `cargo update -p <crate>@<old> --precise <target>` |
-| `go.sum` | Go | `go get <module>@<target>`, then `go mod download` or `go mod tidy` |
+| `go.sum` | Go | `go get <module>@<target>`, then `go mod tidy`; see [Go](/ecosystems/go/#gosum) |
 | `.terraform.lock.hcl` | Terraform | `terraform providers lock` |
 | `uv.lock` | uv | `uv lock --no-build --upgrade-package <package>`, or `<package>==<target>` for a [lockfile-only update](#in-range-updates) |
 | `poetry.lock` | none | not regenerated; see [what is refused](/troubleshooting/lockfiles/#what-is-refused) |

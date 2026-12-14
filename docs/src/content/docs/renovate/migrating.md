@@ -60,7 +60,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `rebaseWhen` | `prs { rebase = "conflicts" \| "behind" }` |
 | `dependencyDashboard` | `prs { dashboard = false }` turns off the dashboard, which is on by default |
 | `lockFileMaintenance` | `lockfiles { refresh = true }` |
-| `postUpdateOptions: ["gomodTidy"]` | `lockfiles { tidyGo = true }` |
+| `postUpdateOptions: ["gomodTidy"]` | nothing: the Count [always tidies](/ecosystems/go/#gosum) |
 | `customManagers` (regex) | `extractors` |
 | `regexManagers` capture `depName` | capture `dependency` |
 | `currentValue` | `current` |

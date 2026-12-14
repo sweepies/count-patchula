@@ -413,7 +413,7 @@ impl Runner {
                     )
                     .await?;
                 }
-                Ecosystem::Go => self.go_locks(context, &jobs).await?,
+                Ecosystem::Go => self.go_locks(context, &jobs, &mut warnings).await?,
                 Ecosystem::Terraform => self.terraform_lock(context).await?,
                 Ecosystem::Mise => sidecars.extend(self.mise_lock(context, &jobs).await?),
                 Ecosystem::Python => self.python_locks(context, &jobs).await?,
