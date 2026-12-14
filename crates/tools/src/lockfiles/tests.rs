@@ -8894,7 +8894,9 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
         );
     }
     // A failing `public` run is retried in the installation partition
-    // with GOPROXY unset, so repositories with internal modules work.
+    // with GOPROXY unset, so repositories with internal modules work. Tidy
+    // fails in both, and so does the `go mod download` that stands in for
+    // it: each runs public first, then in the installation partition.
     let executor = fixture(files.clone(), true, false);
     let temp = tempfile::tempdir().unwrap();
     let runner = Runner::new(temp.path().join("cache"), "x").with_executor(executor.clone());
@@ -8904,28 +8906,27 @@ async fn go_fetches_only_through_the_proxy_in_the_public_partition() {
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
     let root = temp.path().join("cache/tool-caches");
     let envs = go_envs(&executor);
-    assert!(envs.len() >= 2, "{envs:?}");
-    assert_eq!(
-        envs[0][goproxy],
-        std::ffi::OsString::from("https://proxy.golang.org"),
-        "{:?}",
-        envs[0]
-    );
-    assert!(
-        gomodcache(&envs[0]).starts_with(&root.join("public").to_string_lossy().into_owned()),
-        "{:?}",
-        envs[0]
-    );
-    for env in &envs[1..] {
-        assert!(!env.contains_key(goproxy), "{env:?}");
+    assert_eq!(envs.len(), 4, "{envs:?}");
+    for pair in envs.chunks(2) {
+        let (public, installation) = (&pair[0], &pair[1]);
+        assert_eq!(
+            public[goproxy],
+            std::ffi::OsString::from("https://proxy.golang.org"),
+            "{public:?}"
+        );
         assert!(
-            gomodcache(env).starts_with(
+            gomodcache(public).starts_with(&root.join("public").to_string_lossy().into_owned()),
+            "{public:?}"
+        );
+        assert!(!installation.contains_key(goproxy), "{installation:?}");
+        assert!(
+            gomodcache(installation).starts_with(
                 &root
                     .join("installation-local")
                     .to_string_lossy()
                     .into_owned()
             ),
-            "{env:?}"
+            "{installation:?}"
         );
     }
 }
