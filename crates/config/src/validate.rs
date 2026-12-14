@@ -189,6 +189,21 @@ impl Config {
                 if !extractor.source.contains('{') && extractor.source.parse::<Source>().is_err() {
                     return fail(&field, format!("unknown datasource {:?}", extractor.source));
                 }
+                if capture
+                    .capture_names()
+                    .flatten()
+                    .any(|name| name == "digest")
+                    && !extractor.source.contains('{')
+                    && !matches!(
+                        extractor.source.parse::<Source>(),
+                        Ok(Source::Docker | Source::Oci)
+                    )
+                {
+                    return fail(
+                        &field,
+                        "a `digest` capture needs the docker or oci datasource",
+                    );
+                }
                 if !extractor.scheme.contains('{') && extractor.scheme.parse::<Scheme>().is_err() {
                     return fail(
                         &field,

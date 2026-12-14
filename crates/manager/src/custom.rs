@@ -48,18 +48,52 @@ pub(super) fn extract(
                 )?))
                 .map_err(|e| e.to_string())?;
                 let package = template(&extractor.package, &captures)?;
+                // A `digest` capture that takes part pins the image: the
+                // tag and digest move together, and the digest policy for
+                // images applies. An empty one takes no part.
+                let digest = captures.name("digest").filter(|d| !d.is_empty());
+                let (form, kind) = match digest {
+                    Some(digest) => {
+                        if !matches!(source, Source::Docker | Source::Oci) {
+                            return Err(format!(
+                                "a `digest` capture needs the docker or oci datasource, not {source}"
+                            ));
+                        }
+                        if !crate::edit::content_digest(digest.as_str()) {
+                            return Err(format!(
+                                "the `digest` capture {:?} is not a sha256 or sha512 content digest",
+                                digest.as_str()
+                            ));
+                        }
+                        if digest.start() < current.end() && current.start() < digest.end() {
+                            return Err("the `digest` capture overlaps `current`".into());
+                        }
+                        (
+                            EditForm::Image {
+                                syntax: Syntax::Text,
+                                digest: DigestField::Span {
+                                    start: digest.start(),
+                                    end: digest.end(),
+                                },
+                                comment: false,
+                            },
+                            DependencyKind::ContainerImage,
+                        )
+                    }
+                    None => (EditForm::Scalar(Syntax::Text), DependencyKind::Production),
+                };
                 out.push(Dependency {
                     cooldown: None,
                     manager: Manager::Regex,
                     file: path.into(),
                     location: Location::new(text, current.start(), current.end(), String::new()),
-                    form: EditForm::Scalar(Syntax::Text),
+                    form,
                     name: template(&extractor.dependency, &captures)?,
                     package: package.clone(),
-                    kind: DependencyKind::Production,
+                    kind,
                     current: current.as_str().into(),
                     resolved: None,
-                    digest: None,
+                    digest: digest.map(|d| d.as_str().into()),
                     source,
                     scheme,
                     extract: extractor.extract.as_ref().map(|r| r.as_str().to_owned()),
@@ -100,8 +134,15 @@ pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
 pub(crate) struct Descriptor;
 
 impl crate::Ecosystem for Descriptor {
-    fn proposing(&self, _dep: &Dependency) -> Proposing {
-        Proposing::BASE
+    fn proposing(&self, dep: &Dependency) -> Proposing {
+        Proposing {
+            pin: Pin {
+                // An image whose `digest` was captured.
+                needs_digest: matches!(dep.form, EditForm::Image { .. }),
+                ..Proposing::BASE.pin
+            },
+            ..Proposing::BASE
+        }
     }
     fn selected(&self, config: &Config, path: &str) -> bool {
         config.extractors.iter().any(|e| e.paths.matches(path))

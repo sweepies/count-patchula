@@ -186,6 +186,12 @@ class FileSet {
 }
 
 /// Regex captures use Rust regex syntax: (?<current>...), (?<dependency>...).
+/// An optional (?<digest>sha256:...) capture pins a docker or oci image: an
+/// update moves the tag and the digest together, under `imageDigests` and the
+/// `digest` rule option.
+/// An optional (?<digest>sha256:...) capture pins a docker or oci image: an
+/// update moves the tag and the digest together, under `imageDigests` and the
+/// `digest` rule option.
 /// Templates substitute {capture} only; no expressions or executable helpers.
 class Extractor {
   note: String = ""

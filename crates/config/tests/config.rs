@@ -272,6 +272,10 @@ fn invalid_values_have_actionable_diagnostics() {
             "take a registry",
         ),
         (
+            "extractors = new Listing { new Extractor { paths = new Listing { \"*.txt\" }; patterns = new Listing { \"(?<current>\\\\S+)@(?<digest>\\\\S+)\" }; source = \"npm\"; dependency = \"x\"; package = \"x\" } }",
+            "docker or oci",
+        ),
+        (
             "security { imagePlatforms = new Listing {} }",
             "at least one platform",
         ),

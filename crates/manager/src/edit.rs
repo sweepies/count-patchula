@@ -184,6 +184,14 @@ fn plain_yaml(target: &str) -> bool {
     !YAML_1_1.is_match(target)
 }
 
+/// Whether `digest` is a `sha256:` or `sha512:` content digest.
+pub(crate) fn content_digest(digest: &str) -> bool {
+    digest.split_once(':').is_some_and(|(algorithm, hash)| {
+        matches!((algorithm, hash.len()), ("sha256", 64) | ("sha512", 128))
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
 fn image_edits(
     dep: &Dependency,
     text: &str,
@@ -205,12 +213,7 @@ fn image_edits(
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        || digest.is_some_and(|d| {
-            d.split_once(':').is_none_or(|(algorithm, hash)| {
-                !matches!((algorithm, hash.len()), ("sha256", 64) | ("sha512", 128))
-                    || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-        })
+        || digest.is_some_and(|d| !content_digest(d))
     {
         return Err("invalid image tag or content digest".into());
     }
@@ -349,6 +352,24 @@ fn image_edits(
                 });
             }
             return Ok(out);
+        }
+        value.into()
+    } else if let DigestField::Span { start, end } = *field {
+        // The tag and the digest a custom extractor captured, each edited in
+        // its own place.
+        if current != dep.current {
+            return Err("image tag location mismatch".into());
+        }
+        let old = text.get(start..end).ok_or("invalid digest range")?;
+        if Some(old) != dep.digest.as_deref() {
+            return Err("image digest location mismatch".into());
+        }
+        if let Some(digest) = digest {
+            out.push(Edit {
+                start,
+                end,
+                replacement: digest.into(),
+            });
         }
         value.into()
     } else if *field == DigestField::Tag {

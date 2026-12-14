@@ -218,6 +218,9 @@ pub enum DigestField {
     /// After the tag in the located value, which holds the tag alone:
     /// `1.27.0@sha256:…`.
     Tag,
+    /// At this byte range of the file, apart from the tag: a custom
+    /// extractor's `digest` capture.
+    Span { start: usize, end: usize },
     /// In the sibling field of the tag at this pointer, filled or replaced
     /// only when it is there.
     Existing(String),
