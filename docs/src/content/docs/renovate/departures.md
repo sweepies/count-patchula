@@ -133,6 +133,12 @@ See [GitHub Actions](/guide/github-actions/).
 - **The Count:** Every explicit `go.mod` requirement is maintained, indirect ones included
 - **Why:** A security fix should not wait for a direct dependency to move
 
+### Go modules are tidied {#go-mod-tidy}
+
+- **Renovate:** Runs `go mod tidy` only with `postUpdateOptions: ["gomodTidy"]`
+- **The Count:** Always runs `go mod tidy` after `go get`, and falls back to `go mod download` with a warning when tidy fails or would drop the updated requirement
+- **Why:** `go get` keeps the replaced version's `go.sum` lines, which fails CI that checks tidiness. See [go.sum](/ecosystems/go/#gosum)
+
 ### Template and test POMs are not build POMs {#maven-template-poms}
 
 - **Renovate:** Reads every `pom.xml` its patterns match, including archetype templates under `src/main/resources/` and Maven Invoker tests under `src/it/`; `config:recommended` leaves out only paths with a `test` or `tests` folder

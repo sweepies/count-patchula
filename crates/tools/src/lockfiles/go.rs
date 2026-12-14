@@ -1,6 +1,6 @@
-//! `go.sum` through `go get`/`go mod tidy` (or `go mod download`), with Go
-//! from mise and credentials for Go and Git in `~/.netrc`, gone when the
-//! run finishes.
+//! `go.sum` through `go get` and `go mod tidy` (or `go mod download` where
+//! tidy's result cannot stand), with Go from mise and credentials for Go and Git in
+//! `~/.netrc`, gone when the run finishes.
 use super::*;
 
 pub(super) static DESCRIPTOR: Tool = Tool {
@@ -42,13 +42,21 @@ pub(super) fn go_version(cwd: &Path, pinned: &str) -> Result<String, String> {
 
 impl Runner {
     /// Regenerate the go.sum of one directory: each targeted job's module
-    /// moves with `go get`, then the module graph is tidied or downloaded.
+    /// moves with `go get`, then `go mod tidy` drops the checksums of the
+    /// versions they replaced, which `go get` leaves behind. Where tidy
+    /// fails, as it does when the module imports a package that is generated
+    /// but not committed, or would drop a require the update moves because
+    /// no package imports it, go.mod and go.sum go back to what `go get`
+    /// left, `go mod download` runs instead and the run warns that go.sum is
+    /// not tidied.
     pub(super) async fn go_locks(
         &self,
         context: context::Context<'_>,
         jobs: &[&Job],
+        warnings: &mut Vec<String>,
     ) -> Result<(), Failure> {
         let cwd = context.cwd();
+        let dir = cwd.to_string_lossy().into_owned();
         let go = go_version(&cwd, &context.version("go")?)?;
         // Credentials for Go and Git in `~/.netrc`, gone when Go
         // finishes, and their hosts private to Go.
@@ -62,27 +70,82 @@ impl Runner {
         if !hosts.is_empty() {
             env.push(("GOPRIVATE".to_string(), hosts.join(",")));
         }
-        let mut calls = Vec::new();
+        let run = Go {
+            context: &context,
+            go: &go,
+            env: &env,
+            credentials: &credentials,
+        };
+        let go_call = |args: &[String]| {
+            let mut call = vec!["-C".to_string(), dir.clone()];
+            call.extend(args.iter().cloned());
+            call
+        };
+        let mut targets = Vec::new();
+        let mut gets = Vec::new();
         for job in jobs {
             if let Some(package) = job.package() {
-                calls.push(vec![
-                    "-C".into(),
-                    cwd.to_string_lossy().into_owned(),
-                    "get".into(),
-                    format!("{package}@{}", job.target().ok_or("missing Go target")?),
-                ]);
+                let target = job.target().ok_or("missing Go target")?;
+                gets.push(go_call(&["get".into(), format!("{package}@{target}")]));
+                targets.push((package, target));
             }
         }
-        calls.push(vec![
-            "-C".into(),
-            cwd.to_string_lossy().into_owned(),
-            "mod".into(),
-            if context.config.lockfiles.tidy_go {
-                "tidy".into()
-            } else {
-                "download".into()
-            },
-        ]);
+        self.go_calls(&run, &gets).await?;
+        // What `go get` left, for when tidy's result is not kept.
+        let files = ["go.mod", "go.sum"].map(|name| {
+            let path = cwd.join(name);
+            let text = std::fs::read_to_string(&path).ok();
+            (path, text)
+        });
+        let tidied = self
+            .go_calls(&run, &[go_call(&["mod".into(), "tidy".into()])])
+            .await;
+        let reason = match tidied {
+            Err(error) => format!("go mod tidy failed: {error}"),
+            Ok(()) => {
+                let text =
+                    std::fs::read_to_string(cwd.join("go.mod")).map_err(|e| e.to_string())?;
+                let dropped: Vec<_> = targets
+                    .iter()
+                    .filter(|(package, target)| !requires(&text, package, target))
+                    .map(|(package, _)| *package)
+                    .collect();
+                if dropped.is_empty() {
+                    return Ok(());
+                }
+                format!(
+                    "go mod tidy would drop {}, which no package imports",
+                    dropped.join(", ")
+                )
+            }
+        };
+        for (path, text) in &files {
+            match text {
+                Some(text) => std::fs::write(path, text),
+                None => std::fs::remove_file(path).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                }),
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        self.go_calls(&run, &[go_call(&["mod".into(), "download".into()])])
+            .await?;
+        warnings.push(format!(
+            "{}: {reason}, so go.sum is not tidied",
+            context::join(context.directory, "go.mod"),
+        ));
+        Ok(())
+    }
+
+    /// Run `calls` in order, each in the public partition first.
+    async fn go_calls(&self, run: &Go<'_>, calls: &[Vec<String>]) -> Result<(), Failure> {
+        if calls.is_empty() {
+            return Ok(());
+        }
         // What a Go run may fetch is bounded by GOPROXY, not
         // by file verdicts. In the `public` partition it is
         // `https://proxy.golang.org` alone — never `direct`,
@@ -97,7 +160,7 @@ impl Runner {
         // working. A credentialed run goes straight to its
         // credential partition with that environment.
         let mut attempts = vec![(false, Vec::new())];
-        if credentials.scopes().is_empty() {
+        if run.credentials.scopes().is_empty() {
             attempts.insert(
                 0,
                 (
@@ -108,19 +171,19 @@ impl Runner {
         }
         for (public, extra) in attempts {
             let mut failed = None;
-            for args in &calls {
-                let mut run_env = env.clone();
-                run_env.extend(extra.iter().cloned());
+            for args in calls {
+                let mut env = run.env.to_vec();
+                env.extend(extra.iter().cloned());
                 let result = self
                     .tool(
-                        context.driver,
+                        run.context.driver,
                         Invocation {
                             descriptor: &DESCRIPTOR,
-                            tools: vec![("go".into(), go.clone())],
+                            tools: vec![("go".into(), run.go.into())],
                             bin: caches::Bin::Go,
                             cwd: None,
-                            env: run_env,
-                            held: credentials.clone(),
+                            env,
+                            held: run.credentials.clone(),
                             refused: None,
                             public,
                             args: args.clone(),
@@ -142,4 +205,23 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+/// What every Go call of one directory shares.
+struct Go<'a> {
+    context: &'a context::Context<'a>,
+    go: &'a str,
+    env: &'a [(String, String)],
+    credentials: &'a credentials::Held,
+}
+
+/// Whether `go.mod` requires `module` at exactly `version`, on a `require`
+/// line or inside a `require` block.
+fn requires(go_mod: &str, module: &str, version: &str) -> bool {
+    go_mod.lines().any(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("require").unwrap_or(line);
+        let mut words = line.split_whitespace();
+        words.next() == Some(module) && words.next() == Some(version)
+    })
 }

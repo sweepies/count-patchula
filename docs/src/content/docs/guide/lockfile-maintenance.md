@@ -34,6 +34,4 @@ An [unsupported lock](/troubleshooting/lockfiles/#what-is-refused) can hold main
 - **mise** refreshes [declared entries](/guide/mise/#lockfile-maintenance)
   and preserves entries it cannot reproduce.
 
-For Go updates, `tidyGo = true` substitutes `go mod tidy` for `go mod download`.
-
 See [the tool for each lockfile](/guide/lockfiles/#tools-by-lockfile) and [diagnose a failed refresh](/troubleshooting/lockfiles/).

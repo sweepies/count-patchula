@@ -147,6 +147,5 @@ pub struct Lockfiles {
     pub refresh: bool,
     pub wait_hours: u32,
     pub group: String,
-    pub tidy_go: bool,
     pub npm_engine: NpmEngine,
 }
