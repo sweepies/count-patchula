@@ -467,7 +467,8 @@ impl Evaluator {
         dep.proposing().pin.commit
             && dep.source == Source::ForgeTags
             && !unnamed_pin(dep)
-            && Ecosystem::Loose.parse(ref_version(dep)).is_ok()
+            // An action's ref may be a branch; a captured tag is a tag.
+            && (!dep.proposing().pin.comment || Ecosystem::Loose.parse(ref_version(dep)).is_ok())
             && self.digest_policy_applies(dep)
     }
     /// The policy for one update of `dep`: defaults, then rules, then the
