@@ -466,7 +466,7 @@ impl Evaluator {
     pub fn needs_forge_catalog(&self, dep: &Dependency) -> bool {
         dep.proposing().pin.commit
             && dep.source == Source::ForgeTags
-            && !(dep.digest.is_some() && dep.resolved.is_none())
+            && !unnamed_pin(dep)
             && Ecosystem::Loose.parse(ref_version(dep)).is_ok()
             && self.digest_policy_applies(dep)
     }
@@ -493,10 +493,15 @@ impl Evaluator {
     fn ruled(&self, dep: &Dependency, update: Update) -> Result<Effective<'_>> {
         let mut effective = Effective {
             policy: self.config.defaults.clone(),
+            // A custom extractor's captured digest follows the switch for
+            // its kind of digest: an image's, or a git tag's commit.
             digest: if matches!(
                 dep.kind,
                 DependencyKind::ContainerImage | DependencyKind::Chart
-            ) {
+            ) || (matches!(dep.form, patchula_manager::EditForm::Captured { .. })
+                && patchula_config::captured_digest(dep.source)
+                    == Some(patchula_config::CapturedDigest::Content))
+            {
                 self.config.defaults.image_digests
             } else {
                 self.config.defaults.action_digests
@@ -605,7 +610,8 @@ impl Evaluator {
     /// are on for it: `Digest` when the dependency already pins one, `Pin`
     /// otherwise.
     fn digest_effective(&self, dep: &Dependency) -> Result<Option<(Update, Effective<'_>)>> {
-        if self.pin_suppressed(dep) {
+        // Only a dependency whose declaration takes a digest gets one.
+        if !dep.proposing().pin.needs_digest || self.pin_suppressed(dep) {
             return Ok(None);
         }
         let update = if dep.digest.is_some() {
@@ -656,7 +662,7 @@ impl Evaluator {
         let Some(mut proposal) = self.digest_proposal(dep, new_digest)? else {
             return Ok(None);
         };
-        if dep.proposing().pin.commit
+        if dep.proposing().pin.comment
             && let Some(catalog) = catalog
         {
             // The digest is the tag's the pin is named by, which may not be
@@ -909,7 +915,7 @@ impl Evaluator {
         // A commit pin is evaluated as the tag its commit carries, within
         // the tag family the pin's releases are tagged in (`pins::name`);
         // the edit writes its version comment.
-        if proposing.pin.commit && dep.digest.is_some() {
+        if proposing.pin.comment && dep.digest.is_some() {
             return match pins::name(dep, catalog)? {
                 Some(named) => self.evaluate_named(dep, &named, catalog, now, overrides, fixes),
                 None => Ok(Evaluation {
@@ -1312,14 +1318,31 @@ fn candidate_order(
 fn ref_version(dep: &Dependency) -> &str {
     let current = dep.resolved.as_deref().unwrap_or(&dep.current);
     match current.rsplit_once('/') {
-        Some((_, version)) if dep.digest.is_some() => version,
+        Some((_, version)) if dep.proposing().pin.comment && dep.digest.is_some() => version,
         _ => current,
     }
 }
 /// A commit pin with no version comment: which release it is can only be
 /// read from the tags pointing at its commit.
 pub fn unnamed_pin(dep: &Dependency) -> bool {
-    dep.proposing().pin.commit && dep.digest.is_some() && dep.resolved.is_none()
+    dep.proposing().pin.comment && dep.digest.is_some() && dep.resolved.is_none()
+}
+/// The ref whose digest `proposal` writes: the tag the declaration will
+/// hold. A custom extractor writes its proposal's value verbatim, which an
+/// `extract` pattern may spell apart from the version; an action reads the
+/// full version a shorter tag (`v5`) floats to; an image manager writes the
+/// version as its tag.
+pub fn digest_ref<'a>(dep: &Dependency, proposal: &'a Proposal) -> Option<&'a str> {
+    if matches!(dep.form, patchula_manager::EditForm::Captured { .. }) {
+        proposal.new_value.as_deref()
+    } else if dep.proposing().pin.commit {
+        proposal
+            .new_version
+            .as_deref()
+            .or(proposal.new_value.as_deref())
+    } else {
+        proposal.new_version.as_deref()
+    }
 }
 /// The tag an unnamed commit pin stands for, of the version tags pointing
 /// at its commit. A tag another one there spells more precisely names the

@@ -48,39 +48,32 @@ pub(super) fn extract(
                 )?))
                 .map_err(|e| e.to_string())?;
                 let package = template(&extractor.package, &captures)?;
-                // A `digest` capture that takes part pins the image: the
-                // tag and digest move together, and the digest policy for
-                // images applies. An empty one takes no part.
+                // A `digest` capture that takes part pins the dependency:
+                // the tag and its digest move together. An empty one takes
+                // no part.
                 let digest = captures.name("digest").filter(|d| !d.is_empty());
-                let (form, kind) = match digest {
+                let form = match digest {
                     Some(digest) => {
-                        if !matches!(source, Source::Docker | Source::Oci) {
+                        let Some(kind) = patchula_config::captured_digest(source) else {
                             return Err(format!(
-                                "a `digest` capture needs the docker or oci datasource, not {source}"
+                                "a `digest` capture needs a datasource with digests, not {source}"
                             ));
-                        }
-                        if !crate::edit::content_digest(digest.as_str()) {
+                        };
+                        if !crate::edit::captured_digest(kind, digest.as_str()) {
                             return Err(format!(
-                                "the `digest` capture {:?} is not a sha256 or sha512 content digest",
-                                digest.as_str()
+                                "the `digest` capture {:?} is no {} digest",
+                                digest.as_str(),
+                                source
                             ));
                         }
                         if digest.start() < current.end() && current.start() < digest.end() {
                             return Err("the `digest` capture overlaps `current`".into());
                         }
-                        (
-                            EditForm::Image {
-                                syntax: Syntax::Text,
-                                digest: DigestField::Span {
-                                    start: digest.start(),
-                                    end: digest.end(),
-                                },
-                                comment: false,
-                            },
-                            DependencyKind::ContainerImage,
-                        )
+                        EditForm::Captured {
+                            digest: digest.range(),
+                        }
                     }
-                    None => (EditForm::Scalar(Syntax::Text), DependencyKind::Production),
+                    None => EditForm::Scalar(Syntax::Text),
                 };
                 out.push(Dependency {
                     cooldown: None,
@@ -90,7 +83,7 @@ pub(super) fn extract(
                     form,
                     name: template(&extractor.dependency, &captures)?,
                     package: package.clone(),
-                    kind,
+                    kind: DependencyKind::Production,
                     current: current.as_str().into(),
                     resolved: None,
                     digest: digest.map(|d| d.as_str().into()),
@@ -135,10 +128,22 @@ pub(crate) struct Descriptor;
 
 impl crate::Ecosystem for Descriptor {
     fn proposing(&self, dep: &Dependency) -> Proposing {
+        // Only a captured digest has a place to be written.
+        let captured = matches!(dep.form, EditForm::Captured { .. });
+        let commit = captured
+            && patchula_config::captured_digest(dep.source)
+                == Some(patchula_config::CapturedDigest::Commit);
         Proposing {
+            // The tag is written as the registry names it, so the digest
+            // read for it is the digest of what the file holds.
+            written: if captured {
+                Written::Tag
+            } else {
+                Written::Range
+            },
             pin: Pin {
-                // An image whose `digest` was captured.
-                needs_digest: matches!(dep.form, EditForm::Image { .. }),
+                commit,
+                needs_digest: captured,
                 ..Proposing::BASE.pin
             },
             ..Proposing::BASE

@@ -194,15 +194,12 @@ impl Config {
                     .flatten()
                     .any(|name| name == "digest")
                     && !extractor.source.contains('{')
-                    && !matches!(
-                        extractor.source.parse::<Source>(),
-                        Ok(Source::Docker | Source::Oci)
-                    )
+                    && extractor
+                        .source
+                        .parse::<Source>()
+                        .is_ok_and(|source| crate::captured_digest(source).is_none())
                 {
-                    return fail(
-                        &field,
-                        "a `digest` capture needs the docker or oci datasource",
-                    );
+                    return fail(&field, "its datasource has no digest to capture");
                 }
                 if !extractor.scheme.contains('{') && extractor.scheme.parse::<Scheme>().is_err() {
                     return fail(

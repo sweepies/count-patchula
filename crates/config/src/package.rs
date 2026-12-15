@@ -54,6 +54,27 @@ pub fn takes_registry(source: Source) -> bool {
     )
 }
 
+/// What a custom extractor's `digest` capture holds for a source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapturedDigest {
+    /// An image's content digest, `sha256:` or `sha512:` and its hex.
+    Content,
+    /// The commit a git tag points at, 40 or 64 hex digits.
+    Commit,
+}
+
+/// The digest a `digest` capture holds for `source`, or `None` when the
+/// source has no digest the Count can look up for a version.
+pub fn captured_digest(source: Source) -> Option<CapturedDigest> {
+    match source {
+        Source::Docker | Source::Oci => Some(CapturedDigest::Content),
+        Source::GithubTags | Source::GithubReleases | Source::ForgeTags => {
+            Some(CapturedDigest::Commit)
+        }
+        _ => None,
+    }
+}
+
 /// How a package several registries could serve records them when its tool
 /// takes every version any of them lists: `merged: ` and the registries
 /// joined by `, `. A registry that fails fails the lookup; one that does not

@@ -198,6 +198,9 @@ pub enum EditForm {
         digest: DigestField,
         comment: bool,
     },
+    /// A custom extractor's `current` capture, with the digest it captured
+    /// apart from it at this byte range of the file: the two move together.
+    Captured { digest: std::ops::Range<usize> },
     /// A value inside a generated file, spelled in `syntax`: it moves only
     /// when the whole file is regenerated, never on its own. `regenerated`
     /// says whether the run regenerates the file at all.
@@ -218,9 +221,6 @@ pub enum DigestField {
     /// After the tag in the located value, which holds the tag alone:
     /// `1.27.0@sha256:…`.
     Tag,
-    /// At this byte range of the file, apart from the tag: a custom
-    /// extractor's `digest` capture.
-    Span { start: usize, end: usize },
     /// In the sibling field of the tag at this pointer, filled or replaced
     /// only when it is there.
     Existing(String),
@@ -235,6 +235,7 @@ impl EditForm {
         match self {
             Self::Scalar(syntax) | Self::Generated { syntax, .. } => Some(*syntax),
             Self::Image { syntax, .. } => Some(*syntax),
+            Self::Captured { .. } => Some(Syntax::Text),
             Self::Inherited { .. } => None,
         }
     }

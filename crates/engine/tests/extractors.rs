@@ -28,15 +28,31 @@ impl Transport for Sandbox {
 /// extractor with `pattern`. The registry lists `tags`, each with its
 /// digest.
 fn sandbox(pattern: &str, image: &str, tags: &'static [(&'static str, &'static str)]) -> Sandbox {
+    repository(
+        pattern,
+        "source = \"docker\"\n    scheme = \"docker\"",
+        helmrelease(image),
+        tags,
+    )
+}
+
+/// `demo/app` holding `text` at [`FILE`], read by an extractor with
+/// `pattern` and `settings`; `registry.example` lists `tags`.
+fn repository(
+    pattern: &str,
+    settings: &str,
+    text: String,
+    tags: &'static [(&'static str, &'static str)],
+) -> Sandbox {
     let github = Arc::new(FakeGitHub::new("demo/app"));
     let files = BTreeMap::from([
         (
             "patchula.pkl".to_owned(),
             format!(
-                "amends \"PatchulaConfig.pkl\"\nprs {{ dashboard = false }}\ndefaults {{ waitHours = 0 }}\nmanagers = new Listing {{ \"regex\" }}\nextractors {{\n  new Extractor {{\n    paths {{ \"{FILE}\" }}\n    patterns {{ #\"{pattern}\"# }}\n    source = \"docker\"\n    scheme = \"docker\"\n  }}\n}}\n"
+                "amends \"PatchulaConfig.pkl\"\nprs {{ dashboard = false }}\ndefaults {{ waitHours = 0 }}\nmanagers = new Listing {{ \"regex\" }}\nextractors {{\n  new Extractor {{\n    paths {{ \"{FILE}\" }}\n    patterns {{ #\"{pattern}\"# }}\n    {settings}\n  }}\n}}\n"
             ),
         ),
-        (FILE.to_owned(), helmrelease(image)),
+        (FILE.to_owned(), text),
     ]);
     github.seed_files("main", "head", &files, vec![]);
     github.state().repo_mut().checks =
@@ -162,5 +178,90 @@ async fn an_extractor_without_a_digest_capture_moves_the_tag_alone() {
     assert_eq!(
         written(fake).await,
         [helmrelease("registry.example/acme/plugin:v0.3.0")]
+    );
+}
+
+const OLD_COMMIT: &str = "1111111111111111111111111111111111111111";
+const MOVED_COMMIT: &str = "2222222222222222222222222222222222222222";
+const NEXT_COMMIT: &str = "3333333333333333333333333333333333333333";
+
+fn tool_line(tag: &str, commit: &str) -> String {
+    format!("TOOL := acme/tool@{tag} # {commit}\n")
+}
+
+/// What a run commits for `TOOL := acme/tool@v1.0.0 # <OLD_COMMIT>`, read
+/// by an extractor with `settings`, when `acme/tool` tags `tags`.
+async fn tool(settings: &str, tags: &[(&str, &str)]) -> Vec<String> {
+    let fake = repository(
+        r"(?<dependency>acme/tool)@(?<current>v[^ ]+) # (?<digest>[0-9a-f]{40})",
+        settings,
+        tool_line("v1.0.0", OLD_COMMIT),
+        &[],
+    );
+    fake.github.add_repository("acme/tool", false);
+    {
+        let mut state = fake.github.state();
+        let repo = state.repositories.get_mut("acme/tool").unwrap();
+        for (name, sha) in tags {
+            repo.refs.insert(format!("refs/tags/{name}"), (*sha).into());
+            repo.commits.insert((*sha).into(), json!({ "sha": sha }));
+            repo.releases.push(json!({
+                "tagName":name,"publishedAt":"2026-10-01T00:00:00Z",
+                "isDraft":false,"isPrerelease":false}));
+        }
+    }
+    written(fake).await
+}
+
+/// A git tag's commit, captured beside the tag, moves with it.
+#[tokio::test(start_paused = true)]
+async fn an_extracted_tag_moves_its_commit_with_it() {
+    assert_eq!(
+        tool(
+            "source = \"github-tags\"\n    scheme = \"docker\"",
+            &[("v1.0.0", OLD_COMMIT), ("v1.1.0", NEXT_COMMIT)]
+        )
+        .await,
+        [tool_line("v1.1.0", NEXT_COMMIT)]
+    );
+}
+
+/// A tag moved to another commit refreshes the captured commit alone.
+#[tokio::test(start_paused = true)]
+async fn an_extracted_tag_moved_to_another_commit_refreshes_it() {
+    assert_eq!(
+        tool(
+            "source = \"github-tags\"\n    scheme = \"docker\"",
+            &[("v1.0.0", MOVED_COMMIT)]
+        )
+        .await,
+        [tool_line("v1.0.0", MOVED_COMMIT)]
+    );
+}
+
+/// A release's tag is read for its commit the same way.
+#[tokio::test(start_paused = true)]
+async fn an_extracted_release_moves_its_commit_with_it() {
+    assert_eq!(
+        tool(
+            "source = \"github-releases\"\n    scheme = \"docker\"",
+            &[("v1.0.0", OLD_COMMIT), ("v1.1.0", NEXT_COMMIT)]
+        )
+        .await,
+        [tool_line("v1.1.0", NEXT_COMMIT)]
+    );
+}
+
+/// An `extract` pattern reads the versions, and the tag is still written as
+/// the repository names it, with that tag's commit.
+#[tokio::test(start_paused = true)]
+async fn an_extract_pattern_never_changes_the_tag_whose_commit_is_written() {
+    assert_eq!(
+        tool(
+            "source = \"github-tags\"\n    scheme = \"semver\"\n    extract = #\"^v(?<version>.+)$\"#",
+            &[("v1.0.0", OLD_COMMIT), ("v1.1.0", NEXT_COMMIT)]
+        )
+        .await,
+        [tool_line("v1.1.0", NEXT_COMMIT)]
     );
 }

@@ -273,7 +273,7 @@ fn invalid_values_have_actionable_diagnostics() {
         ),
         (
             "extractors = new Listing { new Extractor { paths = new Listing { \"*.txt\" }; patterns = new Listing { \"(?<current>\\\\S+)@(?<digest>\\\\S+)\" }; source = \"npm\"; dependency = \"x\"; package = \"x\" } }",
-            "docker or oci",
+            "no digest to capture",
         ),
         (
             "security { imagePlatforms = new Listing {} }",

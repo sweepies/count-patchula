@@ -1437,8 +1437,8 @@ fn an_extractor_digest_capture_moves_with_the_tag() {
     };
     assert_eq!(dep.current, "v0.2.0");
     assert_eq!(dep.digest.as_deref(), Some(old.as_str()));
-    assert_eq!(dep.kind, patchula_words::DependencyKind::ContainerImage);
-    assert!(dep.proposing().pin.needs_digest);
+    assert_eq!(dep.kind, patchula_words::DependencyKind::Production);
+    assert!(dep.proposing().pin.needs_digest && !dep.proposing().pin.commit);
     let edited = |value: &str, digest: Option<&str>| {
         apply(&text, edits(dep, &text, value, digest).unwrap()).unwrap()
     };
@@ -1448,13 +1448,14 @@ fn an_extractor_digest_capture_moves_with_the_tag() {
     );
     assert_eq!(edited("v0.2.0", Some(&new)), text.replace(&old, &new));
     let error = edits(dep, &text, "v0.3.0", None).unwrap_err();
-    assert!(error.contains("cannot change a pinned image"), "{error}");
+    assert!(error.contains("cannot change a pinned"), "{error}");
+    let commit = "a".repeat(40);
+    assert!(edits(dep, &text, "v0.3.0", Some(&commit)).is_err());
 
     // The same optional capture taking no part leaves the tag unpinned.
     let bare = text.replace(&format!("@{old}"), "");
     let deps = extract(&pinned, &bare);
     assert_eq!(deps[0].digest, None);
-    assert_eq!(deps[0].kind, patchula_words::DependencyKind::Production);
     assert!(!deps[0].proposing().pin.needs_digest);
     assert_eq!(
         apply(&bare, edits(&deps[0], &bare, "v0.3.0", None).unwrap()).unwrap(),
@@ -1477,7 +1478,26 @@ fn an_extractor_digest_capture_moves_with_the_tag() {
         format!("digest: {new}\ntag: v0.3.0\nrepo: ghcr.io/acme/plugin\n")
     );
 
-    // Only an image takes a digest, and only a content digest.
+    // A git tag's digest is its commit; its tag keeps any slash.
+    let make = format!("TOOL := acme/tool@deploy/v1.2.0 # {}\n", "1".repeat(40));
+    let config = image_extractor(
+        r"(?<dependency>[\w-]+/[\w-]+)@(?<current>\S+) # (?<digest>[0-9a-f]{40})",
+        "github-tags",
+    );
+    let deps = extract(&config, &make);
+    assert!(deps[0].proposing().pin.commit && !deps[0].proposing().pin.comment);
+    let next = "2".repeat(40);
+    assert_eq!(
+        apply(
+            &make,
+            edits(&deps[0], &make, "deploy/v1.3.0", Some(&next)).unwrap()
+        )
+        .unwrap(),
+        format!("TOOL := acme/tool@deploy/v1.3.0 # {next}\n")
+    );
+    assert!(edits(&deps[0], &make, "deploy/v1.3.0", Some(&new)).is_err());
+
+    // Only a source with digests takes one, and only its kind of digest.
     let npm = image_extractor(r"(?<dependency>\S+)@(?<current>\S+) (?<digest>\S+)", "npm");
     let error = Scanner::new(&npm)
         .unwrap()
@@ -1486,7 +1506,7 @@ fn an_extractor_digest_capture_moves_with_the_tag() {
             format!("lodash@4.0.0 {old}\n"),
         )]))
         .unwrap_err();
-    assert!(error.contains("docker or oci"), "{error}");
+    assert!(error.contains("with digests"), "{error}");
     let loose = image_extractor(
         r"(?<dependency>\S+):(?<current>\S+)@(?<digest>\S+)",
         "docker",
@@ -1498,5 +1518,5 @@ fn an_extractor_digest_capture_moves_with_the_tag() {
             "nginx:1.27@latest\n".into(),
         )]))
         .unwrap_err();
-    assert!(error.contains("content digest"), "{error}");
+    assert!(error.contains("is no docker digest"), "{error}");
 }

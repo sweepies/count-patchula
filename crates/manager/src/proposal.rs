@@ -53,6 +53,7 @@ impl Proposing {
         selector_resolved: false,
         pin: Pin {
             commit: false,
+            comment: false,
             needs_digest: false,
             from_catalog: false,
             checksum: false,
@@ -118,10 +119,13 @@ pub enum ShortTags {
 /// How a commit pin and digests apply to a dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pin {
-    /// An action, reusable workflow or APM package looked up by its
-    /// repository's tags, on GitHub or on a forge, whose ref can be pinned
-    /// to a commit with the tag kept in a comment.
+    /// The digest is the commit a git tag points at, read from the tag
+    /// catalog or the forge.
     pub commit: bool,
+    /// The ref itself is pinned to the commit, with the tag kept in a
+    /// comment that names it: an action, reusable workflow or APM package.
+    /// Implies `commit`.
+    pub comment: bool,
     /// A proposal for the dependency needs the target's digest.
     pub needs_digest: bool,
     /// The catalog's digest travels with the version.

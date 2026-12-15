@@ -214,6 +214,7 @@ impl crate::Ecosystem for Descriptor {
             },
             pin: Pin {
                 commit: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
+                comment: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
                 needs_digest: true,
                 from_catalog: matches!(dep.source, Source::GithubTags | Source::ForgeTags),
                 checksum: false,

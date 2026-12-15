@@ -721,8 +721,8 @@ impl Engine {
         let forge = eval.needs_forge_catalog(dep);
         let digest_policy = eval.digest_policy_applies(dep);
         let current_ref = (dep.proposing().pin.commit
-            && dep.source == Source::GithubTags
-            && !(dep.digest.is_some() && dep.resolved.is_none())
+            && matches!(dep.source, Source::GithubTags | Source::GithubReleases)
+            && !patchula_lookup::unnamed_pin(dep)
             && digest_policy
             && !versions)
             .then(|| {
@@ -1399,9 +1399,10 @@ impl Engine {
                     if dep.needs.image {
                         for proposal in &evaluation.updates {
                             if eval.needs_digest(&dep.dependency, proposal)
-                                && let Some(tag) = &proposal.new_version
+                                && let Some(tag) =
+                                    patchula_lookup::digest_ref(&dep.dependency, proposal)
                             {
-                                let key = (dep.package.clone(), tag.clone());
+                                let key = (dep.package.clone(), tag.to_owned());
                                 reads.images.insert(key.clone());
                                 flagged(&mut keys.images, key, dep.needs.revalidate);
                             }
@@ -1415,10 +1416,8 @@ impl Engine {
                     if dep.proposing().pin.commit {
                         for proposal in &evaluation.updates {
                             if eval.needs_digest(&dep.dependency, proposal)
-                                && let Some(reference) = proposal
-                                    .new_version
-                                    .as_deref()
-                                    .or(proposal.new_value.as_deref())
+                                && let Some(reference) =
+                                    patchula_lookup::digest_ref(&dep.dependency, proposal)
                             {
                                 let key = (dep.package.clone(), reference.to_owned());
                                 reads.ask(key.clone(), dep);
@@ -1428,7 +1427,8 @@ impl Engine {
                         // A pin without a version comment was evaluated as
                         // the tag at its commit, or warned why there is none.
                         if !patchula_lookup::unnamed_pin(&dep.dependency)
-                            && (dep.source == Source::GithubTags || dep.needs.forge)
+                            && (matches!(dep.source, Source::GithubTags | Source::GithubReleases)
+                                || dep.needs.forge)
                         {
                             // A forge resolves only tags, which its catalog
                             // already carries; branch refs stay unpinned. A
@@ -1436,7 +1436,9 @@ impl Engine {
                             // against the tag its commit was named by, or
                             // not at all when evaluation named none and
                             // warned why; the report reads the same key.
-                            let named = dep.digest.is_some() && matches!(catalog, Some(Ok(_)));
+                            let named = dep.proposing().pin.comment
+                                && dep.digest.is_some()
+                                && matches!(catalog, Some(Ok(_)));
                             evaluation.current_tag = if named {
                                 evaluation.current_tag.take()
                             } else {
@@ -1682,8 +1684,10 @@ impl Engine {
                     .updates
                     .iter()
                     .filter(|p| eval.needs_digest(&dep.dependency, p))
-                    .filter_map(|p| p.new_version.clone())
-                    .filter_map(|tag| lookups.image_digest(reads, &(dep.package.clone(), tag)))
+                    .filter_map(|p| patchula_lookup::digest_ref(&dep.dependency, p))
+                    .filter_map(|tag| {
+                        lookups.image_digest(reads, &(dep.package.clone(), tag.to_owned()))
+                    })
                     .filter_map(|r| r.as_ref().ok());
                 let mut digests = vec![old.clone()];
                 for new in current.into_iter().chain(tagged).filter(|new| *new != old) {

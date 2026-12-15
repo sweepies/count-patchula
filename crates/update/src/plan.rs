@@ -1603,7 +1603,7 @@ fn proposal_order(dep: &Dependency, a: &Update, b: &Update) -> std::cmp::Orderin
 /// (`v1.2.3` of `deploy/v1.2.3`), or `value` itself. Only a commit-pinned
 /// action follows such tags.
 fn tag_version<'a>(dep: &Dependency, value: &'a str) -> &'a str {
-    if dep.proposing().pin.commit && dep.digest.is_some() {
+    if dep.proposing().pin.comment && dep.digest.is_some() {
         value.rsplit_once('/').map_or(value, |(_, version)| version)
     } else {
         value
