@@ -141,8 +141,9 @@ impl Engine {
         {
             for proposal in &mut proposals {
                 if eval.needs_digest(&dep.dependency, proposal)
-                    && let Some(tag) = &proposal.new_version
+                    && let Some(tag) = patchula_lookup::digest_ref(&dep.dependency, proposal)
                 {
+                    let tag = tag.to_owned();
                     match lookups.image_digest(reads, &(dep.package.clone(), tag.clone())) {
                         Some(Ok(digest)) => proposal.new_digest = Some(digest.clone()),
                         Some(Err(e)) => report.lookup_failures.push(lookup_failure(
@@ -177,12 +178,10 @@ impl Engine {
         {
             for proposal in &mut proposals {
                 if eval.needs_digest(&dep.dependency, proposal)
-                    && let Some(reference) = proposal
-                        .new_version
-                        .as_deref()
-                        .or(proposal.new_value.as_deref())
+                    && let Some(reference) = patchula_lookup::digest_ref(&dep.dependency, proposal)
                 {
-                    match lookups.digest(reads, &(dep.package.clone(), reference.to_owned())) {
+                    let reference = reference.to_owned();
+                    match lookups.digest(reads, &(dep.package.clone(), reference.clone())) {
                         Some(Ok(sha)) => proposal.new_digest = Some(sha.clone()),
                         Some(Err(e)) => {
                             proposal.new_digest = None;
@@ -412,8 +411,7 @@ impl Engine {
                 *key == patchula_datasource::StaleKey::CATALOG
                     || key.is_manifest_of(&dep.current)
                     || proposals.iter().any(|p| {
-                        p.new_version
-                            .as_ref()
+                        patchula_lookup::digest_ref(&dep.dependency, p)
                             .is_some_and(|v| key.is_manifest_of(v))
                     })
             });
@@ -452,7 +450,7 @@ impl Engine {
             }),
         };
         let resolution = resolved.as_ref().or(dep.resolved.as_ref()).map(|version| {
-            let kind = if dep.proposing().pin.commit {
+            let kind = if dep.proposing().pin.comment {
                 if dep.digest.is_some() {
                     ResolutionKind::PinnedCommit
                 } else {
@@ -487,7 +485,7 @@ impl Engine {
             .iter()
             .filter_map(|p| {
                 let tag = p.new_value.clone()?;
-                let reference = p.new_version.clone().unwrap_or_else(|| tag.clone());
+                let reference = patchula_lookup::digest_ref(&dep.dependency, p)?.to_owned();
                 Some((tag, reference))
             })
             .collect();

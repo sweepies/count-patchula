@@ -64,6 +64,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `customManagers` (regex) | `extractors` |
 | `regexManagers` capture `depName` | capture `dependency` |
 | `currentValue` | `current` |
+| `currentDigest` | `digest` |
 | `extractVersion` | `extract` |
 | `datasourceTemplate`, `depNameTemplate`, `packageNameTemplate`, `versioningTemplate` | `source`, `dependency`, `package`, `scheme` |
 

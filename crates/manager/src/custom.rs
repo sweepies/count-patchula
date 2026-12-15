@@ -48,18 +48,45 @@ pub(super) fn extract(
                 )?))
                 .map_err(|e| e.to_string())?;
                 let package = template(&extractor.package, &captures)?;
+                // A `digest` capture that takes part pins the dependency:
+                // the tag and its digest move together. An empty one takes
+                // no part.
+                let digest = captures.name("digest").filter(|d| !d.is_empty());
+                let form = match digest {
+                    Some(digest) => {
+                        let Some(kind) = patchula_config::captured_digest(source) else {
+                            return Err(format!(
+                                "a `digest` capture needs a datasource with digests, not {source}"
+                            ));
+                        };
+                        if !crate::edit::captured_digest(kind, digest.as_str()) {
+                            return Err(format!(
+                                "the `digest` capture {:?} is no {} digest",
+                                digest.as_str(),
+                                source
+                            ));
+                        }
+                        if digest.start() < current.end() && current.start() < digest.end() {
+                            return Err("the `digest` capture overlaps `current`".into());
+                        }
+                        EditForm::Captured {
+                            digest: digest.range(),
+                        }
+                    }
+                    None => EditForm::Scalar(Syntax::Text),
+                };
                 out.push(Dependency {
                     cooldown: None,
                     manager: Manager::Regex,
                     file: path.into(),
                     location: Location::new(text, current.start(), current.end(), String::new()),
-                    form: EditForm::Scalar(Syntax::Text),
+                    form,
                     name: template(&extractor.dependency, &captures)?,
                     package: package.clone(),
                     kind: DependencyKind::Production,
                     current: current.as_str().into(),
                     resolved: None,
-                    digest: None,
+                    digest: digest.map(|d| d.as_str().into()),
                     source,
                     scheme,
                     extract: extractor.extract.as_ref().map(|r| r.as_str().to_owned()),
@@ -100,8 +127,27 @@ pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
 pub(crate) struct Descriptor;
 
 impl crate::Ecosystem for Descriptor {
-    fn proposing(&self, _dep: &Dependency) -> Proposing {
-        Proposing::BASE
+    fn proposing(&self, dep: &Dependency) -> Proposing {
+        // Only a captured digest has a place to be written.
+        let captured = matches!(dep.form, EditForm::Captured { .. });
+        let commit = captured
+            && patchula_config::captured_digest(dep.source)
+                == Some(patchula_config::CapturedDigest::Commit);
+        Proposing {
+            // The tag is written as the registry names it, so the digest
+            // read for it is the digest of what the file holds.
+            written: if captured {
+                Written::Tag
+            } else {
+                Written::Range
+            },
+            pin: Pin {
+                commit,
+                needs_digest: captured,
+                ..Proposing::BASE.pin
+            },
+            ..Proposing::BASE
+        }
     }
     fn selected(&self, config: &Config, path: &str) -> bool {
         config.extractors.iter().any(|e| e.paths.matches(path))

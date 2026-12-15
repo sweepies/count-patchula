@@ -189,6 +189,18 @@ impl Config {
                 if !extractor.source.contains('{') && extractor.source.parse::<Source>().is_err() {
                     return fail(&field, format!("unknown datasource {:?}", extractor.source));
                 }
+                if capture
+                    .capture_names()
+                    .flatten()
+                    .any(|name| name == "digest")
+                    && !extractor.source.contains('{')
+                    && extractor
+                        .source
+                        .parse::<Source>()
+                        .is_ok_and(|source| crate::captured_digest(source).is_none())
+                {
+                    return fail(&field, "its datasource has no digest to capture");
+                }
                 if !extractor.scheme.contains('{') && extractor.scheme.parse::<Scheme>().is_err() {
                     return fail(
                         &field,

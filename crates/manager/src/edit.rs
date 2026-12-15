@@ -32,7 +32,10 @@ pub fn edits(
     let raw = text
         .get(dep.location.start..dep.location.end)
         .ok_or("invalid UTF-8 edit range")?;
-    let replacement = if dep.proposing().pin.commit {
+    if let EditForm::Captured { digest: span } = &dep.form {
+        return captured_edits(dep, text, raw, value, digest, span.clone());
+    }
+    let replacement = if dep.proposing().pin.comment {
         if value.is_empty()
             || value.contains([' ', '\t', '\r', '\n', '\0', '\'', '"', '#', '@', '\\'])
             || digest.is_some_and(|d| !crate::commit_hash(d))
@@ -184,6 +187,68 @@ fn plain_yaml(target: &str) -> bool {
     !YAML_1_1.is_match(target)
 }
 
+/// A custom extractor's `current` and the digest it captured apart from it,
+/// each rewritten in its own place: the digest of the tag written, never a
+/// new tag beside the old digest.
+fn captured_edits(
+    dep: &Dependency,
+    text: &str,
+    raw: &str,
+    value: &str,
+    digest: Option<&str>,
+    span: std::ops::Range<usize>,
+) -> Result<Vec<Edit>, String> {
+    if raw != dep.current {
+        return Err(format!(
+            "extracted scalar does not match {} at {}",
+            dep.name, dep.location.pointer
+        ));
+    }
+    if text.get(span.clone()) != dep.digest.as_deref() {
+        return Err(format!("extracted digest does not match {}", dep.name));
+    }
+    if let Some(digest) = digest
+        && !patchula_config::captured_digest(dep.source)
+            .is_some_and(|kind| captured_digest(kind, digest))
+    {
+        return Err(format!("invalid digest {digest:?} for {}", dep.source));
+    }
+    if value != dep.current && digest.is_none() {
+        return Err("cannot change a pinned dependency without its target digest".into());
+    }
+    let mut out = vec![Edit {
+        start: dep.location.start,
+        end: dep.location.end,
+        replacement: quote(dep, raw, value)?,
+    }];
+    if let Some(digest) = digest {
+        out.push(Edit {
+            start: span.start,
+            end: span.end,
+            replacement: digest.into(),
+        });
+    }
+    Ok(out)
+}
+
+/// Whether `digest` is the kind of digest a capture of `kind` holds.
+pub(crate) fn captured_digest(kind: patchula_config::CapturedDigest, digest: &str) -> bool {
+    match kind {
+        patchula_config::CapturedDigest::Content => content_digest(digest),
+        patchula_config::CapturedDigest::Commit => {
+            matches!(digest.len(), 40 | 64) && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+    }
+}
+
+/// Whether `digest` is a `sha256:` or `sha512:` content digest.
+pub(crate) fn content_digest(digest: &str) -> bool {
+    digest.split_once(':').is_some_and(|(algorithm, hash)| {
+        matches!((algorithm, hash.len()), ("sha256", 64) | ("sha512", 128))
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
 fn image_edits(
     dep: &Dependency,
     text: &str,
@@ -205,12 +270,7 @@ fn image_edits(
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        || digest.is_some_and(|d| {
-            d.split_once(':').is_none_or(|(algorithm, hash)| {
-                !matches!((algorithm, hash.len()), ("sha256", 64) | ("sha512", 128))
-                    || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-        })
+        || digest.is_some_and(|d| !content_digest(d))
     {
         return Err("invalid image tag or content digest".into());
     }

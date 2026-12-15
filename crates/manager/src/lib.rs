@@ -198,6 +198,9 @@ pub enum EditForm {
         digest: DigestField,
         comment: bool,
     },
+    /// A custom extractor's `current` capture, with the digest it captured
+    /// apart from it at this byte range of the file: the two move together.
+    Captured { digest: std::ops::Range<usize> },
     /// A value inside a generated file, spelled in `syntax`: it moves only
     /// when the whole file is regenerated, never on its own. `regenerated`
     /// says whether the run regenerates the file at all.
@@ -232,6 +235,7 @@ impl EditForm {
         match self {
             Self::Scalar(syntax) | Self::Generated { syntax, .. } => Some(*syntax),
             Self::Image { syntax, .. } => Some(*syntax),
+            Self::Captured { .. } => Some(Syntax::Text),
             Self::Inherited { .. } => None,
         }
     }
