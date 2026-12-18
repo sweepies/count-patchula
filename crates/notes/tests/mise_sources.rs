@@ -56,7 +56,7 @@ fn client(replay: Option<&Arc<MiseReplay>>, cache: Cache, token: &str) -> Client
             replay.clone(),
             Arc::new(Binary::at("mise".into())),
             "/var/lib/patchula/tools".into(),
-            "2026.12.0".into(),
+            "2026.12.12".into(),
         ))),
         None => client,
     }
