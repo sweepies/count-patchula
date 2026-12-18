@@ -2176,6 +2176,13 @@ struct Logged {
     log: Mutex<Vec<(String, String, Option<String>)>>,
     in_flight: std::sync::atomic::AtomicUsize,
     peak: std::sync::atomic::AtomicUsize,
+    /// When set, a HEAD request is held until this many have arrived (or
+    /// a few seconds pass), so a test of concurrent HEADs does not depend
+    /// on how fast the client gets from the first to the last.
+    head_gate: Option<usize>,
+    /// The HEAD requests that have reached the gate, never decremented:
+    /// once enough have arrived, later ones pass straight through.
+    heads_arrived: std::sync::atomic::AtomicUsize,
 }
 impl Logged {
     fn new(answers: impl IntoIterator<Item = (String, Response)>) -> Arc<Self> {
@@ -2193,6 +2200,15 @@ impl Logged {
     }
     fn log(&self) -> Vec<(String, String, Option<String>)> {
         self.log.lock().unwrap().clone()
+    }
+    /// Hold each HEAD request until `heads` of them have arrived.
+    fn gating_heads(
+        answers: impl IntoIterator<Item = (String, Response)>,
+        heads: usize,
+    ) -> Arc<Self> {
+        let mut logged = Arc::into_inner(Self::new(answers)).unwrap();
+        logged.head_gate = Some(heads);
+        Arc::new(logged)
     }
     /// Queue more answers, for a later phase of a test.
     fn answer(&self, answers: impl IntoIterator<Item = (String, Response)>) {
@@ -2230,7 +2246,19 @@ impl Transport for Logged {
             .unwrap_or_else(|| panic!("unexpected network read: {url}"));
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
+        let gate = self
+            .head_gate
+            .filter(|_| request.method() == reqwest::Method::HEAD);
         Box::pin(async move {
+            if let Some(gate) = gate {
+                self.heads_arrived.fetch_add(1, Ordering::SeqCst);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while self.heads_arrived.load(Ordering::SeqCst) < gate
+                    && std::time::Instant::now() < deadline
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
             Ok(response)
@@ -2661,7 +2689,7 @@ async fn cosign_tags_are_asked_about_at_once_and_taken_in_order() {
     ];
     for (answers, expected) in cases {
         let empty_referrers = || response(200, r#"{"schemaVersion":2,"manifests":[]}"#, &[]);
-        let logged = Logged::new(
+        let logged = Logged::gating_heads(
             [
                 (
                     format!("{BASE}/manifests/{digest}"),
@@ -2672,6 +2700,7 @@ async fn cosign_tags_are_asked_about_at_once_and_taken_in_order() {
             ]
             .into_iter()
             .chain(answers),
+            4,
         );
         let dir = tempfile::tempdir().unwrap();
         let result = auth_client_with_transport(logged.clone(), dir.path())
