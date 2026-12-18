@@ -113,7 +113,7 @@ jobs:
       # includes the release bot's version bump, whose Cargo.toml and
       # Cargo.lock changes would otherwise start Clippy. nu runs the
       # lockfile tools' lock check (`test:tools --lock --check`).
-      MISE_ENABLE_TOOLS: ${{ needs.changes.outputs.rust_lint == 'true' && 'rust,mr-boxington,zig,hk,pkl,nu,jactionlint,betterleaks,zizmor,forgejo:wvhulle/nu-lint' || 'hk,pkl,nu,jactionlint,betterleaks,zizmor,forgejo:wvhulle/nu-lint' }}
+      MISE_ENABLE_TOOLS: ${{ needs.changes.outputs.rust_lint == 'true' && 'rust,mr-boxington,zig,hk,pkl,nu,github:jdx/arbitre,betterleaks,zizmor,forgejo:wvhulle/nu-lint' || 'hk,pkl,nu,github:jdx/arbitre,betterleaks,zizmor,forgejo:wvhulle/nu-lint' }}
       HK_SKIP_STEPS: ${{ needs.changes.outputs.rust_lint != 'true' && 'clippy,cargo-fmt' || '' }}
       FROM_REF: ${{ needs.changes.outputs.from_ref }}
     steps:
@@ -316,7 +316,7 @@ jobs:
       # The Rust tools, nu, which runs `test:tools`, and pkl, which the real
       # Pkl test drives; none of the lint tools. The task installs the
       # lockfile engines itself.
-      MISE_DISABLE_TOOLS: tak,usage,hk,jactionlint,betterleaks,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint
+      MISE_DISABLE_TOOLS: tak,usage,hk,github:jdx/arbitre,betterleaks,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint
     steps:
       - uses: actions/checkout@v7.0.1
         with:
