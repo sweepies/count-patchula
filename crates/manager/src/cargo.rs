@@ -835,11 +835,9 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
+        use crate::roles::{CARGO_LOCK, CARGO_TOML, RUST_TOOLCHAINS};
         let leaf = crate::roles::leaf(path);
-        matches!(
-            leaf,
-            "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
-        )
+        matches!(leaf, CARGO_TOML | CARGO_LOCK) || RUST_TOOLCHAINS.contains(&leaf)
     }
     fn locked_source(&self) -> Option<Source> {
         Some(Source::Crates)
@@ -849,7 +847,7 @@ impl crate::Ecosystem for Descriptor {
         // workspace, whatever `exclude` leaves out.
         let ancestors: std::collections::BTreeSet<String> = files
             .keys()
-            .filter(|p| matches!(roles::leaf(p), "Cargo.toml" | "Cargo.lock"))
+            .filter(|p| matches!(roles::leaf(p), roles::CARGO_TOML | roles::CARGO_LOCK))
             .flat_map(|p| {
                 let mut out = Vec::new();
                 let mut dir = &p[..p.rfind('/').map_or(0, |i| i + 1)];

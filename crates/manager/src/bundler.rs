@@ -890,7 +890,7 @@ impl crate::Ecosystem for Descriptor {
     fn selected(&self, _config: &Config, path: &str) -> bool {
         matches!(
             crate::roles::leaf(path),
-            "Gemfile" | "Gemfile.lock" | ".ruby-version"
+            crate::roles::GEMFILE | crate::roles::GEMFILE_LOCK | ".ruby-version"
         )
     }
     fn prepare<'a>(

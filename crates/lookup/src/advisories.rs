@@ -32,7 +32,18 @@ pub fn advisory_query(dep: &Dependency) -> Option<AdvisoryQuery> {
         Source::Mise if dep.proposing().advisories == patchula_manager::Advisories::GoStdlib => {
             ("Go", "stdlib".into())
         }
-        _ => return None,
+        Source::Npm
+        | Source::GithubReleases
+        | Source::GithubTags
+        | Source::GithubRunners
+        | Source::Docker
+        | Source::Terraform
+        | Source::Helm
+        | Source::Oci
+        | Source::Mise
+        | Source::ForgeTags
+        | Source::Nix
+        | Source::Pkl => return None,
     };
     let version = match &dep.resolved {
         Some(version) => version.as_str(),

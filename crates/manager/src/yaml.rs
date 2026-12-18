@@ -338,13 +338,14 @@ impl Scan<'_, '_> {
     }
 }
 pub(super) fn extract(
-    manager: Manager,
+    member: Member,
     path: &str,
     text: &Lines<'_>,
     documents: &[Value],
     repos: &BTreeMap<(String, String), (String, bool)>,
     regenerated: bool,
 ) -> Result<(Vec<Dependency>, Vec<Skipped>), String> {
+    let manager = member.manager();
     let mut scan = Scan {
         path,
         text,
@@ -355,7 +356,7 @@ pub(super) fn extract(
         skipped: Vec::new(),
     };
     let bundle = flux_bundle::generated(text);
-    if manager == Manager::Flux
+    if member == Member::Flux
         && bundle
         && let Some(version) = flux_bundle::version_span(text)
     {
@@ -383,8 +384,8 @@ pub(super) fn extract(
     for (index, doc) in documents.iter().enumerate() {
         let pointer = format!("/{index}");
         let kind = get(doc, "kind").unwrap_or_default();
-        match manager {
-            Manager::Compose => {
+        match member {
+            Member::Compose => {
                 if let Some(services) = doc.get("services").and_then(Value::as_mapping) {
                     for (name, service) in services {
                         if let Some(image) = get(service, "image") {
@@ -401,7 +402,7 @@ pub(super) fn extract(
                     }
                 }
             }
-            Manager::Kubernetes => {
+            Member::Kubernetes => {
                 if !kind.is_empty()
                     && !matches!(
                         kind.as_str(),
@@ -421,7 +422,7 @@ pub(super) fn extract(
                     }
                 }
             }
-            Manager::HelmValues => {
+            Member::HelmValues => {
                 if kind.is_empty() && doc.get("services").is_none() && doc.get("jobs").is_none() {
                     scan.images(doc, &pointer, true)?;
                 }
@@ -444,7 +445,7 @@ pub(super) fn extract(
                     }
                 }
             }
-            Manager::Kustomize => {
+            Member::Kustomize => {
                 if let Some(items) = doc.get("images").and_then(Value::as_sequence) {
                     for (i, image) in items.iter().enumerate() {
                         let name = get(image, "newName").or_else(|| get(image, "name"));
@@ -506,7 +507,7 @@ pub(super) fn extract(
                     }
                 }
             }
-            Manager::Flux => {
+            Member::Flux => {
                 if kind == "OCIRepository" {
                     if let Some(url) = doc.get("spec").and_then(|v| get(v, "url"))
                         && let Some(reference) = doc.get("spec").and_then(|v| v.get("ref"))
@@ -582,7 +583,6 @@ pub(super) fn extract(
                     scan.images(values, &format!("{pointer}/spec/values"), true)?;
                 }
             }
-            _ => {}
         }
     }
     // Only a bundle whose release `flux` extracts above is regenerated.
@@ -648,7 +648,9 @@ pub(crate) struct Family {
 /// no lockfile.
 fn family(scanner: &Scanner, path: &str) -> bool {
     !LOCKFILES.contains(&crate::roles::leaf(path))
-        && MANAGERS.iter().any(|m| scanner.selected(*m, path))
+        && Member::ALL
+            .iter()
+            .any(|member| scanner.selected(member.manager(), path))
 }
 
 /// Whether `text` may declare a `HelmRepository`, or a `HelmRelease` while
@@ -739,18 +741,39 @@ fn resolves_through_repository(doc: &Value) -> bool {
 /// One of the YAML family: compose files, Kubernetes manifests, kustomize,
 /// Flux and Helm values share the parsed documents.
 pub(crate) struct Descriptor {
-    pub(crate) manager: Manager,
+    pub(crate) member: Member,
 }
 
 /// The managers that read Kubernetes-style YAML documents, parsed once for
-/// all of them.
-pub(crate) const MANAGERS: [Manager; 5] = [
-    Manager::Compose,
-    Manager::Kubernetes,
-    Manager::Kustomize,
-    Manager::Flux,
-    Manager::HelmValues,
-];
+/// all of them. A match over the family is exhaustive over these alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Member {
+    Compose,
+    Kubernetes,
+    Kustomize,
+    Flux,
+    HelmValues,
+}
+
+impl Member {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Compose,
+        Self::Kubernetes,
+        Self::Kustomize,
+        Self::Flux,
+        Self::HelmValues,
+    ];
+
+    pub(crate) const fn manager(self) -> Manager {
+        match self {
+            Self::Compose => Manager::Compose,
+            Self::Kubernetes => Manager::Kubernetes,
+            Self::Kustomize => Manager::Kustomize,
+            Self::Flux => Manager::Flux,
+            Self::HelmValues => Manager::HelmValues,
+        }
+    }
+}
 
 impl crate::Ecosystem for Descriptor {
     fn proposing(&self, dep: &Dependency) -> Proposing {
@@ -780,25 +803,22 @@ impl crate::Ecosystem for Descriptor {
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
         let leaf = crate::roles::leaf(path);
-        match self.manager {
-            Manager::Compose => {
+        match self.member {
+            Member::Compose => {
                 (leaf.starts_with("docker-compose") || leaf.starts_with("compose"))
                     && (leaf.ends_with(".yml") || leaf.ends_with(".yaml"))
             }
-            Manager::Kubernetes | Manager::Flux => {
-                leaf.ends_with(".yaml") || leaf.ends_with(".yml")
-            }
-            Manager::Kustomize => matches!(
+            Member::Kubernetes | Member::Flux => leaf.ends_with(".yaml") || leaf.ends_with(".yml"),
+            Member::Kustomize => matches!(
                 leaf,
                 "kustomization.yaml" | "kustomization.yml" | "Kustomization"
             ),
-            Manager::HelmValues => {
+            Member::HelmValues => {
                 (leaf.starts_with("values")
                     || leaf.ends_with("values.yaml")
                     || leaf.ends_with("values.yml"))
                     && (leaf.ends_with(".yaml") || leaf.ends_with(".yml"))
             }
-            _ => false,
         }
     }
     fn prepare<'a>(
@@ -808,7 +828,7 @@ impl crate::Ecosystem for Descriptor {
         shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         let yaml = shared.yaml.as_ref().expect("YAML family prepared");
-        let manager = self.manager;
+        let member = self.member;
         Ok(Prepared {
             also: None,
             extract: Some(Box::new(move |path, text, out| {
@@ -827,7 +847,7 @@ impl crate::Ecosystem for Descriptor {
                     }
                 };
                 let regenerated = scanner.selected(Manager::Flux, path);
-                let result = extract(manager, path, text, documents, &yaml.repos, regenerated).map(
+                let result = extract(member, path, text, documents, &yaml.repos, regenerated).map(
                     |(dependencies, skipped)| {
                         out.skipped.extend(skipped);
                         dependencies

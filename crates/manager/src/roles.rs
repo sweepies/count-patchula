@@ -1,11 +1,13 @@
-//! The file-role taxonomy: what role a repository file name plays for each
-//! ecosystem, stated once here and next to the predicates each ecosystem
-//! module owns, and read by every classifier that needs a file's role.
-//! Everything fails closed: a name no ecosystem claims
-//! has no role, so it is never materialized for a tool run and never public.
-//! A file that may hold a committed credential gets a `credential_scan`.
+//! The file-role taxonomy: every file name an ecosystem knows, the roles it
+//! plays, whether it is scanned for committed credentials and which
+//! public-only verdict decides it, stated once here in one table per
+//! manager ([`files`]) and read by every classifier that needs a file's
+//! role. Everything fails closed: a name no ecosystem claims has no role,
+//! so it is never materialized for a tool run and never public.
 
+#![deny(clippy::wildcard_enum_match_arm)]
 use crate::credentials::CredentialScan;
+use crate::public::{self, Verdict};
 use patchula_words::Manager;
 
 /// The lockfile names one manager's ecosystem recognizes: `supported` are
@@ -18,6 +20,78 @@ pub struct LockNames {
     /// Supported locks whose text the Count parses back, where that
     /// differs from `supported`.
     pub readable: &'static [&'static str],
+    /// Supported locks the tool reads only for its own project, at or above
+    /// its directory; the others (npm's, which a linked package's own lock
+    /// can steer) count wherever they are.
+    pub project: &'static [&'static str],
+}
+
+/// Everything one manager's ecosystem knows about repository files.
+pub struct EcoFiles {
+    /// The manifest leaf names the ecosystem reads. Names matched by
+    /// extension (`.csproj`, `.gemspec`, `*.tf`) are in `rows` only.
+    pub manifests: &'static [&'static str],
+    pub locks: LockNames,
+    /// Files that pin a runtime or tool, which no lockfile records.
+    pub unlocked: &'static [&'static str],
+    /// The roles, credential scan and verdict of each file the ecosystem
+    /// knows. A path's roles are the union over the rows that match it.
+    pub(crate) rows: &'static [Row],
+}
+
+/// One kind of file an ecosystem knows.
+pub(crate) struct Row {
+    pub on: On,
+    pub roles: &'static [Role],
+    pub credentials: Credentials,
+    /// How the file is decided public-only. At most one row of any
+    /// ecosystem gives a path a verdict; a file with none is never public.
+    pub verdict: Option<Verdict>,
+}
+
+/// Which paths a row matches.
+pub(crate) enum On {
+    /// A leaf name, matched exactly.
+    Leaves(&'static [&'static str]),
+    /// The end of the path, matched exactly.
+    Suffixes(&'static [&'static str]),
+    /// The paths an ecosystem's predicate takes.
+    Path(fn(&str) -> bool),
+}
+
+impl On {
+    fn matches(&self, path: &str) -> bool {
+        match self {
+            Self::Leaves(names) => named(names, path),
+            Self::Suffixes(suffixes) => suffixes.iter().any(|suffix| path.ends_with(suffix)),
+            Self::Path(predicate) => predicate(path),
+        }
+    }
+}
+
+/// A role a file can play for one ecosystem.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Role {
+    /// A settings file read whatever `files`/`exclude` select.
+    Registry,
+    /// Can say where packages come from.
+    Settings,
+    /// A lockfile tool may modify it.
+    Writable,
+    /// A lockfile tool reads it but never modifies it.
+    Read,
+    /// It can steer what this ecosystem's tools fetch.
+    Steers,
+}
+
+/// Whether a file is checked for committed credentials, and why not when
+/// it is not: every row states one, so a file cannot lack a decision.
+pub(crate) enum Credentials {
+    /// `committed_credentials` runs this check on the file's text.
+    Scan(CredentialScan),
+    /// Why the file gets no check: stated in the row, so the decision
+    /// is made where the file is listed. Nothing reads it.
+    Unscanned(#[expect(dead_code, reason = "documents the row's decision")] &'static str),
 }
 
 /// The roles one file name can have for one manager's ecosystem.
@@ -62,88 +136,773 @@ pub(crate) fn named(names: &[&str], path: &str) -> bool {
     names.contains(&leaf(path))
 }
 
-fn suffixed(extensions: &[&str], path: &str) -> bool {
-    extensions.iter().any(|e| path.ends_with(e))
-}
-
-/// The credential scan `path` gets among `choices`' `(names, scan)` pairs.
-fn scanned(path: &str, choices: &[(&[&str], CredentialScan)]) -> Option<CredentialScan> {
-    choices
-        .iter()
-        .find(|(names, _)| named(names, path))
-        .map(|(_, scan)| *scan)
-}
-
-pub(crate) const NPM_LOCKS: &[&str] = &[
-    "package-lock.json",
-    "npm-shrinkwrap.json",
-    "aube-lock.yaml",
-    "pnpm-lock.yaml",
-    "yarn.lock",
+// Names that more than one list, row or extractor holds, each spelled once.
+pub(crate) const PACKAGE_JSON: &str = "package.json";
+pub(crate) const NPMRC: &str = ".npmrc";
+pub(crate) const YARNRC: &str = ".yarnrc.yml";
+pub(crate) const PNPM_WORKSPACE: &str = "pnpm-workspace.yaml";
+pub(crate) const PACKAGE_LOCK: &str = "package-lock.json";
+pub(crate) const SHRINKWRAP: &str = "npm-shrinkwrap.json";
+pub(crate) const AUBE_LOCK: &str = "aube-lock.yaml";
+pub(crate) const PNPM_LOCK: &str = "pnpm-lock.yaml";
+pub(crate) const YARN_LOCK: &str = "yarn.lock";
+pub(crate) const BUN_LOCK: &str = "bun.lock";
+pub(crate) const BUNFIG: &str = "bunfig.toml";
+pub(crate) const PYPROJECT: &str = "pyproject.toml";
+pub(crate) const UV_TOML: &str = "uv.toml";
+pub(crate) const POETRY_TOML: &str = "poetry.toml";
+pub(crate) const PYTHON_VERSION: &str = ".python-version";
+pub(crate) const UV_LOCK: &str = "uv.lock";
+pub(crate) const POETRY_LOCK: &str = "poetry.lock";
+pub(crate) const GEMFILE: &str = "Gemfile";
+pub(crate) const GEMFILE_LOCK: &str = "Gemfile.lock";
+pub(crate) const COMPOSER_JSON: &str = "composer.json";
+pub(crate) const COMPOSER_LOCK: &str = "composer.lock";
+pub(crate) const CARGO_TOML: &str = "Cargo.toml";
+pub(crate) const CARGO_LOCK: &str = "Cargo.lock";
+pub(crate) const GO_MOD: &str = "go.mod";
+pub(crate) const GO_SUM: &str = "go.sum";
+pub(crate) const NUGET_LOCK: &str = "packages.lock.json";
+pub(crate) const GLOBAL_JSON: &str = "global.json";
+pub(crate) const DOTNET_TOOLS: &str = "dotnet-tools.json";
+pub(crate) const DIRECTORY_PACKAGES: &str = "Directory.Packages.props";
+pub(crate) const DIRECTORY_BUILD_PROPS: &str = "Directory.Build.props";
+pub(crate) const DIRECTORY_BUILD_TARGETS: &str = "Directory.Build.targets";
+pub(crate) const TERRAFORM_LOCK: &str = ".terraform.lock.hcl";
+pub(crate) const FLAKE_LOCK: &str = "flake.lock";
+pub(crate) const FLAKE_NIX: &str = "flake.nix";
+pub(crate) const APM_LOCK: &str = "apm.lock.yaml";
+pub(crate) const APM_YML: &str = "apm.yml";
+pub(crate) const CHART_YAML: &str = "Chart.yaml";
+pub(crate) const REQUIREMENTS_YAML: &str = "requirements.yaml";
+pub(crate) const CHART_LOCK: &str = "Chart.lock";
+pub(crate) const REQUIREMENTS_LOCK: &str = "requirements.lock";
+pub(crate) const GRADLE_LOCKFILE: &str = "gradle.lockfile";
+/// The wrapper properties file a Gradle run reads.
+pub(crate) const GRADLE_WRAPPER: &str = "gradle-wrapper.properties";
+pub(crate) const TERRAFORM_VERSION: &str = ".terraform-version";
+/// Rust's toolchain pins.
+pub(crate) const RUST_TOOLCHAINS: &[&str] = &["rust-toolchain", "rust-toolchain.toml"];
+const MISE_MANIFESTS: &[&str] = &[
+    "mise.toml",
+    ".mise.toml",
+    "mise.local.toml",
+    ".miserc.toml",
+    ".miserc.local.toml",
+    patchula_mise::paths::TOOL_VERSIONS,
 ];
-pub(crate) const NODE_SETTINGS: &[&str] = &[".npmrc", ".yarnrc.yml"];
-pub(crate) const NODE_MANIFEST: &[&str] = &["package.json"];
+
+const NODE_MANIFEST: &[&str] = &[PACKAGE_JSON];
+/// npm's lockfiles: the ones it regenerates and the ones it parses back.
+const NPM_LOCKS: &[&str] = &[PACKAGE_LOCK, SHRINKWRAP, AUBE_LOCK, PNPM_LOCK, YARN_LOCK];
+/// Node's runtime pins.
+pub(crate) const NODE_UNLOCKED: &[&str] = &[".nvmrc", ".node-version"];
 /// Python's lockfiles, in the order a run regenerates them: a
 /// `pylock.toml` uv exported is exported again from the new `uv.lock`.
-pub(crate) const PYTHON_LOCKS: &[&str] = &["uv.lock", "poetry.lock", "pylock.toml"];
-pub(crate) const PNPM_WORKSPACE: &[&str] = &["pnpm-workspace.yaml"];
-pub(crate) const BUN_LOCK: &[&str] = &["bun.lock"];
-/// Bun's own settings, which can name registries beside `NODE_SETTINGS`.
-pub(crate) const BUN_SETTINGS: &[&str] = &["bunfig.toml"];
-/// Python's settings files: `pyproject.toml`'s tool tables and the tool's
-/// own config, including `poetry.toml`, which `poetry lock` reads for its
-/// repositories.
-pub(crate) const PYTHON_SETTINGS: &[&str] = &["pyproject.toml", "uv.toml", "poetry.toml"];
+const PYTHON_LOCKS: &[&str] = &[UV_LOCK, POETRY_LOCK, "pylock.toml"];
 /// pip's own configuration, which `settings` covers but no index lookup
 /// reads.
 const PIP_SETTINGS: &[&str] = &["pip.conf", "pip.ini"];
-/// The Python files a tool run reads but never modifies.
-const PYTHON_READ: &[&str] = &[".python-version", "uv.toml", "poetry.toml"];
 /// A chart's locks: `helm dependency update` writes `requirements.lock`
 /// for a chart of `apiVersion: v1` and `Chart.lock` for any other.
-const HELM_LOCKS: &[&str] = &["Chart.lock", "requirements.lock"];
+const HELM_LOCKS: &[&str] = &[CHART_LOCK, REQUIREMENTS_LOCK];
 /// A Pkl project's lock, which `pkl project resolve` writes beside its
 /// `PklProject`.
 const PKL_LOCKS: &[&str] = &[crate::pkl::PKL_PROJECT_LOCK];
-/// The NuGet JSON manifests that are not MSBuild files.
-pub(crate) const NUGET_JSON: &[&str] = &["global.json", "dotnet-tools.json"];
-/// The MSBuild targets file NuGet reads settings from.
-const NUGET_BUILD_TARGETS: &[&str] = &["Directory.Build.targets"];
-/// The wrapper properties file a Gradle run reads.
-const GRADLE_WRAPPER: &[&str] = &["gradle-wrapper.properties"];
-/// The credential-bearing files and the check each gets. `.npmrc` and
-/// `.yarnrc.yml` are npm's settings, which bun reads too;
-/// `pnpm-workspace.yaml` is npm's alone, `bunfig.toml` Bun's.
-const NPM_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
-    (&[".npmrc"], CredentialScan::Npmrc),
-    (&[".yarnrc.yml"], CredentialScan::Yarnrc),
-    (PNPM_WORKSPACE, CredentialScan::PnpmWorkspace),
-];
-const BUN_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
-    (&[".npmrc"], CredentialScan::Npmrc),
-    (&[".yarnrc.yml"], CredentialScan::Yarnrc),
-    (BUN_SETTINGS, CredentialScan::Bunfig),
-];
-/// Python's credential-bearing files and the check each gets.
-const PYTHON_CREDENTIAL_SCANS: &[(&[&str], CredentialScan)] = &[
-    (&["poetry.toml"], CredentialScan::Poetry),
-    (&["pyproject.toml", "uv.toml"], CredentialScan::Python),
-    (PIP_SETTINGS, CredentialScan::Pip),
-];
 /// MSBuild project and solution suffixes NuGet reads.
-const NUGET_SUFFIXES: &[&str] = &[".csproj", ".fsproj", ".vbproj", ".sln", ".slnx"];
-/// The property and target files that, beside `NUGET_SUFFIXES`, can carry
-/// restore sources.
-const NUGET_PROPERTY_SUFFIXES: &[&str] = &[".props", ".targets"];
-/// The NuGet files the Count rewrites: its lockfile and the MSBuild files
-/// that hold central package management and restore settings.
-const NUGET_WRITABLE: &[&str] = &[
-    "packages.lock.json",
-    "Directory.Packages.props",
-    "Directory.Build.props",
-    "dotnet-tools.json",
-    "global.json",
-];
+const NUGET_PROJECTS: &[&str] = &[".csproj", ".fsproj", ".vbproj"];
+
+// Why a file gets no credential check.
+const LOCKFILE: &str = "a lockfile: names, versions, hashes and sources";
+const NAMES_PACKAGES: &str = "names packages and versions; its tool reads no credential here";
+const NUGET_UNSCANNED: &str = "NuGet reads source credentials only from nuget.config";
+const MISE_UNSCANNED: &str = "environment values, out of the check's scope";
+const CI_UNSCANNED: &str = "CI files, out of the check's scope";
+
+use Credentials::{Scan, Unscanned};
+use On::{Leaves, Path, Suffixes};
+use Role::{Read, Registry, Settings, Steers, Writable};
+
+/// The files of an ecosystem that reads no repository file beyond the ones
+/// it extracts from.
+const NONE: EcoFiles = EcoFiles {
+    manifests: &[],
+    locks: LockNames {
+        supported: &[],
+        unsupported: &[],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[],
+};
+
+const NPM: EcoFiles = EcoFiles {
+    manifests: NODE_MANIFEST,
+    locks: LockNames {
+        supported: NPM_LOCKS,
+        unsupported: &["bun.lockb"],
+        readable: &[PACKAGE_LOCK, SHRINKWRAP, AUBE_LOCK],
+        project: &[AUBE_LOCK, PNPM_LOCK, YARN_LOCK],
+    },
+    unlocked: NODE_UNLOCKED,
+    rows: &[
+        Row {
+            on: Leaves(NODE_MANIFEST),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: Some(public::package_json),
+        },
+        Row {
+            on: Leaves(&[NPMRC]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Npmrc),
+            verdict: Some(public::npmrc),
+        },
+        Row {
+            on: Leaves(&[YARNRC]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Yarnrc),
+            verdict: Some(public::yarnrc),
+        },
+        Row {
+            on: Leaves(&[PNPM_WORKSPACE]),
+            roles: &[Read, Steers],
+            credentials: Scan(CredentialScan::PnpmWorkspace),
+            verdict: Some(public::pnpm_workspace),
+        },
+        Row {
+            on: Leaves(&[PACKAGE_LOCK, SHRINKWRAP]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::npm_json_lock),
+        },
+        Row {
+            on: Leaves(&[AUBE_LOCK, PNPM_LOCK]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::npm_yaml_lock),
+        },
+        Row {
+            on: Leaves(&[YARN_LOCK]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::yarn_lock),
+        },
+    ],
+};
+
+/// Bun reads npm's settings files too; their verdicts are npm's rows'.
+const BUN: EcoFiles = EcoFiles {
+    manifests: NODE_MANIFEST,
+    locks: LockNames {
+        supported: &[BUN_LOCK],
+        unsupported: &[],
+        readable: &[BUN_LOCK],
+        project: &[BUN_LOCK],
+    },
+    unlocked: NODE_UNLOCKED,
+    rows: &[
+        Row {
+            on: Leaves(NODE_MANIFEST),
+            roles: &[Steers],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[NPMRC]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Npmrc),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[YARNRC]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Yarnrc),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[BUNFIG]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Bunfig),
+            verdict: Some(public::bunfig),
+        },
+        Row {
+            on: Leaves(&[BUN_LOCK]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::bun_lock),
+        },
+    ],
+};
+
+/// Python's settings files are `pyproject.toml`'s tool tables and the
+/// tool's own config, including `poetry.toml`, which `poetry lock` reads
+/// for its repositories.
+const PYPROJECT_FILES: EcoFiles = EcoFiles {
+    manifests: &[PYPROJECT],
+    locks: LockNames {
+        supported: PYTHON_LOCKS,
+        unsupported: &["Pipfile.lock"],
+        readable: &[],
+        project: PYTHON_LOCKS,
+    },
+    unlocked: &[PYTHON_VERSION],
+    rows: &[
+        Row {
+            on: Leaves(&[PYPROJECT]),
+            roles: &[Registry, Settings, Writable, Steers],
+            credentials: Scan(CredentialScan::Python),
+            verdict: Some(public::pyproject),
+        },
+        Row {
+            on: Leaves(&[UV_TOML]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Python),
+            verdict: Some(public::uv_toml),
+        },
+        Row {
+            on: Leaves(&[POETRY_TOML]),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Poetry),
+            verdict: Some(public::poetry_toml),
+        },
+        Row {
+            on: Leaves(PIP_SETTINGS),
+            roles: &[Settings],
+            credentials: Scan(CredentialScan::Pip),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(PYTHON_LOCKS),
+            roles: &[Registry, Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::python_lock),
+        },
+        Row {
+            on: Leaves(&[PYTHON_VERSION]),
+            roles: &[Read],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+    ],
+};
+
+const BUNDLER: EcoFiles = EcoFiles {
+    manifests: &[GEMFILE],
+    locks: LockNames {
+        supported: &[GEMFILE_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[GEMFILE_LOCK],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Path(crate::bundle_config),
+            roles: &[Registry, Settings],
+            credentials: Unscanned("not scanned yet: BUNDLE_<HOST> credentials"),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[GEMFILE]),
+            roles: &[Writable, Steers],
+            credentials: Scan(CredentialScan::Gemfile),
+            verdict: Some(public::gemfile),
+        },
+        Row {
+            on: Leaves(&[GEMFILE_LOCK]),
+            roles: &[Registry, Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::gemfile_lock),
+        },
+        // A gemspec steers the run and has no verdict, so a run it steers
+        // is never public.
+        Row {
+            on: Suffixes(&[".gemspec"]),
+            roles: &[Read, Steers],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+    ],
+};
+
+const COMPOSER: EcoFiles = EcoFiles {
+    manifests: &[COMPOSER_JSON],
+    locks: LockNames {
+        supported: &[COMPOSER_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[COMPOSER_LOCK],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Leaves(&[COMPOSER_JSON]),
+            roles: &[Writable, Steers],
+            credentials: Scan(CredentialScan::Composer),
+            verdict: Some(public::composer_json),
+        },
+        Row {
+            on: Leaves(&[COMPOSER_LOCK]),
+            roles: &[Registry, Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::composer_lock),
+        },
+    ],
+};
+
+const CARGO: EcoFiles = EcoFiles {
+    manifests: &[CARGO_TOML],
+    locks: LockNames {
+        supported: &[CARGO_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[CARGO_LOCK],
+    },
+    unlocked: RUST_TOOLCHAINS,
+    rows: &[
+        Row {
+            on: Path(crate::cargo::config_file),
+            roles: &[Registry, Settings],
+            credentials: Scan(CredentialScan::Cargo),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[CARGO_TOML]),
+            roles: &[Settings, Writable, Steers],
+            credentials: Unscanned("Cargo reads registry tokens only from its config"),
+            verdict: Some(public::cargo_toml),
+        },
+        Row {
+            on: Leaves(&[CARGO_LOCK]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::cargo_lock),
+        },
+        Row {
+            on: Suffixes(&[".rs"]),
+            roles: &[Read],
+            credentials: Unscanned("Rust source, out of the check's scope"),
+            verdict: None,
+        },
+    ],
+};
+
+const GO: EcoFiles = EcoFiles {
+    manifests: &[GO_MOD],
+    unlocked: &[],
+    locks: NONE.locks,
+    rows: &[
+        Row {
+            on: Path(crate::go::work_file),
+            roles: &[Registry, Settings, Read],
+            credentials: Unscanned("Go reads credentials from .netrc or GOAUTH"),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[GO_MOD, GO_SUM]),
+            roles: &[Writable],
+            credentials: Unscanned("Go reads credentials from .netrc or GOAUTH"),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&["go.work.sum"]),
+            roles: &[Read],
+            credentials: Unscanned("Go reads credentials from .netrc or GOAUTH"),
+            verdict: None,
+        },
+        Row {
+            on: Suffixes(&[".go"]),
+            roles: &[Read],
+            credentials: Unscanned("Go source, out of the check's scope"),
+            verdict: None,
+        },
+    ],
+};
+
+const TERRAFORM: EcoFiles = EcoFiles {
+    manifests: &[],
+    locks: LockNames {
+        supported: &[TERRAFORM_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[TERRAFORM_LOCK],
+    },
+    unlocked: &[TERRAFORM_VERSION],
+    rows: &[
+        Row {
+            on: Suffixes(&[".tf"]),
+            roles: &[Writable],
+            credentials: Unscanned("Terraform reads registry credentials from its CLI config"),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[TERRAFORM_LOCK]),
+            roles: &[Writable],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+    ],
+};
+
+const NUGET: EcoFiles = EcoFiles {
+    manifests: &[
+        GLOBAL_JSON,
+        DOTNET_TOOLS,
+        DIRECTORY_PACKAGES,
+        DIRECTORY_BUILD_PROPS,
+        DIRECTORY_BUILD_TARGETS,
+    ],
+    locks: LockNames {
+        supported: &[NUGET_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Path(crate::nuget::config_file),
+            roles: &[Registry, Settings, Read, Steers],
+            credentials: Scan(CredentialScan::Nuget),
+            verdict: Some(public::nuget_config),
+        },
+        // An MSBuild file that can set restore sources, in any letter case.
+        Row {
+            on: Path(crate::nuget::msbuild_file),
+            roles: &[Registry, Settings],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: Some(public::msbuild),
+        },
+        Row {
+            on: Leaves(&[NUGET_LOCK]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::nuget_json),
+        },
+        // The NuGet JSON manifests that are not MSBuild files.
+        Row {
+            on: Leaves(&[GLOBAL_JSON, DOTNET_TOOLS]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: Some(public::nuget_json),
+        },
+        // MSBuild files holding central package management and restore
+        // settings, which the Count rewrites; `msbuild_file` decides them.
+        Row {
+            on: Leaves(&[DIRECTORY_PACKAGES, DIRECTORY_BUILD_PROPS]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[DIRECTORY_BUILD_TARGETS]),
+            roles: &[Read, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: None,
+        },
+        Row {
+            on: Suffixes(NUGET_PROJECTS),
+            roles: &[Read, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: None,
+        },
+        Row {
+            on: Suffixes(&[".sln"]),
+            roles: &[Read, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: Some(public::sln),
+        },
+        Row {
+            on: Suffixes(&[".slnx"]),
+            roles: &[Read, Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: Some(public::slnx),
+        },
+        // Property and target files that can carry restore sources.
+        Row {
+            on: Suffixes(&[".props", ".targets"]),
+            roles: &[Steers],
+            credentials: Unscanned(NUGET_UNSCANNED),
+            verdict: None,
+        },
+    ],
+};
+
+const MAVEN: EcoFiles = EcoFiles {
+    manifests: &[],
+    locks: NONE.locks,
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Path(crate::maven::settings_file),
+            roles: &[Registry, Settings],
+            credentials: Unscanned("not scanned yet: Maven server passwords"),
+            verdict: None,
+        },
+        Row {
+            on: Path(crate::maven::build_pom),
+            roles: &[Registry, Settings],
+            credentials: Unscanned("Maven reads server credentials from settings.xml"),
+            verdict: None,
+        },
+        Row {
+            on: Path(crate::maven::config_file),
+            roles: &[Registry, Settings],
+            credentials: Unscanned("Maven reads server credentials from settings.xml"),
+            verdict: None,
+        },
+    ],
+};
+
+const GRADLE: EcoFiles = EcoFiles {
+    manifests: &[],
+    locks: LockNames {
+        supported: &[],
+        unsupported: &[GRADLE_LOCKFILE],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Path(crate::gradle::build_logic),
+            roles: &[Registry, Settings],
+            credentials: Unscanned("build logic, out of the check's scope"),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[GRADLE_WRAPPER]),
+            roles: &[Writable],
+            credentials: Unscanned("not scanned yet: a user and password in distributionUrl"),
+            verdict: None,
+        },
+    ],
+};
+
+const MISE: EcoFiles = EcoFiles {
+    manifests: MISE_MANIFESTS,
+    locks: LockNames {
+        supported: &[patchula_mise::paths::LockName::BASE],
+        unsupported: &[],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[patchula_mise::paths::TOOL_VERSIONS],
+    rows: &[
+        Row {
+            on: Path(patchula_mise::paths::config_file),
+            roles: &[Registry, Settings],
+            credentials: Unscanned(MISE_UNSCANNED),
+            verdict: None,
+        },
+        // A package backend mise runs in the project reads its settings.
+        Row {
+            on: Path(crate::mise::backend_settings),
+            roles: &[Registry],
+            credentials: Unscanned("a backend's own settings, scanned as its ecosystem's"),
+            verdict: None,
+        },
+        Row {
+            on: Path(patchula_mise::paths::tools_file),
+            roles: &[Read],
+            credentials: Unscanned(MISE_UNSCANNED),
+            verdict: None,
+        },
+        Row {
+            on: Path(patchula_mise::paths::lockfile),
+            roles: &[Writable],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+    ],
+};
+
+const NIX: EcoFiles = EcoFiles {
+    manifests: &[FLAKE_NIX],
+    locks: LockNames {
+        supported: &[FLAKE_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Leaves(&[FLAKE_LOCK]),
+            roles: &[Writable],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[FLAKE_NIX]),
+            roles: &[Read],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+    ],
+};
+
+const APM: EcoFiles = EcoFiles {
+    manifests: &[APM_YML],
+    locks: LockNames {
+        supported: &[APM_LOCK],
+        unsupported: &[],
+        readable: &[],
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Leaves(&[APM_LOCK]),
+            roles: &[Writable],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[APM_YML]),
+            roles: &[Read],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+    ],
+};
+
+/// `helm dependency update` reads the chart's `Chart.yaml` and deprecated
+/// `requirements.yaml`, and a `file://` dependency's, and writes
+/// `Chart.lock`, or `requirements.lock` for a chart of `apiVersion: v1`; it
+/// reads either lock for any chart.
+const HELM: EcoFiles = EcoFiles {
+    manifests: &[CHART_YAML, REQUIREMENTS_YAML],
+    locks: LockNames {
+        supported: HELM_LOCKS,
+        unsupported: &[],
+        readable: HELM_LOCKS,
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Leaves(&[CHART_YAML, REQUIREMENTS_YAML]),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(NAMES_PACKAGES),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(HELM_LOCKS),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+    ],
+};
+
+/// The Pkl run writes a project's lock from a project the Count renders; it
+/// reads every `PklProject`, to find the projects that depend on the one it
+/// locks.
+const PKL: EcoFiles = EcoFiles {
+    manifests: &[crate::pkl::PKL_PROJECT],
+    locks: LockNames {
+        supported: PKL_LOCKS,
+        unsupported: &[],
+        readable: PKL_LOCKS,
+        project: &[],
+    },
+    unlocked: &[],
+    rows: &[
+        Row {
+            on: Leaves(PKL_LOCKS),
+            roles: &[Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: None,
+        },
+        Row {
+            on: Leaves(&[crate::pkl::PKL_PROJECT]),
+            roles: &[Read, Steers],
+            credentials: Unscanned(
+                "the Pkl run reads a project the Count renders from the dependencies, never this file's evaluatorSettings",
+            ),
+            verdict: None,
+        },
+    ],
+};
+
+/// The Actions run writes the lock; the workflows and action files it is
+/// written from are checked out only while the work holds an Actions job
+/// (checkout.rs), so nothing here is `read` and `.github/dependabot.yml`
+/// stays out. A workflow, an action definition or the lockfile can name
+/// private repositories no static read rules out, so none is ever
+/// public-only.
+const GITHUB_ACTIONS: EcoFiles = EcoFiles {
+    manifests: &[],
+    locks: NONE.locks,
+    unlocked: &[],
+    rows: &[
+        // The lockfile is read into the snapshot without being extracted
+        // from: which workflows it lists is the pinning fact, and its
+        // `uses:` entries are the tool's.
+        Row {
+            on: Path(actions_lock),
+            roles: &[Registry, Writable, Steers],
+            credentials: Unscanned(LOCKFILE),
+            verdict: Some(public::never),
+        },
+        // A workflow or action file can steer the run's fetches: it names
+        // the repositories the tool resolves.
+        Row {
+            on: Path(actions_definition),
+            roles: &[Steers],
+            credentials: Unscanned(CI_UNSCANNED),
+            verdict: Some(public::never),
+        },
+    ],
+};
+
+/// What `manager`'s ecosystem knows about repository files; exhaustive, so
+/// a new `Manager` variant fails to compile until it states its files.
+pub fn files(manager: Manager) -> &'static EcoFiles {
+    match manager {
+        Manager::Npm => &NPM,
+        Manager::Bun => &BUN,
+        Manager::Pyproject => &PYPROJECT_FILES,
+        Manager::Bundler => &BUNDLER,
+        Manager::Composer => &COMPOSER,
+        Manager::Cargo => &CARGO,
+        Manager::Go => &GO,
+        Manager::Terraform => &TERRAFORM,
+        Manager::Nuget => &NUGET,
+        Manager::Maven => &MAVEN,
+        Manager::Gradle => &GRADLE,
+        Manager::Mise => &MISE,
+        Manager::Nix => &NIX,
+        Manager::Apm => &APM,
+        Manager::Helm => &HELM,
+        Manager::Pkl => &PKL,
+        Manager::GithubActions => &GITHUB_ACTIONS,
+        Manager::Dockerfile
+        | Manager::Compose
+        | Manager::Kubernetes
+        | Manager::Kustomize
+        | Manager::Flux
+        | Manager::HelmValues
+        | Manager::PreCommit
+        | Manager::Devcontainer
+        | Manager::Woodpecker
+        | Manager::Copier
+        | Manager::Gitlabci
+        | Manager::GitlabciInclude
+        | Manager::Regex => &NONE,
+    }
+}
+
+/// The rows of `manager`'s ecosystem that match `path`.
+fn rows(manager: Manager, path: &str) -> impl Iterator<Item = &'static Row> {
+    files(manager)
+        .rows
+        .iter()
+        .filter(move |row| row.on.matches(path))
+}
 
 pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     let mut roles = EcoRoles::default();
@@ -154,150 +913,30 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
             manager == Manager::Mise && named(patchula_mise::paths::SIDECAR_FILES, path);
         return roles;
     }
-    match manager {
-        Manager::Npm => {
-            roles.registry = named(NODE_SETTINGS, path);
-            roles.settings = roles.registry;
-            roles.credential_scan = scanned(path, NPM_CREDENTIAL_SCANS);
-            roles.writable = named(NPM_LOCKS, path) || named(NODE_MANIFEST, path);
-            roles.read = named(NODE_SETTINGS, path) || named(PNPM_WORKSPACE, path);
-            roles.steers = named(NODE_MANIFEST, path)
-                || named(NODE_SETTINGS, path)
-                || named(PNPM_WORKSPACE, path)
-                || named(NPM_LOCKS, path);
+    for row in rows(manager, path) {
+        for role in row.roles {
+            match role {
+                Role::Registry => roles.registry = true,
+                Role::Settings => roles.settings = true,
+                Role::Writable => roles.writable = true,
+                Role::Read => roles.read = true,
+                Role::Steers => roles.steers = true,
+            }
         }
-        Manager::Bun => {
-            let settings = named(NODE_SETTINGS, path) || named(BUN_SETTINGS, path);
-            roles.registry = settings;
-            roles.settings = settings;
-            roles.credential_scan = scanned(path, BUN_CREDENTIAL_SCANS);
-            roles.writable = named(BUN_LOCK, path);
-            roles.read = settings;
-            roles.steers = named(NODE_MANIFEST, path) || settings || named(BUN_LOCK, path);
+        if let (None, Scan(scan)) = (roles.credential_scan, &row.credentials) {
+            roles.credential_scan = Some(*scan);
         }
-        Manager::Pyproject => {
-            roles.registry = named(PYTHON_SETTINGS, path) || named(PYTHON_LOCKS, path);
-            roles.settings = named(PYTHON_SETTINGS, path) || named(PIP_SETTINGS, path);
-            roles.credential_scan = scanned(path, PYTHON_CREDENTIAL_SCANS);
-            roles.writable =
-                named(manifest_names(Manager::Pyproject), path) || named(PYTHON_LOCKS, path);
-            roles.read = named(PYTHON_READ, path);
-            roles.steers = named(PYTHON_SETTINGS, path) || named(PYTHON_LOCKS, path);
-        }
-        Manager::Bundler => {
-            roles.registry =
-                crate::bundle_config(path) || named(lock_names(Manager::Bundler).supported, path);
-            roles.settings = crate::bundle_config(path);
-            roles.credential_scan =
-                named(manifest_names(Manager::Bundler), path).then_some(CredentialScan::Gemfile);
-            roles.writable = named(manifest_names(Manager::Bundler), path)
-                || named(lock_names(Manager::Bundler).supported, path);
-            roles.read = path.ends_with(".gemspec");
-            roles.steers = roles.writable || path.ends_with(".gemspec");
-        }
-        Manager::Composer => {
-            roles.registry = named(lock_names(Manager::Composer).supported, path);
-            roles.credential_scan =
-                named(manifest_names(Manager::Composer), path).then_some(CredentialScan::Composer);
-            roles.writable = named(manifest_names(Manager::Composer), path)
-                || named(lock_names(Manager::Composer).supported, path);
-            roles.steers = roles.writable;
-        }
-        Manager::Cargo => {
-            roles.registry = crate::cargo::config_file(path);
-            roles.settings =
-                crate::cargo::config_file(path) || named(manifest_names(Manager::Cargo), path);
-            roles.credential_scan =
-                crate::cargo::config_file(path).then_some(CredentialScan::Cargo);
-            roles.writable = named(manifest_names(Manager::Cargo), path)
-                || named(lock_names(Manager::Cargo).supported, path);
-            roles.read = path.ends_with(".rs");
-            roles.steers = roles.writable;
-        }
-        Manager::Go => {
-            roles.registry = crate::go::work_file(path);
-            roles.settings = roles.registry;
-            roles.writable = named(manifest_names(Manager::Go), path) || named(&["go.sum"], path);
-            roles.read = named(&["go.work", "go.work.sum"], path) || path.ends_with(".go");
-        }
-        Manager::Terraform => {
-            roles.writable =
-                path.ends_with(".tf") || named(lock_names(Manager::Terraform).supported, path);
-        }
-        Manager::Nuget => {
-            roles.registry = crate::nuget::config_file(path) || crate::nuget::msbuild_file(path);
-            roles.settings = roles.registry;
-            roles.credential_scan =
-                crate::nuget::config_file(path).then_some(CredentialScan::Nuget);
-            roles.writable = named(NUGET_WRITABLE, path);
-            roles.read = crate::nuget::config_file(path)
-                || named(NUGET_BUILD_TARGETS, path)
-                || suffixed(NUGET_SUFFIXES, path);
-            roles.steers = crate::nuget::config_file(path)
-                || named(lock_names(Manager::Nuget).supported, path)
-                || named(manifest_names(Manager::Nuget), path)
-                || suffixed(NUGET_SUFFIXES, path)
-                || suffixed(NUGET_PROPERTY_SUFFIXES, path);
-        }
-        Manager::Maven => {
-            roles.registry = crate::maven::repository_file(path);
-            roles.settings = roles.registry;
-        }
-        Manager::Gradle => {
-            roles.registry = crate::gradle::build_logic(path);
-            roles.settings = roles.registry;
-            roles.writable = named(GRADLE_WRAPPER, path);
-        }
-        Manager::Mise => {
-            // A package backend mise runs in the project reads its settings.
-            roles.registry =
-                patchula_mise::paths::config_file(path) || crate::mise::backend_settings(path);
-            roles.settings = patchula_mise::paths::config_file(path);
-            roles.read = patchula_mise::paths::tools_file(path);
-            roles.writable = patchula_mise::paths::lockfile(path);
-        }
-        Manager::Nix => {
-            roles.writable = named(lock_names(Manager::Nix).supported, path);
-            roles.read = named(manifest_names(Manager::Nix), path);
-        }
-        Manager::Apm => {
-            roles.writable = named(lock_names(Manager::Apm).supported, path);
-            roles.read = named(manifest_names(Manager::Apm), path);
-        }
-        Manager::Helm => {
-            // `helm dependency update` reads the chart's `Chart.yaml` and
-            // deprecated `requirements.yaml`, and a `file://` dependency's,
-            // and writes `Chart.lock`, or `requirements.lock` for a chart
-            // of `apiVersion: v1`; it reads either lock for any chart.
-            roles.writable = named(manifest_names(Manager::Helm), path)
-                || named(lock_names(Manager::Helm).supported, path);
-            roles.steers = roles.writable;
-        }
-        Manager::Pkl => {
-            // The Pkl run writes a project's lock from a project the Count
-            // renders; it reads every `PklProject`, to find the projects
-            // that depend on the one it locks.
-            roles.writable = named(lock_names(Manager::Pkl).supported, path);
-            roles.read = named(manifest_names(Manager::Pkl), path);
-            roles.steers = roles.writable || roles.read;
-        }
-        Manager::GithubActions => {
-            // The Actions run writes the lock; the workflows and action
-            // files it is written from are checked out only while the
-            // work holds an Actions job (checkout.rs), so nothing here
-            // is `read` and `.github/dependabot.yml` stays out.
-            roles.writable = path == ACTIONS_LOCK;
-            // The lockfile is read into the snapshot without being
-            // extracted from: which workflows it lists is the pinning
-            // fact, and its `uses:` entries are the tool's.
-            roles.registry = roles.writable;
-            // A workflow or action file can steer the run's fetches: it
-            // names the repositories the tool resolves.
-            roles.steers = github_workflow(path) || action_file(path) || roles.writable;
-        }
-        _ => {}
     }
     roles
+}
+
+/// The verdict rule that decides whether `path` is public-only: the one
+/// row of any ecosystem that gives it one.
+pub(crate) fn verdict_rule(path: &str) -> Option<Verdict> {
+    Manager::ALL
+        .iter()
+        .flat_map(|manager| rows(*manager, path))
+        .find_map(|row| row.verdict)
 }
 
 pub fn roles(path: &str) -> Roles {
@@ -361,6 +1000,10 @@ pub fn link_target(link: &str, target: &str) -> Option<String> {
 /// matched anywhere in the tree.
 pub const ACTIONS_LOCK: &str = ".github/workflows/actions.lock";
 
+fn actions_lock(path: &str) -> bool {
+    path == ACTIONS_LOCK
+}
+
 /// A workflow file directly under `.github/workflows/` — never nested,
 /// and never the lockfile itself. `.forgejo` and `.gitea` workflows are
 /// not GitHub Actions' and match nothing here.
@@ -373,6 +1016,12 @@ pub fn github_workflow(path: &str) -> bool {
         && matches!(rest.rsplit('.').next(), Some("yml" | "yaml"))
 }
 
+/// A workflow or an in-repository action definition; one row, so a
+/// workflow named `action.yml` gets one verdict.
+fn actions_definition(path: &str) -> bool {
+    github_workflow(path) || action_file(path)
+}
+
 /// An in-repository action definition, `action.yml` or `action.yaml` at
 /// any depth.
 pub fn action_file(path: &str) -> bool {
@@ -382,116 +1031,6 @@ pub fn action_file(path: &str) -> bool {
 /// Whether `path` is a NuGet configuration file, in any letter case.
 pub fn nuget_config(path: &str) -> bool {
     crate::nuget::config_file(path)
-}
-
-pub fn lock_names(manager: Manager) -> LockNames {
-    match manager {
-        Manager::Npm => LockNames {
-            supported: NPM_LOCKS,
-            unsupported: &["bun.lockb"],
-            readable: &["package-lock.json", "npm-shrinkwrap.json", "aube-lock.yaml"],
-        },
-        Manager::Bun => LockNames {
-            supported: BUN_LOCK,
-            unsupported: &[],
-            readable: BUN_LOCK,
-        },
-        Manager::Pyproject => LockNames {
-            supported: PYTHON_LOCKS,
-            unsupported: &["Pipfile.lock"],
-            readable: &[],
-        },
-        Manager::Bundler => LockNames {
-            supported: &["Gemfile.lock"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Composer => LockNames {
-            supported: &["composer.lock"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Cargo => LockNames {
-            supported: &["Cargo.lock"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Nuget => LockNames {
-            supported: &["packages.lock.json"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Mise => LockNames {
-            supported: &["mise.lock"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Gradle => LockNames {
-            supported: &[],
-            unsupported: &["gradle.lockfile"],
-            readable: &[],
-        },
-        Manager::Nix => LockNames {
-            supported: &["flake.lock"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Terraform => LockNames {
-            supported: &[".terraform.lock.hcl"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Apm => LockNames {
-            supported: &["apm.lock.yaml"],
-            unsupported: &[],
-            readable: &[],
-        },
-        Manager::Helm => LockNames {
-            supported: HELM_LOCKS,
-            unsupported: &[],
-            readable: HELM_LOCKS,
-        },
-        Manager::Pkl => LockNames {
-            supported: PKL_LOCKS,
-            unsupported: &[],
-            readable: PKL_LOCKS,
-        },
-        _ => LockNames::default(),
-    }
-}
-
-/// The manifest leaf names `manager`'s ecosystem reads. Names matched by
-/// extension (`.csproj`, `.gemspec`, `*.tf`) cannot be listed here; callers
-/// that must cover them check the path's suffix themselves.
-pub fn manifest_names(manager: Manager) -> &'static [&'static str] {
-    match manager {
-        Manager::Npm | Manager::Bun => NODE_MANIFEST,
-        Manager::Pyproject => &["pyproject.toml"],
-        Manager::Bundler => &["Gemfile"],
-        Manager::Composer => &["composer.json"],
-        Manager::Cargo => &["Cargo.toml"],
-        Manager::Go => &["go.mod"],
-        Manager::Nuget => &[
-            "global.json",
-            "dotnet-tools.json",
-            "Directory.Packages.props",
-            "Directory.Build.props",
-            "Directory.Build.targets",
-        ],
-        Manager::Mise => &[
-            "mise.toml",
-            ".mise.toml",
-            "mise.local.toml",
-            ".miserc.toml",
-            ".miserc.local.toml",
-            ".tool-versions",
-        ],
-        Manager::Nix => &["flake.nix"],
-        Manager::Apm => &["apm.yml"],
-        Manager::Helm => &["Chart.yaml", "requirements.yaml"],
-        Manager::Pkl => &[crate::pkl::PKL_PROJECT],
-        _ => &[],
-    }
 }
 
 /// The settings file a symlink at `path` could stand for: the path itself
@@ -522,12 +1061,71 @@ pub fn linked_settings(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Paths for the rows matched by suffix or predicate; every leaf name
+    /// the table lists is probed besides these.
+    const PATH_PROBES: &[&str] = &[
+        ".cargo/config.toml",
+        ".cargo/config",
+        ".bundle/config",
+        "settings.xml",
+        "pom.xml",
+        ".mvn/maven.config",
+        "build.gradle",
+        "settings.gradle.kts",
+        "buildSrc/src/main/kotlin/Conventions.kt",
+        "mise.toml",
+        "mise.production.toml",
+        "mise.ci.toml",
+        "mise/config.toml",
+        "mise/conf.d/node.toml",
+        ".config/mise/config.toml",
+        ".config/mise/conf.d/tools.toml",
+        "mise.ci.lock",
+        "go.work",
+        "main.go",
+        "src/main.rs",
+        "main.tf",
+        "app.gemspec",
+        "nuget.config",
+        "NuGet.Config",
+        "App.csproj",
+        "App.fsproj",
+        "App.sln",
+        "App.slnx",
+        "Build.props",
+        "Build.targets",
+        "App.rsp",
+        ".github/workflows/ci.yml",
+        ".github/workflows/action.yml",
+        "action.yml",
+        ACTIONS_LOCK,
+    ];
+
+    /// Every probe path, at the root and nested.
+    fn probes() -> Vec<String> {
+        let mut names: Vec<&str> = PATH_PROBES.to_vec();
+        for manager in Manager::ALL {
+            let files = files(*manager);
+            names.extend(files.manifests);
+            names.extend(files.locks.supported.iter().chain(files.locks.unsupported));
+            names.extend(files.unlocked);
+            for row in files.rows {
+                if let On::Leaves(leaves) = row.on {
+                    names.extend(leaves);
+                }
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+            .into_iter()
+            .flat_map(|name| [name.to_owned(), format!("sub/dir/{name}")])
+            .collect()
+    }
+
     /// Every file the tools read credentials from is scanned for committed
-    /// ones, and every other file a tool run materializes or that steers
-    /// what it fetches names here why it is not. The probes are every name
-    /// the taxonomy lists plus a path for each predicate, at the root and
-    /// nested, so a file that gains a role without a `credential_scan`, or
-    /// loses its scan, fails here until it gets one or a reason.
+    /// ones, and no other: the rows state the scan or why there is none, so
+    /// this pins which files the hygiene check covers.
     #[test]
     fn credential_bearing_settings_are_scanned() {
         /// Files whose tools read credentials, or credentialed registry
@@ -549,222 +1147,57 @@ mod tests {
             ".cargo/config.toml",
             ".cargo/config",
         ];
-        /// Materialized or steering files with no scan, and why. Those
-        /// "not scanned yet" can hold credentials their tools read: gaps
-        /// in the hygiene check, not in the `public` partition's boundary.
-        const UNSCANNED: &[(&[&str], &str)] = &[
-            (
-                &[".bundle/config"],
-                "not scanned yet: BUNDLE_<HOST> credentials",
-            ),
-            (&["settings.xml"], "not scanned yet: Maven server passwords"),
-            (
-                &[
-                    "uv.lock",
-                    "poetry.lock",
-                    "pylock.toml",
-                    "Chart.lock",
-                    "requirements.lock",
-                    "Gemfile.lock",
-                    "composer.lock",
-                    "Cargo.lock",
-                    "yarn.lock",
-                    "package-lock.json",
-                    "npm-shrinkwrap.json",
-                    "pnpm-lock.yaml",
-                    "aube-lock.yaml",
-                    "bun.lock",
-                    "packages.lock.json",
-                    "flake.lock",
-                    ".terraform.lock.hcl",
-                    "apm.lock.yaml",
-                    "mise.lock",
-                    "PklProject.deps.json",
-                    ACTIONS_LOCK,
-                ],
-                "a lockfile: names, versions, hashes and sources",
-            ),
-            (
-                &["Cargo.toml"],
-                "Cargo reads registry tokens only from its config",
-            ),
-            (
-                &["go.work", "go.mod", "main.go"],
-                "Go reads credentials from .netrc or GOAUTH",
-            ),
-            (
-                &[
-                    "package.json",
-                    "flake.nix",
-                    "apm.yml",
-                    "Chart.yaml",
-                    "requirements.yaml",
-                    "app.gemspec",
-                    ".tool-versions",
-                    ".python-version",
-                ],
-                "names packages and versions; its tool reads no credential here",
-            ),
-            (
-                &["PklProject"],
-                "the Pkl run reads a project the Count renders from the dependencies, never this file's evaluatorSettings",
-            ),
-            (&["src/main.rs"], "Rust source, out of the check's scope"),
-            (
-                &["main.tf"],
-                "Terraform reads registry credentials from its CLI config",
-            ),
-            (
-                &["gradle-wrapper.properties"],
-                "not scanned yet: a user and password in distributionUrl",
-            ),
-            (
-                &[".github/workflows/ci.yml", "action.yml"],
-                "CI files, out of the check's scope",
-            ),
-            (
-                &["pom.xml", ".mvn/maven.config"],
-                "Maven reads server credentials from settings.xml",
-            ),
-            (
-                &[
-                    "build.gradle",
-                    "settings.gradle.kts",
-                    "buildSrc/src/main/kotlin/Conventions.kt",
-                ],
-                "build logic, out of the check's scope",
-            ),
-            (
-                &[
-                    "App.csproj",
-                    "Build.targets",
-                    "Directory.Packages.props",
-                    "Directory.Build.props",
-                    "Directory.Build.targets",
-                    "App.fsproj",
-                    "App.sln",
-                    "Build.props",
-                    "global.json",
-                    "dotnet-tools.json",
-                ],
-                "NuGet reads source credentials only from nuget.config",
-            ),
-            (
-                &[
-                    "mise.toml",
-                    ".mise.toml",
-                    "mise.local.toml",
-                    ".miserc.toml",
-                    ".miserc.local.toml",
-                    "mise.production.toml",
-                    "mise.ci.toml",
-                    "mise/config.toml",
-                    "mise/conf.d/node.toml",
-                    ".config/mise/config.toml",
-                    ".config/mise/conf.d/tools.toml",
-                ],
-                "environment values, out of the check's scope",
-            ),
-        ];
-        let unscanned = |probe: &str| UNSCANNED.iter().any(|(names, _)| names.contains(&probe));
-        // Every file a tool run materializes or that steers its fetches.
-        let guarded = |path: &str| {
-            let union = roles(path);
-            union.settings
-                || union.read
-                || union.writable
-                || Manager::ALL.iter().any(|manager| {
-                    let eco = eco_roles(*manager, path);
-                    eco.registry || eco.steers
-                })
-        };
-        let mut probes: Vec<&str> = SCANNED.to_vec();
-        probes.extend(UNSCANNED.iter().flat_map(|(names, _)| names.iter()));
-        probes.extend(
-            NODE_SETTINGS
-                .iter()
-                .chain(PNPM_WORKSPACE)
-                .chain(BUN_SETTINGS),
-        );
-        probes.extend(
-            PYTHON_SETTINGS
-                .iter()
-                .chain(PIP_SETTINGS)
-                .chain(PYTHON_READ),
-        );
-        probes.extend(
-            GRADLE_WRAPPER
-                .iter()
-                .chain(NUGET_WRITABLE)
-                .chain(HELM_LOCKS),
-        );
-        probes.extend([
-            "mise.toml",
-            ".mise.toml",
-            ".tool-versions",
-            "mise.ci.toml",
-            ".config/mise/config.toml",
-            "mise/conf.d/node.toml",
-        ]);
-        probes.extend([
-            "src/main.rs",
-            "main.go",
-            "main.tf",
-            "app.gemspec",
-            "App.sln",
-            "App.fsproj",
-            "Build.props",
-            ".github/workflows/ci.yml",
-            "action.yml",
-            ACTIONS_LOCK,
-        ]);
-        for manager in Manager::ALL {
-            let locks = lock_names(*manager);
-            probes.extend(manifest_names(*manager));
-            probes.extend(locks.supported.iter().chain(locks.unsupported));
+        for path in probes() {
+            let name = path.strip_prefix("sub/dir/").unwrap_or(&path);
+            assert_eq!(
+                credential_scope(&path),
+                SCANNED.contains(&name),
+                "{path}: scanned only when listed"
+            );
         }
-        for (names, why) in UNSCANNED {
-            for name in *names {
-                assert!(
-                    guarded(name),
-                    "{name} is listed unscanned ({why}) but plays no role"
-                );
-            }
+    }
+
+    /// At most one row of any ecosystem gives a path a verdict, so which
+    /// rule decides a file never depends on the order managers are listed.
+    #[test]
+    fn each_path_has_at_most_one_verdict() {
+        for path in probes() {
+            let verdicts = Manager::ALL
+                .iter()
+                .flat_map(|manager| rows(*manager, &path).map(move |row| (manager, row)))
+                .filter(|(_, row)| row.verdict.is_some())
+                .map(|(manager, _)| manager.as_str())
+                .collect::<Vec<_>>();
+            assert!(verdicts.len() <= 1, "{path} has verdicts from {verdicts:?}");
         }
-        let mut unlisted = Vec::new();
-        for probe in probes {
-            for path in [probe.to_owned(), format!("sub/dir/{probe}")] {
-                if credential_scope(&path) {
-                    assert!(SCANNED.contains(&probe), "{path} is scanned but not listed");
-                } else if SCANNED.contains(&probe) {
-                    panic!("{path} is not scanned");
-                } else if guarded(&path) && !unscanned(probe) {
-                    unlisted.push(path);
-                }
-            }
-        }
-        unlisted.sort();
-        unlisted.dedup();
-        assert!(
-            unlisted.is_empty(),
-            "materialized or steering but neither scanned nor listed unscanned: {unlisted:?}"
-        );
     }
 
     /// Managers the Count only reads through other files name no lockfile
     /// or manifest of their own; Gradle's one lockfile is unsupported.
     #[test]
     fn managers_without_lockfiles_or_manifests_report_none() {
-        let go = lock_names(Manager::Go);
+        let go = files(Manager::Go).locks;
         assert!(go.supported.is_empty() && go.unsupported.is_empty() && go.readable.is_empty());
         assert!(
-            lock_names(Manager::Gradle)
+            files(Manager::Gradle)
+                .locks
                 .unsupported
-                .contains(&"gradle.lockfile")
+                .contains(&GRADLE_LOCKFILE)
         );
-        assert!(manifest_names(Manager::Gradle).is_empty());
-        assert!(manifest_names(Manager::Terraform).is_empty());
-        assert!(manifest_names(Manager::GithubActions).is_empty());
+        assert!(files(Manager::Gradle).manifests.is_empty());
+        assert!(files(Manager::Terraform).manifests.is_empty());
+        assert!(files(Manager::GithubActions).manifests.is_empty());
+    }
+
+    /// A lock the tool reads only for its own project is one it regenerates.
+    #[test]
+    fn project_locks_are_supported() {
+        for manager in Manager::ALL {
+            let locks = files(*manager).locks;
+            for lock in locks.project {
+                assert!(locks.supported.contains(lock), "{manager}: {lock}");
+            }
+        }
     }
 
     #[test]

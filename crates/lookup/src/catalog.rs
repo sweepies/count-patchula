@@ -1090,7 +1090,7 @@ impl<'a> Scan<'a> {
                     .filter(|kind| {
                         let effective = match kind {
                             Update::Digest => &digest,
-                            _ => {
+                            Update::Major | Update::Minor | Update::Patch | Update::Pin => {
                                 &policies
                                     .iter()
                                     .find(|(update, _)| update == kind)

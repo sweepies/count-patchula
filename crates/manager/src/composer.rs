@@ -733,7 +733,10 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        matches!(crate::roles::leaf(path), "composer.json" | "composer.lock")
+        matches!(
+            crate::roles::leaf(path),
+            crate::roles::COMPOSER_JSON | crate::roles::COMPOSER_LOCK
+        )
     }
     fn prepare<'a>(
         &self,

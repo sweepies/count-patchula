@@ -260,7 +260,14 @@ impl Client {
                 let chart = self.sources.helm_chart(package).await?;
                 return Ok(chart.notes.get(version).and_then(ChartNotes::repository));
             }
-            _ => return Ok(None),
+            Source::GithubRunners
+            | Source::Terraform
+            | Source::ForgeTags
+            | Source::Maven
+            | Source::Nuget
+            | Source::Rubygems
+            | Source::Packagist
+            | Source::Nix => return Ok(None),
         };
         Ok(serde_json::from_slice(&response.body)?)
     }

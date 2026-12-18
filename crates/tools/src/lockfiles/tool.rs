@@ -1,6 +1,7 @@
 //! What the driver needs to know about each lockfile ecosystem: the one
 //! descriptor `descriptor()` maps every `Ecosystem` to, declared beside the
 //! code that runs it.
+#![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 
 /// How an ecosystem's pinned tools become mise install specs, for

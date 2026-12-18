@@ -164,7 +164,24 @@ impl Client {
                 Some((chart.catalog.versions, chart.notes))
             }
             // Only a chart's config carries chart metadata; an image costs one read.
-            _ => match self.sources.oci_chart(&id.name, target).await? {
+            Source::Npm
+            | Source::GithubReleases
+            | Source::GithubTags
+            | Source::GithubRunners
+            | Source::Docker
+            | Source::Crates
+            | Source::Go
+            | Source::Terraform
+            | Source::Pypi
+            | Source::Oci
+            | Source::Mise
+            | Source::ForgeTags
+            | Source::Maven
+            | Source::Nuget
+            | Source::Rubygems
+            | Source::Packagist
+            | Source::Nix
+            | Source::Pkl => match self.sources.oci_chart(&id.name, target).await? {
                 Some(_) => None,
                 None => return Ok(None),
             },

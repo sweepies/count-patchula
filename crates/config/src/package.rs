@@ -71,7 +71,20 @@ pub fn captured_digest(source: Source) -> Option<CapturedDigest> {
         Source::GithubTags | Source::GithubReleases | Source::ForgeTags => {
             Some(CapturedDigest::Commit)
         }
-        _ => None,
+        Source::Npm
+        | Source::GithubRunners
+        | Source::Crates
+        | Source::Go
+        | Source::Terraform
+        | Source::Pypi
+        | Source::Helm
+        | Source::Mise
+        | Source::Maven
+        | Source::Nuget
+        | Source::Rubygems
+        | Source::Packagist
+        | Source::Nix
+        | Source::Pkl => None,
     }
 }
 

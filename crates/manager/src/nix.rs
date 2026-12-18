@@ -315,7 +315,10 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        matches!(crate::roles::leaf(path), "flake.nix" | "flake.lock")
+        matches!(
+            crate::roles::leaf(path),
+            crate::roles::FLAKE_NIX | crate::roles::FLAKE_LOCK
+        )
     }
     fn prepare<'a>(
         &self,

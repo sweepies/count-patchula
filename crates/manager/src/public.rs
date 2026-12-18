@@ -37,7 +37,6 @@ use crate::Files;
 use crate::origins::{Named, Public};
 use crate::roles;
 use jsonc_parser::ast::Value;
-use patchula_words::Manager;
 
 /// Well-known public forges: their content is public by construction, so
 /// a fetch there can neither hold private packages nor answer as another
@@ -912,129 +911,119 @@ pub(crate) fn verdict(path: &str, text: &crate::Text, files: &Files) -> Option<b
     }
 }
 
-/// A public-only verdict rule for one file.
-type VerdictRule = fn(&str, &str, &Files) -> Option<bool>;
-
-fn npm_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
-    // A name with no arm has no verdict, so the run it steers fails closed.
-    let leaf = roles::leaf(path);
-    let flag = match leaf {
-        "package.json" => json_public(text, false, &crate::npm::NPM, Some(package_json_rule)),
-        ".npmrc" => npmrc_public(text),
-        ".yarnrc.yml" => yaml_public(text, &crate::npm::NPM, Some(yarnrc_rule)),
-        // A file the registry reader rejects fails closed here too.
-        "bunfig.toml" => {
-            crate::bunfig::registries(text).is_ok()
-                && toml_public(text, &crate::npm::NPM, Some(bunfig_rule))
-        }
-        "pnpm-workspace.yaml" => yaml_public(text, &crate::npm::NPM, Some(pnpm_rule)),
-        "pnpm-lock.yaml" | "aube-lock.yaml" => yaml_public(text, &crate::npm::NPM, None),
-        "package-lock.json" | "npm-shrinkwrap.json" => {
-            json_public(text, false, &crate::npm::NPM, None)
-        }
-        "bun.lock" => json_public(text, true, &crate::npm::NPM, None),
-        "yarn.lock" => lines_public(text, &crate::npm::NPM),
-        _ => return None,
-    };
-    Some(flag)
-}
-
-fn pypi_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
-    let leaf = roles::leaf(path);
-    let flag = match leaf {
-        "pyproject.toml" => toml_public(text, &crate::pypi::PYPI, Some(pyproject_rule)),
-        "uv.toml" => toml_public(text, &crate::pypi::PYPI, Some(uv_rule)),
-        "poetry.toml" => toml_public(text, &crate::pypi::PYPI, Some(poetry_rule)),
-        "uv.lock" | "poetry.lock" | "pylock.toml" => toml_public(text, &crate::pypi::PYPI, None),
-        _ => return None,
-    };
-    Some(flag)
-}
-
-fn bundler_verdict(path: &str, text: &str, files: &Files) -> Option<bool> {
-    let flag = if roles::named(roles::manifest_names(Manager::Bundler), path) {
-        crate::bundler::public_only(path, text, files)
-    } else if roles::named(roles::lock_names(Manager::Bundler).supported, path) {
-        lines_public(text, &crate::bundler::RUBYGEMS)
-    } else {
-        return None;
-    };
-    Some(flag)
-}
-
-fn composer_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
-    let flag = if roles::named(roles::manifest_names(Manager::Composer), path) {
-        composer_json_public(text)
-    } else if roles::named(roles::lock_names(Manager::Composer).supported, path) {
-        composer_lock_public(text)
-    } else {
-        return None;
-    };
-    Some(flag)
-}
-
-fn cargo_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
-    let flag = if roles::named(roles::manifest_names(Manager::Cargo), path) {
-        toml_public(text, &crate::cargo::CRATES, Some(cargo_rule))
-    } else if roles::named(roles::lock_names(Manager::Cargo).supported, path) {
-        toml_public(text, &crate::cargo::CRATES, None)
-    } else {
-        return None;
-    };
-    Some(flag)
-}
-
-fn nuget_verdict(path: &str, text: &str, _files: &Files) -> Option<bool> {
-    if roles::named(roles::lock_names(Manager::Nuget).supported, path)
-        || roles::named(roles::NUGET_JSON, path)
-    {
-        return Some(json_public(text, false, &crate::nuget::NUGET_ORG, None));
-    }
-    if crate::nuget::config_file(path) {
-        return Some(nuget_config_public(text));
-    }
-    if crate::nuget::msbuild_file(path) {
-        return Some(msbuild_public(text));
-    }
-    let leaf = roles::leaf(path);
-    if leaf.ends_with(".slnx") {
-        return Some(xml_public(text, &crate::nuget::NUGET_ORG, &[]));
-    }
-    if leaf.ends_with(".sln") {
-        return Some(lines_public(text, &crate::nuget::NUGET_ORG));
-    }
-    None
-}
-
-/// A workflow, an action definition or the lockfile can name private
-/// repositories no static read rules out, so none is ever public-only.
-/// The run's scoped token and the tool's `repo-unavailable` finding fail
-/// closed on what it cannot read.
-fn actions_verdict(path: &str, _text: &str, _files: &Files) -> Option<bool> {
-    if roles::github_workflow(path) || roles::action_file(path) || path == roles::ACTIONS_LOCK {
-        return Some(false);
-    }
-    None
-}
-
-/// The verdict rule `manager`'s ecosystem applies, if it has one.
-fn verdict_rule(manager: Manager) -> Option<VerdictRule> {
-    match manager {
-        Manager::Npm => Some(npm_verdict),
-        Manager::Pyproject => Some(pypi_verdict),
-        Manager::Bundler => Some(bundler_verdict),
-        Manager::Composer => Some(composer_verdict),
-        Manager::Cargo => Some(cargo_verdict),
-        Manager::Nuget => Some(nuget_verdict),
-        Manager::GithubActions => Some(actions_verdict),
-        _ => None,
-    }
-}
-
+/// The verdict the file-role table gives `path`; a file it gives none has
+/// no verdict, so the run it steers fails closed.
 fn read_verdict(path: &str, text: &str, files: &Files) -> Option<bool> {
-    Manager::ALL
-        .iter()
-        .find_map(|manager| verdict_rule(*manager).and_then(|rule| rule(path, text, files)))
+    roles::verdict_rule(path).map(|rule| rule(path, text, files))
+}
+
+/// A public-only verdict on one file's text, which the file-role table
+/// assigns to the files a row matches.
+pub(crate) type Verdict = fn(&str, &str, &Files) -> bool;
+
+pub(crate) fn package_json(_path: &str, text: &str, _files: &Files) -> bool {
+    json_public(text, false, &crate::npm::NPM, Some(package_json_rule))
+}
+
+pub(crate) fn npmrc(_path: &str, text: &str, _files: &Files) -> bool {
+    npmrc_public(text)
+}
+
+pub(crate) fn yarnrc(_path: &str, text: &str, _files: &Files) -> bool {
+    yaml_public(text, &crate::npm::NPM, Some(yarnrc_rule))
+}
+
+/// A file the registry reader rejects fails closed here too.
+pub(crate) fn bunfig(_path: &str, text: &str, _files: &Files) -> bool {
+    crate::bunfig::registries(text).is_ok()
+        && toml_public(text, &crate::npm::NPM, Some(bunfig_rule))
+}
+
+pub(crate) fn pnpm_workspace(_path: &str, text: &str, _files: &Files) -> bool {
+    yaml_public(text, &crate::npm::NPM, Some(pnpm_rule))
+}
+
+pub(crate) fn npm_yaml_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    yaml_public(text, &crate::npm::NPM, None)
+}
+
+pub(crate) fn npm_json_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    json_public(text, false, &crate::npm::NPM, None)
+}
+
+pub(crate) fn bun_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    json_public(text, true, &crate::npm::NPM, None)
+}
+
+pub(crate) fn yarn_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    lines_public(text, &crate::npm::NPM)
+}
+
+pub(crate) fn pyproject(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::pypi::PYPI, Some(pyproject_rule))
+}
+
+pub(crate) fn uv_toml(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::pypi::PYPI, Some(uv_rule))
+}
+
+pub(crate) fn poetry_toml(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::pypi::PYPI, Some(poetry_rule))
+}
+
+pub(crate) fn python_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::pypi::PYPI, None)
+}
+
+pub(crate) fn gemfile(path: &str, text: &str, files: &Files) -> bool {
+    crate::bundler::public_only(path, text, files)
+}
+
+pub(crate) fn gemfile_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    lines_public(text, &crate::bundler::RUBYGEMS)
+}
+
+pub(crate) fn composer_json(_path: &str, text: &str, _files: &Files) -> bool {
+    composer_json_public(text)
+}
+
+pub(crate) fn composer_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    composer_lock_public(text)
+}
+
+pub(crate) fn cargo_toml(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::cargo::CRATES, Some(cargo_rule))
+}
+
+pub(crate) fn cargo_lock(_path: &str, text: &str, _files: &Files) -> bool {
+    toml_public(text, &crate::cargo::CRATES, None)
+}
+
+pub(crate) fn nuget_json(_path: &str, text: &str, _files: &Files) -> bool {
+    json_public(text, false, &crate::nuget::NUGET_ORG, None)
+}
+
+pub(crate) fn nuget_config(_path: &str, text: &str, _files: &Files) -> bool {
+    nuget_config_public(text)
+}
+
+pub(crate) fn msbuild(_path: &str, text: &str, _files: &Files) -> bool {
+    msbuild_public(text)
+}
+
+pub(crate) fn slnx(_path: &str, text: &str, _files: &Files) -> bool {
+    xml_public(text, &crate::nuget::NUGET_ORG, &[])
+}
+
+pub(crate) fn sln(_path: &str, text: &str, _files: &Files) -> bool {
+    lines_public(text, &crate::nuget::NUGET_ORG)
+}
+
+/// A file that can name private sources no static read rules out, such as
+/// a workflow. The run's scoped token and the tool's `repo-unavailable`
+/// finding fail closed on what it cannot read.
+pub(crate) fn never(_path: &str, _text: &str, _files: &Files) -> bool {
+    false
 }
 
 #[cfg(test)]

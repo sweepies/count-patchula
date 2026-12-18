@@ -1,9 +1,10 @@
 //! The lockfile contract: the work a branch's lockfile jobs describe and
 //! what a run hands back, shared by update planning and the tool runtime
 //! that executes it. Nothing here knows `Plan` or `Snapshot`.
+#![deny(clippy::wildcard_enum_match_arm)]
 use patchula_config::Config;
 use patchula_manager::Dependency;
-use patchula_manager::roles::{leaf, lock_names, manifest_names};
+use patchula_manager::roles::{self, leaf};
 use patchula_report::Update;
 use patchula_words::{Manager, Source};
 use serde::{Deserialize, Serialize};
@@ -250,7 +251,7 @@ const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 /// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
 /// have none.
 pub fn mise_locks(dep: &Dependency) -> BTreeSet<String> {
-    if dep.manager != Manager::Mise || leaf(&dep.file) == ".tool-versions" {
+    if dep.manager != Manager::Mise || unlocked(dep) {
         return BTreeSet::new();
     }
     if !dep.lockfiles.is_empty() {
@@ -306,22 +307,29 @@ pub fn job(
     Ok(out)
 }
 
+/// Whether `dep` is declared in a file that pins a runtime or tool, which
+/// no lockfile records.
+fn unlocked(dep: &Dependency) -> bool {
+    roles::files(dep.manager)
+        .unlocked
+        .contains(&leaf(&dep.file))
+}
+
 fn single_job(
     dep: &Dependency,
     update: &Update,
     paths: &BTreeSet<String>,
 ) -> Result<Option<Job>, String> {
+    if unlocked(dep) {
+        return Ok(None);
+    }
     let root = match dep.manager {
         Manager::Mise => unreachable!("mise jobs are built for each recording lockfile"),
-        // Node version files pin the runtime, which no lockfile records.
-        Manager::Npm | Manager::Bun if matches!(leaf(&dep.file), ".nvmrc" | ".node-version") => {
-            return Ok(None);
-        }
         Manager::Npm | Manager::Bun => {
             let locks: Vec<&str> = [Manager::Npm, Manager::Bun]
                 .iter()
                 .flat_map(|manager| {
-                    let names = lock_names(*manager);
+                    let names = roles::files(*manager).locks;
                     names.supported.iter().chain(names.unsupported.iter())
                 })
                 .copied()
@@ -330,7 +338,8 @@ fn single_job(
                 return Ok(None);
             };
             if [Manager::Npm, Manager::Bun].iter().any(|manager| {
-                lock_names(*manager)
+                roles::files(*manager)
+                    .locks
                     .unsupported
                     .iter()
                     .any(|lock| paths.contains(&join(root, lock)))
@@ -345,7 +354,8 @@ fn single_job(
         // holds the update, since they would go stale beside the new lock.
         Manager::Helm => {
             let root = directory(&dep.file);
-            let Some(lock) = lock_names(Manager::Helm)
+            let Some(lock) = roles::files(Manager::Helm)
+                .locks
                 .supported
                 .iter()
                 .find(|lock| paths.contains(&join(root, lock)))
@@ -364,10 +374,12 @@ fn single_job(
         // apm.lock.yaml sits beside its apm.yml; APM reads no other name.
         Manager::Apm => {
             let root = directory(&dep.file);
-            if !manifest_names(Manager::Apm)
+            if !roles::files(Manager::Apm)
+                .manifests
                 .iter()
                 .any(|name| dep.file.ends_with(name))
-                || !lock_names(Manager::Apm)
+                || !roles::files(Manager::Apm)
+                    .locks
                     .supported
                     .iter()
                     .any(|lock| paths.contains(&join(root, lock)))
@@ -380,9 +392,11 @@ fn single_job(
             return Ok(None);
         }
         manager @ (Manager::Bundler | Manager::Composer) => {
-            let Some(root) =
-                nearest_dir(paths, directory(&dep.file), lock_names(manager).supported)
-            else {
+            let Some(root) = nearest_dir(
+                paths,
+                directory(&dep.file),
+                roles::files(manager).locks.supported,
+            ) else {
                 return Ok(None);
             };
             root
@@ -405,8 +419,12 @@ fn single_job(
             let dir = directory(&dep.file);
             let locked = dep.kind != patchula_words::DependencyKind::Toolchain
                 && !dep.file.ends_with("dotnet-tools.json")
-                && subtree(paths, dir)
-                    .any(|p| lock_names(Manager::Nuget).supported.contains(&leaf(p)));
+                && subtree(paths, dir).any(|p| {
+                    roles::files(Manager::Nuget)
+                        .locks
+                        .supported
+                        .contains(&leaf(p))
+                });
             if !locked {
                 return Ok(None);
             }
@@ -429,7 +447,7 @@ fn single_job(
             if nearest_dir(
                 paths,
                 directory(&dep.file),
-                lock_names(Manager::Gradle).unsupported,
+                roles::files(Manager::Gradle).locks.unsupported,
             )
             .is_some()
             {
@@ -437,20 +455,11 @@ fn single_job(
             }
             return Ok(None);
         }
-        // Toolchain files pin a tool, which no lockfile records.
-        Manager::Cargo | Manager::Terraform
-            if matches!(
-                leaf(&dep.file),
-                "rust-toolchain" | "rust-toolchain.toml" | ".terraform-version"
-            ) =>
-        {
-            return Ok(None);
-        }
         Manager::Cargo => {
             let lock = nearest_dir(
                 paths,
                 directory(&dep.file),
-                lock_names(Manager::Cargo).supported,
+                roles::files(Manager::Cargo).locks.supported,
             );
             // A release the declaration already allows changes the lock and
             // nothing else; with no committed lock there is nothing to change,
@@ -461,14 +470,12 @@ fn single_job(
             lock.unwrap_or_else(|| directory(&dep.file))
         }
         Manager::Go => directory(&dep.file),
-        // `.python-version` pins the interpreter, which no lockfile records.
-        Manager::Pyproject if dep.file.ends_with(".python-version") => return Ok(None),
         Manager::Pyproject => {
             // Lockfiles of other Python tools sit beside the pyproject.toml
             // too; leaving one stale would publish a manifest that disagrees
             // with it. The closest lockfile governs the project, so one above a
             // supported lock does not hold it.
-            let names = lock_names(Manager::Pyproject);
+            let names = roles::files(Manager::Pyproject).locks;
             let supported = nearest_dir(paths, directory(&dep.file), names.supported);
             if let Some(lock) = nearest_dir(paths, directory(&dep.file), names.unsupported)
                 .filter(|lock| supported.is_none_or(|root| lock.len() >= root.len()))
@@ -622,23 +629,27 @@ impl Refresh {
         match self {
             Self::Never => false,
             Self::Manifests(managers) => {
-                enabled(managers) && managers.iter().any(|m| manifest_names(*m).contains(&leaf))
+                enabled(managers)
+                    && managers
+                        .iter()
+                        .any(|m| roles::files(*m).manifests.contains(&leaf))
             }
             Self::Path(path, managers) => join(directory, leaf) == *path && enabled(managers),
             Self::Locks(managers) => {
                 managers
                     .iter()
-                    .any(|m| lock_names(*m).supported.contains(&leaf))
+                    .any(|m| roles::files(*m).locks.supported.contains(&leaf))
                     && enabled(managers)
             }
             Self::MiseLocks => patchula_mise::paths::lockfile(leaf) && enabled(&[Manager::Mise]),
             Self::LocksBesideManifest(managers) => {
                 managers
                     .iter()
-                    .any(|m| lock_names(*m).supported.contains(&leaf))
+                    .any(|m| roles::files(*m).locks.supported.contains(&leaf))
                     && enabled(managers)
                     && managers.iter().any(|m| {
-                        manifest_names(*m)
+                        roles::files(*m)
+                            .manifests
                             .iter()
                             .any(|name| paths.contains(&join(directory, name)))
                     })

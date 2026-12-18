@@ -18,6 +18,13 @@ with Astro Starlight; the pages are under `docs/src/content/docs/`.
   shell, aube, inherited crate versions and `#[deprecated]`.
 - Changes are hard cutovers: rename, remove and migrate in one change, with no
   compatibility shims, aliases or deprecated paths left behind.
+- State a fact about one manager, source or scheme once, in the table that
+  owns it: a manager's file names, roles, credential scans and public-only
+  verdicts are its row in `crates/manager/src/roles.rs` (`files`), its
+  extraction is its `Ecosystem` descriptor. Match a `words!` enum
+  exhaustively, never with `_ =>`, so a new variant fails to compile until
+  every consumer decides; the dispatch modules deny
+  `clippy::wildcard_enum_match_arm`.
 - Tests are offline and replay HTTP cassettes from `fixtures/`. Record new ones
   with `PATCHULA_RECORD=1` (see `mise run fixtures:record`); the fixtures scan
   rejects anything that looks like a secret.
