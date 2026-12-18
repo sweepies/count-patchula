@@ -5,6 +5,7 @@ description: "Update package references in apm.yml and keep apm.lock.yaml in syn
 
 `apm` reads the Git packages listed under `dependencies.apm` and
 `devDependencies.apm` in an [APM](https://microsoft.github.io/apm/) manifest,
+`apm.yml` (APM reads no other name, so the Count ignores `apm.yaml`),
 written `[host/]owner/repo[/path]#ref`. Packages without a host are on
 GitHub and are looked up as GitHub tags; packages on GitLab, Codeberg, Gitea
 and Forgejo hosts are looked up as forge tags. A virtual package's path is kept,
@@ -43,5 +44,4 @@ nothing to agent directories such as `.github/` or `.claude/`, and runs no
 package content: no scripts, hooks or MCP servers. Only `apm.lock.yaml` is
 kept; `apm_modules/` never enters the commit. Git may use the `file`
 protocol as well as `https` in this run, because APM clones each package from
-its own local cache. APM reads only `apm.yml`, so a manifest named
-`apm.yaml` gets no lockfile refresh.
+its own local cache.

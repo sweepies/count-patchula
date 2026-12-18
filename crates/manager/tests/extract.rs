@@ -2235,7 +2235,7 @@ fn apm_git_tags_commit_pins_and_skipped_entries() {
     let scanner = Scanner::new(&config).unwrap();
     for (path, needed) in [
         ("apm.yml", true),
-        ("apm.yaml", true),
+        ("apm.yaml", false),
         ("packages/skill/apm.yml", true),
         ("apm.lock.yaml", false),
         ("myapm.yml", false),
