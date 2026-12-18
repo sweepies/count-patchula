@@ -383,9 +383,10 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
+        use crate::roles::{POETRY_LOCK, PYPROJECT, PYTHON_VERSION, UV_LOCK};
         matches!(
             crate::roles::leaf(path),
-            "pyproject.toml" | "uv.lock" | "poetry.lock" | ".python-version"
+            PYPROJECT | UV_LOCK | POETRY_LOCK | PYTHON_VERSION
         )
     }
     fn prepare<'a>(

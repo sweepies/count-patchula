@@ -1,6 +1,9 @@
 //! Where mise reads configuration, tasks and lockfiles in a repository,
 //! decided from paths alone.
 
+/// asdf's tool list, which mise reads as a configuration.
+pub const TOOL_VERSIONS: &str = ".tool-versions";
+
 /// The leaf name of a repository path.
 pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -212,7 +215,7 @@ pub fn config_file(path: &str) -> bool {
 /// itself (`local_config`); or a `.tool-versions`.
 pub fn tools_file(path: &str) -> bool {
     let leaf = leaf(path);
-    leaf == ".tool-versions" || (config_file(path) && !miserc(path) && !local_config(leaf))
+    leaf == TOOL_VERSIONS || (config_file(path) && !miserc(path) && !local_config(leaf))
 }
 
 /// The lockfile mise writes the tools of the configuration at `path` to
@@ -291,7 +294,7 @@ pub fn lockfile(path: &str) -> bool {
 /// `.tool-versions`. mise reads any other file only as a task file a
 /// configuration includes, which only that configuration tells.
 pub fn loaded_by_name(path: &str) -> bool {
-    config_file(path) || leaf(path) == ".tool-versions"
+    config_file(path) || leaf(path) == TOOL_VERSIONS
 }
 
 /// Whether `path` lies below a directory where mise keeps a lockfile's

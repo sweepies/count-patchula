@@ -1149,19 +1149,15 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
+        use crate::roles::{
+            AUBE_LOCK, BUN_LOCK, NODE_UNLOCKED, NPMRC, PACKAGE_JSON, PACKAGE_LOCK, PNPM_WORKSPACE,
+            YARNRC,
+        };
         let leaf = crate::roles::leaf(path);
         matches!(
             leaf,
-            "package.json"
-                | "package-lock.json"
-                | "aube-lock.yaml"
-                | "bun.lock"
-                | "pnpm-workspace.yaml"
-                | ".yarnrc.yml"
-                | ".nvmrc"
-                | ".node-version"
-                | ".npmrc"
-        )
+            PACKAGE_JSON | PACKAGE_LOCK | AUBE_LOCK | BUN_LOCK | PNPM_WORKSPACE | YARNRC | NPMRC
+        ) || NODE_UNLOCKED.contains(&leaf)
     }
     fn locked_source(&self) -> Option<Source> {
         Some(Source::Npm)

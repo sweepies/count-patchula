@@ -238,10 +238,12 @@ fn fixture_pom(path: &str) -> bool {
 /// Whether `path` is a file the Count reads for Maven repositories by its
 /// name; POMs other files name are found by `referenced`.
 pub(crate) fn repository_file(path: &str) -> bool {
-    build_pom(path)
-        || settings_file(path)
-        || path == ".mvn/maven.config"
-        || path.ends_with("/.mvn/maven.config")
+    build_pom(path) || settings_file(path) || config_file(path)
+}
+
+/// A project's `.mvn/maven.config`, which can name settings files.
+pub(crate) fn config_file(path: &str) -> bool {
+    path == ".mvn/maven.config" || path.ends_with("/.mvn/maven.config")
 }
 
 /// `named`, relative to the folder of `from`, as a repository path; none

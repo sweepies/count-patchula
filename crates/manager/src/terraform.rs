@@ -283,7 +283,8 @@ impl crate::Ecosystem for Descriptor {
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
         let leaf = crate::roles::leaf(path);
-        leaf.ends_with(".tf") || matches!(leaf, ".terraform.lock.hcl" | ".terraform-version")
+        use crate::roles::{TERRAFORM_LOCK, TERRAFORM_VERSION};
+        leaf.ends_with(".tf") || matches!(leaf, TERRAFORM_LOCK | TERRAFORM_VERSION)
     }
     fn prepare<'a>(
         &self,

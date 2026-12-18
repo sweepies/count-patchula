@@ -386,7 +386,7 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        crate::roles::leaf(path) == "go.mod"
+        crate::roles::leaf(path) == crate::roles::GO_MOD
     }
     fn declared_form(
         &self,

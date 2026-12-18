@@ -108,7 +108,10 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        matches!(crate::roles::leaf(path), "Chart.yaml" | "requirements.yaml")
+        matches!(
+            crate::roles::leaf(path),
+            crate::roles::CHART_YAML | crate::roles::REQUIREMENTS_YAML
+        )
     }
     fn prepare<'a>(
         &self,

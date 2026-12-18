@@ -28,7 +28,7 @@ pub use tools::{bootstrap_mise, tools_dir};
 mod wrapper;
 use patchula_config::{Config, NpmEngine};
 use patchula_manager::hash;
-use patchula_manager::roles::{lock_names, manifest_names};
+use patchula_manager::roles;
 use patchula_process::{Executor, SystemExecutor};
 use patchula_words::{Manager, Source};
 use std::{
@@ -82,7 +82,7 @@ fn within(path: &str, root: &str) -> bool {
 fn node_locks() -> Vec<&'static str> {
     [Manager::Npm, Manager::Bun]
         .iter()
-        .flat_map(|manager| lock_names(*manager).supported.iter().copied())
+        .flat_map(|manager| roles::files(*manager).locks.supported.iter().copied())
         .collect()
 }
 
@@ -803,7 +803,7 @@ fn validate_targets(
     for target in &work.targets {
         let leaf = target.file.rsplit('/').next().unwrap_or("");
         // A lockfile-only change must have moved the lock to its exact target.
-        if lock_names(Manager::Cargo).supported.contains(&leaf) {
+        if roles::files(Manager::Cargo).locks.supported.contains(&leaf) {
             let moved =
                 files
                     .get(target.file)
@@ -852,8 +852,8 @@ fn validate_targets(
             ));
         }
         // A chart's lock must record the version the update asked for.
-        let chart_locks = if manifest_names(Manager::Helm).contains(&leaf) {
-            lock_names(Manager::Helm).supported
+        let chart_locks = if roles::files(Manager::Helm).manifests.contains(&leaf) {
+            roles::files(Manager::Helm).locks.supported
         } else {
             &[]
         };
@@ -902,7 +902,7 @@ fn validate_targets(
                     descriptor(e).proof,
                     Proof::Declared | Proof::DeclaredAndResolved
                 )
-            }) && manifest_names(*manager).contains(&leaf)
+            }) && roles::files(*manager).manifests.contains(&leaf)
         });
         if !manifest && !target.file.ends_with(".tf") {
             continue;
@@ -930,7 +930,7 @@ fn validate_targets(
             && nearest_dir(&paths, directory(target.file), &node_locks()).is_some_and(|dir| {
                 ![Manager::Npm, Manager::Bun]
                     .iter()
-                    .flat_map(|manager| lock_names(*manager).readable.iter().copied())
+                    .flat_map(|manager| roles::files(*manager).locks.readable.iter().copied())
                     .any(|leaf| paths.contains(&context::join(dir, leaf)))
             });
         if !unread
@@ -1063,18 +1063,7 @@ fn reads(work: &Work<'_>, ecosystem: Ecosystem, directory: &str, path: &str) -> 
             if !(roles.read || roles.writable || roles.settings || roles.registry || roles.steers) {
                 return false;
             }
-            let project_lock = matches!(
-                manager,
-                Manager::Npm
-                    | Manager::Bun
-                    | Manager::Pyproject
-                    | Manager::Bundler
-                    | Manager::Composer
-                    | Manager::Cargo
-                    | Manager::Terraform
-            ) && lock_names(*manager).supported.contains(&leaf)
-                && !matches!(leaf, "package-lock.json" | "npm-shrinkwrap.json");
-            !project_lock || above
+            !roles::files(*manager).locks.project.contains(&leaf) || above
         })
 }
 fn materialized(path: &str) -> bool {

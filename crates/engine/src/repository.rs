@@ -581,8 +581,9 @@ mod tests {
         let mut probes: Vec<String> = Manager::ALL
             .iter()
             .flat_map(|manager| {
-                let locks = patchula_manager::roles::lock_names(*manager);
-                patchula_manager::roles::manifest_names(*manager)
+                let locks = patchula_manager::roles::files(*manager).locks;
+                patchula_manager::roles::files(*manager)
+                    .manifests
                     .iter()
                     .chain(locks.supported)
                     .chain(locks.unsupported)
