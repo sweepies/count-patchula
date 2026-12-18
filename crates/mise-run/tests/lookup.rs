@@ -15,7 +15,7 @@ fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
         replay.clone(),
         Arc::new(Binary::at("/usr/local/bin/mise".into())),
         "/var/lib/patchula/tools".into(),
-        "2026.12.0".into(),
+        "2026.12.12".into(),
     )
 }
 fn query<'a>(tool: &'a str, token: Option<&'a str>) -> Query<'a> {
@@ -35,7 +35,7 @@ async fn short_and_registry_names_list_what_mise_printed() {
         .ls_remote(&query("packslip:jdx/hk", None))
         .await
         .unwrap();
-    assert_eq!(hk.len(), 23);
+    assert_eq!(hk.len(), 25);
     assert_eq!(hk[0].version, "1.58.1");
     assert_eq!(hk[0].created_at.as_deref(), Some("2026-09-05T19:46:14.0Z"));
     assert_eq!(
@@ -95,7 +95,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
     let install = &calls[0];
     assert_eq!(
         install.args,
-        ["--no-config", "install", "aqua:jdx/mise@2026.12.0"]
+        ["--no-config", "install", "aqua:jdx/mise@2026.12.12"]
     );
     assert_eq!(install.timeout.as_secs(), 1800);
     let ask = &calls[1];
@@ -104,7 +104,7 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
         [
             "--no-config",
             "exec",
-            "aqua:jdx/mise@2026.12.0",
+            "aqua:jdx/mise@2026.12.12",
             "--",
             "mise",
             "ls-remote",
@@ -412,14 +412,14 @@ fn bootstrap_reads_back_only_the_argv_the_count_builds() {
         patchula_mise_run::bootstrap(&args(&[
             "--no-config",
             "install",
-            "aqua:jdx/mise@2026.12.0"
+            "aqua:jdx/mise@2026.12.12"
         ])),
         patchula_mise_run::Bootstrap::Install
     ));
     match patchula_mise_run::bootstrap(&args(&[
         "--no-config",
         "exec",
-        "aqua:jdx/mise@2026.12.0",
+        "aqua:jdx/mise@2026.12.12",
         "--",
         "mise",
         "ls-remote",
@@ -559,7 +559,7 @@ async fn a_lookup_after_a_failed_mise_install_installs_it_again() {
         replay.clone(),
         Arc::new(mise),
         "/var/lib/patchula/tools".into(),
-        "2026.12.0".into(),
+        "2026.12.12".into(),
     );
     let error = lookup.ls_remote(&query("node", None)).await.unwrap_err();
     assert!(error.to_string().contains("could not reach"), "{error}");

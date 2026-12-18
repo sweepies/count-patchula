@@ -651,7 +651,7 @@ fn real_mise_layouts_local_configurations() {
     });
 }
 
-/// mise 2026.12.0 ignores a file task's tool given as a list of versions,
+/// mise 2026.12.12 ignores a file task's tool given as a list of versions,
 /// with a warning ("invalid type: sequence, expected a task tool definition
 /// as a string or table"), and so does the Count.
 #[test]
@@ -734,7 +734,7 @@ fn real_mise_layouts_match_this_repository() {
 
 /// Whether a tool's `os` entry, an OS or `os/arch`, takes this host, as
 /// mise's `os_selector_matches` reads it (`crates/mise-util/src/platform.rs`
-/// in mise 2026.12.0): aliases normalized, and `unix` for every system but
+/// in mise 2026.12.12): aliases normalized, and `unix` for every system but
 /// Windows.
 fn on_this_host(entry: &str) -> bool {
     let normalize_os = |os: &str| match os {

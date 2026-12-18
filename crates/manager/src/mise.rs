@@ -643,7 +643,7 @@ impl Env {
     }
 }
 
-/// npm `package_manager` values mise 2026.12.0 knows. None of them reads
+/// npm `package_manager` values mise 2026.12.12 knows. None of them reads
 /// the project's `.npmrc`, `.yarnrc.yml` or `bunfig.toml` when mise installs
 /// a tool: the embedded aube and `aube_cli` install into the tool's own
 /// folder as their project, Bun runs there, and npm and pnpm install
@@ -676,7 +676,7 @@ const BACKENDS: &[Backend] = &[
         // mise's npm installers read no project file (`NPM_CLIENTS`).
         project: None,
     },
-    // mise 2026.12.0 runs uv, pipx and `cargo install` in the tool's
+    // mise 2026.12.12 runs uv, pipx and `cargo install` in the tool's
     // install folder, outside the project, so no project file reaches them:
     // uv's tool commands read only user and system configuration, pip has no
     // project configuration, and Cargo reads `.cargo/config.toml` from the
@@ -775,7 +775,7 @@ const CORE_TOOLS: [&str; 12] = [
 /// The core tools whose version lists or installs read the configuration's
 /// `[env]`, and the variables among it that move where they come from.
 ///
-/// mise 2026.12.0 lists Python and Ruby versions with `python-build
+/// mise 2026.12.12 lists Python and Ruby versions with `python-build
 /// --definitions` and `ruby-build --definitions` (or the versions host's copy
 /// of that list), run with mise's own environment, which holds `[env]` where
 /// mise is activated in the shell. Both scripts list every definition in
@@ -964,7 +964,7 @@ const PYPI_SOURCES: &[&str] = &[
 /// `CARGO_SOURCE_*`), and `CARGO_HOME` or `HOME`, where its configuration is.
 const CARGO_SOURCES: &[&str] = &["CARGO_*", "HOME", "USERPROFILE"];
 /// RubyGems: its variables, and the `gemrc` its sources come from
-/// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.0
+/// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.12
 /// lists a gem tool from its `source` option, else from the first of `gem
 /// sources`, and installs it with `gem install`, never Bundler, so
 /// `BUNDLE_*` moves nothing.

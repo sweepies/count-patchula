@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "provenance": "Recorded from the pinned mise 2026.12.0 with `mise run fixtures:record-mise`; each run is what `mise ls-remote --json` or `mise tool --json` printed in the Count's sandbox",
-  "mise_version": "2026.12.0",
+  "provenance": "Recorded from the pinned mise 2026.12.12 with `mise run fixtures:record-mise`; each run is what `mise ls-remote --json` or `mise tool --json` printed in the Count's sandbox",
+  "mise_version": "2026.12.12",
   "runs": [
     {
       "args": [
@@ -149,6 +149,18 @@
           "prerelease": false,
           "release_url": "https://github.com/jdx/hk/releases/tag/v2.15.0",
           "version": "2.15.0"
+        },
+        {
+          "created_at": "2026-12-07T23:56:05.0Z",
+          "prerelease": false,
+          "release_url": "https://github.com/jdx/hk/releases/tag/v2.16.0",
+          "version": "2.16.0"
+        },
+        {
+          "created_at": "2026-12-15T07:38:03.0Z",
+          "prerelease": false,
+          "release_url": "https://github.com/jdx/hk/releases/tag/v2.17.0",
+          "version": "2.17.0"
         }
       ]
     },
@@ -1011,6 +1023,14 @@
           "version": "3.10.1"
         },
         {
+          "created_at": "2026-12-03T08:35:33.572Z",
+          "version": "3.10.2"
+        },
+        {
+          "created_at": "2026-12-14T03:00:08.82Z",
+          "version": "3.10.3"
+        },
+        {
           "created_at": "2023-11-30T05:45:34.115Z",
           "prerelease": true,
           "version": "4.0.0-alpha.0"
@@ -1849,6 +1869,14 @@
         {
           "created_at": "2026-11-12T07:06:22.298Z",
           "version": "3.10.1"
+        },
+        {
+          "created_at": "2026-12-03T08:35:33.572Z",
+          "version": "3.10.2"
+        },
+        {
+          "created_at": "2026-12-14T03:00:08.82Z",
+          "version": "3.10.3"
         },
         {
           "created_at": "2023-11-30T05:45:34.115Z",
@@ -5945,6 +5973,10 @@
           "version": "22.23.5"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "22.24.0"
+        },
+        {
           "created_at": "2024-10-16T00:00:00.0Z",
           "version": "23.0.0"
         },
@@ -6137,6 +6169,10 @@
           "version": "24.23.0"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "24.24.0"
+        },
+        {
           "created_at": "2025-10-15T00:00:00.0Z",
           "version": "25.0.0"
         },
@@ -6281,6 +6317,14 @@
           "version": "26.14.0"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "26.15.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "26.15.1"
+        },
+        {
           "created_at": "2026-10-29T00:00:00.0Z",
           "version": "27.0.0-alpha.0.0.0"
         },
@@ -6295,6 +6339,14 @@
         {
           "created_at": "2026-11-25T00:00:00.0Z",
           "version": "27.0.0-alpha.0.2.0"
+        },
+        {
+          "created_at": "2026-12-09T00:00:00.0Z",
+          "version": "27.0.0-alpha.0.3.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "27.0.0-alpha.0.4.0"
         }
       ]
     },
@@ -6395,6 +6447,14 @@
         {
           "created_at": "2026-11-30T00:00:00.0Z",
           "version": "26.14.0"
+        },
+        {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "26.15.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "26.15.1"
         }
       ]
     },
@@ -9600,6 +9660,10 @@
           "version": "22.23.5"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "22.24.0"
+        },
+        {
           "created_at": "2024-10-16T00:00:00.0Z",
           "version": "23.0.0"
         },
@@ -9792,6 +9856,10 @@
           "version": "24.23.0"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "24.24.0"
+        },
+        {
           "created_at": "2025-10-15T00:00:00.0Z",
           "version": "25.0.0"
         },
@@ -9936,6 +10004,14 @@
           "version": "26.14.0"
         },
         {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "26.15.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "26.15.1"
+        },
+        {
           "created_at": "2026-10-29T00:00:00.0Z",
           "version": "27.0.0-alpha.0.0.0"
         },
@@ -9950,6 +10026,14 @@
         {
           "created_at": "2026-11-25T00:00:00.0Z",
           "version": "27.0.0-alpha.0.2.0"
+        },
+        {
+          "created_at": "2026-12-09T00:00:00.0Z",
+          "version": "27.0.0-alpha.0.3.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "27.0.0-alpha.0.4.0"
         }
       ]
     },
@@ -10050,6 +10134,14 @@
         {
           "created_at": "2026-11-30T00:00:00.0Z",
           "version": "26.14.0"
+        },
+        {
+          "created_at": "2026-12-07T00:00:00.0Z",
+          "version": "26.15.0"
+        },
+        {
+          "created_at": "2026-12-17T00:00:00.0Z",
+          "version": "26.15.1"
         }
       ]
     },
@@ -10089,7 +10181,7 @@
         "exited": {
           "status": "exit status: 1",
           "stdout": "",
-          "stderr": "mise ERROR aapt2 is in the mise tool registry but none of its backends (vfox:jdx/vfox-aapt2) are supported in the current configuration (disable_backends lists vfox)\nmise ERROR Version: 2026.12.0 linux-x64 (2026-12-01)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+          "stderr": "mise ERROR aapt2 is in the mise tool registry but none of its backends (vfox:jdx/vfox-aapt2) are supported in the current configuration (disable_backends lists vfox)\nmise ERROR Version: 2026.12.12 linux-x64 (2026-12-18)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
         }
       }
     },
@@ -10105,7 +10197,7 @@
         "exited": {
           "status": "exit status: 1",
           "stdout": "",
-          "stderr": "mise ERROR packslip:packslip.dev is not on a forge mise knows, so nothing pins its signer; set `pubkey`, or `identity` and `issuer`, in its tool options\nmise ERROR Version: 2026.12.0 linux-x64 (2026-12-01)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+          "stderr": "mise ERROR packslip:packslip.dev is not on a forge mise knows, so nothing pins its signer; set `pubkey`, or `identity` and `issuer`, in its tool options\nmise ERROR Version: 2026.12.12 linux-x64 (2026-12-18)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
         }
       }
     },
@@ -10121,7 +10213,7 @@
         "exited": {
           "status": "exit status: 1",
           "stdout": "",
-          "stderr": "mise ERROR somethingunknownxyz not found in mise tool registry\nmise ERROR Version: 2026.12.0 linux-x64 (2026-12-01)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+          "stderr": "mise ERROR somethingunknownxyz not found in mise tool registry\nmise ERROR Version: 2026.12.12 linux-x64 (2026-12-18)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
         }
       }
     },
@@ -10137,7 +10229,7 @@
         "exited": {
           "status": "exit status: 1",
           "stdout": "",
-          "stderr": "mise ERROR nosuch is not a valid plugin name\nmise ERROR Version: 2026.12.0 linux-x64 (2026-12-01)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+          "stderr": "mise ERROR nosuch is not a valid plugin name\nmise ERROR Version: 2026.12.12 linux-x64 (2026-12-18)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
         }
       }
     },
@@ -10152,6 +10244,7 @@
         "active_versions": null,
         "backend": "npm:prettier",
         "config_source": null,
+        "deprecated": null,
         "description": null,
         "installed_versions": [],
         "requested_versions": null,
