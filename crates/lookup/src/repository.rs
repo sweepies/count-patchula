@@ -29,7 +29,20 @@ pub fn declared_repository(dep: &Dependency) -> Option<String> {
         }
         Source::Go => go_repository(&dep.package),
         Source::Mise => mise_repository(&dep.package),
-        _ => None,
+        Source::Npm
+        | Source::GithubRunners
+        | Source::Docker
+        | Source::Crates
+        | Source::Terraform
+        | Source::Pypi
+        | Source::Helm
+        | Source::Oci
+        | Source::ForgeTags
+        | Source::Maven
+        | Source::Nuget
+        | Source::Rubygems
+        | Source::Packagist
+        | Source::Nix => None,
     }
     .map(|repository| repository.to_ascii_lowercase())
 }

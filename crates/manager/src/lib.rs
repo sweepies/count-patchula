@@ -752,19 +752,19 @@ static NODE_BUN: npm::Descriptor = npm::Descriptor {
     manager: Manager::Bun,
 };
 static COMPOSE: yaml::Descriptor = yaml::Descriptor {
-    manager: Manager::Compose,
+    member: yaml::Member::Compose,
 };
 static KUBERNETES: yaml::Descriptor = yaml::Descriptor {
-    manager: Manager::Kubernetes,
+    member: yaml::Member::Kubernetes,
 };
 static KUSTOMIZE: yaml::Descriptor = yaml::Descriptor {
-    manager: Manager::Kustomize,
+    member: yaml::Member::Kustomize,
 };
 static FLUX: yaml::Descriptor = yaml::Descriptor {
-    manager: Manager::Flux,
+    member: yaml::Member::Flux,
 };
 static HELM_VALUES: yaml::Descriptor = yaml::Descriptor {
-    manager: Manager::HelmValues,
+    member: yaml::Member::HelmValues,
 };
 static GITLABCI: gitlabci::Descriptor = gitlabci::Descriptor {
     manager: Manager::Gitlabci,
@@ -956,7 +956,10 @@ impl Scanner {
         } else {
             BTreeMap::new()
         };
-        let yaml = if yaml::MANAGERS.iter().any(|m| self.enabled(*m)) {
+        let yaml = if yaml::Member::ALL
+            .iter()
+            .any(|member| self.enabled(member.manager()))
+        {
             Some(yaml::prepare(self, files, &mut result.warnings))
         } else {
             None

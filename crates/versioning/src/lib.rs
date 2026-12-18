@@ -223,7 +223,16 @@ impl Ecosystem {
             Self::Go => value
                 .strip_prefix('v')
                 .ok_or_else(|| Error::Invalid(value.into()))?,
-            _ => value.trim_start_matches('v'),
+            Self::Npm
+            | Self::Loose
+            | Self::Docker
+            | Self::Pep440
+            | Self::Poetry
+            | Self::Maven
+            | Self::Nuget
+            | Self::Rubygems
+            | Self::Composer
+            | Self::Hashicorp => value.trim_start_matches('v'),
         };
         let normalized;
         let value = if matches!(self, Self::Loose) && !value.contains(['-', '+']) {
@@ -294,7 +303,16 @@ impl Ecosystem {
         let compiled = match self {
             Self::Npm => Compiled::Npm(npm_range(range)?),
             Self::Cargo => Compiled::Cargo(cargo_requirement(range)?),
-            _ => Compiled::Text(range.to_owned()),
+            Self::Loose
+            | Self::Go
+            | Self::Docker
+            | Self::Pep440
+            | Self::Poetry
+            | Self::Maven
+            | Self::Nuget
+            | Self::Rubygems
+            | Self::Composer
+            | Self::Hashicorp => Compiled::Text(range.to_owned()),
         };
         Ok(Requirement {
             scheme: *self,
@@ -405,7 +423,18 @@ impl Ecosystem {
                         minimum.0, minimum.1, minimum.2
                     ))
                 }
-                _ => unreachable!(),
+                Self::Loose
+                | Self::Go
+                | Self::Docker
+                | Self::Pep440
+                | Self::Poetry
+                | Self::Maven
+                | Self::Nuget
+                | Self::Rubygems
+                | Self::Composer
+                | Self::Hashicorp => {
+                    unreachable!("only npm and Cargo widen a range here")
+                }
             };
         }
         let text = current.trim();
@@ -536,7 +565,16 @@ impl Ecosystem {
                     && candidate.1.as_ref().map(|v| v.release().len())
                         == baseline.1.as_ref().map(|v| v.release().len())
             }
-            _ => true,
+            Self::Npm
+            | Self::Cargo
+            | Self::Loose
+            | Self::Go
+            | Self::Pep440
+            | Self::Poetry
+            | Self::Nuget
+            | Self::Rubygems
+            | Self::Composer
+            | Self::Hashicorp => true,
         }
     }
     /// Whether the release `candidate` (its source text, as the registry

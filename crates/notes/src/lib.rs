@@ -206,7 +206,23 @@ fn tag_name(id: &PackageId) -> Option<Namespace<'_>> {
         Source::Helm => {
             Namespace::Name(split_package(&id.name).map_or(id.name.as_str(), |(_, chart)| chart))
         }
-        _ => Namespace::Name(&id.name),
+        Source::Npm
+        | Source::GithubReleases
+        | Source::GithubTags
+        | Source::GithubRunners
+        | Source::Docker
+        | Source::Crates
+        | Source::Go
+        | Source::Terraform
+        | Source::Pypi
+        | Source::Oci
+        | Source::Mise
+        | Source::ForgeTags
+        | Source::Maven
+        | Source::Nuget
+        | Source::Rubygems
+        | Source::Packagist
+        | Source::Nix => Namespace::Name(&id.name),
     })
 }
 fn tag_version<'a>(
@@ -287,7 +303,23 @@ pub fn compare_url(source: Source, package: &str, old: &str, new: &str) -> Optio
         Source::ForgeTags => Repository::from_url(&format!("https://{package}"))?
             .forge
             .map(|forge| compare_link(&forge, old, new)),
-        _ => None,
+        Source::Npm
+        | Source::GithubReleases
+        | Source::GithubRunners
+        | Source::Docker
+        | Source::Crates
+        | Source::Go
+        | Source::Terraform
+        | Source::Pypi
+        | Source::Helm
+        | Source::Oci
+        | Source::Mise
+        | Source::Maven
+        | Source::Nuget
+        | Source::Rubygems
+        | Source::Packagist
+        | Source::Nix
+        | Source::Pkl => None,
     }
 }
 fn inferred_tag(

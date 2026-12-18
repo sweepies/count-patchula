@@ -1119,7 +1119,24 @@ impl crate::Ecosystem for Descriptor {
                 {
                     Range::Support
                 }
-                _ => Range::Installed,
+                DependencyKind::Production
+                | DependencyKind::Development
+                | DependencyKind::Optional
+                | DependencyKind::Build
+                | DependencyKind::Action
+                | DependencyKind::ReusableWorkflow
+                | DependencyKind::Runner
+                | DependencyKind::ContainerImage
+                | DependencyKind::Tool
+                | DependencyKind::GoDirective
+                | DependencyKind::Toolchain
+                | DependencyKind::Provider
+                | DependencyKind::Module
+                | DependencyKind::Chart
+                | DependencyKind::Template
+                | DependencyKind::ReferenceData
+                | DependencyKind::Transitive
+                | DependencyKind::FlakeInput => Range::Installed,
             },
             runtime_toolchain: dep.kind == DependencyKind::Toolchain,
             lock: Lock {

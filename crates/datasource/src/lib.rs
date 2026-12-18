@@ -438,7 +438,18 @@ impl Client {
                             url.starts_with(patchula_config::MERGED) || requestable(url)
                         }
                         Source::Crates => url.strip_prefix("sparse+").is_some_and(requestable),
-                        _ => false,
+                        Source::GithubReleases
+                        | Source::GithubTags
+                        | Source::GithubRunners
+                        | Source::Docker
+                        | Source::Go
+                        | Source::Helm
+                        | Source::Oci
+                        | Source::Mise
+                        | Source::ForgeTags
+                        | Source::Maven
+                        | Source::Nix
+                        | Source::Pkl => false,
                     };
                     debug_assert!(
                         !takes_one
@@ -616,7 +627,24 @@ impl Client {
         }
         match id.source {
             Source::Go => self.date_go(&id.name, catalog, wanted).await,
-            _ => Err(Error::Invalid),
+            Source::Npm
+            | Source::GithubReleases
+            | Source::GithubTags
+            | Source::GithubRunners
+            | Source::Docker
+            | Source::Crates
+            | Source::Terraform
+            | Source::Pypi
+            | Source::Helm
+            | Source::Oci
+            | Source::Mise
+            | Source::ForgeTags
+            | Source::Maven
+            | Source::Nuget
+            | Source::Rubygems
+            | Source::Packagist
+            | Source::Nix
+            | Source::Pkl => Err(Error::Invalid),
         }
     }
     async fn date_go(

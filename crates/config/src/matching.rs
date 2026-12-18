@@ -245,7 +245,16 @@ impl Filter {
                 let compiled = match scheme {
                     Ecosystem::Npm => Some(npm.as_ref().map_err(Clone::clone)?),
                     Ecosystem::Cargo => Some(cargo.as_ref().map_err(Clone::clone)?),
-                    _ => None,
+                    Ecosystem::Loose
+                    | Ecosystem::Go
+                    | Ecosystem::Docker
+                    | Ecosystem::Pep440
+                    | Ecosystem::Poetry
+                    | Ecosystem::Maven
+                    | Ecosystem::Nuget
+                    | Ecosystem::Rubygems
+                    | Ecosystem::Composer
+                    | Ecosystem::Hashicorp => None,
                 };
                 match (scheme.parse(text), compiled) {
                     (Ok(version), Some(requirement)) => {
