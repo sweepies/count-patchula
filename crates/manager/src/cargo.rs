@@ -847,7 +847,7 @@ impl crate::Ecosystem for Descriptor {
         // workspace, whatever `exclude` leaves out.
         let ancestors: std::collections::BTreeSet<String> = files
             .keys()
-            .filter(|p| matches!(roles::leaf(p), "Cargo.toml" | "Cargo.lock"))
+            .filter(|p| matches!(roles::leaf(p), roles::CARGO_TOML | roles::CARGO_LOCK))
             .flat_map(|p| {
                 let mut out = Vec::new();
                 let mut dir = &p[..p.rfind('/').map_or(0, |i| i + 1)];

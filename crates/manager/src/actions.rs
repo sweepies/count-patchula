@@ -776,7 +776,7 @@ impl crate::Ecosystem for Descriptor {
         .iter()
         .any(|dir| path.starts_with(dir))
             && matches!(leaf.rsplit('.').next(), Some("yml" | "yaml")))
-            || matches!(leaf, "action.yml" | "action.yaml")
+            || crate::roles::action_file(path)
     }
     fn prepare<'a>(
         &self,

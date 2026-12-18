@@ -294,7 +294,7 @@ impl crate::Ecosystem for Descriptor {
     ) -> Result<Prepared<'a>, String> {
         let documents = documents(files)?;
         Ok(Prepared::each(move |path, text, _| {
-            if path.ends_with(".terraform-version") {
+            if crate::roles::leaf(path) == crate::roles::TERRAFORM_VERSION {
                 Ok(toolchains::terraform(path, text))
             } else {
                 extract(path, text, &documents)

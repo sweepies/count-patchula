@@ -851,13 +851,7 @@ const GITHUB_ACTIONS: EcoFiles = EcoFiles {
         // A workflow or action file can steer the run's fetches: it names
         // the repositories the tool resolves.
         Row {
-            on: Path(github_workflow),
-            roles: &[Steers],
-            credentials: Unscanned(CI_UNSCANNED),
-            verdict: Some(public::never),
-        },
-        Row {
-            on: Path(action_file),
+            on: Path(actions_definition),
             roles: &[Steers],
             credentials: Unscanned(CI_UNSCANNED),
             verdict: Some(public::never),
@@ -1022,6 +1016,12 @@ pub fn github_workflow(path: &str) -> bool {
         && matches!(rest.rsplit('.').next(), Some("yml" | "yaml"))
 }
 
+/// A workflow or an in-repository action definition; one row, so a
+/// workflow named `action.yml` gets one verdict.
+fn actions_definition(path: &str) -> bool {
+    github_workflow(path) || action_file(path)
+}
+
 /// An in-repository action definition, `action.yml` or `action.yaml` at
 /// any depth.
 pub fn action_file(path: &str) -> bool {
@@ -1096,6 +1096,7 @@ mod tests {
         "Build.targets",
         "App.rsp",
         ".github/workflows/ci.yml",
+        ".github/workflows/action.yml",
         "action.yml",
         ACTIONS_LOCK,
     ];
