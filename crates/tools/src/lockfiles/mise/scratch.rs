@@ -122,7 +122,7 @@ fn decoded(spec: &toml_edit::Item) -> Option<toml_edit::Value> {
 }
 
 /// One tool mise reads idiomatic version files for when
-/// `idiomatic_version_file_enable_tools` names it, from mise 2026.12.0's
+/// `idiomatic_version_file_enable_tools` names it, from mise 2026.12.12's
 /// registry (`idiomatic_files`): the files that hold a version and nothing
 /// else, which the Count copies into the tree, the prefixes mise strips from
 /// that version, and the files it parses in a format of their own
@@ -661,7 +661,7 @@ fn setting<'a>(
 }
 
 /// Whether mise accepts `platform` as a lockfile platform: `os-arch` or
-/// `os-arch-qualifier` with the names mise 2026.12.0 validates
+/// `os-arch-qualifier` with the names mise 2026.12.12 validates
 /// (`Platform::validate`).
 fn platform(platform: &str) -> bool {
     let parts: Vec<&str> = platform.splitn(3, '-').collect();

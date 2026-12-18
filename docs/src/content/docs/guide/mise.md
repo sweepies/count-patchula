@@ -226,7 +226,7 @@ also see `NPM_CONFIG_*`, `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
 `BUN_*` and user config locations (`HOME`, `USERPROFILE`, `APPDATA`,
 `XDG_CONFIG_HOME`). Choosing an installer alone doesn’t redirect a tool.
 
-**Project files.** In mise 2026.12.0 these installers generally run globally
+**Project files.** In mise 2026.12.12 these installers generally run globally
 or in the tool’s own directory. The project’s `.npmrc`, `.yarnrc.yml`,
 `bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and `.cargo/config.toml`
 therefore don’t redirect mise tools. NuGet feeds are the exception above.

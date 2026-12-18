@@ -101,7 +101,7 @@ pub(crate) fn variant(name: &str, stem: &str) -> bool {
 /// The directory a mise configuration at `path` configures, with its
 /// trailing slash, or none when mise reads no configuration by that name.
 ///
-/// The names, from mise 2026.12.0 (the version `defaults.toml` pins):
+/// The names, from mise 2026.12.12 (the version `defaults.toml` pins):
 /// `src/config/mod.rs` builds `DEFAULT_CONFIG_FILENAMES` from
 /// `SHARED_CONFIG_FILENAMES`, `LOCAL_OVERRIDE_CONFIG_FILENAMES` and
 /// `env_config_patterns`, each relative to a directory mise walks up
@@ -219,7 +219,7 @@ pub fn tools_file(path: &str) -> bool {
 }
 
 /// The lockfile mise writes the tools of the configuration at `path` to
-/// (`lockfile_path_for_config` in mise 2026.12.0's `src/lockfile.rs`):
+/// (`lockfile_path_for_config` in mise 2026.12.12's `src/lockfile.rs`):
 /// `mise.lock` beside it, `mise.<env>.lock` for an environment
 /// configuration, and `.local` in either name for a local one. A `conf.d`
 /// file, and a `conf.d` folder's `mise.toml`, share the lockfile of the
@@ -255,10 +255,11 @@ pub fn lockfile_of(path: &str) -> Option<String> {
 }
 
 /// The directory mise roots the configuration at `path` in
-/// (`spelled_config_root` in mise 2026.12.0's
+/// (`spelled_config_root` in mise 2026.12.12's
 /// `src/config/config_file/config_root.rs`): the project for most names,
-/// but its own folder for a `conf.d` folder's `mise.toml` and for
-/// `.config/mise/mise.toml`. mise keeps one tool's requests from the
+/// but its own folder for a `conf.d` folder's `mise.toml`, for
+/// `.config/mise/mise.toml` and for a configuration in `.config/.mise`,
+/// which only a mise started in `.config` reads. mise keeps one tool's requests from the
 /// configurations of one root together, and lets a configuration of
 /// another root replace them. `None` for a path mise reads no configuration
 /// from.
@@ -276,7 +277,8 @@ pub fn owner_root(path: &str) -> Option<&str> {
         && matches!(owner.rsplit('/').next(), Some("mise" | ".mise"));
     let config_mise = matches!(leaf, "mise.toml" | "mise.local.toml")
         && (folder == ".config/mise" || folder.ends_with("/.config/mise"));
-    Some(if fragment || config_mise {
+    let config_dot_mise = folder == ".config/.mise" || folder.ends_with("/.config/.mise");
+    Some(if fragment || config_mise || config_dot_mise {
         parent
     } else {
         root
@@ -387,7 +389,7 @@ pub fn in_task_directory(path: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Every name mise 2026.12.0 reads configuration by, root and nested,
+    /// Every name mise 2026.12.12 reads configuration by, root and nested,
     /// with the directory it configures.
     #[test]
     fn mise_config_names_are_the_ones_mise_reads() {
@@ -514,6 +516,33 @@ mod tests {
             "other.lock",
         ] {
             assert_eq!(LockName::parse(name), None, "{name}");
+        }
+    }
+
+    /// The root mise keeps a configuration's tool requests under: the
+    /// project, or the configuration's own folder where mise roots it there.
+    #[test]
+    fn owner_roots_follow_mise() {
+        for (name, root) in [
+            ("mise.toml", ""),
+            (".config/mise.toml", ""),
+            (".config/.mise.toml", ".config/"),
+            (".mise/config.toml", ""),
+            (".config/mise/config.toml", ""),
+            (".config/mise/mise.toml", ".config/mise/"),
+            ("mise/conf.d/node.toml", ""),
+            ("mise/conf.d/git/mise.toml", "mise/conf.d/git/"),
+            ("mise-tasks/mise.toml", "mise-tasks/"),
+            (".config/.mise/config.toml", ".config/.mise/"),
+            (".config/.mise/config.prod.toml", ".config/.mise/"),
+        ] {
+            assert_eq!(owner_root(name), Some(root), "{name}");
+            let nested = format!("app/{name}");
+            assert_eq!(
+                owner_root(&nested),
+                Some(format!("app/{root}").as_str()),
+                "{nested}"
+            );
         }
     }
 }
