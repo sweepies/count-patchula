@@ -255,6 +255,8 @@ fn go_sandbox(
         let path = request.url().path();
         let body = if path == "/example.com/mod/@v/list" {
             releases.keys().copied().collect::<Vec<_>>().join("\n")
+        } else if path.ends_with(".mod") {
+            "module example.com/mod\n".to_owned()
         } else {
             let version = path
                 .strip_prefix("/example.com/mod/@v/")

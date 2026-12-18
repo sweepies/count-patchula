@@ -1,5 +1,5 @@
 //! Per-version release dates for sources whose listing carries none (Go's
-//! `.info`, a Maven POM's `Last-Modified`), kept per package so each version
+//! `.info` and `.mod`, a Maven POM's `Last-Modified`), kept per package so each version
 //! is asked about once. A version whose request failed is marked unchecked
 //! and asked about again by the next lookup. The requests bypass the HTTP
 //! cache, since the answers are kept here.
@@ -19,7 +19,9 @@ const FAN_OUT: usize = 8;
 pub(crate) enum Dated {
     /// The version exists; its publication time, when the source gives one.
     At(Option<String>),
-    /// The source lists the version but cannot serve it: not installable.
+    /// The source lists the version but cannot serve it, or serves it under
+    /// another name (a Go module whose `go.mod` declares another path): not
+    /// installable.
     Missing,
 }
 /// The answers kept for one package, by version.
@@ -35,7 +37,7 @@ pub(crate) struct DatesScope {
 }
 impl State for Dates {
     const NAMESPACE: &'static str = "release-dates";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Scope = DatesScope;
 }
 
