@@ -23,6 +23,7 @@ pub use declaration::{Declaration, DeclarationMatch};
 mod devcontainer;
 mod gitlabci;
 mod go;
+pub use go::module_path as go_module_path;
 mod gradle;
 mod gradle_vars;
 mod hashing;

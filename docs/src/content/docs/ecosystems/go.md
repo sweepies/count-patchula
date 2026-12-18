@@ -37,3 +37,9 @@ all three of Go's forms (`v0.0.0-20240101120000-abcdef123456`,
 Module paths go to `proxy.golang.org`, including private paths. The Count
 cannot infer your environment’s `GOPRIVATE` from committed files. Modules
 covered by `replace` are skipped.
+
+The Count proposes only versions the proxy can serve under the requested
+path. A listed version whose `.info` the proxy cannot return, or whose
+`go.mod` declares a different module path (a module that moved, such as
+`github.com/armon/go-metrics` to `github.com/hashicorp/go-metrics`), is not
+offered: `go get` would refuse it under the old path.

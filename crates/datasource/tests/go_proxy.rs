@@ -5,12 +5,14 @@ use patchula_http::{Exchange, Response, Transport};
 use patchula_words::{Scheme, Source};
 use std::sync::{Arc, Mutex};
 
-/// A module proxy whose listing, undescribable (404) and failing (500)
-/// versions a test sets, recording every `.info` request.
+/// A module proxy whose listing, undescribable (404), failing (500) and
+/// moved (`go.mod` declares another path) versions a test sets, recording
+/// every `.info` request.
 struct Proxy {
     list: Mutex<Vec<String>>,
     missing: Vec<String>,
     failing: Mutex<Vec<String>>,
+    moved: Vec<String>,
     infos: Mutex<Vec<String>>,
     /// The `Cache-Control` every answer carries.
     cache_control: &'static str,
@@ -21,6 +23,7 @@ impl Proxy {
             list: Mutex::new(list),
             missing: missing.iter().map(|v| (*v).to_owned()).collect(),
             failing: Mutex::new(Vec::new()),
+            moved: Vec::new(),
             infos: Mutex::new(Vec::new()),
             cache_control: "no-store",
         })
@@ -52,6 +55,19 @@ impl Transport for Proxy {
                         format!(r#"{{"Version":"{version}","Time":"2026-01-01T00:00:00Z"}}"#),
                     )
                 }
+            } else if let Some(version) = path
+                .strip_prefix("/example.com/mod/@v/")
+                .and_then(|p| p.strip_suffix(".mod"))
+            {
+                let module = if self.moved.iter().any(|v| v == version) {
+                    "example.com/moved"
+                } else {
+                    "example.com/mod"
+                };
+                (
+                    200,
+                    format!("// Deprecated: moved.\nmodule {module} // here\n\ngo 1.23\n"),
+                )
             } else {
                 panic!("unexpected request {path}");
             };
@@ -168,6 +184,38 @@ async fn only_wanted_versions_are_dated_and_undescribed_ones_are_dropped() {
     assert!(catalog.versions[1..].iter().all(|v| v.pending));
 }
 
+/// A version whose `go.mod` declares another module path cannot be
+/// required under this one: it is dropped like an undescribed one, and the
+/// answer is kept.
+#[tokio::test]
+async fn versions_that_declare_another_module_path_are_dropped() {
+    let proxy = Arc::new(Proxy {
+        moved: vec!["v1.2.0".into(), "v1.3.0".into()],
+        ..Arc::into_inner(Proxy::new(
+            (0..4).map(|n| format!("v1.{n}.0")).collect(),
+            &[],
+        ))
+        .unwrap()
+    });
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let mut catalog = lookup(&proxy, &cache).await;
+    assert!(
+        !date(
+            &proxy,
+            &cache,
+            &mut catalog,
+            &["v1.3.0", "v1.2.0", "v1.1.0"]
+        )
+        .await
+    );
+    assert_eq!(proxy.infos(), ["v1.1.0", "v1.2.0", "v1.3.0"]);
+    assert_eq!(listed(&catalog), ["v1.1.0", "v1.0.0"]);
+    let mut catalog = lookup(&proxy, &cache).await;
+    date(&proxy, &cache, &mut catalog, &["v1.3.0", "v1.2.0"]).await;
+    assert_eq!(proxy.infos(), Vec::<String>::new());
+    assert_eq!(listed(&catalog), ["v1.1.0", "v1.0.0"]);
+}
+
 /// Answers are kept: a later settle, of a fresh listing, takes every
 /// answer the store has, wanted or not, and asks only about wanted
 /// versions it has none for, a new patch on an older line included.
@@ -212,8 +260,8 @@ async fn a_failed_date_request_leaves_the_version_unchecked_and_is_retried() {
     assert!(!dated.unchecked && dated.published_at.is_some());
 }
 
-/// A `.info` answer is kept as release-dates state only: it is never
-/// written to the HTTP cache, even when the proxy lets it be cached.
+/// A `.info` or `.mod` answer is kept as release-dates state only: neither
+/// is written to the HTTP cache, even when the proxy lets it be cached.
 #[tokio::test]
 async fn date_requests_never_enter_the_http_cache() {
     let proxy = Arc::new(Proxy {
@@ -224,17 +272,10 @@ async fn date_requests_never_enter_the_http_cache() {
     let mut catalog = lookup(&proxy, &cache).await;
     date(&proxy, &cache, &mut catalog, &["v1.0.0"]).await;
     assert_eq!(proxy.infos(), ["v1.0.0"]);
-    let key = |url: &str| {
-        patchula_http::conditional::key("GET", url, &[("accept", "application/json")], None, None)
-            .unwrap()
-    };
-    assert!(
-        cache
-            .http_get(&key(
-                "https://proxy.golang.org/example.com/mod/@v/v1.0.0.info"
-            ))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    for (kind, accept) in [("info", "application/json"), ("mod", "text/plain")] {
+        let url = format!("https://proxy.golang.org/example.com/mod/@v/v1.0.0.{kind}");
+        let key = patchula_http::conditional::key("GET", &url, &[("accept", accept)], None, None)
+            .unwrap();
+        assert!(cache.http_get(&key).await.unwrap().is_none());
+    }
 }

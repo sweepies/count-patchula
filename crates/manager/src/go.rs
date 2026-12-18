@@ -254,7 +254,7 @@ pub(crate) fn workspace_modules(files: &Files) -> Vec<String> {
 }
 
 /// The module path a `go.mod` declares.
-fn module_path(text: &str) -> Option<&str> {
+pub fn module_path(text: &str) -> Option<&str> {
     text.lines()
         .map(|line| line.split("//").next().unwrap_or("").trim())
         .find_map(|code| {

@@ -663,24 +663,37 @@ impl Client {
                 .plain_credential(&format!("{prefix}/"))
                 .map(|entry| entry.scope().to_owned()),
         };
-        // The proxy lists some versions it cannot describe (404); those are
-        // not installable releases and are dropped.
+        // The proxy lists some versions it cannot describe (404), and some
+        // whose `go.mod` declares another module path (a module that moved,
+        // which `go get` refuses under the old path); neither is an
+        // installable release, so both are dropped.
         self.settle_dates(&scope, &mut catalog.versions, wanted, |version| {
-            let url = format!("{prefix}/{version}.info");
+            let prefix = &prefix;
             async move {
                 #[derive(Deserialize)]
                 struct Info {
                     #[serde(rename = "Time")]
                     time: Option<String>,
                 }
-                match self
-                    .http
-                    .uncached(reqwest::Method::GET, &url, "application/json")
-                    .await
-                {
+                let get = |kind: &'static str, accept: &'static str| {
+                    let url = format!("{prefix}/{version}.{kind}");
+                    async move { self.http.uncached(reqwest::Method::GET, &url, accept).await }
+                };
+                let info: Info = match get("info", "application/json").await {
+                    Ok(response) => serde_json::from_slice(&response.body).ok()?,
+                    Err(patchula_http::CacheError::Status(404 | 410)) => {
+                        return Some(dates::Dated::Missing);
+                    }
+                    Err(_) => return None,
+                };
+                match get("mod", "text/plain").await {
                     Ok(response) => {
-                        let info: Info = serde_json::from_slice(&response.body).ok()?;
-                        Some(dates::Dated::At(info.time))
+                        let text = std::str::from_utf8(&response.body).ok()?;
+                        Some(if patchula_manager::go_module_path(text) == Some(package) {
+                            dates::Dated::At(info.time)
+                        } else {
+                            dates::Dated::Missing
+                        })
                     }
                     Err(patchula_http::CacheError::Status(404 | 410)) => {
                         Some(dates::Dated::Missing)

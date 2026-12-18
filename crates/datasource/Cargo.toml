@@ -22,6 +22,7 @@ patchula-cache = { path = "../cache" }
 patchula-config = { path = "../config" }
 patchula-github = { path = "../github" }
 patchula-http = { path = "../http" }
+patchula-manager = { path = "../manager" }
 patchula-words = { path = "../words" }
 patchula-versioning = { path = "../versioning" }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }

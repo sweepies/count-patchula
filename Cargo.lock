@@ -2193,6 +2193,7 @@ dependencies = [
  "patchula-config",
  "patchula-github",
  "patchula-http",
+ "patchula-manager",
  "patchula-mise",
  "patchula-mise-run",
  "patchula-process",
