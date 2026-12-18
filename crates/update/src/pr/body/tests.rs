@@ -383,6 +383,7 @@ mod security_tests {
             advisories: vec![advisory],
             image: None,
             via: Vec::new(),
+            deprecated: None,
         }
     }
 
@@ -469,6 +470,7 @@ mod image_tests {
             advisories: Vec::new(),
             image: Some(Box::new(check)),
             via: Vec::new(),
+            deprecated: None,
         }
     }
     fn state(state: &str) -> ImageCheck {
@@ -736,4 +738,28 @@ mod foreign_text_tests {
         let dropped = with_foreign(section("t\n"), &format!("{}{huge}", section("o\n")));
         assert_eq!(dropped, format!("{}\n", section("t\n").trim_end()));
     }
+}
+
+/// A change to a package its source marks deprecated carries the source's
+/// message into the body, once per package; one it does not mark carries
+/// none.
+#[test]
+fn a_deprecated_package_carries_its_sources_message() {
+    let message = "jactionlint was renamed to arbitre. Run `mise use arbitre` instead.";
+    let permits = BTreeMap::new();
+    let bodies = bodies(&permits);
+    let deprecated = |file: &str| Change {
+        file: file.into(),
+        deprecated: Some(message.into()),
+        ..change("jactionlint")
+    };
+    let plan = update_plan(
+        "patchula/jactionlint-3.x",
+        vec![deprecated("mise.toml"), deprecated("tasks/lint.toml")],
+    );
+    let (intent, _) = bodies.intent(&plan);
+    assert_eq!(intent.matches(message).count(), 1, "{intent}");
+    let plain = update_plan("patchula/jq-1.x", vec![change("jq")]);
+    let (intent, _) = bodies.intent(&plain);
+    assert!(!intent.to_lowercase().contains("deprecated"), "{intent}");
 }

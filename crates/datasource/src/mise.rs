@@ -1,6 +1,6 @@
 //! Tool versions as the pinned `mise ls-remote --json` lists them.
 use super::*;
-use patchula_mise_run::{Lookup, Query, Release};
+use patchula_mise_run::{Lookup, Query, Release, ToolInfo};
 use std::sync::Arc;
 
 /// Who a mise listing is made for, which decides the GitHub token mise is
@@ -66,6 +66,8 @@ struct ListingScope {
 struct Listing {
     fetched_at: i64,
     releases: Vec<Release>,
+    /// What `mise tool --json` said about the tool in the same lookup.
+    tool: ToolInfo,
 }
 impl FetchedAt for Listing {
     fn fetched_at(&self) -> i64 {
@@ -74,8 +76,8 @@ impl FetchedAt for Listing {
 }
 impl State for Listing {
     const NAMESPACE: &'static str = "mise-ls-remote";
-    // Earlier listings omitted releases younger than mise's default wait.
-    const VERSION: u32 = 4;
+    // 5 keeps what `mise tool --json` says beside the releases.
+    const VERSION: u32 = 5;
     type Scope = ListingScope;
 }
 
@@ -217,23 +219,26 @@ impl Client {
             versions_host: self.use_versions_host,
         })
     }
-    /// The backend mise picks for `tool`, asked with the token the tool's
-    /// access gives, as its listing is.
+    /// The backend mise picks for `tool`, from the same stored lookup as
+    /// its listing, so it costs no mise run of its own.
     pub async fn mise_backend(&self, tool: &str) -> Result<String> {
-        let access = self.tool_access(tool)?;
-        let token = self.mise_token(&access).await?;
-        Ok(self.mise_lookup()?.backend(tool, token.as_deref()).await?)
+        Ok(self.mise_listing(tool, None).await?.tool.backend)
     }
     /// One tool's listing, from the store while fresh and from mise otherwise.
     /// A manual retry skips the stored listing.
     pub async fn mise_releases(&self, tool: &str, prefix: Option<&str>) -> Result<Vec<Release>> {
+        Ok(self.mise_listing(tool, prefix).await?.releases)
+    }
+    /// The listing and what mise says about the tool, asked with the same
+    /// token and stored together.
+    async fn mise_listing(&self, tool: &str, prefix: Option<&str>) -> Result<Listing> {
         patchula_mise::check(tool).map_err(patchula_mise_run::Error::from)?;
         let lookup = self.mise_lookup()?;
         let access = self.tool_access(tool)?;
         let scope = self.mise_scope(lookup, tool, prefix, &access).await?;
         let now = patchula_cache::clock::unix_ms();
         if let Some(saved) = self.fresh_state::<Listing>(&scope).await? {
-            return Ok(saved.releases);
+            return Ok(saved);
         }
         let token = self.mise_token(&access).await?;
         let releases = lookup
@@ -244,15 +249,23 @@ impl Client {
                 versions_host: self.use_versions_host,
             })
             .await?;
+        let info = lookup
+            .tool(tool, token.as_deref(), self.use_versions_host)
+            .await?;
         let saved = Listing {
             fetched_at: now,
             releases,
+            tool: info,
         };
         self.cache.set_state(&scope, &saved).await?;
-        Ok(saved.releases)
+        Ok(saved)
     }
     pub(super) async fn mise(&self, tool: &str) -> Result<Catalog> {
-        let releases = self.mise_releases(tool, None).await?;
+        let Listing {
+            releases,
+            tool: info,
+            ..
+        } = self.mise_listing(tool, None).await?;
         let versions: Vec<Version> = releases
             .into_iter()
             .map(|release| {
@@ -290,6 +303,7 @@ impl Client {
         let mut catalog = Catalog {
             versions,
             dist_tags,
+            deprecated: info.deprecated,
             ..Default::default()
         };
         catalog.sort(Ecosystem::Loose);

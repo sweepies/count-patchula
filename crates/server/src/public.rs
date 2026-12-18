@@ -222,6 +222,7 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
             advisories: _,
             image: _,
             credentialed,
+            deprecated,
         } = meta.clone();
         // Image advisories came from SBOMs read with the same credentials.
         *meta = patchula_report::DependencyMetadata {
@@ -238,6 +239,8 @@ pub(crate) fn withheld(repo: &patchula_report::Repository) -> patchula_report::R
             advisories: Vec::new(),
             image: None,
             credentialed,
+            // Read from mise's own registry, which no credential reaches.
+            deprecated,
         };
         dep.updates.clear();
         // The version a range resolves to came from the lookup too; every

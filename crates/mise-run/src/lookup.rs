@@ -63,9 +63,15 @@ pub struct Lookup {
     slots: tokio::sync::Semaphore,
 }
 
-#[derive(Deserialize)]
-struct Tool {
-    backend: String,
+/// What `mise tool --json` says about a tool that the Count reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolInfo {
+    /// The backend mise picks, such as `npm:prettier` for `prettier`.
+    pub backend: String,
+    /// mise's message when its registry marks the tool deprecated. mise
+    /// before 2026.12.9 prints no such field, which reads as not deprecated.
+    #[serde(default)]
+    pub deprecated: Option<String>,
 }
 
 /// The pinned spec argument `version` installs or execs.
@@ -245,8 +251,15 @@ impl Lookup {
         }
         Ok(releases)
     }
-    /// The backend mise picks for a tool, such as `npm:prettier` for `prettier`.
-    pub async fn backend(&self, tool: &str, token: Option<&str>) -> Result<String, Error> {
+    /// What mise says about a tool: the backend it picks and whether its
+    /// registry marks the tool deprecated. Asked with the token and versions
+    /// host setting of the listing it goes with.
+    pub async fn tool(
+        &self,
+        tool: &str,
+        token: Option<&str>,
+        versions_host: bool,
+    ) -> Result<ToolInfo, Error> {
         crate::admit(tool).await?;
         let _slot = self
             .slots
@@ -255,12 +268,10 @@ impl Lookup {
             .expect("the lookup never closes its slots");
         self.install(token).await?;
         let out = self
-            .run(token, true, |spec| {
+            .run(token, versions_host, |spec| {
                 self.exec(spec, &["tool", "--json", "--", tool])
             })
             .await?;
-        let tool: Tool = serde_json::from_slice(&out)
-            .map_err(|e| Error::Unreadable(format!("`{tool}`: {e}")))?;
-        Ok(tool.backend)
+        serde_json::from_slice(&out).map_err(|e| Error::Unreadable(format!("`{tool}`: {e}")))
     }
 }

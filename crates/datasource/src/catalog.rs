@@ -13,6 +13,10 @@ use std::num::NonZeroI64;
 pub struct Catalog {
     pub versions: Vec<Version>,
     pub dist_tags: BTreeMap<String, String>,
+    /// The source marks the whole package deprecated, with its message.
+    /// Only mise sets it, from its registry.
+    #[serde(default)]
+    pub deprecated: Option<String>,
     /// The scheme [`Catalog::sort`] put `versions` in order under, which
     /// nothing else can set.
     #[serde(default)]

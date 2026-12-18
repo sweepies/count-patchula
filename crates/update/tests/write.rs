@@ -39,6 +39,7 @@ fn metadata(dep: &patchula_manager::Dependency) -> DependencyMetadata {
         advisories: vec![],
         image: None,
         credentialed: false,
+        deprecated: None,
     }
 }
 

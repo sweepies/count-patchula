@@ -8,7 +8,7 @@ use patchula_words::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 /// The `actions` object's own version: 4 added `tainted` branch and pull
 /// request actions, which are not failures; 3 added `stale` pull request actions
 /// for publish races a rerun retries; 2 gave branches and pull requests
@@ -375,6 +375,10 @@ pub struct DependencyMetadata {
     /// may be private.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub credentialed: bool,
+    /// The source's message when it marks the whole package deprecated,
+    /// such as a mise tool its registry says was renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

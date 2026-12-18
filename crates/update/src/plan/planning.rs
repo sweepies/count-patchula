@@ -1149,6 +1149,7 @@ fn cargo_change(package: &str, current: &str, version: &str) -> crate::plan::Cha
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     }
 }
 
@@ -1302,6 +1303,7 @@ fn a_batch_moves_every_declaration_of_a_dependency_in_a_file() {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1363,6 +1365,7 @@ fn a_batch_moves_both_copies_of_a_moved_pkl_release_uri() {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1416,6 +1419,7 @@ fn a_batch_leaves_disagreeing_declarations_alone() {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1809,6 +1813,7 @@ fn a_batched_fix_keeps_its_advisories() {
                 ],
                 image: None,
                 credentialed: false,
+                deprecated: None,
             }),
         }],
     });
@@ -1915,6 +1920,7 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
                 advisories: Vec::new(),
                 image: None,
                 credentialed: false,
+                deprecated: None,
             }),
         }],
     });
@@ -1952,6 +1958,7 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
                 }],
                 image: None,
                 credentialed: false,
+                deprecated: None,
             }),
         }],
     });
@@ -2025,6 +2032,7 @@ fn a_batch_drops_a_target_older_than_the_current_version() {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     };
     let batch = |version: &str| {
         crate::plan::batch_plan(
@@ -2656,6 +2664,7 @@ mod goldens {
                 current_version: None,
                 advisories: &[],
                 via: &[],
+                deprecated: None,
             }],
             Kind::Update,
         )
@@ -2701,6 +2710,7 @@ mod goldens {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         };
         let plan = crate::plan::batch_plan(
             &repo(),
@@ -2762,6 +2772,7 @@ mod goldens {
                     current_version: None,
                     advisories: &[],
                     via: &[],
+                    deprecated: None,
                 }],
                 Kind::Update,
             )
@@ -2875,6 +2886,7 @@ mod goldens {
             current_version: None,
             advisories: &[],
             via: &[],
+            deprecated: None,
         };
         let plan = build(
             &repo(),
@@ -2963,6 +2975,7 @@ mod goldens {
                     current_version: None,
                     advisories: &[],
                     via: &[],
+                    deprecated: None,
                 }],
                 Kind::Update,
             )

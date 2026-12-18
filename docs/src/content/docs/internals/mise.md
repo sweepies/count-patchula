@@ -15,7 +15,10 @@ maps each declaration to the lockfiles where it takes effect. Extraction and
 the lockfile runner share that resolver. Its registry snapshot identifies
 backends for short names and repositories covered by the versions mirror.
 
-`patchula-mise-run` runs the pinned mise binary. A lookup starts in an empty
+`patchula-mise-run` runs the pinned mise binary. A fresh listing runs
+`mise ls-remote --json` and then `mise tool --json` for the same tool with
+the same token; the listing state stores both, so the backend and any
+deprecation message cost no further mise run. A lookup starts in an empty
 directory with an isolated home, `MISE_NO_CONFIG`, `MISE_NO_ENV`,
 `MISE_NO_HOOKS` and `MISE_SAFE`. The runner allows up to four concurrent
 lookups and three minutes per lookup.

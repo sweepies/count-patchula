@@ -1,5 +1,6 @@
-//! Records what the pinned `mise ls-remote --json` prints for a representative
-//! set of tools. Replay tests elsewhere read `fixtures/mise/listings.json`.
+//! Records what the pinned `mise ls-remote --json` and `mise tool --json`
+//! print for a representative set of tools. Replay tests elsewhere read
+//! `fixtures/mise/listings.json`.
 //! Recording needs the network and a `mise` on PATH:
 //! `mise run fixtures:record-mise`.
 use patchula_mise_run::Query;
@@ -29,7 +30,6 @@ const LISTINGS: &[&[&str]] = &[
     &["somethingunknownxyz"],
     &["nosuch:foo"],
 ];
-const BACKENDS: &[&str] = &["prettier"];
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -49,7 +49,7 @@ async fn main() {
     let lookup = runner.with_executor(recorder).mise_lookup();
     let token = std::env::var(patchula_testkit::GH_TOKEN_VAR).ok();
     for listing in LISTINGS {
-        let result = lookup
+        let listed = lookup
             .ls_remote(&Query {
                 tool: listing[0],
                 prefix: listing.get(1).copied(),
@@ -59,10 +59,17 @@ async fn main() {
             .await;
         eprintln!(
             "{listing:?}: {}",
-            result.map_or_else(|e| e.to_string(), |r| format!("{} versions", r.len()))
+            listed
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |r| format!("{} versions", r.len()))
         );
-    }
-    for tool in BACKENDS {
-        eprintln!("{tool}: {:?}", lookup.backend(tool, token.as_deref()).await);
+        // A listing the Count keeps comes with what `mise tool` says.
+        if listed.is_ok() {
+            eprintln!(
+                "{}: {:?}",
+                listing[0],
+                lookup.tool(listing[0], token.as_deref(), true).await
+            );
+        }
     }
 }

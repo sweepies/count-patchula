@@ -772,6 +772,7 @@ mod tests {
                 .collect(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .lockfiles_ready(true)
         .build()

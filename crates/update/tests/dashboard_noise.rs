@@ -194,6 +194,7 @@ fn plan(
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     })
     .build()
 }

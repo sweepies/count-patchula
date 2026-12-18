@@ -63,6 +63,7 @@ fn report_dep() -> ReportDependency {
             advisories: vec![],
             image: None,
             credentialed: false,
+            deprecated: None,
         }),
     }
 }
@@ -137,6 +138,7 @@ fn change(registry: Option<&str>) -> Change {
         advisories: vec![],
         image: None,
         via: Vec::new(),
+        deprecated: None,
     }
 }
 

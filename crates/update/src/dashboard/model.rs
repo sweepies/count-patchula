@@ -27,6 +27,9 @@ pub(super) struct Dashboard<'a> {
     pub merged: Vec<(u64, &'a crate::automerge::MergedPr)>,
     pub vulnerabilities: BTreeMap<(String, String, String), Vulnerable<'a>>,
     pub images: Vec<(&'a str, &'a Dependency, &'a ImageCheck)>,
+    /// Dependencies whose source marks the package deprecated, with its
+    /// message.
+    pub deprecated: Vec<(&'a str, &'a Dependency, &'a str)>,
     pub held: Vec<Held<'a>>,
     pub detected: Vec<(&'a str, &'a Dependency)>,
     pub lookups: BTreeMap<LookupKey<'a>, Lookup<'a>>,
@@ -234,6 +237,9 @@ impl<'a> Dashboard<'a> {
                     .find(|check| check.state == patchula_report::ImageState::PreviousUnavailable);
                 for check in metadata.image.iter().chain(previous) {
                     self.images.push((&file.path, dep, check));
+                }
+                if let Some(message) = &metadata.deprecated {
+                    self.deprecated.push((&file.path, dep, message));
                 }
                 for release in &metadata.held_back {
                     let reason = match &release.cooldown {

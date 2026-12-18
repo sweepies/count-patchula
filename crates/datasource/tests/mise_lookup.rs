@@ -82,7 +82,7 @@ async fn a_packslip_tool_lists_versions_with_dates_newest_first() {
     );
     assert!(catalog.dist_tags.is_empty());
     assert_eq!(
-        replay.lookups(),
+        listings(&replay),
         [[
             "ls-remote",
             "--json",
@@ -172,8 +172,11 @@ async fn node_takes_its_lts_line_from_mise() {
         replay.lookups(),
         [
             vec!["ls-remote", "--json", "--prerelease", "--", "node"],
+            vec!["tool", "--json", "--", "node"],
             vec!["ls-remote", "--json", "--prerelease", "--", "node", "lts"],
+            vec!["tool", "--json", "--", "node"],
             vec!["ls-remote", "--json", "--prerelease", "--", "core:node"],
+            vec!["tool", "--json", "--", "core:node"],
             vec![
                 "ls-remote",
                 "--json",
@@ -182,6 +185,7 @@ async fn node_takes_its_lts_line_from_mise() {
                 "core:node",
                 "lts"
             ],
+            vec!["tool", "--json", "--", "core:node"],
         ]
     );
 }
@@ -190,7 +194,7 @@ async fn node_takes_its_lts_line_from_mise() {
 async fn a_stored_listing_is_reused_until_it_is_scoped_differently_or_retried() {
     let replay = replay();
     let cache = memory().await;
-    let lookups = || replay.lookups().len();
+    let lookups = || listings(&replay).len();
     let first = client(Some(&replay), cache.clone(), "a-token");
     first
         .lookup(&patchula_config::PackageId::public(Source::Mise, "jq"))
@@ -299,6 +303,25 @@ async fn a_client_without_the_tool_store_cannot_look_up_mise_tools() {
     assert!(matches!(error, Error::NoMise));
 }
 
+/// The listings mise was asked for, without what it was asked about each tool.
+fn listings(replay: &MiseReplay) -> Vec<Vec<String>> {
+    replay
+        .lookups()
+        .into_iter()
+        .filter(|args| args[0] == "ls-remote")
+        .collect()
+}
+/// A replay of `runs`, each tool listed also answering `mise tool --json`
+/// with no deprecation, as a fresh listing asks.
+fn replayed(mut runs: Vec<Run>) -> Arc<MiseReplay> {
+    let tools: std::collections::BTreeSet<String> =
+        runs.iter().map(|run| run.args[4].clone()).collect();
+    runs.extend(tools.into_iter().map(|tool| Run {
+        result: Outcome::Output(serde_json::json!({ "backend": tool.clone() })),
+        args: ["tool", "--json", "--", &tool].map(String::from).to_vec(),
+    }));
+    Arc::new(MiseReplay::new(runs))
+}
 /// Listings the tests write themselves, for what no recording has: a run
 /// that mise failed, and versions that do not order.
 fn run(tool: &[&str], outcome: Outcome) -> Run {
@@ -322,7 +345,7 @@ fn listing(versions: &[&str]) -> Outcome {
 
 #[tokio::test]
 async fn node_keeps_its_catalog_when_the_lts_listing_fails() {
-    let replay = Arc::new(MiseReplay::new(vec![
+    let replay = replayed(vec![
         run(&["node"], listing(&["22.1.0", "24.2.0", "26.1.0"])),
         run(
             &["node", "lts"],
@@ -332,7 +355,7 @@ async fn node_keeps_its_catalog_when_the_lts_listing_fails() {
                 stderr: "mise ERROR no such release line".into(),
             }),
         ),
-    ]));
+    ]);
     let catalog = client(Some(&replay), memory().await, "a-token")
         .lookup(&patchula_config::PackageId::public(Source::Mise, "node"))
         .await
@@ -341,10 +364,10 @@ async fn node_keeps_its_catalog_when_the_lts_listing_fails() {
     assert_eq!(catalog.versions[0].version, "26.1.0");
     assert!(catalog.dist_tags.is_empty());
     // An empty `lts` listing is the same: no evidence, and no failure.
-    let replay = Arc::new(MiseReplay::new(vec![
+    let replay = replayed(vec![
         run(&["node"], listing(&["22.1.0", "24.2.0"])),
         run(&["node", "lts"], listing(&[])),
-    ]));
+    ]);
     let catalog = client(Some(&replay), memory().await, "a-token")
         .lookup(&patchula_config::PackageId::public(Source::Mise, "node"))
         .await
@@ -355,11 +378,11 @@ async fn node_keeps_its_catalog_when_the_lts_listing_fails() {
 
 #[tokio::test]
 async fn versions_that_do_not_order_are_not_taken_for_a_git_ref() {
-    let replay = Arc::new(MiseReplay::new(vec![
+    let replay = replayed(vec![
         run(&["nightlies"], listing(&["nightly", "stable"])),
         run(&["mixed"], listing(&["HEAD", "nightly"])),
         run(&["pinned"], listing(&["HEAD"])),
-    ]));
+    ]);
     let source = client(Some(&replay), memory().await, "a-token");
     for tool in ["nightlies", "mixed"] {
         let catalog = source
@@ -559,7 +582,7 @@ async fn public_listings_are_shared_and_repository_listings_are_not() {
     let replay = replay();
     let cache = memory().await;
     let jq = patchula_config::PackageId::public(Source::Mise, "jq");
-    let lookups = || replay.lookups().len();
+    let lookups = || listings(&replay).len();
     let credentials = Arc::new(Installation::default());
     let source = installation(&replay, cache.clone(), credentials.clone());
     let as_repo = |name: &str, private| {
@@ -600,11 +623,11 @@ async fn public_listings_are_shared_and_repository_listings_are_not() {
 async fn listings_are_kept_apart_by_their_options() {
     const MINIMAL: &str = r#"rust[profile="minimal"]"#;
     const DEFAULT: &str = r#"rust[profile="default"]"#;
-    let replay = Arc::new(MiseReplay::new(vec![
+    let replay = replayed(vec![
         run(&["rust"], listing(&["1.99.0"])),
         run(&[MINIMAL], listing(&["1.100.0"])),
         run(&[DEFAULT], listing(&["1.101.0"])),
-    ]));
+    ]);
     let cache = memory().await;
     let source = client(Some(&replay), cache.clone(), "a-token");
     let newest = |catalog: patchula_datasource::Catalog| catalog.versions[0].version.clone();
@@ -622,7 +645,7 @@ async fn listings_are_kept_apart_by_their_options() {
     }
     // The second minimal lookup read what the first stored.
     assert_eq!(
-        replay.lookups(),
+        listings(&replay),
         ["rust", MINIMAL, DEFAULT]
             .map(|tool| ["ls-remote", "--json", "--prerelease", "--", tool].map(String::from))
     );
@@ -641,10 +664,10 @@ async fn listings_are_kept_apart_by_their_options() {
 #[tokio::test]
 async fn options_that_name_a_host_get_the_repository_token() {
     const ELSEWHERE: &str = r#"github:acme/tool[api_url="https://192.0.2.10/api/v3"]"#;
-    let replay = Arc::new(MiseReplay::new(vec![
+    let replay = replayed(vec![
         run(&[ELSEWHERE], listing(&["2.0.0"])),
         run(&["github:acme/tool"], listing(&["1.0.0"])),
-    ]));
+    ]);
     let cache = memory().await;
     let elsewhere = patchula_config::PackageId::public(Source::Mise, ELSEWHERE);
     let credentials = Arc::new(Installation::default());
@@ -668,7 +691,7 @@ async fn options_that_name_a_host_get_the_repository_token() {
     // Another private repository's lookup does not read acme/app's listing.
     as_repo("acme/api", true).lookup(&elsewhere).await.unwrap();
     assert_eq!(token(&replay), "scoped-acme/api-ContentsRead");
-    assert_eq!(replay.lookups().len(), 2);
+    assert_eq!(listings(&replay).len(), 2);
     // A public repository's listing is public, with a metadata-only token.
     as_repo("acme/site", false)
         .lookup(&elsewhere)
@@ -679,7 +702,7 @@ async fn options_that_name_a_host_get_the_repository_token() {
         .lookup(&elsewhere)
         .await
         .unwrap();
-    assert_eq!(replay.lookups().len(), 3);
+    assert_eq!(listings(&replay).len(), 3);
     // The tool without options is listed on its own.
     let catalog = as_repo("acme/app", true)
         .lookup(&patchula_config::PackageId::public(
@@ -689,5 +712,56 @@ async fn options_that_name_a_host_get_the_repository_token() {
         .await
         .unwrap();
     assert_eq!(catalog.versions[0].version, "1.0.0");
-    assert_eq!(replay.lookups().len(), 4);
+    assert_eq!(listings(&replay).len(), 4);
+}
+
+/// What `mise tool --json` says comes with the listing it was asked beside:
+/// a deprecated tool's catalog carries mise's message, the stored listing
+/// keeps it, and the tool's backend is read from the same answer without
+/// another mise run. mise before 2026.12.9 prints no `deprecated` field,
+/// and a tool without one is not deprecated.
+#[tokio::test]
+async fn a_deprecated_tools_message_is_kept_with_its_listing() {
+    const MESSAGE: &str = "jactionlint was renamed to arbitre. Run `mise use arbitre` instead.";
+    let tool_run = |tool: &str, output: serde_json::Value| Run {
+        args: ["tool", "--json", "--", tool].map(String::from).to_vec(),
+        result: Outcome::Output(output),
+    };
+    let replay = Arc::new(MiseReplay::new(vec![
+        run(&["jactionlint"], listing(&["2.0.0", "3.0.0"])),
+        tool_run(
+            "jactionlint",
+            serde_json::json!({
+                "backend": "packslip:github.com/jdx/jactionlint",
+                "deprecated": MESSAGE,
+            }),
+        ),
+        run(&["arbitre"], listing(&["3.0.0"])),
+        tool_run(
+            "arbitre",
+            serde_json::json!({ "backend": "packslip:github.com/jdx/arbitre" }),
+        ),
+    ]));
+    let cache = memory().await;
+    let jactionlint = patchula_config::PackageId::public(Source::Mise, "jactionlint");
+    let catalog = client(Some(&replay), cache.clone(), "a-token")
+        .lookup(&jactionlint)
+        .await
+        .unwrap();
+    assert_eq!(catalog.deprecated.as_deref(), Some(MESSAGE));
+    assert_eq!(replay.lookups().len(), 2);
+    // Another client over the same cache reads both from the stored listing.
+    let again = client(Some(&replay), cache, "a-token");
+    let catalog = again.lookup(&jactionlint).await.unwrap();
+    assert_eq!(catalog.deprecated.as_deref(), Some(MESSAGE));
+    assert_eq!(
+        again.mise_backend("jactionlint").await.unwrap(),
+        "packslip:github.com/jdx/jactionlint"
+    );
+    assert_eq!(replay.lookups().len(), 2);
+    let arbitre = again
+        .lookup(&patchula_config::PackageId::public(Source::Mise, "arbitre"))
+        .await
+        .unwrap();
+    assert_eq!(arbitre.deprecated, None);
 }

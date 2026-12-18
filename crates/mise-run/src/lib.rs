@@ -7,7 +7,7 @@ mod sandbox;
 mod targets;
 
 pub use binary::{Binary, Locate};
-pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, bootstrap};
+pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, ToolInfo, bootstrap};
 pub use sandbox::sandbox_env;
 
 /// Refuses a tool argument the Count does not hand mise: a name or options

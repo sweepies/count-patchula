@@ -10238,6 +10238,71 @@
         "tool",
         "--json",
         "--",
+        "packslip:jdx/hk"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "packslip:jdx/hk",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [
+          {
+            "type": "packslip"
+          }
+        ],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "jq"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "aqua:jqlang/jq",
+        "config_source": null,
+        "description": "Command-line JSON processor",
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [
+          {
+            "algorithm": "sha256",
+            "type": "checksum"
+          },
+          {
+            "signer_workflow": "jqlang/jq/.github/workflows/ci.yml",
+            "type": "github_attestations"
+          }
+        ],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
         "prettier"
       ],
       "output": {
@@ -10245,6 +10310,178 @@
         "backend": "npm:prettier",
         "config_source": null,
         "deprecated": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "npm:prettier"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "npm:prettier",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "cargo:ripgrep"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "cargo:ripgrep",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "go:github.com/golangci/golangci-lint/cmd/golangci-lint"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "go:github.com/golangci/golangci-lint/cmd/golangci-lint",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "node"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "core:node",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [
+          {
+            "algorithm": "sha256",
+            "type": "checksum"
+          },
+          {
+            "type": "gpg"
+          }
+        ],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "core:node"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "core:node",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [
+          {
+            "algorithm": "sha256",
+            "type": "checksum"
+          },
+          {
+            "type": "gpg"
+          }
+        ],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "os": null
+        },
+        "url": null
+      }
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "cargo:https://github.com/BurntSushi/ripgrep"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "cargo:https://github.com/BurntSushi/ripgrep",
+        "config_source": null,
         "description": null,
         "installed_versions": [],
         "requested_versions": null,

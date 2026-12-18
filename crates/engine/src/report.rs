@@ -578,6 +578,7 @@ impl Engine {
                         .lock()
                         .expect("sent packages")
                         .contains(&Sent::of(&dep.dependency)),
+                deprecated: catalog.and_then(|c| c.deprecated.clone()),
             }),
         };
         (row, dropped_fixes)

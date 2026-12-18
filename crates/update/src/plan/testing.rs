@@ -44,6 +44,7 @@ pub fn change(package: &str) -> Change {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     }
 }
 /// The draft's lockfile jobs, moving the plan to `Built` when a later stage

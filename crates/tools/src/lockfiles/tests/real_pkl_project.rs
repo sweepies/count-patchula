@@ -414,6 +414,7 @@ async fn plan(
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     };
     let mut p = Draft::new(BranchAction {
         repository: "demo/app".into(),
