@@ -2174,6 +2174,7 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
                 advisories: Vec::new(),
                 image: None,
                 via: Vec::new(),
+                deprecated: None,
             })
             .build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -2256,6 +2257,7 @@ async fn real_go_update(files: BTreeMap<String, String>) -> (Plan, Vec<String>) 
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     let mut plans = vec![p];
@@ -2790,6 +2792,7 @@ async fn cargo_lock_adds_a_semver_incompatible_entry_then_pins_the_target() {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -2836,6 +2839,7 @@ fn provider_lock_drift_is_rejected_before_publication() {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     assert!(
@@ -4766,6 +4770,7 @@ fn npm_change(value: &str) -> patchula_update::Change {
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     }
 }
 
@@ -6642,6 +6647,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     let check = |plan: &Plan, version: &str| {
@@ -7946,6 +7952,7 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     advisories: Vec::new(),
                     image: None,
                     via: Vec::new(),
+                    deprecated: None,
                 }])
                 .build();
             prepare_one(&runner, &mut p, &mut snapshot, &config).await;

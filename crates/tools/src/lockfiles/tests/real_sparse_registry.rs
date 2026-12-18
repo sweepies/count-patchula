@@ -642,6 +642,7 @@ async fn targeted(
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -975,6 +976,7 @@ async fn real_cargo_ignores_cooldowns_above_the_driver_directory() {
                 advisories: Vec::new(),
                 image: None,
                 via: Vec::new(),
+                deprecated: None,
             })
             .build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
@@ -1052,6 +1054,7 @@ async fn real_cargo_before_1_100_runs_clean_with_cooldown_keys_set() {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         })
         .build();
     let warnings = patchula_update::lock_all(

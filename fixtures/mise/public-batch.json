@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "provenance": "Recorded from the pinned mise with `mise run fixtures:record-engine`: what `mise ls-remote --json` printed for the mise tools of jdx/usage and jdx/mr-boxington",
+  "provenance": "Recorded from the pinned mise with `mise run fixtures:record-engine`: what `mise ls-remote --json` and `mise tool --json` printed for the mise tools of jdx/usage and jdx/mr-boxington",
   "mise_version": "2026.12.0",
   "runs": [
     {
@@ -379,6 +379,38 @@
           "version": "2.0.1"
         }
       ]
+    },
+    {
+      "args": [
+        "tool",
+        "--json",
+        "--",
+        "mr-boxington[minimum_release_age=\"0s\"]"
+      ],
+      "output": {
+        "active_versions": null,
+        "backend": "packslip:github.com/jdx/mr-boxington",
+        "config_source": null,
+        "description": null,
+        "installed_versions": [],
+        "requested_versions": null,
+        "security": [
+          {
+            "type": "packslip"
+          }
+        ],
+        "tool_options": {
+          "auto_update": null,
+          "depends": null,
+          "install_env": {},
+          "lazy": null,
+          "lazy_bins": [],
+          "minimum_release_age": "0s",
+          "os": null,
+          "workflow": "release.yml@refs/heads/main"
+        },
+        "url": null
+      }
     }
   ]
 }

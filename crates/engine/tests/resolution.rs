@@ -14,6 +14,30 @@ use patchula_testkit::{
 use serde_json::json;
 use std::sync::Arc;
 
+/// What mise lists for node, and what it says about the tool.
+fn node_runs() -> Vec<Run> {
+    vec![
+        Run {
+            args: vec![
+                "ls-remote".into(),
+                "--json".into(),
+                "--prerelease".into(),
+                "--".into(),
+                "node".into(),
+            ],
+            result: Outcome::Output(json!([
+                {"version": "20.1.0"},
+                {"version": "20.1.1"},
+                {"version": "21.0.0"}
+            ])),
+        },
+        Run {
+            args: vec!["tool".into(), "--json".into(), "--".into(), "node".into()],
+            result: Outcome::Output(json!({"backend": "core:node", "deprecated": null})),
+        },
+    ]
+}
+
 async fn report(tree: &std::path::Path, cassette: Cassette) -> patchula_report::Report {
     report_with_mise(tree, cassette, vec![]).await
 }
@@ -599,20 +623,7 @@ async fn a_version_file_pin_reports_release_line() {
         provenance: "No HTTP: the tool listing comes from the mise replay".into(),
         interactions: vec![],
     };
-    let runs = vec![Run {
-        args: vec![
-            "ls-remote".into(),
-            "--json".into(),
-            "--prerelease".into(),
-            "--".into(),
-            "node".into(),
-        ],
-        result: Outcome::Output(json!([
-            {"version": "20.1.0"},
-            {"version": "20.1.1"},
-            {"version": "21.0.0"}
-        ])),
-    }];
+    let runs = node_runs();
     let report = report_with_mise(&tree, cassette, runs).await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
@@ -656,20 +667,7 @@ async fn an_engines_node_constraint_reports_supported_range() {
         provenance: "No HTTP: the tool listing comes from the mise replay".into(),
         interactions: vec![],
     };
-    let runs = vec![Run {
-        args: vec![
-            "ls-remote".into(),
-            "--json".into(),
-            "--prerelease".into(),
-            "--".into(),
-            "node".into(),
-        ],
-        result: Outcome::Output(json!([
-            {"version": "20.1.0"},
-            {"version": "20.1.1"},
-            {"version": "21.0.0"}
-        ])),
-    }];
+    let runs = node_runs();
     let report = report_with_mise(&tree, cassette, runs).await;
     let repo = &report.repositories[0];
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");

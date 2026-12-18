@@ -3,11 +3,11 @@ title: "JSON report"
 description: "The JSON report printed by patchula lookup --json and patchula run --json: repositories, dependencies, updates and lookup failures."
 ---
 `patchula lookup --json` and `patchula run --json` print one report for the
-whole batch. This page describes schema version 10.
+whole batch. This page describes schema version 11.
 
 ```json
 {
-  "schemaVersion": 10,
+  "schemaVersion": 11,
   "repositories": [{
     "repository": "owner/repo",
     "status": "complete",
@@ -31,7 +31,8 @@ whole batch. This page describes schema version 10.
 ```
 
 Readers should reject any other `schemaVersion`. Unknown fields are rejected
-too, so a new field means a new version. Version 10 turned each
+too, so a new field means a new version. Version 11 added a dependency's
+`deprecated` metadata. Version 10 turned each
 [`warnings`](#warnings) entry from a string into an object with a `scope`
 and a `message`. Version 9 removed a `heldBack`
 entry's `count`, which always equalled the length of its `versions`.
@@ -172,6 +173,7 @@ when this list is not empty.
 | `image` | Optional. For a pinned image, the current digest's warning state, in the same shape as an update's `image` |
 | `advisories` | Optional. OSV advisories affecting the current version: `id`, `aliases` (CVE IDs among them), `severity`, `summary`, `url` and `fixedIn`, the lowest fixed release above the current one |
 | `stale` | Registry data used past its freshness because the registry was rate-limited, with the time it was fetched |
+| `deprecated` | Optional. The source's message when it marks the whole package deprecated. Only [mise](/guide/mise/#mise-lookups) sets it, from its registry, such as for a tool renamed under a new short name. It is not a warning: the lookup worked and updates are still proposed |
 | `credentialed` | Optional, `true` when a request made to look the dependency up, read its digests or read its image carried an operator registry's credentials or a registry account's token, directly or through a mirror; such a dependency's lookup data is withheld from the [repository API](/server/api/) |
 
 ## Actions

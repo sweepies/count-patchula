@@ -402,6 +402,7 @@ enum Section<'a> {
     ToolingSilenced,
     Images,
     ImagesSilenced,
+    Deprecated,
     Batched,
     Merged,
     Pending,
@@ -566,6 +567,18 @@ fn dependency_rows<'a>(sections: &mut Sections<'a>, model: &model::Dashboard<'a>
             ),
         };
         sections.entry(row.0).or_default().insert((None, row.1));
+    }
+
+    for (path, dep, message) in model.deprecated.iter().copied() {
+        sections.entry(Section::Deprecated).or_default().insert((
+            None,
+            format!(
+                "| **{}** | {} | {} |\n",
+                code_cell(&dep.name),
+                code_cell(path),
+                reason_cell(message),
+            ),
+        ));
     }
 
     for model::Held {
@@ -902,6 +915,12 @@ Section::ImagesSilenced => {
                     count
                 ),
                 "\n</details>\n",
+            )
+        }
+Section::Deprecated => {
+            (
+                "\n## Deprecated packages\n\n> [!WARNING]\n> **Their source marks these packages deprecated.** The Count passes on its word below; moving off them is yours to do. Until then he keeps proposing their updates, though a deprecated package's newest release may not install.\n\n| Package | File | Notice |\n| --- | --- | --- |\n".into(),
+                "",
             )
         }
 Section::Batched => {

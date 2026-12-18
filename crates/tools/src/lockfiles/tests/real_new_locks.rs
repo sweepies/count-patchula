@@ -147,6 +147,7 @@ fn change(
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),
+        deprecated: None,
     }
 }
 

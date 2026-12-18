@@ -731,6 +731,9 @@ pub struct Change {
     /// pull it in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
+    /// The source's message when it marks the whole package deprecated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
 }
 impl Change {
     /// The package the change updates.
@@ -804,6 +807,8 @@ struct Item<'a> {
     /// The direct dependencies that pull in a package only a lockfile
     /// records.
     via: &'a [String],
+    /// The source's deprecation message for the package.
+    deprecated: Option<&'a str>,
 }
 
 pub fn plan(
@@ -974,6 +979,10 @@ fn each_branch<'a, T>(
                                 .as_ref()
                                 .map_or(&[], |m| m.advisories.as_slice()),
                             via: reported.metadata.as_ref().map_or(&[], |m| m.via.as_slice()),
+                            deprecated: reported
+                                .metadata
+                                .as_ref()
+                                .and_then(|m| m.deprecated.as_deref()),
                         });
                 }
             }
@@ -1460,6 +1469,7 @@ fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
                     .collect(),
                 image: u.image.clone(),
                 via: item.via.to_vec(),
+                deprecated: item.deprecated.map(str::to_owned),
             }
         })
         .collect::<BTreeSet<Change>>()
@@ -1655,8 +1665,12 @@ fn inheriting<'a>(items: Vec<Item<'a>>, inheritors: &Inheritors<'a>) -> Vec<Item
         let members = inheritors
             .get(&(item.dep.file.as_str(), item.dep.location.pointer.as_str()))
             .map_or(&[][..], Vec::as_slice);
-        let (update, current_version, advisories) =
-            (item.update, item.current_version, item.advisories);
+        let (update, current_version, advisories, deprecated) = (
+            item.update,
+            item.current_version,
+            item.advisories,
+            item.deprecated,
+        );
         out.push(item);
         // A reference is a declaration, never a lockfile-only package.
         out.extend(members.iter().map(|dep| Item {
@@ -1665,6 +1679,7 @@ fn inheriting<'a>(items: Vec<Item<'a>>, inheritors: &Inheritors<'a>) -> Vec<Item
             current_version,
             advisories,
             via: &[],
+            deprecated,
         }));
     }
     out
@@ -1898,9 +1913,12 @@ pub fn batch_plan(
         };
         for dep in deps {
             if pending.iter().any(
-                |(held, ..): &(&Dependency, Update, &[patchula_report::Advisory])| {
-                    std::ptr::eq(*held, dep)
-                },
+                |(held, ..): &(
+                    &Dependency,
+                    Update,
+                    &[patchula_report::Advisory],
+                    Option<&str>,
+                )| { std::ptr::eq(*held, dep) },
             ) {
                 continue;
             }
@@ -1945,6 +1963,14 @@ pub fn batch_plan(
                     .as_ref()
                     .map_or(&[][..], |m| m.advisories.as_slice())
             });
+            // The package is deprecated whatever target the marker kept.
+            let deprecated = repo
+                .package_files
+                .iter()
+                .filter(|file| file.path == target.file)
+                .flat_map(|file| &file.dependencies)
+                .filter(|reported| reported.package == dep.package)
+                .find_map(|reported| reported.metadata.as_ref()?.deprecated.as_deref());
             pending.push((
                 dep,
                 Update {
@@ -1960,6 +1986,7 @@ pub fn batch_plan(
                     cooldown,
                 },
                 advisories,
+                deprecated,
             ));
         }
     }
@@ -1975,12 +2002,13 @@ pub fn batch_plan(
     }
     let planned: Vec<_> = pending
         .iter()
-        .map(|(dep, update, advisories)| Item {
+        .map(|(dep, update, advisories, deprecated)| Item {
             dep,
             update,
             current_version: None,
             advisories,
             via: &[],
+            deprecated: *deprecated,
         })
         .collect();
     let branch = branch_name(&config.prs.branch, crate::batch::LABEL)?;
@@ -2139,6 +2167,7 @@ mod frozen_bytes {
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
+            deprecated: None,
         }
     }
 

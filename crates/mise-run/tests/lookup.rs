@@ -1,7 +1,7 @@
 //! Lookups through a replayed mise: the commands the Count runs and what it
 //! makes of the recorded answers. Nothing here starts mise.
 use patchula_mise_run::{Binary, Error, Lookup, Query};
-use patchula_testkit::MiseReplay;
+use patchula_testkit::{MiseReplay, Outcome, Run};
 use std::{path::Path, sync::Arc};
 
 const TOKEN: &str = "offline-token-value";
@@ -259,7 +259,7 @@ async fn plugin_backends_and_unsafe_arguments_never_reach_mise() {
         assert!(!error.to_string().contains(TOKEN));
     }
     assert!(matches!(
-        lookup.backend("asdf:mise-plugins/asdf-tiny", None).await,
+        lookup.tool("asdf:mise-plugins/asdf-tiny", None, true).await,
         Err(Error::Refused(_))
     ));
     // Not even the pinned mise was started for any of them.
@@ -398,11 +398,41 @@ async fn failures_carry_what_mise_said_and_empty_lists_are_errors() {
 async fn a_tools_backend_comes_from_mise() {
     let replay = replay();
     let lookup = lookup(&replay);
-    assert_eq!(
-        lookup.backend("prettier", None).await.unwrap(),
-        "npm:prettier"
-    );
+    let prettier = lookup.tool("prettier", None, true).await.unwrap();
+    assert_eq!(prettier.backend, "npm:prettier");
+    // A mise that predates the `deprecated` field says nothing of it.
+    assert_eq!(prettier.deprecated, None);
     assert_eq!(replay.lookups(), [["tool", "--json", "--", "prettier"]]);
+}
+
+#[tokio::test]
+async fn a_deprecated_tool_carries_mises_message() {
+    let message = "jactionlint was renamed to arbitre. Run `mise use arbitre` instead.";
+    let replay = Arc::new(MiseReplay::new(vec![
+        Run {
+            args: ["tool", "--json", "--", "jactionlint"]
+                .map(String::from)
+                .into(),
+            result: Outcome::Output(serde_json::json!({
+                "backend": "packslip:github.com/jdx/jactionlint",
+                "deprecated": message,
+            })),
+        },
+        Run {
+            args: ["tool", "--json", "--", "jq"].map(String::from).into(),
+            result: Outcome::Output(serde_json::json!({
+                "backend": "aqua:jqlang/jq",
+                "deprecated": null,
+            })),
+        },
+    ]));
+    let lookup = lookup(&replay);
+    let jactionlint = lookup.tool("jactionlint", None, true).await.unwrap();
+    assert_eq!(jactionlint.deprecated.as_deref(), Some(message));
+    assert_eq!(
+        lookup.tool("jq", None, true).await.unwrap().deprecated,
+        None
+    );
 }
 
 #[test]

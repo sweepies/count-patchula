@@ -144,7 +144,10 @@ ordinary updates and `fix(deps):` for security fixes. The default label
 is `dependencies`.
 
 Start with the [tooling warnings](/guide/auto-merge/#tooling-warnings),
-[security summary](/guide/security/) and update table. Each row lists the
+[security summary](/guide/security/) and update table. When the source
+marks an updated package deprecated, such as a
+[mise tool](/guide/mise/#mise-lookups) its registry renamed, a warning above
+the table quotes the source's message. Each row lists the
 files moving between the same versions. Source and comparison links can
 be missing for private or unresolved packages and after the first eight
 release-note lookups.

@@ -1146,3 +1146,24 @@ async fn a_new_release_alone_does_not_rewrite_an_unchanged_dashboard() {
     let patched: serde_json::Value = serde_json::from_str(&sent[1].2).unwrap();
     assert_eq!(patched["body"], body.as_str());
 }
+#[test]
+fn a_deprecated_dependency_shows_its_sources_message() {
+    let message = "jactionlint was renamed to arbitre. Run `mise use arbitre` instead.";
+    let mut repo = repository();
+    let dep = &mut repo.package_files[0].dependencies[0];
+    dep.name = "jactionlint".into();
+    dep.metadata.as_mut().unwrap().deprecated = Some(message.into());
+    let text = dashboard::render(&repo, &[], &[], &[], Recheck::NextRun, None);
+    let line = text
+        .lines()
+        .find(|line| line.contains(message))
+        .unwrap_or_else(|| panic!("no deprecation notice: {text}"));
+    assert!(line.contains("jactionlint"), "{line}");
+    assert!(line.contains("package.json"), "{line}");
+    // A dependency its source does not mark says nothing of it.
+    assert!(
+        !dashboard::render(&repository(), &[], &[], &[], Recheck::NextRun, None)
+            .to_lowercase()
+            .contains("deprecated")
+    );
+}

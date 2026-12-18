@@ -18,6 +18,7 @@ off, set `prs { dashboard = false }` to silence the warning.
 | Prioritise fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
 | Check whether auto-merge is appropriate | [Tooling warnings](/guide/auto-merge/#tooling-warnings) and affected PRs |
 | Investigate missing image evidence | [Image checks](/guide/security/#container-image-rebuilds) and the reason a comparison failed |
+| Spot tools to replace | **Deprecated packages**: each dependency whose source marks the whole package deprecated, such as a [mise tool](/guide/mise/#mise-lookups) its registry renamed, with the file and the source's own message |
 | Track work | Open PRs, updates in the [batch](/guide/batch/) and merged PRs |
 | [Find out why a PR hasn’t opened](/troubleshooting/pull-requests/) | Pending updates grouped by release age, cooldown, schedule, PR limits or another hold |
 | Find updates that need a manual edit | [Copier templates](/ecosystems/developer-tools/#copier), blocked version constraints and skipped declarations with file and line |

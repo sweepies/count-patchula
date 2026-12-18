@@ -181,8 +181,17 @@ a nested tool path or a publisher’s domain. See [which file changes](#which-fi
 - **Release notes.** When the listing lacks a release URL, the Count can
   find the upstream repository through npm, PyPI or crates.io. Without
   a repository there are no notes.
-- **Caching.** Listings last an hour per tool, options, mirror and access
-  scope. Public data can be shared. A private repository’s own releases
+- **Deprecated tools.** Beside each listing the Count runs `mise tool --json
+  <tool>`, which names the backend mise picks and, from mise 2026.12.9, the
+  message mise's registry gives a deprecated tool, such as a tool renamed
+  under a new short name. The Count shows that message on the
+  [dashboard](/guide/dashboard/) and in the description of every PR that
+  updates the tool, and keeps proposing its updates. Its newest release may
+  belong to the replacement and fail to lock; moving to the new name is a
+  change you make yourself. A mise that prints no such field reports no
+  tool as deprecated.
+- **Caching.** Listings, with what `mise tool` said, last an hour per tool,
+  options, mirror and access scope. Public data can be shared. A private repository’s own releases
   and uncertain sources such as tools with options stay repository-scoped.
   A manual retry or failed lookup triggers a fresh request.
 

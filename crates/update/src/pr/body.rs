@@ -34,6 +34,12 @@ const IMAGE_TABLE_CAP: usize = 8_000;
 /// whenever there are warnings.
 const IMAGE_WARNING: &str =
     "> [!WARNING]\n> **The Count can't tell whether this rebuild fixes any vulnerabilities.**\n";
+/// The deprecation callout: whole lines only, so a cut never leaves one
+/// half quoted.
+const DEPRECATED_CAP: usize = 3_000;
+/// The line that ends the deprecation callout when it ran out of room.
+const DEPRECATED_OMITTED: &str =
+    ">\n> The Count left some deprecation notices out to keep this description short.\n";
 /// The most a block break takes: two newlines after a cut line.
 const BLOCK_BREAK: usize = 2;
 /// What closes a collapsed block.
@@ -252,6 +258,7 @@ impl Bodies<'_> {
         let (image, image_advisories) = image_section(plan.changes());
         text.push_str(&security);
         text.push_str(&image);
+        text.push_str(&deprecation_section(plan.changes()));
         // A plan without changes, lockfile maintenance's, has no table rows,
         // so it gets no table either.
         if !plan.changes().is_empty() {
@@ -981,6 +988,35 @@ fn listing(names: &[&str]) -> String {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
+}
+/// The packages the changes update that their source marks deprecated, each
+/// once with the source's own message, as a callout above the update table.
+fn deprecation_section(changes: &[Change]) -> String {
+    let mut deprecated: BTreeMap<&str, &str> = BTreeMap::new();
+    for change in changes {
+        if let Some(message) = &change.deprecated {
+            deprecated.entry(&change.package).or_insert(message);
+        }
+    }
+    if deprecated.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("> [!WARNING]\n");
+    for (i, (package, message)) in deprecated.into_iter().enumerate() {
+        let line = format!(
+            "{}> **{} is deprecated.** Its source says: {}\n",
+            if i == 0 { "" } else { ">\n" },
+            code(package),
+            prose_cell(message)
+        );
+        if text.len() + line.len() + DEPRECATED_OMITTED.len() > DEPRECATED_CAP {
+            text.push_str(DEPRECATED_OMITTED);
+            break;
+        }
+        text.push_str(&line);
+    }
+    text.push('\n');
+    text
 }
 /// A count of vulnerabilities as the headline words it.
 fn vulnerabilities(n: usize) -> String {

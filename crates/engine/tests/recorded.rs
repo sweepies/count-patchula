@@ -47,7 +47,7 @@ async fn public_multi_repo_report_cold_and_warm() {
             &mise_path,
             Arc::new(SystemExecutor),
             probe.mise_lookup().version(),
-            "Recorded from the pinned mise with `mise run fixtures:record-engine`: what `mise ls-remote --json` printed for the mise tools of jdx/usage and jdx/mr-boxington",
+            "Recorded from the pinned mise with `mise run fixtures:record-engine`: what `mise ls-remote --json` and `mise tool --json` printed for the mise tools of jdx/usage and jdx/mr-boxington",
         ))
     } else {
         Arc::new(MiseReplay::open(&mise_path).unwrap())
