@@ -223,7 +223,9 @@ impl crate::Ecosystem for Descriptor {
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        matches!(crate::roles::leaf(path), "apm.yml" | "apm.yaml")
+        // APM reads no other name: a directory without `apm.yml` is no
+        // APM package, whatever else it holds.
+        crate::roles::leaf(path) == crate::roles::APM_YML
     }
     fn prepare<'a>(
         &self,

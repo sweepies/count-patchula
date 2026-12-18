@@ -40,7 +40,7 @@ necessary to keep their meaning. For example, `tag: 1.9` can become
 | <span id="gitlab-ci">[`gitlabci`](/ecosystems/ci/)</span> | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
 | [`gitlabci-include`](/ecosystems/ci/) | `.gitlab-ci.yml`, `*.gitlab-ci.yml` (and `.yaml`) | |
 | <span id="nix">[`nix`](/ecosystems/nix/)</span> | `flake.lock` beside a `flake.nix` | `flake.lock` |
-| <span id="apm">[`apm`](/ecosystems/apm/)</span> | `apm.yml`, `apm.yaml` | `apm.lock.yaml` |
+| <span id="apm">[`apm`](/ecosystems/apm/)</span> | `apm.yml` | `apm.lock.yaml` |
 | <span id="pkl">[`pkl`](/ecosystems/pkl/)</span> | `*.pkl` except the root `patchula.pkl`, and `PklProject` | `PklProject.deps.json` |
 | [`regex`](/guide/extractors/) | whatever your [extractors](/guide/extractors/) select | |
 
