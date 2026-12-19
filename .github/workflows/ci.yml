@@ -151,7 +151,7 @@ jobs:
           key: &cargo-downloads-key cargo-downloads-v1-${{ hashFiles('Cargo.lock') }}
           restore-keys: &cargo-downloads-restore cargo-downloads-v1-
       - if: needs.changes.outputs.rust_lint == 'true'
-        uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+        uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         # The pinned action has no nonfatal-cache input. This also covers its post step.
         continue-on-error: true
         with:
@@ -223,7 +223,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         continue-on-error: true
         env:
           # A fixture-scan-only push restores the CLI build's bundle read-only
@@ -288,7 +288,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         continue-on-error: true
         env:
           # Selective runs restore the shard's full bundle read-only so a
@@ -339,7 +339,7 @@ jobs:
           path: *cargo-downloads
           key: *cargo-downloads-key
           restore-keys: *cargo-downloads-restore
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         continue-on-error: true
         with:
           backend: github
