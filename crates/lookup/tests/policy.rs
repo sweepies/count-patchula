@@ -2292,22 +2292,27 @@ fn permitted_targets(dep: &Dependency, filter: &str, releases: &[&str]) -> Vec<S
     targets
 }
 
-/// A `permitted` filter that only narrows or excludes keeps prereleases
-/// out; one that names a prerelease, by a regex that matches the
-/// prerelease part or a range naming a prerelease, lets them in.
 #[test]
-fn only_a_permitted_filter_that_asks_for_prereleases_admits_them() {
+fn an_explicit_filter_decides_which_prereleases_are_allowed() {
     let mut npm = dependency("lib");
     npm.current = "2.1.0".into();
     npm.resolved = Some("2.1.0".into());
     let releases = &["2.1.0", "2.2.0-rc.1", "3.0.0"];
-    assert!(permitted_targets(&npm, "!regex:^3\\.", releases).is_empty());
-    assert!(permitted_targets(&npm, "regex:^2\\.", releases).is_empty());
-    assert!(permitted_targets(&npm, "!semver:>=3", releases).is_empty());
-    assert_eq!(
-        permitted_targets(&npm, "regex:-rc\\.", releases),
-        ["2.2.0-rc.1"]
-    );
+    for filter in [
+        r"regex:^2\.",
+        r"regex:^2\..*",
+        r"!regex:^3\.",
+        "!semver:>=3",
+        r"regex:-rc\.",
+    ] {
+        assert_eq!(
+            permitted_targets(&npm, filter, releases),
+            ["2.2.0-rc.1"],
+            "{filter}"
+        );
+    }
+    // npm's own range semantics still apply.
+    assert!(permitted_targets(&npm, "semver:^2", releases).is_empty());
     assert_eq!(
         permitted_targets(&npm, "semver:>=2.2.0-rc.1", releases),
         ["2.2.0-rc.1", "3.0.0"]
@@ -2320,7 +2325,10 @@ fn only_a_permitted_filter_that_asks_for_prereleases_admits_them() {
     maven.current = "1.4".into();
     maven.resolved = Some("1.4".into());
     let releases = &["1.4", "1.5-beta1", "2.0"];
-    assert!(permitted_targets(&maven, "semver:[1,2)", releases).is_empty());
+    assert_eq!(
+        permitted_targets(&maven, "semver:[1,2)", releases),
+        ["1.5-beta1"]
+    );
     assert_eq!(
         permitted_targets(&maven, "semver:[1.5-beta1,2)", releases),
         ["1.5-beta1"]
@@ -2337,7 +2345,10 @@ fn only_a_permitted_filter_that_asks_for_prereleases_admits_them() {
     pypi.current = "==2.1.0".into();
     pypi.resolved = Some("2.1.0".into());
     let releases = &["2.1.0", "2.2.0rc1", "3.0.0"];
-    assert!(permitted_targets(&pypi, "semver:<3", releases).is_empty());
+    assert_eq!(
+        permitted_targets(&pypi, "semver:<3", releases),
+        ["2.2.0rc1"]
+    );
     assert_eq!(
         permitted_targets(&pypi, "semver:>=2.2.0rc1,<3", releases),
         ["2.2.0rc1"]
@@ -2353,6 +2364,15 @@ fn a_release_the_source_marks_as_a_prerelease_is_held_like_one() {
     releases.versions[1].prerelease = true;
     let proposals = eval.propose(&prettier_tool("1.0.0"), &releases).unwrap();
     assert!(proposals.is_empty(), "{proposals:?}");
+    let mut cfg = config("renovate-migration");
+    cfg.defaults.permitted = Some("regex:.*".parse().unwrap());
+    let filtered = Evaluator::new(&cfg, Default::default()).unwrap();
+    for current in ["1.0.0", "latest"] {
+        let proposals = filtered
+            .propose(&prettier_tool(current), &releases)
+            .unwrap();
+        assert_eq!(proposals[0].new_version.as_deref(), Some("2.0.0"));
+    }
     // From a flagged current release, a newer flagged one is offered.
     let mut releases = catalog(&["1.0.0", "2.0.0", "2.1.0"]);
     releases.versions[1].prerelease = true;
@@ -2602,7 +2622,7 @@ fn image_targets(eval: &Evaluator, dep: &Dependency, tags: &Catalog) -> Vec<Stri
 
 /// A Docker tag's `-rc.N` is a prerelease: from one, the Count moves along
 /// its own release line to the next prerelease and then the release; from a
-/// stable tag, prerelease tags are never proposed.
+/// stable tag, prerelease tags are skipped by default.
 #[test]
 fn docker_prerelease_tags_move_to_the_next_prerelease_then_the_release() {
     let mut cfg = config("renovate-migration");
@@ -2625,14 +2645,19 @@ fn docker_prerelease_tags_move_to_the_next_prerelease_then_the_release() {
         image_targets(&eval, &rc, &released),
         ["Minor 0.13.0-rc.1", "Patch 0.12.0"]
     );
-    // A stable tag is never offered a prerelease, only the release.
+    // Without a filter, a stable tag stays on releases.
     let stable = image_tag("0.11.1");
     assert!(image_targets(&eval, &stable, &early).is_empty());
     assert_eq!(image_targets(&eval, &stable, &released), ["Minor 0.12.0"]);
-    // A permitted filter that names the prerelease part asks for them.
+    let filter = r"regex:^\d+\.\d+\.\d+(-rc\.\d+)?$";
+    let candidates = &["0.11.1", "0.12.0-rc.1", "0.12.0-beta.2", "0.13.0-beta.1"];
     assert_eq!(
-        permitted_targets(&stable, "regex:-rc\\.", &["0.11.1", "0.12.0-rc.1"]),
+        permitted_targets(&stable, filter, candidates),
         ["0.12.0-rc.1"]
+    );
+    assert_eq!(
+        permitted_targets(&stable, filter, &["0.12.0-rc.1", "0.12.0"]),
+        ["0.12.0"]
     );
 }
 
@@ -2702,15 +2727,16 @@ fn docker_variants_are_kept_alongside_prerelease_tags() {
         image_targets(&eval, &image_tag("1.28-rc.1"), &tags),
         ["Patch 1.28"]
     );
-    // A filter that matches only the variant does not ask for prereleases.
-    assert_eq!(
-        permitted_targets(
-            &image_tag("1.27-alpine"),
-            "regex:-alpine$",
-            &["1.27-alpine", "1.28-rc.1-alpine"]
-        ),
-        Vec::<String>::new()
-    );
+    for filter in ["regex:-alpine$", "regex:.*"] {
+        assert_eq!(
+            permitted_targets(
+                &image_tag("1.27-alpine"),
+                filter,
+                &["1.27-alpine", "1.28-rc.1-alpine", "1.29-bookworm", "1.30"]
+            ),
+            ["1.28-rc.1-alpine"]
+        );
+    }
 }
 
 /// Workflow images are written at their declared precision, which counts

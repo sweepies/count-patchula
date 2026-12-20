@@ -15,17 +15,29 @@ starting with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview` identify a
 prerelease. The [image variant](/guide/versioning/#docker-tags) stays
 intact, so `1.0.0-rc.1-alpine` can move to `1.0.0-alpine`.
 
-A stable version normally stays on stable releases. A `permitted` filter
-can opt in explicitly.
+By default, a stable version stays on stable releases. From a prerelease,
+the Count considers both prereleases and stable releases.
 
-| Filter | Opts in? |
-|---|---|
-| `regex:-rc\.` or `regex:nightly` | Yes, when removing the prerelease part removes the match |
-| `regex:^2\.` or `regex:-alpine$` | No. Both can match the stable version too. |
-| `semver:>=3.0.0-rc.1` or `semver:[1.0-beta1,2)` | Yes, for matching prereleases |
-| `semver:^2`, `semver:[1,2)` or a negated filter | No |
+Setting [`permitted`](/guide/rules/#what-a-rule-can-change) replaces that
+default. Every version that passes the filter can be considered, including
+prereleases. For example, from `2.1.0`:
 
-A source flag alone has no prerelease text for a regex to match.
+| Filter | `2.2.0-rc.1` | `2.2.0` | `3.0.0` |
+|---|---|---|---|
+| No filter | No | Yes | Yes |
+| `regex:^2\.` | Yes | Yes | No |
+| `regex:^2\.\d+\.\d+$` | No | Yes | No |
+| `regex:-rc\.` | Yes | No | No |
+| `!regex:^3\.` | Yes | Yes | No |
+| `regex:.*` | Yes | Yes | Yes |
+
+The same rule applies when pinning a floating tag. For example, with
+`permitted = "regex:.*"`, the Count can pin a mise tool set to `latest`
+to a prerelease. Omit the filter to pin the newest eligible stable release.
+
+A `semver:` filter uses the package's own range rules. For example, npm's
+`semver:^2` excludes `2.2.0-rc.1`. The filter leaves Docker variants,
+release ages and other update rules in place.
 
 An npm prerelease that a stable release on its `major.minor` line has passed
 is never a candidate: from `2.1.0-rc.1`, once `2.1.3` is out, `2.1.2-pre.7`

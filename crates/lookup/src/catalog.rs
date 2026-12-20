@@ -344,17 +344,20 @@ impl<'a> Scan<'a> {
                     let parsed = scheme.parse(&text).ok()?;
                     Some((v, text, parsed))
                 })
-                .filter(|(v, _, p)| {
-                    scheme.order(p, &ceiling) != Ordering::Greater
-                        && (!prerelease(p, v) || !ceiling.0.pre.is_empty())
-                })
+                .filter(|(_, _, p)| scheme.order(p, &ceiling) != Ordering::Greater)
                 .collect();
             candidates.sort_by(|a, b| self.ordered(&b.2, b.0, &a.2, a.0));
             let mut selected = None;
-            for (version, value, _) in candidates {
+            for (version, value, parsed) in candidates {
                 if !self.guarded(
                     version,
-                    permitted_matches(effective.permitted, scheme, &value),
+                    effective.permits_release(
+                        scheme,
+                        &value,
+                        &parsed,
+                        version,
+                        !ceiling.0.pre.is_empty(),
+                    ),
                 )? {
                     continue;
                 }
@@ -628,7 +631,13 @@ impl<'a> Scan<'a> {
             if !effective.policy.active
                 || !self.guarded(
                     version,
-                    permitted_matches(effective.permitted, scheme, &normalized),
+                    effective.permits_release(
+                        scheme,
+                        &normalized,
+                        &parsed,
+                        version,
+                        current_prerelease,
+                    ),
                 )?
             {
                 continue;
@@ -638,14 +647,6 @@ impl<'a> Scan<'a> {
             {
                 // A supported runtime interval is not an installed-version
                 // pin. Widening its ceiling needs compatibility evidence.
-                continue;
-            }
-            // Prereleases require a prerelease current or a permitted filter
-            // that asks for them; one that only narrows or excludes does not.
-            if prerelease(&parsed, version)
-                && !current_prerelease
-                && !asks_for_prerelease(effective.permitted, scheme, &normalized, &parsed)
-            {
                 continue;
             }
             if !self.guarded(version, self.channel_admits(&normalized, effective))? {

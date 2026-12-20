@@ -162,6 +162,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `groupName` | `group` |
 | `separateMajorMinor` and friends | one PR per update line by default |
 | `rangeStrategy` | `versions`: `exact`, `preserve` or `widen` |
+| `ignoreUnstable: false` | [`permitted = "regex:.*"`](/guide/lookup-policy/#prereleases) allows stable releases and prereleases |
 | `pinDigests` | `digest`, on by default for actions and images; in a workflow `actions.lock` lists, no *new* step-level SHA pin is added ([why](/renovate/departures/#actions-lock-pinning)) |
 | `minimumReleaseAge` | `waitHours`, 24 by default |
 | Cargo's committed `global-min-publish-age` | read as a floor under `waitHours` for the crates.io dependencies it reaches; security fixes bypass it, and the lockfile run's Cargo enforces it on transitive crates too |

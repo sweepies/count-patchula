@@ -136,6 +136,21 @@ struct Effective<'a> {
     floor: Option<(u32, patchula_manager::Cooldown)>,
 }
 impl<'a> Effective<'a> {
+    /// An explicit filter replaces the default of staying on stable releases.
+    fn permits_release(
+        &self,
+        scheme: Ecosystem,
+        text: &str,
+        parsed: &Parsed,
+        version: &Version,
+        current_prerelease: bool,
+    ) -> Result<bool> {
+        match self.permitted {
+            Some(filter) => filter.matches(scheme, text),
+            None => Ok(current_prerelease || !prerelease(parsed, version)),
+        }
+    }
+
     fn apply(&mut self, o: &'a patchula_config::Overrides) {
         let p = &mut self.policy;
         macro_rules! replace {($($field:ident),*)=>{$(if let Some(v)=&o.$field {p.$field=v.clone();})*};}
@@ -426,8 +441,8 @@ impl Evaluator {
     /// which a source dating one version per request (Go, Maven, NuGet, the
     /// versions host's tags) then describes: the releases newer than the
     /// baseline `evaluate_with` compares against, prereleases among them only
-    /// when the current version is one or a `permitted` filter, which may
-    /// ask for them, is set. Every version when the baseline cannot be told
+    /// when the current version is one or a `permitted` filter is set.
+    /// Every version when the baseline cannot be told
     /// without the catalog: an `extract` pattern, a runtime toolchain's
     /// resolved range, or a current value that is no version (a dist-tag or
     /// a floating `latest`, whose target may sit below any baseline). Only
@@ -682,7 +697,7 @@ impl Evaluator {
         }
         Ok(Some(proposal))
     }
-    /// The newest non-prerelease release a floating `latest` tool tag resolves
+    /// The newest release a floating `latest` tool tag resolves
     /// to, under the Pin policy's `permitted` filter.
     fn latest_target(
         &self,
@@ -703,9 +718,7 @@ impl Evaluator {
             let Ok(parsed) = scheme.parse(&value) else {
                 continue;
             };
-            if prerelease(&parsed, version)
-                || !permitted_matches(effective.permitted, scheme, &value)?
-            {
+            if !effective.permits_release(scheme, &value, &parsed, version, false)? {
                 continue;
             }
             let newer = best
@@ -1213,56 +1226,10 @@ fn superseded(scheme: Ecosystem, proposals: &[Proposal], version: &str, kind: Up
 fn any<T: PartialEq>(values: &[T], value: T) -> bool {
     values.is_empty() || values.contains(&value)
 }
-/// Whether `text` passes the `permitted` filter, when one is set.
 /// Whether a release is a prerelease: by its version syntax, or because its
 /// source marks it one (a GitHub release flagged as a prerelease).
 fn prerelease(parsed: &Parsed, version: &Version) -> bool {
     !parsed.0.pre.is_empty() || version.prerelease
-}
-/// Whether `permitted`, which `text` already satisfies, deliberately admits
-/// the prerelease `text` (see `Filter::asks_for_prerelease`). Without a
-/// filter, nothing asks.
-fn asks_for_prerelease(
-    permitted: Option<&Filter>,
-    scheme: Ecosystem,
-    text: &str,
-    parsed: &Parsed,
-) -> bool {
-    let Some(filter) = permitted else {
-        return false;
-    };
-    filter.asks_for_prerelease(scheme, || without_prerelease(scheme, text, parsed))
-}
-/// `text` without its prerelease part: the longest prefix, cut before a
-/// separator or where digits and letters meet, that parses as a release
-/// (`2.2.0` for `2.2.0-rc.1`, `3.0` for `3.0rc1`, `1.5` for `1.5-beta1`).
-/// A version that is a prerelease only by its source's flag, or one with
-/// no such prefix, is its own release.
-fn without_prerelease(scheme: Ecosystem, text: &str, parsed: &Parsed) -> String {
-    if parsed.0.pre.is_empty() {
-        return text.to_owned();
-    }
-    // A Docker tag keeps its variant: `1.0.0-rc.1-alpine` is `1.0.0-alpine`.
-    if scheme == Ecosystem::Docker {
-        return patchula_versioning::docker_release(text);
-    }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for i in (1..chars.len()).rev() {
-        let (at, c) = chars[i];
-        let previous = chars[i - 1].1;
-        let cut = matches!(c, '-' | '.' | '_' | '+')
-            || (c.is_ascii_digit() != previous.is_ascii_digit()
-                && c.is_ascii_alphanumeric()
-                && previous.is_ascii_alphanumeric());
-        if !cut {
-            continue;
-        }
-        let prefix = text[..at].trim_end_matches(['-', '.', '_', '+']);
-        if !prefix.is_empty() && scheme.parse(prefix).is_ok_and(|p| p.0.pre.is_empty()) {
-            return prefix.to_owned();
-        }
-    }
-    text.to_owned()
 }
 fn permitted_matches(permitted: Option<&Filter>, scheme: Ecosystem, text: &str) -> Result<bool> {
     match permitted {

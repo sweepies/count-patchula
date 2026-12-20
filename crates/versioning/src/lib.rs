@@ -9,7 +9,6 @@ mod extended;
 mod maven;
 mod nuget;
 mod rubygems;
-pub use extended::docker_release;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ecosystem {
