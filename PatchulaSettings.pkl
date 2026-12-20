@@ -118,4 +118,6 @@ class Triggers {
   pullRequestClosed: Boolean = true
   installation: Boolean = true
   checks: Boolean = true
+  /// A container image published to GHCR runs the repositories that read it.
+  packages: Boolean = true
 }

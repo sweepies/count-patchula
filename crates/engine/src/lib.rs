@@ -246,8 +246,9 @@ struct Work {
     /// first, and only then hashes the evaluated one.
     reused: BTreeMap<LookupKey, Arc<write::Evaluated>>,
     /// The catalogs, as [`inputs::catalog_key`]s, an earlier run's pre-write
-    /// re-read found changed: the lookup reads them live, and a complete
-    /// run forgets them.
+    /// re-read found changed, which a complete run forgets, and those a
+    /// registry announced a publish of that nothing has observed since:
+    /// the lookup reads them live.
     forced_catalogs: BTreeSet<String>,
     /// The lookup read every forced catalog the repository depends on
     /// fresh, not from a registry's quota fallback: only then does a

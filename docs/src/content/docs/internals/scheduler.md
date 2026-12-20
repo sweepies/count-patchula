@@ -11,7 +11,8 @@ would. Runs and quiet checks then serve fresh inputs from the store, and read
 through when a row is past its bound or its view lacks the versions a run
 needs. The sweep still runs on
 `sweepCron`; a change the poller finds only updates its row, and nothing is
-woken by it yet.
+woken by it yet. A registry's [publish event](#publish-events) is the
+exception: it runs the repositories that read the package.
 
 The CLI and the Action have no poller. They keep the reuse rules in [catalog
 views](/internals/cache/#catalog-views-and-release-age) and the OSV
@@ -169,6 +170,46 @@ A batch target the run's catalog lists as yanked or deprecated holds the
 batch, whether the catalog was read live or served from a stored view;
 proposals never name such a release.
 
+## Publish events
+
+GitHub sends `registry_package` to the App, and `package` to a repository
+or organisation webhook, when a package version is published or updated.
+The server acts on a container version that carries a tag, and names the
+image as a dependency does: `ghcr.io/<owner>/<package>`, in lower case. A
+version with no tag (one platform's manifest of an image index) moves
+nothing a tag's reader reads. The event's installation must be allowed; the
+repository the package was published from is not the one that runs, so the
+repository allowlist is applied to each reader instead.
+
+The event carries no data the Count acts on. It says only that the
+registry's answer changed, and the registry stays the authority for the
+tags and digests. In one transaction (`Cache::published`) the server:
+
+- dates the event on every catalog row of that name, in every scope
+  (`published_at`). A row is fresh only when it was observed after its last
+  publish event, so no run or quiet check is served the stored view, and
+  each repository that lists the row has the catalog among the ones its
+  lookup reads live (`Cache::unobserved`, beside the catalogs a pre-write
+  re-read found changed), revalidating through the HTTP cache so no
+  freshness floor answers. That holds until a run or a poll observes the row
+  after the event: a run that read it before the event and settles after
+  it, a run that fails, and a retry all leave it to the next run.
+- lists the repositories whose input rows read the package, through a
+  catalog row or an image digest row, and whose read succeeded.
+
+Those repositories are queued with the delivery, in the class of completed
+checks, so each gets a full run. A digest needs no mark: every run reads it
+live.
+
+Only a repository whose last complete run read the package is run. Its
+credentials reached the package, or the package is public, so the event
+tells it nothing it could not read; a repository that names a package it
+cannot read has no content in its input row and is not run (see the
+[threat model](/internals/threat-model/)). The event crosses installations
+for the same reason: it wakes a reader, and gives it nothing.
+
+A lost delivery leaves the bounds below.
+
 ## Bounds
 
 The poller keeps each bound the Count promised before it, with one interim
@@ -256,9 +297,10 @@ probing until the budget resets.
   every quiet check, never by the poller: a poll bound would add to the
   one sweep a moved tag may take today, or need a poll every few minutes
   to stay inside it (see [the quiet sweep](/internals/engine/)).
-- A changed row wakes nothing: runs still come from `sweepCron`, so a
-  change is acted on at the next sweep, and a no-wait catalog's bound is
-  `pollSecs` plus one sweep (see [bounds](#bounds)).
+- A row the poller finds changed wakes nothing: runs still come from
+  `sweepCron`, so a change is acted on at the next sweep, and a no-wait
+  catalog's bound is `pollSecs` plus one sweep (see [bounds](#bounds)).
+  Only a [publish event](#publish-events) runs a row's readers.
 - With the sweep still hourly, a run reads through any row past its bound.
   The guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.

@@ -273,6 +273,7 @@ pub struct Triggers {
     pub pull_request_closed: bool,
     pub installation: bool,
     pub checks: bool,
+    pub packages: bool,
 }
 impl Default for Settings {
     /// The schema's defaults, for a CLI run without a settings file: the

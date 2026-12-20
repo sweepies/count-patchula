@@ -160,11 +160,26 @@ pub(crate) const DUE: &str = "SELECT id,kind,scope,key,source,max_age_ms,failure
 /// A repository's input rows with the watch row each lists, as the quiet
 /// sweep compares them.
 pub(crate) const STANDING: &str = "SELECT w.kind,w.scope,w.key,i.read,i.max_age_ms,w.observed_at,\
-     w.max_age_ms,w.content FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
+     w.max_age_ms,w.content,w.published_at FROM fleet_inputs i JOIN fleet_watch w ON w.id=i.watch \
      WHERE i.installation=?1 AND i.repo=?2";
 /// One watch row's freshness, as a run reads it.
-pub(crate) const FRESHNESS: &str =
-    "SELECT observed_at,max_age_ms,content FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
+pub(crate) const FRESHNESS: &str = "SELECT observed_at,max_age_ms,content,published_at \
+     FROM fleet_watch WHERE kind=?1 AND scope=?2 AND key=?3";
+/// Dates a publish event (`?3`) on the rows of kind `?1` it names (`?2`).
+pub(crate) const MARK_PUBLISHED: &str =
+    "UPDATE fleet_watch SET published_at=?3 WHERE kind=?1 AND name=?2";
+/// The repositories whose last settled run read a package (`?1`) through a
+/// row of kind `?2` or `?3`. A repository whose read of it failed is not
+/// one: it holds no proof it may read the package.
+pub(crate) const READERS: &str = "SELECT DISTINCT i.installation,i.repo FROM fleet_inputs i \
+     JOIN fleet_watch w ON w.id=i.watch WHERE w.name=?1 AND w.kind IN (?2,?3) \
+     AND i.read IS NOT NULL ORDER BY i.installation,i.repo";
+/// The keys of a repository's input rows of kind `?3` that a publish event
+/// named and nothing has observed since.
+pub(crate) const UNOBSERVED: &str = "SELECT w.key FROM fleet_inputs i JOIN fleet_watch w \
+     ON w.id=i.watch WHERE i.installation=?1 AND i.repo=?2 AND w.kind=?3 \
+     AND w.published_at IS NOT NULL \
+     AND (w.observed_at IS NULL OR w.observed_at<=w.published_at)";
 
 /// The row's scope column: '' for a public row, else the installation and
 /// the credential scope digest.
@@ -491,11 +506,14 @@ pub struct Freshness {
     pub observed_at: Option<i64>,
     pub max_age_ms: i64,
     pub content: Option<String>,
+    /// When a publish event last named the row's package.
+    pub published_at: Option<i64>,
 }
 impl Freshness {
     /// Whether a run at `now` whose own bound for the row is `bound` may
     /// serve it from the store: it holds an answer upstream confirmed
-    /// within the shorter of the row's bound and the run's. The run's own
+    /// within the shorter of the row's bound and the run's, and after any
+    /// publish event that named its package. The run's own
     /// counts because the row's covers only dependents already settled: a
     /// repository that starts reading a key, or waits less for it, must
     /// not be served by a bound a slower reader set.
@@ -503,9 +521,11 @@ impl Freshness {
         let bound = self.max_age_ms.min(bound);
         self.content.is_some()
             && bound > 0
-            && self
-                .observed_at
-                .is_some_and(|at| at <= now && now - at < bound)
+            && self.observed_at.is_some_and(|at| {
+                at <= now
+                    && now - at < bound
+                    && self.published_at.is_none_or(|published| at > published)
+            })
     }
 }
 
@@ -550,6 +570,7 @@ impl Cache {
                             observed_at: r.get(5)?,
                             max_age_ms: r.get(6)?,
                             content: r.get(7)?,
+                            published_at: r.get(8)?,
                         },
                     })
                 })?
@@ -698,6 +719,7 @@ impl Cache {
                             observed_at: r.get(0)?,
                             max_age_ms: r.get(1)?,
                             content: r.get(2)?,
+                            published_at: r.get(3)?,
                         })
                     })
                     .optional()?
@@ -706,6 +728,52 @@ impl Cache {
                 }
             }
             Ok(found)
+        })
+        .await
+    }
+
+    /// Records that a registry announced a publish of the package `name` at
+    /// `now`, and returns the repositories to run for it: those whose last
+    /// settled run read its catalog or one of its digests. Its catalog rows
+    /// are dated, so no run is served one from the store, and each run that
+    /// lists one reads it live ([`Cache::unobserved`]), until it is
+    /// observed after `now`. A digest is read live by every run as it is.
+    pub async fn published(&self, name: String, now: i64) -> Result<Vec<(u64, String)>> {
+        self.call(move |store| {
+            let tx = store.conn.transaction()?;
+            tx.execute_cached(MARK_PUBLISHED, params![Kind::Catalog.stored(), name, now])?;
+            let readers = {
+                let mut query = tx.prepare_cached(READERS)?;
+                query
+                    .query_map(
+                        params![name, Kind::Catalog.stored(), Kind::Image.stored()],
+                        |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
+                    )?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            tx.commit()?;
+            Ok(readers)
+        })
+        .await
+    }
+
+    /// The keys of the catalogs among `repo`'s input rows in `installation`
+    /// that a publish event named ([`Cache::published`]) and nothing has
+    /// observed since: its next run reads them live.
+    pub async fn unobserved(
+        &self,
+        installation: u64,
+        repo: String,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.read(move |store| {
+            let mut query = store.conn.prepare_cached(UNOBSERVED)?;
+            let keys = query
+                .query_map(
+                    params![installation as i64, repo, Kind::Catalog.stored()],
+                    |r| r.get(0),
+                )?
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(keys)
         })
         .await
     }
@@ -1333,6 +1401,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_publish_names_its_readers_and_holds_the_catalog_until_observed_after_it() {
+        let cache = cache().await;
+        let image = |kind: Kind, key: &str, observed_at: i64, content: &str| Input {
+            scope: None,
+            source: "docker".into(),
+            name: "ghcr.io/acme/app".into(),
+            observed_at: Some(observed_at),
+            max_age_ms: if kind == Kind::Catalog { HOUR } else { 0 },
+            ..input(kind, key, content)
+        };
+        let tags = |observed_at, content| vec![image(Kind::Catalog, "tags", observed_at, content)];
+        run(&cache, "acme/tags", Finish::Done, Some(tags(1000, "a"))).await;
+        let digest = vec![image(Kind::Image, "digest", 1000, "d")];
+        run(&cache, "acme/digest", Finish::Done, Some(digest)).await;
+        // A repository whose read of the package failed is not a reader.
+        let denied = Input {
+            scope: Some("scope".into()),
+            content: None,
+            observed_at: None,
+            ..image(Kind::Catalog, "tags", 0, "")
+        };
+        run(&cache, "acme/denied", Finish::Done, Some(vec![denied])).await;
+        let other = vec![input(Kind::Catalog, "ghcr.io/acme/other", "o")];
+        run(&cache, "acme/other", Finish::Done, Some(other)).await;
+        let unobserved = async |repo: &str| cache.unobserved(1, repo.into()).await.unwrap();
+        let fresh = async |now| {
+            cache
+                .freshness(Kind::Catalog, String::new(), vec!["tags".into()])
+                .await
+                .unwrap()["tags"]
+                .fresh(now, HOUR)
+        };
+        assert!(unobserved("acme/tags").await.is_empty());
+        assert!(fresh(2500).await);
+
+        assert_eq!(
+            cache
+                .published("ghcr.io/acme/app".into(), 2000)
+                .await
+                .unwrap(),
+            [(1, "acme/digest".to_owned()), (1, "acme/tags".to_owned())]
+        );
+        assert_eq!(unobserved("acme/tags").await, ["tags".to_owned()].into());
+        assert!(unobserved("acme/digest").await.is_empty());
+        assert!(unobserved("acme/other").await.is_empty());
+        assert!(!fresh(2500).await);
+
+        // A run that read the catalog before the event settles after it.
+        run(&cache, "acme/tags", Finish::Done, Some(tags(1500, "a"))).await;
+        assert_eq!(unobserved("acme/tags").await, ["tags".to_owned()].into());
+        assert!(!fresh(2500).await);
+
+        run(&cache, "acme/tags", Finish::Done, Some(tags(2001, "b"))).await;
+        assert!(unobserved("acme/tags").await.is_empty());
+        assert!(fresh(2500).await);
+        assert!(
+            cache
+                .published("ghcr.io/acme/none".into(), 3000)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn the_settle_removal_and_reverse_lookup_use_indexes() {
         let cache = cache().await;
         let plans = cache
@@ -1351,6 +1484,9 @@ mod tests {
                     FRESHNESS,
                     SHORTEST_BOUND,
                     STANDING,
+                    MARK_PUBLISHED,
+                    READERS,
+                    UNOBSERVED,
                 ] {
                     let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
                     let count = statement.parameter_count();

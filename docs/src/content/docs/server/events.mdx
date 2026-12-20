@@ -10,6 +10,7 @@ description: "Trace events, retries and periodic sweeps through the server queue
 | Default-branch push or new installation | The affected repository or newly accessible repositories |
 | Dashboard or PR checkbox | A recheck, batch change, [take-back](/guide/pull-requests/#tainted-branches) or other selected action |
 | PR closure or completed checks | The repository that owns the Count’s PR |
+| Container image published to GHCR | Every repository that [reads the image](#published-images) |
 | Sweep schedule | Repositories due for a [sweep](#quiet-sweeps) |
 
 Use `triggers` to disable individual events. The server acknowledges and
@@ -25,6 +26,29 @@ an otherwise populated receipt set can wait for the next run. After a
 as soon as it queues a click. The box stays ticked until the batch handles
 it. Active or waiting runs manage their own banners. Updates to the same
 PR take turns. On shutdown, pending acknowledgements get ten seconds to finish.
+
+## Published images
+
+When an account the App is installed on publishes a container image to
+`ghcr.io`, or moves one of its tags, GitHub tells the server. The server
+runs every repository it serves whose last run read that image, in any
+installation, without waiting for the sweep. Each run reads the image's tags
+and digests from the registry, not from the cache.
+
+Repository rules still decide what happens next. An image with a
+[release-age wait](/guide/lookup-policy/) gets no PR until the wait passes;
+give it `waitHours = 0` to update at once, and a
+[merge rule](/guide/auto-merge/) to merge without review.
+
+A repository runs only when its last complete run read the image
+successfully, so a repository that names a private image it cannot read
+learns nothing from the event. A missed event costs nothing but time: the
+poller and the sweep find the release as they would have.
+
+The App needs the [Packages permission and the registry package
+event](/server/app/). A repository or organisation webhook can send the
+`package` event to the same effect. Turn the trigger off with
+`triggers.packages`.
 
 ## Webhook handling
 
@@ -65,7 +89,7 @@ scans within each batch. Lower `workers` on small hosts because each batch
 can launch its own lockfile tools.
 
 Pushes, checkbox actions and PR closures take priority over completed
-checks, then sweeps and discovery. Each repository keeps its highest
+checks and published images, then sweeps and discovery. Each repository keeps its highest
 priority. `coalescingMs` groups nearby events. Events during a run form
 one follow-up batch.
 
@@ -89,7 +113,8 @@ overdue. Remote runs and manual retries read live. If the poller stops,
 the server stops too.
 
 For releases with no age wait, allow up to `pollSecs` plus one sweep
-interval, two hours at the defaults. The server checks for fixes to known
+interval, two hours at the defaults. A [published image](#published-images)
+the server hears about is acted on at once. The server checks for fixes to known
 advisories on each sweep. Before publishing a cached target it checks the
 catalog live. A changed catalog triggers a rerun. A yanked or deprecated
 batch target holds the batch.

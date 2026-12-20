@@ -10,11 +10,14 @@ Create a GitHub App under your account or organisation. Use the public HTTPS add
 The App needs:
 
 - repository permissions: contents write, pull requests write, issues write
-  (dashboard and labels), workflows write (workflow updates), and checks and
-  commit statuses read (merge fallback);
+  (dashboard and labels), workflows write (workflow updates), checks and
+  commit statuses read (merge fallback), and packages read (the registry
+  package event);
 - events: push, issues, pull request, installation, installation repositories,
-  check suite, check run and repository (which keeps the
-  [repository API](/server/api/) current);
+  check suite, check run, repository (which keeps the
+  [repository API](/server/api/) current) and registry package (which
+  [updates an image's readers](/server/events/#published-images) as soon as
+  it is published);
 - a webhook secret;
 - **Enable Device Flow** ticked, so people can [run from their
   machines](/server/remote/).

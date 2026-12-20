@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Priority {
     /// A dashboard or pull request checkbox, a closed pull request, a push.
     Person = 0,
-    /// A completed check event naming owned pull request candidates.
+    /// A completed check event naming owned pull request candidates, and
+    /// a published package's readers.
     Check = 1,
     /// The scheduled sweep and installation discovery.
     #[default]
