@@ -187,7 +187,9 @@ tags and digests. In one transaction (`Cache::published`) the server:
 
 - dates the event on every catalog row of that name, in every scope
   (`published_at`). A row is fresh only when it was observed after its last
-  publish event, so no run or quiet check is served the stored view, and
+  publish event, so no run or quiet check is served the stored view on the
+  row's word (a dependency with a release-age wait still reuses a view
+  inside its own window, as before), and
   each repository that lists the row has the catalog among the ones its
   lookup reads live (`Cache::unobserved`, beside the catalogs a pre-write
   re-read found changed), revalidating through the HTTP cache so no
