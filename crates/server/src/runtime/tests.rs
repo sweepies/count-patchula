@@ -1,4 +1,5 @@
 use super::*;
+use crate::webhook::Triggered;
 use axum::{body::Body, http::Request};
 use hmac::{Hmac, KeyInit, Mac};
 use patchula_cache::queue::Priority;
@@ -1275,12 +1276,12 @@ fn every_trigger_and_switch_and_filters() {
         let work = crate::webhook::classify(event, &typed(&payload), &settings, "patchula[bot]");
         assert_eq!(
             work,
-            Ok(vec![Work {
+            Ok(Triggered::Work(vec![Work {
                 installation: 1,
                 repo: "owner/repo".into(),
                 check_prs: (switch == "checks").then(|| std::collections::BTreeSet::from([1])),
                 priority,
-            }]),
+            }])),
             "{event}"
         );
         let mut value = serde_json::to_value(&settings).unwrap();
@@ -1335,6 +1336,144 @@ fn every_trigger_and_switch_and_filters() {
     assert_eq!(
         crate::webhook::classify("star", &typed(&payload()), &elsewhere, "patchula[bot]"),
         Err("unrelated event or action")
+    );
+    // A published image is named as its readers pin it, under either
+    // event. The repository allowlist is for its readers, not the
+    // repository it was published from.
+    let classify = |event: &str, payload: &Value, settings: &Settings| {
+        crate::webhook::classify(event, &typed(payload), settings, "patchula[bot]")
+    };
+    let image = || Ok(Triggered::Published("ghcr.io/acme/app".into()));
+    let app = published("registry_package", "1.2.3");
+    assert_eq!(classify("registry_package", &app, &settings), image());
+    assert_eq!(classify("registry_package", &app, &elsewhere), image());
+    let hook = published("package", "latest");
+    assert_eq!(classify("package", &hook, &settings), image());
+    let mut updated = app.clone();
+    updated["action"] = json!("updated");
+    assert_eq!(classify("registry_package", &updated, &settings), image());
+    let mut off = settings.clone();
+    off.server.triggers.packages = false;
+    assert_eq!(
+        classify("registry_package", &app, &off),
+        Err("trigger disabled")
+    );
+    let mut filtered = settings.clone();
+    filtered.server.allowed_installations = vec![2];
+    assert_eq!(
+        classify("registry_package", &app, &filtered),
+        Err("not allowlisted")
+    );
+    // One platform's manifest carries no tag; npm is not a container; the
+    // other event's key is not read; an object of another shape is none.
+    let untagged = published("registry_package", "");
+    let mut npm = app.clone();
+    npm["registry_package"]["package_type"] = json!("npm");
+    let mut shapeless = app.clone();
+    shapeless["registry_package"]["owner"] = json!("acme");
+    for (event, payload) in [
+        ("registry_package", &untagged),
+        ("registry_package", &npm),
+        ("registry_package", &hook),
+        ("registry_package", &shapeless),
+    ] {
+        assert_eq!(
+            classify(event, payload, &settings),
+            Err("unrelated event or action"),
+            "{payload}"
+        );
+    }
+}
+/// A delivery of `event` for the container image `Acme/App`, tagged `tag`,
+/// published from `owner/repo`.
+fn published(event: &str, tag: &str) -> Value {
+    let mut payload = payload();
+    payload["action"] = json!("published");
+    payload[event] = json!({"name":"App","package_type":"CONTAINER","owner":{"login":"Acme"},
+        "package_version":{"container_metadata":{"tag":{"name":tag,"digest":"sha256:0"}}}});
+    payload
+}
+/// A published image runs the repositories whose settled runs read it, and
+/// only those the settings allow; their catalogs of it are read live.
+#[tokio::test]
+async fn a_published_image_runs_the_repositories_that_read_it() {
+    use patchula_cache::watch::{Input, Kind};
+    let _capture = LOG_TEST_LOCK.lock().await;
+    let mut settings = settings();
+    settings.server.allowed_repositories = vec!["owner/tags".into(), "owner/digest".into()];
+    let state = Webhook::new(
+        Cache::open(":memory:", Default::default()).await.unwrap(),
+        Reload::new(settings),
+        "patchula[bot]".into(),
+        b"test-only-secret".to_vec(),
+    );
+    let router = router(state.clone(), Arc::new(AtomicBool::new(true)));
+    for (repo, kind, name) in [
+        ("owner/tags", Kind::Catalog, "ghcr.io/acme/app"),
+        ("owner/digest", Kind::Image, "ghcr.io/acme/app"),
+        ("owner/disallowed", Kind::Catalog, "ghcr.io/acme/app"),
+        ("owner/other", Kind::Catalog, "ghcr.io/acme/other"),
+    ] {
+        let cache = &state.cache;
+        cache
+            .repositories_added(1, vec![(repo.into(), false)], 0)
+            .await
+            .unwrap();
+        cache
+            .enqueue(None, vec![Work::repository(1, repo)], 0, 0)
+            .await
+            .unwrap();
+        let claims = cache.claim_batch(i64::MAX / 2, 10).await.unwrap();
+        let input = Input {
+            kind,
+            scope: None,
+            key: format!("{name} {}", kind.name()),
+            source: "docker".into(),
+            name: name.into(),
+            content: Some("read".into()),
+            observed_at: Some(0),
+            max_age_ms: 3_600_000,
+        };
+        let settle = BTreeMap::from([(repo.to_owned(), vec![input])]);
+        cache
+            .finish_work(Finish::Done.all(claims), settle, 0, 0)
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+    let deliver = async |payload: &Value, id: &str| {
+        let body = serde_json::to_vec(payload).unwrap();
+        let response = router
+            .clone()
+            .oneshot(request(body, "registry_package", id));
+        assert_eq!(response.await.unwrap().status(), StatusCode::ACCEPTED);
+    };
+    let mut unread = published("registry_package", "1.2.3");
+    unread["registry_package"]["name"] = json!("unread");
+    deliver(&unread, "unread").await;
+    assert_eq!(state.cache.queue_len().await.unwrap(), 0);
+    deliver(&published("registry_package", "1.2.3"), "published").await;
+    let claims = state.cache.claim_batch(i64::MAX, 10).await.unwrap();
+    assert_eq!(
+        claims
+            .iter()
+            .map(|claim| (claim.work.repo.as_str(), claim.work.priority))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            ("owner/digest", Priority::Check),
+            ("owner/tags", Priority::Check)
+        ]
+    );
+    assert!(claims.iter().all(|claim| claim.work.check_prs.is_none()));
+    assert_eq!(
+        state
+            .cache
+            .unobserved(1, "owner/tags".into())
+            .await
+            .unwrap(),
+        ["ghcr.io/acme/app catalog".to_owned()].into()
     );
 }
 #[tokio::test]

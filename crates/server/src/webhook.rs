@@ -38,7 +38,7 @@ pub(crate) struct Payload {
     pub issue: Option<Issue>,
     /// `None` too when the object is not a whole pull request: such a PR
     /// is never the Count's.
-    #[serde(default, deserialize_with = "pull_request")]
+    #[serde(default, deserialize_with = "lenient")]
     pub pull_request: Option<patchula_github::model::PullRequest>,
     pub changes: Option<Changes>,
     pub check_suite: Option<Checks>,
@@ -49,6 +49,13 @@ pub(crate) struct Payload {
     pub deleted: Option<bool>,
     #[serde(rename = "ref")]
     pub reference: Option<String>,
+    /// The package of a `registry_package` event, which an App receives.
+    #[serde(default, deserialize_with = "lenient")]
+    pub registry_package: Option<Package>,
+    /// The package of a `package` event, which a repository or organisation
+    /// webhook receives.
+    #[serde(default, deserialize_with = "lenient")]
+    pub package: Option<Package>,
 }
 impl Payload {
     /// Whether the bot itself sent the event; logins compare without case.
@@ -76,12 +83,45 @@ impl Payload {
         };
         Some(repos.as_deref().unwrap_or(&[]))
     }
+    /// The container image a publish `event` moved a tag of, as a
+    /// dependency names it: `ghcr.io/<owner>/<package>`, in lower case. A
+    /// version with no tag, such as one platform's manifest of an image
+    /// index, changes nothing a tag's reader reads.
+    fn published(&self, event: &str, action: &str) -> Option<String> {
+        let package = match event {
+            "registry_package" => &self.registry_package,
+            "package" => &self.package,
+            _ => return None,
+        }
+        .as_ref()?;
+        let tagged = package
+            .package_version
+            .as_ref()
+            .and_then(|version| version.container_metadata.as_ref())
+            .and_then(|metadata| metadata.tag.as_ref())
+            .and_then(|tag| tag.name.as_deref())
+            .is_some_and(|tag| !tag.is_empty());
+        let container = package
+            .package_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("container"));
+        let owner = package.owner.as_ref()?.login.as_deref()?;
+        let name = package.name.as_deref()?;
+        (matches!(action, "published" | "updated")
+            && container
+            && tagged
+            && !owner.is_empty()
+            && !name.is_empty())
+        .then(|| format!("ghcr.io/{owner}/{name}").to_ascii_lowercase())
+    }
 }
-/// A payload's `pull_request`, or `None` when it does not decode.
-fn pull_request<'de, D: serde::Deserializer<'de>>(
+/// A payload's object, or `None` when it does not decode: one this server
+/// reads nothing from.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> Result<Option<patchula_github::model::PullRequest>, D::Error> {
-    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|pr| serde_json::from_value(pr).ok()))
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
 }
 #[derive(Deserialize)]
 pub(crate) struct Installation {
@@ -133,6 +173,25 @@ pub(crate) struct Login {
 #[derive(Deserialize)]
 pub(crate) struct NameChange {
     pub from: Option<String>,
+}
+#[derive(Deserialize)]
+pub(crate) struct Package {
+    pub name: Option<String>,
+    pub package_type: Option<String>,
+    pub owner: Option<Actor>,
+    pub package_version: Option<PackageVersion>,
+}
+#[derive(Deserialize)]
+pub(crate) struct PackageVersion {
+    pub container_metadata: Option<ContainerMetadata>,
+}
+#[derive(Deserialize)]
+pub(crate) struct ContainerMetadata {
+    pub tag: Option<ContainerTag>,
+}
+#[derive(Deserialize)]
+pub(crate) struct ContainerTag {
+    pub name: Option<String>,
 }
 #[derive(Deserialize)]
 pub(crate) struct Checks {
@@ -385,7 +444,7 @@ pub async fn receive(
     }
     let settings = state.settings.current();
     let (work, reason) = match classify(event, &payload, &settings, &state.bot_login) {
-        Ok(work) => {
+        Ok(Triggered::Work(work)) => {
             let reason = if resolution.is_some() {
                 "installation-resolved"
             } else if work.iter().any(|w| w.repo.is_empty()) {
@@ -394,6 +453,18 @@ pub async fn receive(
                 "repository trigger"
             };
             (work, reason)
+        }
+        Ok(Triggered::Published(package)) => {
+            match readers(&state.cache, package, &settings).await {
+                Ok(work) if work.is_empty() => (work, "no repository reads the package"),
+                Ok(work) if resolution.is_some() => (work, "installation-resolved"),
+                Ok(work) => (work, "package published"),
+                Err(error) => {
+                    return Failure::new(error.kind())
+                        .delivery(event, delivery, &payload)
+                        .response(StatusCode::SERVICE_UNAVAILABLE);
+                }
+            }
         }
         Err(_) if resolution == Some("installation-not-found") => {
             (Vec::new(), "installation-not-found")
@@ -468,6 +539,26 @@ pub async fn receive(
             .await;
     }
     StatusCode::ACCEPTED.into_response()
+}
+/// The work a publish of `package` starts: a run of each repository the
+/// settings allow whose last settled run read the package, which reads its
+/// catalog live. They run after what people asked for and before the sweep.
+async fn readers(
+    cache: &Cache,
+    package: String,
+    settings: &Settings,
+) -> patchula_cache::Result<Vec<Work>> {
+    let readers = cache
+        .published(package, patchula_cache::clock::unix_ms())
+        .await?;
+    Ok(readers
+        .into_iter()
+        .filter(|(installation, repo)| settings.allows(*installation, repo))
+        .map(|(installation, repo)| Work {
+            priority: Priority::Check,
+            ..Work::repository(installation, repo)
+        })
+        .collect())
 }
 /// The acknowledgement tasks in flight. Finished ones are reaped as new
 /// ones start; shutdown waits a bounded time for the rest, then aborts and
@@ -683,6 +774,7 @@ enum Trigger {
     PullRequestClosed,
     Installation,
     Checks,
+    Packages,
 }
 
 impl Trigger {
@@ -698,6 +790,7 @@ impl Trigger {
             ("pull_request", _) => Self::PullRequestEdited,
             ("installation", _) | ("installation_repositories", _) => Self::Installation,
             ("check_suite", _) | ("check_run", _) => Self::Checks,
+            ("registry_package", _) | ("package", _) => Self::Packages,
             _ => return None,
         })
     }
@@ -710,20 +803,33 @@ impl Trigger {
             Self::PullRequestClosed => triggers.pull_request_closed,
             Self::Installation => triggers.installation,
             Self::Checks => triggers.checks,
+            Self::Packages => triggers.packages,
         }
     }
 }
 
-/// The work a delivery enqueues, never empty, or why it enqueues none.
+/// What a delivery starts.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Triggered {
+    /// Work for the repositories the delivery names, never empty.
+    Work(Vec<Work>),
+    /// A container image was published: the repositories that read it run
+    /// ([`readers`]).
+    Published(String),
+}
+
+/// What a delivery starts, or why it starts nothing.
 /// The gates run in a fixed order — the bot's own delivery, the
 /// installation allowlist, the trigger, the repository allowlist — and the
-/// first that fails names the reason.
+/// first that fails names the reason. A published package passes the
+/// repository allowlist later, once for each repository that reads it: the
+/// repository it was published from is not the one that runs.
 pub(crate) fn classify(
     event: &str,
     payload: &Payload,
     settings: &Settings,
     bot: &str,
-) -> Result<Vec<Work>, &'static str> {
+) -> Result<Triggered, &'static str> {
     const UNRELATED: &str = "unrelated event or action";
     const NOT_ALLOWLISTED: &str = "not allowlisted";
     if payload.from(bot) {
@@ -745,7 +851,7 @@ pub(crate) fn classify(
         };
         if repos.is_empty() {
             // Discovery is durable too; repository enumeration runs in the worker.
-            return Ok(vec![Work::repository(id, String::new())]);
+            return Ok(Triggered::Work(vec![Work::repository(id, String::new())]));
         }
         let work: Vec<_> = repos
             .iter()
@@ -756,8 +862,14 @@ pub(crate) fn classify(
         return if work.is_empty() {
             Err(NOT_ALLOWLISTED)
         } else {
-            Ok(work)
+            Ok(Triggered::Work(work))
         };
+    }
+    if trigger == Trigger::Packages {
+        return payload
+            .published(event, action)
+            .map(Triggered::Published)
+            .ok_or(UNRELATED);
     }
     let repository = payload.repository.as_ref();
     let Some(repo) = repository
@@ -798,12 +910,12 @@ pub(crate) fn classify(
         return if checks.is_empty() {
             Err(UNRELATED)
         } else {
-            Ok(vec![Work {
+            Ok(Triggered::Work(vec![Work {
                 installation: id,
                 repo: repo.to_ascii_lowercase(),
                 check_prs: Some(checks),
                 priority: Priority::Check,
-            }])
+            }]))
         };
     }
     let before = payload
@@ -846,10 +958,13 @@ pub(crate) fn classify(
                 })
         }
         // Answered above.
-        Trigger::Installation | Trigger::Checks => false,
+        Trigger::Installation | Trigger::Checks | Trigger::Packages => false,
     };
     if fires {
-        Ok(vec![Work::person(id, repo.to_ascii_lowercase())])
+        Ok(Triggered::Work(vec![Work::person(
+            id,
+            repo.to_ascii_lowercase(),
+        )]))
     } else {
         Err(UNRELATED)
     }

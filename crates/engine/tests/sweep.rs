@@ -1235,6 +1235,52 @@ async fn a_changed_catalog_stops_the_skip() {
     check_transcript();
 }
 
+/// A registry's publish event stops the skip before any poll finds the
+/// release: the store no longer serves the catalog, and the run that lists
+/// it reads it live and settles an observation made after the event.
+#[tokio::test]
+async fn a_publish_event_reads_the_catalog_live() {
+    let server = Server::new(npm(false, 0)).await;
+    server.run("2026-10-15T00:00:00Z").await;
+    let read = async || {
+        let rows = server.cache.standing(1, "demo/app".into()).await.unwrap();
+        rows[0].read.clone()
+    };
+    let before = read().await;
+    server
+        .releases
+        .lock()
+        .unwrap()
+        .push(("1.1.0".into(), "2026-02-01T00:00:00Z".into()));
+    // Unannounced, the row the run confirmed still answers for the hour.
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:10:00Z").await),
+        (true, true)
+    );
+    let published = at("2026-10-15T00:20:00Z").timestamp_millis();
+    assert_eq!(
+        server
+            .cache
+            .published("left-pad".into(), published)
+            .await
+            .unwrap(),
+        [(1, "demo/app".to_owned())]
+    );
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:30:00Z").await),
+        (false, false)
+    );
+    server.run("2026-10-15T00:31:00Z").await;
+    assert_ne!(read().await, before);
+    let unobserved = server.cache.unobserved(1, "demo/app".into()).await.unwrap();
+    assert!(unobserved.is_empty(), "{unobserved:?}");
+    assert_eq!(
+        verdict(&server.sweep("2026-10-15T00:40:00Z").await),
+        (true, true)
+    );
+    check_transcript();
+}
+
 /// A catalog whose content moved without changing the answer costs one
 /// lookup: it finds the answer standing and settles what it read, and the
 /// next sweep skips again.

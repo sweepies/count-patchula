@@ -88,6 +88,12 @@ It may not:
 - **Keep shared results honest.** A shared cache key includes everything that
   changes the answer: the options, the source, and the reach of the
   credential that fetched it.
+- **An event wakes only a reader.** A registry's publish event runs the
+  repositories whose last complete run read the package, in any
+  installation, and makes them read it live. It hands them nothing: each
+  reads with its own credentials. A repository that names a package it
+  could not read is not run, so the timing of a private package's releases
+  reaches no one who could not already see them.
 - **Argument hygiene is separate from trust.** Rejecting values that a tool
   would read as flags, selectors or extra arguments is about parsing
   correctly, and applies to every repository.

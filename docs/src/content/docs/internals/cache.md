@@ -557,7 +557,8 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 ## Watch and input rows
 
 The server records what each repository's answer was computed from, in two
-tables (migration 021, which rebuilt 020's with the poller's columns). Only
+tables (migration 021, which rebuilt 020's with the poller's columns; 022
+added `published_at`). Only
 the server writes them; the CLI and the Action write none. The
 [poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
 read their freshness.
@@ -580,7 +581,10 @@ read their freshness.
   content (a run's own read, or a poll); `max_age_ms`, the shortest bound
   among the row's dependents, 0 for a kind the poller does not watch;
   `poll_at`, the next poll (`i64::MAX` for a row nothing polls), indexed;
-  and `failures`, failed polls in a row.
+  and `failures`, failed polls in a row. `published_at` is when a registry's
+  [publish event](/internals/scheduler/#publish-events) last named the row's
+  package (`name`, indexed with the kind): a catalog row is fresh only when
+  it was observed after that.
 - `fleet_inputs` lists, per installation and repository, the watch rows its
   last complete run read, the content hash it read from each and the bound
   (`max_age_ms`) its run promises for it. It is keyed by repository and

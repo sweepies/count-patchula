@@ -72,6 +72,27 @@ The [App needs read access](/server/app/) to checks and commit statuses for this
 The dashboard shows open PRs that are waiting on checks or policy, and the last
 twenty fallback merges.
 
+## Your own images
+
+A [GitHub App server](/server/events/#published-images) updates the
+repositories that read an image as soon as an account it is installed on
+publishes it to `ghcr.io`. With no release-age wait and a merge rule, a
+repository that deploys your own images follows each release without
+waiting for the sweep:
+
+```pkl
+rules {
+  new Rule {
+    note = "Our own images deploy as soon as they are published."
+    select { packages { #"regex:^ghcr\.io/acme/"# } }
+    apply {
+      waitHours = 0
+      merge = true
+    }
+  }
+}
+```
+
 ## Tooling warnings
 
 A PR set to merge itself carries a caution in its body, and the dashboard a

@@ -797,6 +797,15 @@ impl Engine {
         for repo in work.iter_mut() {
             let retried = self.retried(repo).await?;
             repo.forced_catalogs = self.changed_catalogs(&repo.report.repository).await?;
+            // As does one after a registry announced a publish of the
+            // catalog's package, until a run observes it after the event.
+            if let Some(watch) = self.watch {
+                repo.forced_catalogs.extend(
+                    self.cache
+                        .unobserved(watch.installation, repo.report.repository.clone())
+                        .await?,
+                );
+            }
             repo.evaluator = repo
                 .config
                 .as_ref()
