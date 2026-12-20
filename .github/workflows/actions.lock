@@ -28,7 +28,7 @@ workflows:
         - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
         - 'actions/checkout@v7.0.1'
         - 'jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
-        - 'sweepies/count-patchula@e84a7f0ad796c0733c618b22f16e6ad0eba6b179'
+        - 'sweepies/count-patchula@85c5f8f32d5fb54237bb24dc6d10b02a4eb8c5cc'
     '.github/workflows/release-bot.yml':
         - 'actions/checkout@v7.0.1'
         - 'jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
@@ -131,9 +131,9 @@ dependencies:
         repo_id: 1356006409
         uses:
             - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
-    'sweepies/count-patchula@e84a7f0ad796c0733c618b22f16e6ad0eba6b179':
-        ref: 'v0.11.1'
-        commit: 'sha1-e84a7f0ad796c0733c618b22f16e6ad0eba6b179'
+    'sweepies/count-patchula@85c5f8f32d5fb54237bb24dc6d10b02a4eb8c5cc':
+        ref: 'v0.16.0'
+        commit: 'sha1-85c5f8f32d5fb54237bb24dc6d10b02a4eb8c5cc'
         owner_id: 7191851
         repo_id: 1419868512
         uses:

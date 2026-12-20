@@ -63,7 +63,7 @@ jobs:
           MISE_TASK_OUTPUT: interleave
         run: mise run openbao:lease --role count-patchula-self --github count-patchula-self:PATCHULA_APP_TOKEN
       - if: ${{ !inputs.source }}
-        uses: sweepies/count-patchula@e84a7f0ad796c0733c618b22f16e6ad0eba6b179 # v0.11.1
+        uses: sweepies/count-patchula@85c5f8f32d5fb54237bb24dc6d10b02a4eb8c5cc # v0.16.0
         with:
           token: ${{ env.PATCHULA_APP_TOKEN }}
       # The action from this commit, running the binary built above.
