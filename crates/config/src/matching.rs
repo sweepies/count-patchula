@@ -276,32 +276,4 @@ impl Filter {
         };
         Ok(yes != self.negated)
     }
-    /// Whether the filter, which the prerelease `text` already satisfies,
-    /// deliberately admits it; `release` gives `text` without its
-    /// prerelease part, and is asked for only when a `regex:` filter needs
-    /// it. A negated filter only excludes, so it never asks. A `regex:`
-    /// filter asks when it does not match the release, so the match comes
-    /// from the prerelease part (`regex:-rc\.`, `regex:nightly`). A
-    /// `semver:` range asks when it names a prerelease version itself
-    /// (`semver:>=3.0.0-rc.1`, `semver:[1.0-beta1,2)`).
-    pub fn asks_for_prerelease(&self, scheme: Ecosystem, release: impl FnOnce() -> String) -> bool {
-        if self.negated {
-            return false;
-        }
-        match &self.kind {
-            FilterKind::Regex(regex) => !regex.is_match(&release()),
-            FilterKind::Semver(semver) => names_prerelease(scheme, &semver.range),
-        }
-    }
-}
-/// Whether a range's text names a prerelease version in `scheme`'s syntax.
-fn names_prerelease(scheme: Ecosystem, range: &str) -> bool {
-    range
-        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')))
-        .filter(|token| !token.is_empty())
-        .any(|token| {
-            scheme
-                .parse(token)
-                .is_ok_and(|version| !version.0.pre.is_empty())
-        })
 }

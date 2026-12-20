@@ -117,22 +117,6 @@ fn docker_prerelease(suffix: &str) -> (Option<semver::Prerelease>, &str) {
     }
 }
 
-/// `text`, a Docker tag, without its prerelease: `1.0.0-rc.1-alpine` is
-/// `1.0.0-alpine`. A tag with no prerelease is returned as it is.
-pub fn docker_release(text: &str) -> String {
-    let trimmed = text.trim();
-    let digits = trimmed.trim_start_matches('v');
-    let end = digits
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(digits.len());
-    let start = trimmed.len() - digits.len() + end;
-    let suffix = &trimmed[start..];
-    match docker_prerelease(suffix) {
-        (Some(_), variant) => format!("{}{variant}", &trimmed[..start]),
-        (None, _) => text.to_owned(),
-    }
-}
-
 pub(super) fn matches(scheme: Ecosystem, range: &str, version: &Parsed) -> Result<bool> {
     if scheme == Ecosystem::Poetry {
         let version = version.1.as_ref().expect("PEP parsed version");
@@ -539,14 +523,6 @@ mod tests {
             d.new_range("1.0.0-rc.1-alpine", "1.0.0", VersionPolicy::Exact)
                 .is_err()
         );
-        for (tag, release) in [
-            ("1.0.0-rc.1-alpine", "1.0.0-alpine"),
-            ("v2.0-RC1", "v2.0"),
-            ("1.27-alpine", "1.27-alpine"),
-            ("1.0-beta-1-alpine", "1.0-alpine"),
-        ] {
-            assert_eq!(docker_release(tag), release, "{tag}");
-        }
     }
     #[test]
     fn poetry_caret_tilde_and_alternatives() {

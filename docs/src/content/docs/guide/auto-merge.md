@@ -93,6 +93,22 @@ rules {
 }
 ```
 
+To follow releases such as `1.2.0` and their candidates such as
+`1.2.0-rc.1`, add this line inside `apply` for the relevant image.
+
+```pkl
+permitted = #"regex:^\d+\.\d+\.\d+(-rc\.\d+)?$"#
+```
+
+The anchors `^` and `$` make this pattern match the whole tag. It excludes
+`1.2.0-beta.1`, `v1.2.0` and `1.2.0-alpine`. If your tags look like
+`v1.2.0-alpine` and `v1.2.0-rc.1-alpine`, include the prefix and variant
+in the pattern.
+
+```pkl
+permitted = #"regex:^v\d+\.\d+\.\d+(-rc\.\d+)?-alpine$"#
+```
+
 ## Tooling warnings
 
 A PR set to merge itself carries a caution in its body, and the dashboard a

@@ -43,7 +43,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `matchUpdateTypes` | `select { updates }` (`pinDigest` is `pin`) |
 | `matchDepTypes` | `select { kinds }` |
 | `matchCurrentVersion` | `select { current = "semver:..." }` |
-| `allowedVersions` | `apply { permitted = "semver:..." }` |
+| `allowedVersions` | `apply { permitted = "semver:..." }`. Check whether the filter [allows prereleases](/guide/lookup-policy/#prereleases) before enabling auto-merge. |
 | `enabled: false` | `apply { active = false }` |
 | `groupName` | `apply { group = "..." }` |
 | `automerge` | `apply { merge = true }` |
