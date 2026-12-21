@@ -1639,7 +1639,10 @@ mod tests {
             plans[0]
         );
         assert!(
-            plans[1].contains("SEARCH http USING INDEX http_representation"),
+            plans[1]
+                .lines()
+                .any(|line| line.starts_with("SEARCH http USING")
+                    && line.contains("INDEX http_representation ")),
             "http prune plan:\n{}",
             plans[1]
         );
