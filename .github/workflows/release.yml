@@ -231,13 +231,13 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
       # apko's SBOM for each platform, attested to that platform's image.
-      - uses: actions/attest-sbom@v4.1.0
+      - uses: actions/attest@v4.2.2
         with:
           subject-name: ghcr.io/sweepies/count-patchula
           subject-digest: ${{ steps.push.outputs.amd64 }}
           sbom-path: target/image/sbom/sbom-x86_64.spdx.json
           push-to-registry: true
-      - uses: actions/attest-sbom@v4.1.0
+      - uses: actions/attest@v4.2.2
         with:
           subject-name: ghcr.io/sweepies/count-patchula
           subject-digest: ${{ steps.push.outputs.arm64 }}
