@@ -680,13 +680,17 @@ mod connections {
                 FirstConnection::DelayTls(delay) => tokio::time::sleep(delay).await,
                 _ => {}
             }
-            let mut config = rustls::ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![self.cert.clone()],
-                    rustls::pki_types::PrivateKeyDer::Pkcs8(self.key.clone().into()),
-                )
-                .unwrap();
+            let mut config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![self.cert.clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(self.key.clone().into()),
+            )
+            .unwrap();
             config.alpn_protocols = self.alpn.lock().unwrap().clone();
             let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
             let Ok(stream) = acceptor.accept(stream).await else {
