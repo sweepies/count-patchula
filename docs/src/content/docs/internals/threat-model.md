@@ -265,9 +265,12 @@ On top of that, each tool keeps the rule like this:
   in a tree of its own holding only the project's files, its
   dot-directories, the `.gitignore` files above it, compiled `AGENTS.md`,
   `CLAUDE.md` and `GEMINI.md` files below it, and its local packages, so no
-  other tool of the run sees what it checks out. A local package must name
-  a path inside the checkout, lexically and through no symlink or
-  submodule, or the update is refused before APM starts. Of what APM
+  other tool of the run sees what it checks out. Every path on the machine
+  that `apm.yml` or `apm.lock.yaml` has APM read (a local package, a `git`
+  source, a `replace` target or a marketplace source) must lie inside the
+  checkout, lexically and through no symlink or submodule, or the update is
+  refused before APM starts: APM would otherwise copy files from anywhere
+  on the server into the pull request. Of what APM
   changes, only text files in the project's own directory or its
   dot-directories come back, never one another manager reads, and new
   files only where the repository's `.gitignore` files do not ignore them. **Helm**

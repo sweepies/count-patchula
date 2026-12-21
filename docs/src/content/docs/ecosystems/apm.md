@@ -65,9 +65,10 @@ bots, and commits the lock with what the install changed.
   local packages. It has no Git remote, so no organization `apm-policy.yml`
   applies, and APM's generated-file block in `.gitattributes` is not
   refreshed; `apm audit --ci` only warns about that block.
-- **Local packages.** A local package must name a path inside the
-  repository, lexically and through no symlink or submodule, or the update is
-  held before APM starts.
+- **Local sources.** A local package, a `git` source, a `replace` target or
+  a marketplace source that is a path must name one inside the repository,
+  lexically and through no symlink or submodule, or the update is held
+  before APM starts.
 - **Compiled files.** `apm install` does not recompile `AGENTS.md`,
   `CLAUDE.md` or `GEMINI.md`, and `apm compile` places files by matching the
   project's sources, which the tree does not hold. Where APM compiled one of
