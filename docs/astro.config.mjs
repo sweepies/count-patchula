@@ -62,7 +62,8 @@ function docSearch() {
   if (missing.length) {
     throw new Error(`DocSearch needs all three variables; missing ${missing.map(([, name]) => name).join(", ")}`);
   }
-  return [starlightDocSearch(options)];
+  const { indexName, ...rest } = options;
+  return [starlightDocSearch({ ...rest, indices: [indexName] })];
 }
 
 const sidebar = [
