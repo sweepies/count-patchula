@@ -13,11 +13,9 @@ pub(super) const OUTPUT_LIMIT: usize = 4096;
 pub(super) const GIT: &str = "git";
 
 impl Runner {
-    /// A mise run in `driver`. The mise is found or installed once, by
-    /// [`Runner::ready_mise`] before any store lock; a failed install fails
-    /// this run and is tried again by the next.
+    /// A mise run in `driver`.
     pub(super) async fn command(&self, driver: &Path) -> Result<CommandSpec, String> {
-        let mut spec = self.sandboxed(self.mise.path().await?, driver);
+        let mut spec = self.sandboxed(self.mise.clone(), driver);
         spec.args.push("--no-config".into());
         spec.env.insert("MISE_AUTO_INSTALL".into(), "true".into());
         Ok(spec)

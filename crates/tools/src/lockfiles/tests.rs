@@ -2869,8 +2869,6 @@ impl Executor for MiseFixture {
         if is_git(&spec) {
             return self.git.run(spec);
         }
-        // The first run clears an unproven install of the pinned mise and
-        // installs it.
         if store_command(&spec.args).is_some() {
             return Box::pin(async { Ok(Vec::new()) });
         }
@@ -2890,10 +2888,20 @@ impl Executor for MiseFixture {
                     .keys()
                     .any(|key| key.to_string_lossy().contains("TOKEN"))
             );
+            // The runner's own mise locks, started by its path; no other
+            // mise is installed for it.
+            let mise = spec.program.to_string_lossy().into_owned();
             assert!(
                 spec.args
-                    .iter()
-                    .any(|arg| *arg == format!("aqua:jdx/mise@{}", default_version("mise")))
+                    .windows(4)
+                    .any(|run| run == ["env", "-u", "MISE_NO_CONFIG", mise.as_str()]),
+                "{:?}",
+                spec.args
+            );
+            assert!(
+                !spec.args.iter().any(|arg| arg.starts_with("aqua:jdx/mise")),
+                "{:?}",
+                spec.args
             );
             let work =
                 Path::new(&spec.args[spec.args.iter().position(|arg| arg == "--cd").unwrap() + 1]);
@@ -3150,12 +3158,6 @@ async fn mise_lock_is_targeted_scrubbed_and_committed_with_each_supported_manife
                 assert_eq!(p.action().files.len(), 2);
                 assert!(p.contents()["mise.lock"].contains("version = \"24.0.0\""));
                 assert!(p.contents()["mise.lock"].contains("version = \"1.4.3\""));
-                // The run went through the shared tool path, which records
-                // the pinned mise as proven.
-                assert!(
-                    runner
-                        .installed(&[(patchula_mise_run::PACKAGE.into(), default_version("mise"))])
-                );
             } else {
                 assert_eq!(
                     p.action().status,
@@ -5902,35 +5904,6 @@ impl Executor for Recorder {
     }
 }
 
-/// A store that was never prewarmed has no usage record for the pinned mise,
-/// which version lookups install and run: a first `mise lock` must not
-/// uninstall it from under them. Other unproven tools are still cleared.
-#[tokio::test]
-async fn clearing_unproven_tools_keeps_the_pinned_mise() {
-    let temp = tempfile::tempdir().unwrap();
-    let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
-    let runner = Runner::new(temp.path().join("worktrees"), "x").with_executor(recorder.clone());
-    runner
-        .clear_unproven(&[
-            (patchula_mise_run::PACKAGE.into(), default_version("mise")),
-            ("node".into(), "20.0.0".into()),
-        ])
-        .await;
-    let calls = recorder.0.lock().unwrap().clone();
-    assert!(
-        calls
-            .iter()
-            .any(|args| args.ends_with(&["uninstall".into(), "node@20.0.0".into()])),
-        "{calls:?}"
-    );
-    assert!(
-        !calls.iter().any(|args| args
-            .iter()
-            .any(|arg| arg.starts_with(patchula_mise_run::PACKAGE))),
-        "{calls:?}"
-    );
-}
-
 /// Unused tool versions are pruned from the runner's own store; pinned
 /// defaults and recently used versions stay, and prewarming installs defaults.
 #[tokio::test]
@@ -5967,7 +5940,8 @@ async fn tool_store_prunes_unused_versions_and_prewarms_defaults() {
     let installed = runner.prewarm().await.unwrap();
     assert!(installed.contains(&default_spec("uv")) && installed.contains(&default_spec("yarn")));
     assert!(!installed.iter().any(|s| s.starts_with("rust@")));
-    assert!(installed.contains(&format!("aqua:jdx/mise@{}", default_version("mise"))));
+    // The mise on PATH runs `mise lock`; no other is installed for it.
+    assert!(!installed.iter().any(|s| s.starts_with("aqua:jdx/mise@")));
 }
 
 /// A tool mise installed through a plugin backend, before every mise of
@@ -7381,207 +7355,6 @@ async fn removals_wait_for_runs_using_the_tool_store() {
     removal.await.unwrap().unwrap();
 }
 
-/// Answers a packslip install by writing the tree it would unpack, or fails.
-struct Packslip {
-    fail: bool,
-    calls: Mutex<Vec<CommandSpec>>,
-    /// The mode of the HOME each call ran with, read while it ran.
-    homes: Mutex<Vec<u32>>,
-}
-impl Executor for Packslip {
-    fn run(
-        &self,
-        spec: CommandSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + '_>> {
-        Box::pin(async move {
-            let install = spec
-                .args
-                .iter()
-                .position(|arg| arg == "--install-dir")
-                .map(|i| PathBuf::from(&spec.args[i + 1]))
-                .unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let home = std::fs::metadata(&spec.env[std::ffi::OsStr::new("HOME")]).unwrap();
-                self.homes.lock().unwrap().push(home.permissions().mode());
-            }
-            self.calls.lock().unwrap().push(spec);
-            tokio::task::yield_now().await;
-            if self.fail {
-                return Err(Failure::Exited {
-                    status: "exit status: 1".into(),
-                    stdout: " Error: \n   0: \u{1b}[91mHTTP 403 for https://api.github.com/repos/jdx/mise\u{1b}[0m\n\nLocation:\n   \u{1b}[35msrc/install.rs\u{1b}[0m:\u{1b}[35m411\u{1b}[0m\n".into(),
-                    stderr: String::new(),
-                });
-            }
-            std::fs::create_dir_all(install.join("bin")).unwrap();
-            std::fs::write(install.join("bin/mise"), "").unwrap();
-            Ok(Vec::new())
-        })
-    }
-}
-
-/// A host without mise gets the pinned one from packslip, held to mise's
-/// signer, with nothing from the server's environment; a leftover tree and
-/// earlier versions are cleared.
-#[tokio::test]
-async fn packslip_installs_the_pinned_mise_into_the_store() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("patchula-mise");
-    let version = default_version("mise");
-    std::fs::create_dir_all(root.join(&version).join("man")).unwrap();
-    std::fs::create_dir_all(root.join("2000.1.1/bin")).unwrap();
-    let packslip = Packslip {
-        fail: false,
-        calls: Mutex::new(Vec::new()),
-        homes: Mutex::new(Vec::new()),
-    };
-    let mise = tools::install_mise(&packslip, Path::new("/usr/bin/packslip"), temp.path())
-        .await
-        .unwrap();
-    assert_eq!(mise, root.join(&version).join("bin/mise"));
-    assert!(!root.join("2000.1.1").exists());
-    assert!(!root.join(&version).join("man").exists());
-    let calls = packslip.calls.lock().unwrap();
-    let call = &calls[0];
-    assert_eq!(call.program, Path::new("/usr/bin/packslip"));
-    assert_eq!(
-        call.args[..7],
-        [
-            "install",
-            "github.com/jdx/mise",
-            "--version",
-            version.as_str(),
-            "--pin",
-            "ps1_nlhmwtfeufglxv5myvwvronk7a",
-            "--install-dir"
-        ]
-    );
-    assert!(call.env.keys().all(|key| {
-        [
-            "HOME",
-            "TMPDIR",
-            "NO_COLOR",
-            "PATH",
-            "GITHUB_TOKEN",
-            "GH_TOKEN",
-        ]
-        .contains(&key.to_str().unwrap())
-    }));
-    // packslip's home is private, whatever the umask.
-    assert_eq!(packslip.homes.lock().unwrap()[0] & 0o777, 0o700);
-    // packslip's home and temporary files sit in the store, never in the
-    // system temporary directory, and are gone afterwards.
-    for key in ["HOME", "TMPDIR"] {
-        let dir = PathBuf::from(&call.env[std::ffi::OsStr::new(key)]);
-        assert!(dir.starts_with(&root), "{key}: {}", dir.display());
-        assert!(!dir.exists(), "{key}: {}", dir.display());
-    }
-}
-
-/// packslip refuses to install beneath a directory others can write, as a
-/// volume root provisioned 0777 is: the store's ancestors the Count's own
-/// user owns lose group and world write before it runs, keeping their other
-/// bits.
-#[cfg(unix)]
-#[tokio::test]
-async fn packslip_installs_beneath_a_world_writable_volume_root() {
-    use std::os::unix::fs::PermissionsExt;
-    let temp = tempfile::tempdir().unwrap();
-    let volume = temp.path().join("volume");
-    let tools = volume.join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o2777)).unwrap();
-    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o775)).unwrap();
-    let packslip = Packslip {
-        fail: false,
-        calls: Mutex::new(Vec::new()),
-        homes: Mutex::new(Vec::new()),
-    };
-    tools::install_mise(&packslip, Path::new("packslip"), &tools)
-        .await
-        .unwrap();
-    let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(mode(&volume), 0o2755);
-    assert_eq!(mode(&tools), 0o755);
-    // A sticky directory, such as the system's temporary directory, stays.
-    std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o1777)).unwrap();
-    tools::tighten_ancestors(&tools, {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&tools).unwrap().uid()
-    })
-    .unwrap();
-    assert_eq!(mode(&volume), 0o1777);
-}
-
-/// A group-writable volume root another user owns, as a storage driver
-/// creates it for root and fsGroup opens it to the pod's group, is one the
-/// Count cannot tighten: the install fails before packslip runs, naming the
-/// directory, and leaves it as it was.
-#[cfg(unix)]
-#[tokio::test]
-async fn packslip_is_not_run_beneath_a_writable_directory_another_user_owns() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let temp = tempfile::tempdir().unwrap();
-    let volume = temp.path().join("volume");
-    let tools = volume.join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o2775)).unwrap();
-    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let owner = std::fs::metadata(&volume).unwrap().uid();
-    let error = tools::tighten_ancestors(&tools, owner + 1).unwrap_err();
-    assert!(
-        error.contains(&volume.canonicalize().unwrap().display().to_string()),
-        "{error}"
-    );
-    let mode = std::fs::metadata(&volume).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(mode, 0o2775);
-}
-
-/// A store that already holds the pinned mise is used as it is.
-#[tokio::test]
-async fn packslip_is_not_run_when_the_store_has_the_pinned_mise() {
-    let temp = tempfile::tempdir().unwrap();
-    let mise = temp
-        .path()
-        .join("patchula-mise")
-        .join(default_version("mise"))
-        .join("bin/mise");
-    std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
-    std::fs::write(&mise, "").unwrap();
-    let packslip = Packslip {
-        fail: false,
-        calls: Mutex::new(Vec::new()),
-        homes: Mutex::new(Vec::new()),
-    };
-    assert_eq!(
-        tools::install_mise(&packslip, Path::new("packslip"), temp.path())
-            .await
-            .unwrap(),
-        mise
-    );
-    assert!(packslip.calls.lock().unwrap().is_empty());
-}
-
-/// Two starts sharing a store install mise once, and neither removes the
-/// other's unfinished install.
-#[tokio::test]
-async fn concurrent_bootstraps_install_mise_once() {
-    let temp = tempfile::tempdir().unwrap();
-    let packslip = Packslip {
-        fail: false,
-        calls: Mutex::new(Vec::new()),
-        homes: Mutex::new(Vec::new()),
-    };
-    let (first, second) = tokio::join!(
-        tools::install_mise(&packslip, Path::new("packslip"), temp.path()),
-        tools::install_mise(&packslip, Path::new("packslip"), temp.path()),
-    );
-    assert_eq!(first.unwrap(), second.unwrap());
-    assert_eq!(packslip.calls.lock().unwrap().len(), 1);
-}
-
 /// The first use of a tool installs it slowly, recording every store
 /// command and tool run.
 struct SlowInstall {
@@ -7645,27 +7418,6 @@ async fn concurrent_runners_install_a_tool_once() {
         "{runs:?}"
     );
     assert_eq!(runs.iter().filter(|kind| *kind == "exec").count(), 2);
-}
-
-/// A failed download names packslip, mise's version and packslip's error.
-#[tokio::test]
-async fn a_failed_mise_install_says_why() {
-    let temp = tempfile::tempdir().unwrap();
-    let packslip = Packslip {
-        fail: true,
-        calls: Mutex::new(Vec::new()),
-        homes: Mutex::new(Vec::new()),
-    };
-    let error = tools::install_mise(&packslip, Path::new("packslip"), temp.path())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error,
-        format!(
-            "packslip could not install mise {}: exit status: 1: Error: 0: HTTP 403 for https://api.github.com/repos/jdx/mise",
-            default_version("mise")
-        )
-    );
 }
 
 /// One in-range update of a direct dependency, as the report carries it: no

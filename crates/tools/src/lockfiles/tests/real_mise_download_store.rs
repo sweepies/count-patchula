@@ -1,4 +1,4 @@
-//! The pinned mise, run through the runner as `mise lock` is, keeps the
+//! The mise on `PATH`, run through the runner as `mise lock` is, keeps the
 //! downloads it makes in the tool-cache partition, so a second run reuses
 //! them. The artifact comes from a loopback server that sends an `ETag` and
 //! answers a matching `If-None-Match` with `304 Not Modified`: mise asks
@@ -8,7 +8,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Command;
 
 const BODY: &[u8] = b"count-patchula demo artifact\n";
 const ETAG: &str = "\"demo-1\"";
@@ -67,31 +66,6 @@ impl Artifact {
     }
 }
 
-/// The pinned mise, in the developer's store as the other task tools are:
-/// installed there when it is missing.
-pub(super) fn ensure_mise() -> String {
-    let spec = format!("{}@{}", patchula_mise_run::PACKAGE, default_version("mise"));
-    let probe = Command::new("mise")
-        .args(["--no-config", "exec", &spec, "--", "mise", "--version"])
-        .env("MISE_DATA_DIR", mise_store())
-        .env("MISE_EXEC_AUTO_INSTALL", "false")
-        .output()
-        .unwrap();
-    let installed = probe.status.success()
-        && String::from_utf8_lossy(&probe.stdout)
-            .split_whitespace()
-            .any(|word| word == default_version("mise"));
-    if !installed {
-        let status = Command::new("mise")
-            .args(["install", &spec])
-            .env("MISE_DATA_DIR", mise_store())
-            .status()
-            .unwrap();
-        assert!(status.success(), "mise install {spec} failed");
-    }
-    spec
-}
-
 /// The system executor with tools from the developer's store, which the
 /// runner neither installs into nor clears.
 struct Store;
@@ -122,7 +96,7 @@ async fn lock(runner: &Runner, driver: &Path, project: &Path) -> String {
             driver,
             Invocation {
                 descriptor: &mise::DESCRIPTOR,
-                tools: vec![(patchula_mise_run::PACKAGE.into(), default_version("mise"))],
+                tools: Vec::new(),
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: Vec::new(),
@@ -156,7 +130,6 @@ async fn lock(runner: &Runner, driver: &Path, project: &Path) -> String {
 /// downloads it again.
 #[tokio::test]
 async fn real_mise_lock_reuses_its_download_store_across_runs() {
-    ensure_mise();
     let server = Artifact::start();
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");

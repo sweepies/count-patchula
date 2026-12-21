@@ -812,7 +812,7 @@ impl Engine {
         engine.look_up_mise_tools_with_runner();
         Ok(engine)
     }
-    /// Tool versions come from the pinned mise in the lockfile runner's tool
+    /// Tool versions come from the mise on `PATH`, with the lockfile runner's tool
     /// store, through its executor. An in-memory cache has neither.
     fn look_up_mise_tools_with_runner(&mut self) {
         if let Some(runner) = &self.lockfiles {

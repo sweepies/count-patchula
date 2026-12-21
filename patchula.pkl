@@ -33,6 +33,12 @@ rules {
     }
     apply { active = false }
   }
+  new Rule {
+    note =
+      "The server image copies mise out of this image, whose tag must be defaults.toml's mise (image:build checks), so it moves by hand with it."
+    select { files { "image/mise.melange.yaml" } }
+    apply { active = false }
+  }
 }
 
 // jdx/mise-action installs the mise release its `version` input names. The
@@ -54,5 +60,14 @@ extractors {
     package = "jdx/mise"
     scheme = "loose"
     extract = #"^v?(?<version>.*)$"#
+  }
+  new Extractor {
+    note = "The mise image the server image copies mise out of, pinned by digest"
+    paths { "image/mise.melange.yaml" }
+    patterns {
+      #"image: (?<dependency>ghcr\.io/jdx/mise):(?<current>[^@\s]+)@(?<digest>sha256:[0-9a-f]{64})"#
+    }
+    source = "docker"
+    scheme = "docker"
   }
 }

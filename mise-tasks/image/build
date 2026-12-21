@@ -5,8 +5,8 @@
 # Each build takes Wolfi's current packages, so a release picks up its fixes.
 # Every timestamp comes from the commit, so image:push, which builds again from
 # this build's package cache, makes exactly the image the smoke test ran.
-# melange packages patchula from the archives and packslip from its pinned
-# release executables, and apko builds the image from those and Wolfi.
+# melange packages patchula from the archives and mise from mise's own image,
+# pinned by digest, and apko builds the image from those and Wolfi.
 #
 # The local packages are unsigned: a signing key made for one build would end
 # up in the image's apk database and keyring, and change its digest every
@@ -42,18 +42,29 @@ def main [] {
   let config = open image/apko.yaml
   $config | update contents.packages { where $it !~ "@local$" } | to yaml | save $"($out)/wolfi.apko.yaml"
   open image/patchula.melange.yaml | update package.version $version | to yaml | save $"($out)/patchula.melange.yaml"
+  let mise = open crates/tools/src/lockfiles/defaults.toml | get tools.mise
+  let mise_image = open image/mise.melange.yaml | get vars.image
+  if ($mise_image | parse "{repository}:{tag}@{digest}" | get --optional 0.tag) != $mise {
+    error make --unspanned {msg: $"image/mise.melange.yaml copies ($mise_image), but defaults.toml pins mise ($mise)"}
+  }
+  open image/mise.melange.yaml | update package.version $mise | to yaml | save $"($out)/mise.melange.yaml"
   with-env {SOURCE_DATE_EPOCH: (^git log -1 --format=%ct | str trim)} {
     # One melange run builds its architectures at once, and each writes a probe
     # file into the source directory while the other copies that directory
     # into its workspace. So each architecture gets a source directory of its
     # own, holding just its archive.
-    for arch in [[melange archive]; [x86_64 x64] [aarch64 arm64]] {
+    for arch in [[melange archive docker]; [x86_64 x64 amd64] [aarch64 arm64 arm64]] {
       let source = $"($out)/source/($arch.melange)"
       mkdir $source
       cp $"target/dist/patchula-v($version)-linux-($arch.archive)-musl.tar.gz" $source
       ^melange build $"($out)/patchula.melange.yaml" ...$melange --arch $arch.melange --source-dir $source
+      let source = $"($out)/source/mise-($arch.melange)"
+      mkdir $source
+      let container = ^docker create --quiet --platform $"linux/($arch.docker)" $mise_image | str trim
+      ^docker cp $"($container):/usr/local/bin/mise" $"($source)/mise"
+      ^docker rm $container
+      ^melange build $"($out)/mise.melange.yaml" ...$melange --arch $arch.melange --source-dir $source
     }
-    ^melange build image/packslip.melange.yaml ...$melange --arch "x86_64,aarch64" --empty-workspace
     ^apko build $"($out)/wolfi.apko.yaml" wolfi:checked $"($out)/wolfi.tar" --cache-dir $"($out)/apk-cache" --sbom=false
     ^apko build image/apko.yaml patchula:smoke $"($out)/image.tar" --cache-dir $"($out)/apk-cache" --offline --ignore-signatures --build-repository-append $"@local ($out)/packages" --vcs=false --sbom-path $"($out)/sbom" ...$annotations
   }

@@ -8,7 +8,7 @@ description: "The environment variables patchula reads, the commands that use th
 | `PATCHULA_LOG` | all | log level: `error`, `warn` (the CLI default), `info` (the server default), `debug` or `trace`; `-vv` means `debug` |
 | `PATCHULA_RECHECK` | `run`, server | `now` or `next-run`: when a ticked checkbox says it takes effect |
 | `PATCHULA_SETTINGS` | `lookup`, `run`, `apply`, `tui`, server | the operator [settings](/reference/settings/) file |
-| `PATCHULA_TOOLS_DIR` | `run`, `tools`, server | the tool store, holding the lockfile tools, the pinned mise that lists `mise` tools, and the mise packslip installs when there is none on `PATH`; default `tools/` in the cache directory |
+| `PATCHULA_TOOLS_DIR` | `run`, `tools`, server | the tool store, holding the lockfile tools; default `tools/` in the cache directory |
 | `XDG_CACHE_HOME` | local commands, server | the user cache directory on Linux and other non-macOS systems, holding `patchula/` (the server's default is `patchula/server`); default `~/.cache`. macOS uses `~/Library/Caches` |
 | `PATCHULA_SERVER` | `remote` | the [server](/server/remote/) URL for `patchula remote` without `--server` |
 | `XDG_CONFIG_HOME` | `lookup`, `run`, `apply`, `tui`, `remote`, `completion` | where the default operator settings (`patchula/settings.pkl`), the server sign-ins (`patchula/servers.json`), remembered repository servers (`patchula/remotes.json`) and installed fish, elvish, nu and PowerShell completions live; default `~/.config` (nu completions on macOS default to `~/Library/Application Support`) |

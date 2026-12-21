@@ -9,9 +9,9 @@ name: Release
 # version alone), and publishes a GitHub prerelease whose notes list its
 # commits. A pull request that changes the image or this workflow builds and
 # checks the Linux archives and the image, with read-only permissions, and
-# publishes nothing, as does one that changes how the server installs its
-# mise or migrates its cache, which the image smoke test runs as Docker and
-# Kubernetes run the server and as an upgrade from the latest release.
+# publishes nothing, as does one that moves the image's mise or changes how
+# the server migrates its cache, which the image smoke test runs as Docker
+# and Kubernetes run the server and as an upgrade from the latest release.
 on:
   push:
     tags: ["v*"]
@@ -21,10 +21,12 @@ on:
       - mise-tasks/image/**
       - mise-tasks/release/smoke
       - .github/workflows/release.yml
-      # What the image smoke test's server shapes and upgrade exercise: how
-      # the server installs its mise, and the cache it migrates.
-      - crates/tools/src/lockfiles/tools.rs
+      # What the image smoke test's server shapes and upgrade exercise: the
+      # mise the image copies at the pinned version, how the server finds it,
+      # and the cache it migrates.
       - crates/tools/src/lockfiles/defaults.toml
+      - crates/mise-run/src/lib.rs
+      - crates/server/src/runtime.rs
       - crates/cache/src/migrations/**
 
 permissions:
@@ -164,8 +166,8 @@ jobs:
         with:
           platforms: arm64
       - run: mise run image:build
-      # The first start installs mise through GitHub's API, which a token keeps
-      # within its limits on a shared runner.
+      # The previous release's first start installs mise through GitHub's API,
+      # which a token keeps within its limits on a shared runner.
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: mise run image:smoke

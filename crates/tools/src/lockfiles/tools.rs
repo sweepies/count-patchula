@@ -30,198 +30,6 @@ pub(super) const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::fro
 const MISE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(INSTALL_TIMEOUT.as_secs() * 2);
 
-/// Where packslip installs the pinned mise in the store, one directory per
-/// version, when the host has no mise of its own.
-const STORE_MISE: &str = "patchula-mise";
-/// Tokens packslip reads for GitHub's API.
-const GITHUB_TOKENS: [&str; 2] = ["GITHUB_TOKEN", "GH_TOKEN"];
-/// The signer fingerprint mise publishes for its packslip releases.
-const MISE_SIGNER: &str = "ps1_nlhmwtfeufglxv5myvwvronk7a";
-
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|file| file.is_file())
-    })
-}
-
-fn store_mise(tools: &Path) -> Option<PathBuf> {
-    let mise = tools
-        .join(STORE_MISE)
-        .join(default_version("mise").ok()?)
-        .join("bin/mise");
-    mise.is_file().then_some(mise)
-}
-
-/// packslip installs only beneath directories no one but their owner (the
-/// installing user or root) can write, unless they carry the sticky bit. A
-/// volume provisioned with a world-writable root, as Kubernetes local
-/// volumes often are, fails that, so each directory above `dir` that `uid`,
-/// the Count's own user, owns loses group and world write. One another user
-/// owns, such as a volume root a storage driver creates for root and fsGroup
-/// makes group-writable, cannot be changed: the error names it and the fix.
-#[cfg(unix)]
-pub(super) fn tighten_ancestors(dir: &Path, uid: u32) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
-    for ancestor in dir.ancestors() {
-        let meta = std::fs::metadata(ancestor)
-            .map_err(|error| format!("{}: {error}", ancestor.display()))?;
-        let mode = meta.mode();
-        if mode & 0o022 == 0 || mode & 0o1000 != 0 {
-            continue;
-        }
-        if meta.uid() != uid {
-            return Err(format!(
-                "{} is owned by uid {} and others can write it, so packslip will not install mise beneath it; give it to the server's user (uid {uid}), for example with `chown {uid}` in an initContainer, or remove its group and world write",
-                ancestor.display(),
-                meta.uid()
-            ));
-        }
-        std::fs::set_permissions(ancestor, std::fs::Permissions::from_mode(mode & 0o7755))
-            .map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        tracing::info!(
-            directory = %ancestor.display(),
-            "removed group and world write so packslip installs mise beneath it"
-        );
-    }
-    Ok(())
-}
-
-/// Make sure a host without mise has the pinned one: with packslip on PATH,
-/// install mise into the tool store, verified against mise's signer. Returns
-/// the mise lockfile tools will run with, or `None` when there is no mise and
-/// no packslip to install it.
-pub async fn bootstrap_mise(tools: &Path) -> Result<Option<PathBuf>, String> {
-    if let Some(mise) = on_path("mise") {
-        return Ok(Some(mise));
-    }
-    let Some(packslip) = on_path("packslip") else {
-        return Ok(store_mise(tools));
-    };
-    install_mise(&SystemExecutor, &packslip, tools)
-        .await
-        .map(Some)
-}
-
-pub(super) async fn install_mise(
-    executor: &dyn Executor,
-    packslip: &Path,
-    tools: &Path,
-) -> Result<PathBuf, String> {
-    // Replicas sharing a volume, or a server beside `patchula tools install`,
-    // may bootstrap at once: whoever waited finds the finished install.
-    let _store = lock_store(tools, true).await?;
-    if let Some(mise) = store_mise(tools) {
-        return Ok(mise);
-    }
-    let version = default_version("mise")?;
-    let root = tools.join(STORE_MISE);
-    let install = root.join(version);
-    // packslip refuses to replace a tree a failed attempt left unmarked.
-    if install.exists() {
-        std::fs::remove_dir_all(&install).map_err(|e| e.to_string())?;
-    }
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    // packslip keeps its download cache and trust state under HOME and its
-    // temporary files under TMPDIR; the pin is passed on every install, so
-    // neither needs to outlive it. Both live in the store rather than the
-    // system temporary directory, which packslip refuses whenever others can
-    // write it without the sticky bit, as a Kubernetes emptyDir with an
-    // fsGroup allows.
-    let mut scratch = tempfile::Builder::new();
-    scratch.prefix(".packslip-");
-    // Private whatever the umask: packslip refuses a HOME others can write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        scratch.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let home = scratch.tempdir_in(&root).map_err(|e| e.to_string())?;
-    let temp = home.path().join("tmp");
-    std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let uid = std::fs::metadata(home.path())
-            .map_err(|e| e.to_string())?
-            .uid();
-        tighten_ancestors(&root, uid)?;
-    }
-    let spec = patchula_process::CommandSpec {
-        program: packslip.into(),
-        args: vec![
-            "install".into(),
-            "github.com/jdx/mise".into(),
-            "--version".into(),
-            version.into(),
-            "--pin".into(),
-            MISE_SIGNER.into(),
-            "--install-dir".into(),
-            install.to_string_lossy().into_owned(),
-            "--bin-dir".into(),
-            root.join("bin").to_string_lossy().into_owned(),
-        ],
-        cwd: home.path().into(),
-        // A token only raises GitHub's limit for anonymous API requests, which
-        // hosts behind a shared address can run out of.
-        env: [
-            ("PATH", Some("/usr/local/bin:/usr/bin:/bin".into())),
-            ("HOME", Some(home.path().as_os_str().into())),
-            ("TMPDIR", Some(temp.as_os_str().into())),
-            ("NO_COLOR", Some("1".into())),
-        ]
-        .into_iter()
-        .chain(GITHUB_TOKENS.map(|key| (key, std::env::var_os(key))))
-        .filter_map(|(key, value)| Some((key.into(), value?)))
-        .collect(),
-        secrets: GITHUB_TOKENS
-            .iter()
-            .filter_map(|key| std::env::var(key).ok())
-            .collect(),
-        timeout: INSTALL_TIMEOUT,
-        output_limit: super::process::OUTPUT_LIMIT,
-        complete_output: false,
-    };
-    executor.run(spec).await.map_err(|e| {
-        format!(
-            "packslip could not install mise {version}: {}",
-            plain(&e.to_string())
-        )
-    })?;
-    let mise = store_mise(tools)
-        .ok_or_else(|| format!("packslip installed mise {version} without bin/mise"))?;
-    drop(home);
-    // Only the pinned version is ever started, so earlier ones are removed,
-    // with any scratch an interrupted install left.
-    for entry in std::fs::read_dir(&root)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if entry.path().is_dir() && entry.file_name() != "bin" && entry.file_name() != *version {
-            std::fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(mise)
-}
-
-/// packslip's error report on one line, without its colours or the source
-/// location after it.
-fn plain(error: &str) -> String {
-    let mut text = String::new();
-    let mut chars = error.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            chars.by_ref().find(char::is_ascii_alphabetic);
-        } else {
-            text.push(c);
-        }
-    }
-    let report = text.split("Location:").next().unwrap_or_default();
-    report.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// `PATCHULA_TOOLS_DIR`, or `tools/` beside the worktrees in the cache directory.
 pub fn tools_dir(workspace: &Path) -> PathBuf {
     std::env::var_os("PATCHULA_TOOLS_DIR")
@@ -489,15 +297,12 @@ impl Runner {
     /// Uninstall versions never recorded. An install cut short (a timeout, a
     /// crash) can leave a directory mise treats as installed but that holds
     /// no binaries; only a `mise install` that finished proves it complete.
-    /// Rust goes through rustup, and the pinned mise package is also what
-    /// version lookups run, which install it without recording a use, so
-    /// neither is ever uninstalled here.
+    /// Rust goes through rustup, so it is never uninstalled here.
     pub(super) async fn clear_unproven(&self, tools: &[(String, String)]) {
         let usage = read_usage(&self.mise_data);
         for (tool, version) in tools {
             let spec = format!("{tool}@{version}");
             if tool != "rust"
-                && tool != patchula_mise_run::PACKAGE
                 && !usage.contains_key(&spec)
                 && let Err(error) = self.mise(vec!["uninstall".into(), spec]).await
                 && !error.contains("is not installed")
@@ -540,13 +345,6 @@ impl Runner {
     pub fn tools(&self) -> &Path {
         &self.mise_data
     }
-    /// Find the mise every tool runs through, installing the pinned one
-    /// when the host has none. Called before any store lock is taken, since
-    /// the install takes the store exclusively; a failed install fails
-    /// this call, and the next one tries again.
-    pub(super) async fn ready_mise(&self) -> Result<(), String> {
-        self.mise.path().await.map(drop)
-    }
     async fn mise(&self, args: Vec<String>) -> Result<(), String> {
         let driver = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut spec = self.command(driver.path()).await?;
@@ -574,7 +372,6 @@ impl Runner {
     /// holding their install locks and the store exclusively throughout,
     /// in the order `hold_installed` takes them.
     pub async fn prewarm(&self) -> Result<Vec<String>, String> {
-        self.ready_mise().await?;
         let tools = defaults()?;
         let _installing = lock_installs(&self.mise_data, &tools).await?;
         let _store = lock_store(&self.mise_data, true).await?;
@@ -590,7 +387,6 @@ impl Runner {
     /// Uninstall tool versions no run has used for `days`; pinned defaults stay.
     /// The nix store holds only fetched flake inputs and is emptied every time.
     pub async fn prune(&self, days: i64) -> Result<Vec<String>, String> {
-        self.ready_mise().await?;
         let cutoff = chrono::Utc::now().timestamp() - days * 86_400;
         let keep: BTreeSet<String> = defaults()?
             .iter()

@@ -1,14 +1,21 @@
-//! The pinned `mise` runner, used by catalog lookup and lockfile updates.
+//! The `mise` runner, used by catalog lookup and lockfile updates.
 //! Tool versions come from `mise ls-remote --json` run in a sandbox.
 #![forbid(unsafe_code)]
-mod binary;
 mod lookup;
 mod sandbox;
 mod targets;
 
-pub use binary::{Binary, Locate};
-pub use lookup::{Bootstrap, Lookup, PACKAGE, Query, Release, ToolInfo, bootstrap};
+pub use lookup::{Lookup, Query, Release, ToolInfo, lookup_args};
 pub use sandbox::sandbox_env;
+
+/// The mise on `PATH`, which lookups and lockfile tools start.
+pub fn on_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("mise"))
+            .find(|file| file.is_file())
+    })
+}
 
 /// Refuses a tool argument the Count does not hand mise: a name or options
 /// the policy refuses, or options that point mise at a cloud instance-metadata

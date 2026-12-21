@@ -8,7 +8,8 @@ Start with the [command and version](/guide/lockfiles/) for the lockfile. For a 
 ## The tool store
 
 Persist `PATCHULA_TOOLS_DIR` or the default `tools/` under the cache
-directory. On first use, mise on `PATH` bootstraps the Count's pinned mise.
+directory. Every tool runs through the mise on `PATH`, which the server
+image ships at the Count's pinned version.
 The Count records each installation and refreshes its timestamp after
 successful runs. Failed runs keep installed tools. An interrupted install
 without a record is rebuilt after a 30-minute allowance.

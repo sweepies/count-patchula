@@ -11,7 +11,7 @@
 //! mise runs offline, without global or system configuration, plugin
 //! backends or installs. Where mise writes a configuration's lock is
 //! checked too, with `http:` tools served from a loopback server.
-use super::real_mise_download_store::{Artifact, ensure_mise};
+use super::real_mise_download_store::Artifact;
 use super::real_mise_relock::Pinned;
 use super::*;
 use std::process::Command;
@@ -298,29 +298,9 @@ fn layouts() -> Vec<Layout> {
     out
 }
 
-/// The pinned mise's executable, from the developer's store.
-fn pinned_mise() -> PathBuf {
-    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        let spec = ensure_mise();
-        let output = Command::new("mise")
-            .args([
-                "--no-config",
-                "exec",
-                &spec,
-                "--",
-                "sh",
-                "-c",
-                "command -v mise",
-            ])
-            .env("MISE_DATA_DIR", mise_store())
-            .env("MISE_EXEC_AUTO_INSTALL", "false")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
-    })
-    .clone()
+/// The mise on `PATH`, which the runner starts.
+fn path_mise() -> PathBuf {
+    patchula_mise_run::on_path().expect("mise on PATH")
 }
 
 /// Run the pinned mise in `dir` alone: no global or system configuration,
@@ -347,7 +327,7 @@ fn real_mise_at(
     args: &[&str],
 ) -> String {
     std::fs::create_dir_all(scratch).unwrap();
-    let mut command = Command::new(pinned_mise());
+    let mut command = Command::new(path_mise());
     command
         .arg("--cd")
         .arg(cd)
@@ -1091,7 +1071,6 @@ async fn check_placement(name: &str) {
         .into_iter()
         .find(|layout| layout.name == name)
         .unwrap_or_else(|| panic!("no placement {name}"));
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
     let temp = tempfile::tempdir().unwrap();
@@ -1330,7 +1309,6 @@ fn real_mise_layouts_task_template_tools_follow_the_tasks_extending_them() {
 /// declaration over an included one of the same tool.
 #[tokio::test]
 async fn real_mise_layouts_maintain_a_lock_with_an_included_files_tools() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
     let tool = |name: &str, version: &str| {
@@ -1417,7 +1395,6 @@ async fn real_mise_layouts_lock_an_environment_configuration_in_its_own_lock() {
 /// own tool and `[env]`, stays out of it.
 #[tokio::test]
 async fn real_mise_layouts_maintain_a_lock_beside_a_listed_tool_list() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
     let list = format!(
@@ -1490,7 +1467,6 @@ async fn real_mise_layouts_maintain_a_lock_beside_a_listed_tool_list() {
 /// while `mise.lock` keeps the base configuration's.
 #[tokio::test]
 async fn real_mise_layouts_maintain_an_environment_lock() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo-1.0.0.tar.gz", server.addr);
     let tool =
@@ -1630,7 +1606,6 @@ async fn maintain_with(
     cd: &str,
     committed: impl Fn(&str) -> String,
 ) {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let files: Vec<(String, String)> = files
@@ -2017,7 +1992,6 @@ impl Executor for Operator {
 /// one. Each here is one mise cannot parse, so reading it fails the run.
 #[tokio::test]
 async fn real_mise_layouts_read_no_configuration_around_the_lock_job() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let files = vec![(
@@ -2077,7 +2051,7 @@ fn lock_in(dir: &Path, scratch: &Path, env: &[(&str, &str)], args: &[&str]) {
     std::fs::create_dir_all(scratch).unwrap();
     let empty = scratch.join("none.toml");
     std::fs::write(&empty, "").unwrap();
-    let mut command = Command::new(pinned_mise());
+    let mut command = Command::new(path_mise());
     command
         .arg("--cd")
         .arg(dir)
@@ -2106,7 +2080,6 @@ fn lock_in(dir: &Path, scratch: &Path, env: &[(&str, &str)], args: &[&str]) {
 /// layout, trusted, shows the file would run.
 #[tokio::test]
 async fn real_mise_layouts_follow_no_include_out_of_the_tree() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let temp = tempfile::tempdir().unwrap();
@@ -2241,7 +2214,6 @@ async fn real_mise_layouts_lock_the_platforms_lockfile_platforms_names() {
 /// update before mise starts, so neither is ever read.
 #[tokio::test]
 async fn real_mise_layouts_refuse_a_sidecar_holding_more_than_mise_writes() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let temp = tempfile::tempdir().unwrap();
@@ -2314,7 +2286,6 @@ async fn real_mise_layouts_refuse_a_sidecar_holding_more_than_mise_writes() {
 /// shows it would.
 #[tokio::test]
 async fn real_mise_layouts_follow_no_include_into_a_sidecar() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let temp = tempfile::tempdir().unwrap();
@@ -2395,7 +2366,6 @@ async fn real_mise_layouts_follow_no_include_into_a_sidecar() {
 /// one, so the tool is not relocked, and nothing runs.
 #[tokio::test]
 async fn real_mise_layouts_render_no_escaped_template() {
-    ensure_mise();
     let temp = tempfile::tempdir().unwrap();
     let marker = temp.path().join("ran");
     let manifest = format!(
@@ -2467,7 +2437,6 @@ async fn real_mise_layouts_include_a_task_file_above_a_nested_configuration() {
 /// tools as `mise lock` writes them, and keeps the list as committed.
 #[tokio::test]
 async fn real_mise_layouts_hand_mise_no_tool_stubs() {
-    ensure_mise();
     let server = Artifact::start();
     let url = format!("http://{}/demo.tar.gz", server.addr);
     let temp = tempfile::tempdir().unwrap();

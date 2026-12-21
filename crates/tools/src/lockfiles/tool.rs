@@ -9,10 +9,8 @@ use super::*;
 pub(super) enum Install {
     /// Every `tools` entry installs as `name@version` from `defaults.toml`.
     Plain,
-    /// The pinned mise itself, installed as `patchula_mise_run::PACKAGE` so
-    /// `mise exec` can run it.
-    Mise,
-    /// Nothing installs through mise: Rust runs through rustup.
+    /// Nothing installs through mise: Rust runs through rustup, and `mise
+    /// lock` through the mise on `PATH` itself.
     None,
     /// PHP and Composer install through mise's http backend, not the
     /// registry's `php`/`composer` tools.
@@ -33,7 +31,7 @@ pub(super) enum Run {
     /// Through rustup: the named tool's pin is the toolchain,
     /// `rustup run <version> bin`, with the run's own Cargo home.
     Rustup(&'static str),
-    /// The pinned mise itself, with the project configuration the outer
+    /// The mise on `PATH` itself, with the project configuration the outer
     /// `--no-config` turns off: `env -u MISE_NO_CONFIG mise args`. Like
     /// every mise of the Count, it runs no plugin backend
     /// (`patchula_mise_run::sandbox_env`).
@@ -108,12 +106,6 @@ impl Tool {
                 .map(|version| vec![(tool.to_string(), version.to_string())])
                 .unwrap_or_default(),
             Install::None => Vec::new(),
-            Install::Mise => match defaults["tools"]["mise"].as_str() {
-                Some(version) => {
-                    vec![(patchula_mise_run::PACKAGE.to_string(), version.to_string())]
-                }
-                None => Vec::new(),
-            },
             // The prebuilt static PHP and Composer's own download.
             Install::Php => match (
                 defaults["tools"]["php"].as_str(),

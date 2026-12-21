@@ -10,7 +10,7 @@ pub(super) use scratch::idiomatic_file;
 pub(super) static DESCRIPTOR: Tool = Tool {
     steers: &[],
     tools: &[],
-    install: Install::Mise,
+    install: Install::None,
     proof: Proof::None,
     run: Run::Mise,
     output: Output::Default,
@@ -1089,10 +1089,7 @@ impl Runner {
             driver,
             Invocation {
                 descriptor: &DESCRIPTOR,
-                tools: vec![(
-                    patchula_mise_run::PACKAGE.into(),
-                    default_version("mise")?.into(),
-                )],
+                tools: Vec::new(),
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: run_env,
