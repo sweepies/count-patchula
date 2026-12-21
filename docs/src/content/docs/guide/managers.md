@@ -2,7 +2,7 @@
 title: "Managers"
 description: "Every package manager Count Patchula supports, the files each one reads, and the lockfiles it regenerates."
 ---
-Managers recognise dependency files and edit version declarations. For a walkthrough, [choose your ecosystem](/ecosystems/overview/).
+Managers recognize dependency files and edit version declarations. For a walkthrough, [choose your ecosystem](/ecosystems/overview/).
 All are enabled by default. Set [`managers`](/guide/configuration/#choosing-files-and-managers)
 to replace the list, `files` to add patterns or `exclude` to omit paths.
 
@@ -11,7 +11,7 @@ comments and surrounding formatting. He quotes new YAML values when
 necessary to keep their meaning. For example, `tag: 1.9` can become
 `tag: "1.10"` so the tag survives a YAML round trip.
 
-| Manager | Files | Lockfile behaviour |
+| Manager | Files | Lockfile behavior |
 |---|---|---|
 | <span id="javascript">[`npm`](/ecosystems/javascript/)</span> | `package.json`, `pnpm-workspace.yaml` and `.yarnrc.yml` catalogs, `.nvmrc`, `.node-version`, `.npmrc` registries | `package-lock.json`, `npm-shrinkwrap.json`, `aube-lock.yaml`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | [`bun`](/ecosystems/javascript/) | `package.json` when `npm` is off | `bun.lock` |

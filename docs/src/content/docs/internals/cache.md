@@ -57,7 +57,7 @@ coordinated across processes.
 
 ## HTTP entries
 
-Keys normalise method case, the URL (authority, default port, path, fragment)
+Keys normalize method case, the URL (authority, default port, path, fragment)
 and header names. Query order is kept, because repeated parameters can be
 order-sensitive. Callers choose the vary-relevant headers; for authenticated
 data they include a digest of the credential namespace, never a raw token.
@@ -283,7 +283,7 @@ unique `.corrupt-<timestamp>` name, warns through tracing and rebuilds.
 Corruption during an operation rebuilds and retries it once. If that fails, the
 cache warns and falls back to memory so the batch keeps running. Permission,
 busy and future-schema errors are not treated as corruption. The application
-must initialise tracing for the warnings to show.
+must initialize tracing for the warnings to show.
 
 ## Host limits
 
@@ -301,7 +301,7 @@ must initialise tracing for the warnings to show.
   to an origin with no open connection opens one connection, not one per
   request (see [Transport](/internals/github-client/#transport)).
 - A registry 429 sets a cooldown for that host and is retried at most three
-  times, honouring `Retry-After` or backing off 1, 2 and 4 seconds. Waits over
+  times, honoring `Retry-After` or backing off 1, 2 and 4 seconds. Waits over
   60 seconds and exhausted retries fail, and queued callers wait out the
   cooldown. Docker Hub pull-quota errors on manifest GETs are returned at once
   and hold back manifest GETs for the quota window (six hours when Docker Hub
@@ -431,7 +431,7 @@ HEADs always go to Docker Hub.
 A successful branch and PR reconciliation stores a `verified-write-receipts`
 state entry per repository and branch prefix: the commit and tree OIDs, the
 base, the planned update,
-the canonical PR state (a line-ending-normalised body hash, labels and the
+the canonical PR state (a line-ending-normalized body hash, labels and the
 auto-merge flag) and the commit's tree at the plan's paths (each path's blob
 and mode, or its absence, and whether those are every path where the tree
 differs from the base the commit records), never credentials. A plan held for `prs.concurrent`, which

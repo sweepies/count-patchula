@@ -16,7 +16,7 @@ prove replay never reaches the network.
 JSON cassettes live under `fixtures/`, one per scenario, with a schema version,
 provenance, requests and responses. Bodies are parsed JSON, so they diff well
 and ignore key order, or UTF-8 text; binary and streaming bodies fail.
-Requests match on the method, sanitised URL, selected headers and the complete
+Requests match on the method, sanitized URL, selected headers and the complete
 body, including GraphQL query and variables. The matched headers are
 `Accept`, `Content-Type`, `If-None-Match`, `If-Modified-Since` and
 `X-GitHub-Api-Version`. Repeated identical
@@ -40,7 +40,7 @@ mise run test
 ```
 
 Every real cassette must say it was recorded by patchula, with the endpoint
-URLs. Simulated rate-limit and transport responses are labelled as such.
+URLs. Simulated rate-limit and transport responses are labeled as such.
 Never import another bot's fixtures, including Renovate's.
 
 ## Redaction
@@ -83,7 +83,7 @@ discovery listings) share one in-memory fake,
 `patchula_testkit::github::FakeGitHub`, instead of per-test transport
 scripts. The fake answers the REST and GraphQL routes the client calls,
 applies writes to its state, and scripts faults through `on(Matcher)`.
-Its pulls listing honours `state`, `sort=created`, `direction`,
+Its pulls listing honors `state`, `sort=created`, `direction`,
 `per_page` and `page` with GitHub's documented defaults and panics on
 parameters it does not model, and `repository.pullRequests` resolves
 `headRefName`/`states`/`orderBy` filtering with `first`/`after` paging.

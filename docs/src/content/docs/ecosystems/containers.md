@@ -49,7 +49,7 @@ can need CRDs the old bundle doesn't have. So the bundle moves as one piece:
   [image rebuild advisory](/guide/security/#container-image-rebuilds)), the
   Count reads which controller releases the newest Flux release ships, from
   its manifests in `fluxcd/flux2`. If it ships that controller at or past the
-  fixing release, the Flux update is a security update, labelled and under
+  fixing release, the Flux update is a security update, labeled and under
   `security.apply` rather than the routine wait. A controller is often
   released before the Flux release that bundles it; until then the fix stays
   listed with the controller and the Flux update stays routine.
@@ -126,7 +126,7 @@ full read. A lookup with an
 Authenticated pulls, Docker Hub's included, use a [private
 registry](/guide/private-registries/) entry. When Docker Hub's pull quota runs out,
 manifest reads wait out its window; tag lists and HEAD requests carry on. A
-429 shares a cooldown across the host and retries at most three times, honouring `Retry-After`. If the wait is too long,
+429 shares a cooldown across the host and retries at most three times, honoring `Retry-After`. If the wait is too long,
 the last cached response is used and marked stale in the report; a cold miss is
 still an error.
 

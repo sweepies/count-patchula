@@ -65,7 +65,7 @@ has no committed lockfile for the declaration, he updates the manifest alone.
 ### File discovery
 
 The `mise` manager reads strings, arrays and version tables. In addition to
-the examples above, it recognises `config.toml` under `mise/`, `.mise/` and
+the examples above, it recognizes `config.toml` under `mise/`, `.mise/` and
 `.config/mise/`, plus `.config/mise/mise.toml`. In each of those directories,
 `conf.d/` can contain non-hidden TOML files or a non-hidden folder with its
 own `mise.toml`. Fragments share the lockfile in the directory containing
@@ -75,10 +75,10 @@ Files with `.local.` in their names are checkout-specific and skipped for update
 Use [`files`](/guide/configuration/#choosing-files-and-managers) to add a
 tool list or `exclude` to remove paths. A custom TOML file that mise never
 loads and no configuration includes is a standalone list. It can use a
-neighbouring `mise.lock` unless a configuration already owns that lock.
+neighboring `mise.lock` unless a configuration already owns that lock.
 Project registry settings normally don't govern standalone lists. A
 `.miserc.toml` can change discovery. If you override filenames in your shell,
-use a recognised configuration name in the repository so the Count can find it.
+use a recognized configuration name in the repository so the Count can find it.
 
 ### Shared monorepo locks
 

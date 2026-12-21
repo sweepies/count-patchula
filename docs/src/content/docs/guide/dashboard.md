@@ -3,7 +3,7 @@ title: "Dependency dashboard"
 description: "The dependency dashboard issue: what it lists, the checkboxes that act on updates, and how to turn it off."
 ---
 Open **Count Patchula's dependency dashboard** in your repository's issues
-to see what needs attention. You can rename the issue. The Count recognises
+to see what needs attention. You can rename the issue. The Count recognizes
 his own issue by its author and hidden marker.
 
 If GitHub Issues is disabled, the Count skips the dashboard and reports a
@@ -15,7 +15,7 @@ off, set `prs { dashboard = false }` to silence the warning.
 
 | If you want to… | Look for |
 |---|---|
-| Prioritise fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
+| Prioritize fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
 | Check whether auto-merge is appropriate | [Tooling warnings](/guide/auto-merge/#tooling-warnings) and affected PRs |
 | Investigate missing image evidence | [Image checks](/guide/security/#container-image-rebuilds) and the reason a comparison failed |
 | Spot tools to replace | **Deprecated packages**: each dependency whose source marks the whole package deprecated, such as a [mise tool](/guide/mise/#mise-lookups) its registry renamed, with the file and the source's own message |

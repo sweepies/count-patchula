@@ -9,7 +9,7 @@ for exceptions.
 
 ## Prereleases
 
-The Count recognises prerelease versions (`2.0.0-rc.1`, `3.0rc1`,
+The Count recognizes prerelease versions (`2.0.0-rc.1`, `3.0rc1`,
 `1.5-beta1`) and upstream prerelease flags. For container tags, suffixes
 starting with `-rc`, `-alpha`, `-beta`, `-pre` or `-preview` identify a
 prerelease. The [image variant](/guide/versioning/#docker-tags) stays

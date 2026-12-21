@@ -8,7 +8,7 @@ First [check which registry the project selects](/guide/sources/#package-registr
 The operator [settings](/reference/settings/) hold credentials for private
 registries, keyed by an https URL prefix. Repository configs never name
 credentials: a `patchula.pkl` can point a dependency at any URL, so in the
-server it could otherwise read another organisation's registry. As
+server it could otherwise read another organization's registry. As
 hygiene, a repository that commits a credential anyway is refused
 outright: the repository's report is an error and nothing runs for it.
 Move the credential to the operator's `registries` settings;
@@ -88,7 +88,7 @@ registries {
   a request that sent some: a request without credentials never gains any on
   a redirect. A token issued under an entry stays within that entry's prefix.
 
-A registry entry authorises requests to a matching URL. It doesn't add a
+A registry entry authorizes requests to a matching URL. It doesn't add a
 new package source or enable an unsupported registry type. Check the
 [ecosystem rules](/guide/sources/#package-registries). Lockfile tools receive
 credentials only for entries with `tools = true`. See

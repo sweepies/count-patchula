@@ -112,7 +112,7 @@ and updated the same way. An action can be named by URL there, such as
 `https://code.forgejo.org/actions/setup-forgejo@v3`. A URL on `github.com` is
 looked up as GitHub tags; a URL on a Gitea or Forgejo host is looked up as
 `forge-tags` on that host, and the Count keeps the URL when he rewrites the
-ref. Hosts are recognised by name: `codeberg.org`, `gitea.com`, and hosts
+ref. Hosts are recognized by name: `codeberg.org`, `gitea.com`, and hosts
 with a `gitea` or `forgejo` label such as `code.forgejo.org` or
 `git.forgejo.example.com`. Actions on other hosts are skipped.
 

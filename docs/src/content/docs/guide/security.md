@@ -93,7 +93,7 @@ stay unrated.
 
 Severity orders the dashboard's vulnerabilities, most severe first, and shows
 in PR tables, the dashboard, the report and the terminal. It doesn't change
-which updates are proposed or labelled `security`.
+which updates are proposed or labeled `security`.
 
 The terminal lists each advisory once per package and version, with the
 manifests that declare that version (named up to two, counted past that), so
@@ -151,7 +151,7 @@ Linux or Amazon Linux, are not checked yet and are listed as not covered.
 ### Read an image comparison
 
 The PR shows fixed and introduced advisories, package versions and
-platforms. A removed package appears as "removed". The summary prioritises
+platforms. A removed package appears as "removed". The summary prioritizes
 distribution notices such as DSA, DLA or USN over individual CVE tracker
 entries, then newer IDs. This ordering approximates importance because the
 OSV batch result lacks severity.
@@ -190,7 +190,7 @@ and check mutable attestation tags. Referrer listings use
 `http.registryFreshnessSecs` (one hour by default). Missing digests,
 referrer endpoints and attestation tags are retried after a day.
 
-The Count fetches details for up to five prioritised fixes and five
+The Count fetches details for up to five prioritized fixes and five
 introduced advisories. If all the fixes have been withdrawn he continues
 until he confirms one or exhausts the list.
 

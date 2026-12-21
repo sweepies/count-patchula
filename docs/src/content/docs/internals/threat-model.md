@@ -151,7 +151,7 @@ On top of that, each tool keeps the rule like this:
   whose version files hold one version and nothing else. mise reads no
   configuration above the copy (`MISE_CEILING_PATHS`), and its global and
   system configuration are empty files. The copy is the boundary. Safe mode
-  (`MISE_SAFE=1`) is defence in depth on top of it, always: no run trusts the
+  (`MISE_SAFE=1`) is defense in depth on top of it, always: no run trusts the
   copy. The copy holds no `[env]` and no settings, so mise resolves each tool
   from the source its name picks, and gets no operator credentials; a tool
   whose lookup failed because the project's configuration may move it is left

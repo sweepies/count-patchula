@@ -18,7 +18,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | Release-age wait | 24 hours by default ([`waitHours`](/guide/lookup-policy/#the-release-age-wait)) | `cooldown` |
 | Lockfile maintenance | [`lockfiles { refresh = true }`](/guide/lockfile-maintenance/) | None |
 | Digest pins | Actions and images pinned by default | Existing pins updated; new ones not added |
-| Licence | MIT | Hosted service; `dependabot-core` is open source |
+| License | MIT | Hosted service; `dependabot-core` is open source |
 
 ## Where Count Patchula fits better
 

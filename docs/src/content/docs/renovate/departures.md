@@ -1,11 +1,11 @@
 ---
 title: "Departures from Renovate"
-description: "Where Count Patchula differs from Renovate in ways a Renovate user would trip over: config, defaults, missing features and PR behaviour."
+description: "Where Count Patchula differs from Renovate in ways a Renovate user would trip over: config, defaults, missing features and PR behavior."
 ---
 The Count is an independent project, not a Renovate clone, and he does many
 things his own way. This page lists only the differences a Renovate user is
 likely to trip over: defaults that differ, features they would expect that are
-missing, and behaviour that changes their pull requests. The
+missing, and behavior that changes their pull requests. The
 [compatibility matrix](/renovate/compatibility/) maps managers and options, and
 [migrating a config](/renovate/migrating/) translates a `renovate.json`.
 
@@ -97,7 +97,7 @@ See [Pkl](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-depend
 
 - **Renovate:** `hostRules` in the repository config, with secrets encrypted for the app or passed in by the self-hosted runner
 - **The Count:** Uses [`registries`](/guide/private-registries/) in the operator settings file, keyed by URL prefix, with secrets from environment variables or files. A repository config cannot name a credential or a host to send one to. Repositories that commit explicit credential settings are refused outright (no lookups, no branches): auth keys in `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `composer.json`, `nuget.config`, `poetry.toml`, `pyproject.toml` or `.cargo/config`, or a user **and** password in a field that names a registry URL. Credentials cover registry reads, version lookups and image manifest and SBOM reads for sources that take a registry URL. Lockfile tools get an entry's credentials only when `tools = true` is set, and any repository given them can fetch through them by naming that registry
-- **Why:** One server serves many organisations, and a repository config can point a dependency at any URL
+- **Why:** One server serves many organizations, and a repository config can point a dependency at any URL
 
 ### Packages come from their lockfile {#lockfile-registries}
 
@@ -286,7 +286,7 @@ See [reference data](/guide/configuration/#reference-data).
 ### Advisories from OSV.dev {#advisories}
 
 - **Renovate:** `vulnerabilityAlerts` reads the repository's Dependabot alerts and opens separate alert PRs
-- **The Count:** OSV.dev only, on by default; updates that fix an advisory are marked and labelled, with no separate alert PRs
+- **The Count:** OSV.dev only, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
 - **Why:** Works without Dependabot or the App's `vulnerability_alerts` permission, and fits one batched query per run
 
 See [security advisories](/guide/security/).

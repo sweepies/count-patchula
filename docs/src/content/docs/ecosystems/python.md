@@ -12,7 +12,7 @@ The `pyproject` manager edits the version specifier in `pyproject.toml`. It read
 | `[tool.uv]` | Development, constraint and override dependencies |
 | `[tool.poetry]` | Dependencies and groups |
 
-Package names follow PEP 503 normalisation. URL requirements, unversioned names and Poetry Git or path dependencies are skipped.
+Package names follow PEP 503 normalization. URL requirements, unversioned names and Poetry Git or path dependencies are skipped.
 
 ## Try a change
 

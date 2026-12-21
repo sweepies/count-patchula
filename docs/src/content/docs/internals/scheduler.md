@@ -173,7 +173,7 @@ proposals never name such a release.
 ## Publish events
 
 GitHub sends `registry_package` to the App, and `package` to a repository
-or organisation webhook, when a package version is published or updated.
+or organization webhook, when a package version is published or updated.
 The server acts on a container version that carries a tag, and names the
 image as a dependency does: `ghcr.io/<owner>/<package>`, in lower case. A
 version with no tag (one platform's manifest of an image index) moves

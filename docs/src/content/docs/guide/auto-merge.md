@@ -26,7 +26,7 @@ When the repository allows it, the Count turns on GitHub's own auto-merge for
 the PR, using squash, merge or rebase (in that order of preference, among the
 methods the repository allows), pinned to the exact head commit. GitHub then
 merges once its required checks pass. A permission failure stays an error; it
-is never taken as licence to merge some other way.
+is never taken as license to merge some other way.
 
 GitHub offers auto-merge only on a PR that cannot be merged yet. In a
 repository where no required check or review stands in the way, a PR is

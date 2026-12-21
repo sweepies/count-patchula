@@ -14,7 +14,7 @@ client never reads the environment; the CLI and server supply the credentials.
 
 `app::App` holds a GitHub App's ID and private key. It signs RS256 JWTs,
 backdated 60 seconds and valid for ten minutes, and uses them to look up a
-repository's or organisation's installation, list installations and read the
+repository's or organization's installation, list installations and read the
 App's bot login, client ID and webhook URL, and to list the App's webhook
 deliveries (`App::hook_deliveries`, one entry per attempt, read back to a
 given time) and ask for one to be redelivered (`App::redeliver`). `App::installation` returns
@@ -150,7 +150,7 @@ if GitHub omits it. `no-store`, `Vary: *` and `Vary: User-Agent` responses are
 not kept. Any other `Vary` names a header the key holds (`Accept`, the API
 version), one the client never sends, `Accept-Encoding` (bodies are stored
 decoded) or authorization, which the key's credential namespace covers: a
-refreshed token is the same installation. So `Vary` never splits the key. Keys include the normalised URL, `Accept`, the API
+refreshed token is the same installation. So `Vary` never splits the key. Keys include the normalized URL, `Accept`, the API
 version and a SHA-256 namespace of the credential's scope (see [token
 scope](#token-scope)), so data is shared only between credentials with the
 same reach; tokens are never stored in keys. Cookies and
@@ -228,7 +228,7 @@ code cannot name them.
 
 The library's default in-flight cap is **4**, shared by REST and GraphQL;
 callers can set `concurrency=1` for serial requests, which GitHub recommends
-to minimise secondary limits. A token run (the CLI) sizes it from the
+to minimize secondary limits. A token run (the CLI) sizes it from the
 `api.github.com` host limit when one is set, and otherwise from the default
 host limit capped at 16 (see [host limits](/internals/cache/#host-limits)).
 No cap guarantees against secondary throttling.
@@ -253,7 +253,7 @@ the answer is the primary limit: the graphql bucket waits until
 `x-ratelimit-reset`, and writes are not throttled. Secondary 403 and 429
 responses (`Retry-After`, documented secondary or abuse messages) and the
 other GraphQL `RATE_LIMITED` answers set a cooldown shared by all tasks.
-`Retry-After` seconds or dates are honoured; otherwise the delay starts at 60
+`Retry-After` seconds or dates are honored; otherwise the delay starts at 60
 seconds and doubles. When a primary reset and `Retry-After` both apply, the
 longer wait wins. By default a request is retried three times, and a requested
 wait over one hour fails rather than retrying early. Ordinary permission errors
@@ -264,7 +264,7 @@ blocks later ones.
 
 `stats()` returns transport attempts, 304s, retries, summed queue and rate
 wait, and the primary limit snapshots. Debug request lines show the method,
-host, sanitised path, status, cache outcome, body bytes, wait and total time,
+host, sanitized path, status, cache outcome, body bytes, wait and total time,
 and the negotiated protocol. reqwest does not expose connection or TLS reuse or
 timings, so those fields say `unavailable` rather than being guessed.
 

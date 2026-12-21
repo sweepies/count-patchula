@@ -30,7 +30,7 @@ patchula config check-settings /etc/patchula/settings.pkl
 
 Empty allowlists allow everything the App can see. The file, and every local
 module it imports, is re-read about once a second, and evaluated again only
-when one of them changed. An invalid edit keeps the last good settings, logs a sanitised
+when one of them changed. An invalid edit keeps the last good settings, logs a sanitized
 error and makes `/readyz` fail until it is fixed; a running batch keeps the
 snapshot it started with. A change to the `http` section takes effect at each
 installation's next batch. Every setting is in the [settings
@@ -55,6 +55,6 @@ are renewed two minutes before they expire, and never touch SQLite. A
 token GitHub refuses with 401, such as one revoked or minted before the
 owner approved new permissions, is dropped and the request sent once more
 with a fresh one. Keep the
-host clock synchronised; JWTs are issued 60 seconds in the past.
+host clock synchronized; JWTs are issued 60 seconds in the past.
 
 See [Monitoring](/server/monitoring/) for readiness checks and saved reports.

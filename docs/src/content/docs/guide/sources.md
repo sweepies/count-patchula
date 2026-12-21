@@ -10,7 +10,7 @@ manager, and rules can select by it.
 | `npm` | package name | the npm registry, full metadata for publication times, dist-tags and deprecations |
 | `crates` | crate name | the crates.io sparse index, or the sparse index of the alternate registry a dependency names, with publication times; yanked releases are skipped |
 | `go` | module path | the Go module proxy (`@v/list`, and `.info` once for each version whose date policy reads and that it has not dated yet) |
-| `pypi` | normalised name | the PyPI JSON API, falling back to the PEP 691 simple API |
+| `pypi` | normalized name | the PyPI JSON API, falling back to the PEP 691 simple API |
 | `docker` | image | registry v2 tags and manifests on Docker Hub, GHCR and other registries |
 | `oci` | `registry/chart` | OCI registry tags for Helm charts |
 | `helm` | `https://repo\|chart` | the repository's `index.yaml` |
@@ -45,7 +45,7 @@ conditional request. Registry responses can also stay fresh for their declared
 lists, OCI tag pages and OCI referrers lists get a one-hour local freshness
 floor, even when they carry an ETag or Last-Modified
 (`http.goFreshnessSecs` and `http.registryFreshnessSecs` in the
-[settings](/reference/settings/); `0` restores upstream behaviour), because those endpoints would otherwise be read on every run.
+[settings](/reference/settings/); `0` restores upstream behavior), because those endpoints would otherwise be read on every run.
 OSV advisory listings get the same: `http.advisoryFreshnessSecs` (one hour by
 default) keeps a version's listed advisories local, so only stale or missing
 queries are posted. A new advisory for a version already in use can go unseen

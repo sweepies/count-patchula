@@ -46,7 +46,7 @@ Configuration errors exit 2; the [CLI reference](/reference/cli/) lists every ex
 
 ## Sharing policy across repositories
 
-Organisation policy is ordinary Pkl composition: one module amends the schema,
+Organization policy is ordinary Pkl composition: one module amends the schema,
 and repositories amend that module.
 
 ```pkl
@@ -73,7 +73,7 @@ means.
 
 A minimal config inherits the [schema defaults](/reference/configuration/).
 
-| Setting | Default behaviour |
+| Setting | Default behavior |
 |---|---|
 | Discovery | All managers use their built-in file patterns. |
 | [Versions](/guide/versioning/#version-policies) | Pin exactly. Cargo, pyproject, Bundler and Composer keep ranges and move the lock for in-range releases. |
