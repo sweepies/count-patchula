@@ -80,6 +80,13 @@ const sidebar = [
     ],
   },
   {
+    label: "Comparisons",
+    items: [
+      { label: "Count Patchula vs Renovate", slug: "compare/renovate" },
+      { label: "Count Patchula vs Dependabot", slug: "compare/dependabot" },
+    ],
+  },
+  {
     label: "Server setup and operation",
     items: [
       { label: "Creating a GitHub App", slug: "server/app" },
@@ -308,6 +315,11 @@ export default defineConfig({
               label: "Reference",
               paths: ["reference/**"],
               description: "the CLI, the configuration and settings schemas, environment variables and the JSON report",
+            },
+            {
+              label: "Comparisons",
+              paths: ["compare/**"],
+              description: "how the Count compares with Renovate and Dependabot, and when to choose each",
             },
             {
               label: "Coming from Renovate",
