@@ -219,6 +219,12 @@ values, regexes, globs, templates, version filters, cron expressions,
 timezones, branch prefixes and limits. Errors name the file and field, and
 point at the exact assignment when it is in the checked file.
 
+The Count evaluates Pkl as strictly as `pkl` itself. If a config fails with
+`Cannot find property` or a type error, `pkl eval` on the same file rejects it
+too. If you keep a copy of `PatchulaConfig.pkl` or `PatchulaSettings.pkl` beside
+your config, replace it when you upgrade the Count: the copy overrides the
+built-in schema, and an old one can reject settings the new version accepts.
+
 :::caution[One pklr quirk]
 Inside listings, write the class explicitly (`new Rule`,
 `new Extractor`, `new FileSet`, `new Window`). An anonymous `new { ... }` does
