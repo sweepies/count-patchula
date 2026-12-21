@@ -92,8 +92,10 @@ server:
    last release (`release:commits`), never communique's.
 2. Point the App server at `X.Y.Z-rc.N` (or `rc`) and watch it work.
 3. Run the workflow with `step: release` (`release:merge`). It merges
-   `release-next` only when a `vX.Y.Z-rc.N` tag points at its exact head and
-   its GitHub prerelease is published, so a candidate whose release workflow
-   failed doesn't count, and only while main is still that head's parent. When
-   main moves, the bot moves `release-next` and the old candidate no longer
-   counts: cut a new one.
+   `release-next` only when a `vX.Y.Z-rc.N` tag ships the same as its head,
+   meaning they differ only in files no release is built from (docs, CI,
+   tests; the lists are in `mise-tasks/release/merge`), and that tag's GitHub
+   prerelease is published, so a candidate whose release workflow failed
+   doesn't count. Main must still be that head's parent. When main moves, the
+   bot moves `release-next`; if anything the release is built from changed,
+   cut a new candidate.

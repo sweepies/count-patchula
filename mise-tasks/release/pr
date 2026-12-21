@@ -72,7 +72,7 @@ def body [commit: string, version: string]: nothing -> string {
     $"Merging this releases v($version). Once CI passes on main, the release bot tags the merge commit, and the tag builds and publishes the release; communique writes its notes."
     ""
     ...(if ($schema | is-empty) { [] } else { [$schema ""] })
-    "To release, run the Release bot workflow by hand with `prerelease`, which tags this head as a release candidate and publishes the `rc` image; point a server at it and watch it work. Then run the workflow with `release` to merge this. A merge needs a published release candidate of this exact head, so when main moves, cut a new one."
+    "To release, run the Release bot workflow by hand with `prerelease`, which tags this head as a release candidate and publishes the `rc` image; point a server at it and watch it work. Then run the workflow with `release` to merge this. A merge needs a published release candidate that ships the same as this head: changes to docs, CI or tests keep one valid, and anything else on main needs a new one."
     ""
     $"## Since ($tag)"
     ""
