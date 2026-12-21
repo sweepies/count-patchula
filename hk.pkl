@@ -69,6 +69,19 @@ local linters = new Mapping<String, Step> {
     fix = "mise run test:tools --lock"
   }
   ["pkl-format"] = Builtins.pkl_format
+  ["typos"] = (Builtins.typos) {
+    glob = List("docs/src/content/docs/**/*.{md,mdx}")
+  }
+  ["docs-quotes"] {
+    glob = List("docs/src/content/docs/**/*.{md,mdx}")
+    batch = true
+    check = new Command {
+      argv = List("mise", "run", "docs:quotes", "--", "{{files}}")
+    }
+    fix = new Command {
+      argv = List("mise", "run", "docs:quotes", "--fix", "--", "{{files}}")
+    }
+  }
   ["secrets"] = (Builtins.betterleaks) {
     // Third-party files the extraction tests read, example passwords included.
     exclude = List("tests/corpus/**")

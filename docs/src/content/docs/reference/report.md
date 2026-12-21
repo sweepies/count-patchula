@@ -35,7 +35,7 @@ too, so a new field means a new version. Version 11 added a dependency's
 `deprecated` metadata. Version 10 turned each
 [`warnings`](#warnings) entry from a string into an object with a `scope`
 and a `message`. Version 9 removed a `heldBack`
-entry's `count`, which always equalled the length of its `versions`.
+entry's `count`, which always equaled the length of its `versions`.
 Version 8 added `cooldown` to a
 `heldBack` entry, naming the repository's committed Cargo cooldown (`hours`
 and the config `file` that commits it) when the cooldown rather than

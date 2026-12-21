@@ -1,0 +1,7 @@
+[default]
+locale = "en-us"
+
+[default.extend-words]
+# Real package / format names that typos would otherwise flag.
+certifi = "certifi"
+edn = "edn"

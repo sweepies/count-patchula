@@ -1,0 +1,38 @@
+#!/usr/bin/env nu
+#MISE description="Reject or replace curly quotes in the documentation pages"
+#USAGE flag "--fix" help="Replace curly quotes with straight ASCII quotes"
+#USAGE arg "[files]" var=#true help="Files to check; defaults to docs/src/content/docs/**/*.{md,mdx}"
+
+def main [--fix, ...files: string] {
+  let targets = if ($files | is-empty) {
+    glob docs/src/content/docs/**/*.{md,mdx}
+  } else {
+    $files
+  }
+
+  let hits = $targets | each { |file|
+    let text = open --raw $file
+    let matches = $text
+      | lines
+      | enumerate
+      | where { |row| $row.item =~ '[‘’“”]' }
+    if ($matches | is-empty) {
+      []
+    } else if $fix {
+      let fixed = $text
+        | str replace --all '‘' "'"
+        | str replace --all '’' "'"
+        | str replace --all '“' '"'
+        | str replace --all '”' '"'
+      $fixed | save --force --raw $file
+      []
+    } else {
+      $matches | each { |row| $"($file):($row.index + 1): curly quote" }
+    }
+  } | flatten
+
+  if ($hits | is-not-empty) {
+    for line in $hits { print --stderr $line }
+    error make --unspanned {msg: $"found ($hits | length) line\(s) with curly quotes; run `mise run docs:quotes --fix`"}
+  }
+}
