@@ -53,13 +53,14 @@ def main [--now, --dry-run] {
   print $"merged #($pr.number), prereleased as ($rcs | str join ', ')"
 }
 
-# True when the two commits differ in nothing outside docs/.
+# True when the two commits differ in nothing outside docs/. The release build
+# renders the CLI page with docs/.usage/'s templates, so those count.
 def ships-same [tag: string, head: string]: nothing -> bool {
   let diff = ^git diff --name-only --no-renames $"($tag)^{commit}" $head | complete
   if $diff.exit_code != 0 {
     error make --unspanned {msg: $"cannot compare ($tag) with ($head): ($diff.stderr | str trim)"}
   }
-  $diff.stdout | lines | all {|path| $path | str starts-with "docs/" }
+  $diff.stdout | lines | all {|path| ($path | str starts-with "docs/") and not ($path | str starts-with "docs/.usage/") }
 }
 
 # True when the tag has a published (not draft) GitHub release marked as a
