@@ -1,11 +1,32 @@
 #!/usr/bin/env nu
-#MISE description="In the release bot's job: merge the release PR when its checks passed, it is the bot's bump of the current main, and a published prerelease differs from its head only under docs/; at most weekly unless --now. Needs GH_TOKEN from openbao:lease"
+#MISE description="In the release bot's job: merge the release PR when its checks passed, it is the bot's bump of the current main, and a published prerelease ships the same as its head; at most weekly unless --now. Needs GH_TOKEN from openbao:lease"
 #MISE tools={gh="2.103.3"}
 #USAGE flag "--now" help="Merge regardless of when the latest release was"
 #USAGE flag "--dry-run" help="Make every check and print what would merge, but merge nothing"
 
 const BRANCH = "release-next"
 const MIN_AGE = 6day
+
+# What release.yml neither ships nor builds with, so a change there leaves a
+# watched prerelease valid. tests/ is not here as a whole: the cache's build
+# script compiles tests/*-versions.tsv into the binary.
+const UNUSED_PREFIXES = [
+  "docs/" ".github/" ".claude/" "fixtures/" "tests/action/" "tests/corpus"
+  "mise-tasks/action/" "mise-tasks/benchmarks/" "mise-tasks/ci/"
+  "mise-tasks/corpus/" "mise-tasks/github/" "mise-tasks/registry/"
+  "mise-tasks/server/" "mise-tasks/test/"
+]
+const UNUSED_FILES = [
+  AGENTS.md CLAUDE.md .gitignore cliff.toml clippy.toml communique.toml hk.pkl
+  nu-lint.toml patchula.pkl socket.yml tak.toml typos.toml
+  mise-tasks/docs/preview mise-tasks/docs/quotes
+  mise-tasks/release/bump mise-tasks/release/candidate mise-tasks/release/merge
+  mise-tasks/release/next mise-tasks/release/pr mise-tasks/release/prerelease
+  mise-tasks/release/tag
+]
+# The exceptions under those prefixes: the release workflow, and the templates
+# release:package renders the CLI page with.
+const BUILD_INPUTS = [".github/workflows/release.yml" "docs/.usage/"]
 
 def main [--now, --dry-run] {
   let repo = $env.GITHUB_REPOSITORY
@@ -27,12 +48,12 @@ def main [--now, --dry-run] {
   # release:next picks for it, so a commit pushed by hand never merges.
   let version = ^mise run --quiet release:candidate $pr.headRefOid --pr $pr.number | str trim
   # The owner releases only what they watched work: a published prerelease,
-  # from a tag release:prerelease pushed, whose tree matches this head's
-  # outside docs/, which no release artifact contains. A tag whose release
+  # from a tag release:prerelease pushed, which ships the same as this
+  # head: they differ only in files no release is built from. A tag whose release
   # workflow failed has no published prerelease, so it does not count.
   let tags = ^git tag --list $"v($version)-rc.*" | lines | where {|tag| $tag =~ '-rc\.[1-9][0-9]*$' and (ships-same $tag $pr.headRefOid) }
   if ($tags | is-empty) {
-    error make --unspanned {msg: $"no prerelease tag v($version)-rc.<n> matches the release PR head ($pr.headRefOid) outside docs/; run the Release bot workflow with prerelease, watch it work, then release"}
+    error make --unspanned {msg: $"no prerelease tag v($version)-rc.<n> ships the same as the release PR head ($pr.headRefOid); run the Release bot workflow with prerelease, watch it work, then release"}
   }
   let rcs = $tags | where {|tag| published-prerelease $repo $tag }
   if ($rcs | is-empty) {
@@ -53,14 +74,28 @@ def main [--now, --dry-run] {
   print $"merged #($pr.number), prereleased as ($rcs | str join ', ')"
 }
 
-# True when the two commits differ in nothing outside docs/. The release build
-# renders the CLI page with docs/.usage/'s templates, so those count.
+# True when every path that differs between the two commits is one the release
+# neither ships nor builds with.
 def ships-same [tag: string, head: string]: nothing -> bool {
   let diff = ^git diff --name-only --no-renames $"($tag)^{commit}" $head | complete
   if $diff.exit_code != 0 {
     error make --unspanned {msg: $"cannot compare ($tag) with ($head): ($diff.stderr | str trim)"}
   }
-  $diff.stdout | lines | all {|path| ($path | str starts-with "docs/") and not ($path | str starts-with "docs/.usage/") }
+  $diff.stdout | lines | all {|path| not (is-release-input $path) }
+}
+
+# A path no list names counts as an input, so a new kind of file needs a new
+# prerelease until someone adds it here.
+def is-release-input [path: string]: nothing -> bool {
+  if ($BUILD_INPUTS | any {|prefix| $path | str starts-with $prefix }) {
+    return true
+  }
+  let unused = (
+    $path in $UNUSED_FILES
+    or ($UNUSED_PREFIXES | any {|prefix| $path | str starts-with $prefix })
+    or $path =~ '^crates/[^/]+/tests/'
+  )
+  not $unused
 }
 
 # True when the tag has a published (not draft) GitHub release marked as a

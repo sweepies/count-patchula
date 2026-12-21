@@ -4,8 +4,8 @@
 #USAGE flag "--dry-run" help="Make every check and print the tag, but push nothing"
 
 # The owner points a server at the prerelease image, watches it work, and only
-# then releases: release:merge merges only a head that matches a prerelease
-# outside docs/. The tag must come from the App token, as release:tag's does,
+# then releases: release:merge merges only a head that ships the same as
+# a prerelease. The tag must come from the App token, as release:tag's does,
 # for the release workflow to start.
 const BRANCH = "release-next"
 
