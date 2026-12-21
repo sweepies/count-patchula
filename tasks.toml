@@ -9,10 +9,6 @@ run = "cargo build --workspace --locked"
 description = "Build only the debug patchula binary, as CI's corpus job uses"
 run = "cargo build --locked -p patchula-cli"
 
-["build:cli"]
-description = "Build the release patchula binary, as the Count's own workflow does to run unreleased changes"
-run = "cargo build --release --locked -p patchula-cli"
-
 ["cache:doctor"]
 description = "Inspect mbx toolchain, local store and remote configuration"
 run = "mbx doctor"

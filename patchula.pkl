@@ -1,5 +1,5 @@
-// Count Patchula keeps his own repository up to date, through the scheduled
-// .github/workflows/patchula.yml run and the App server's sweeps.
+// Count Patchula keeps his own repository up to date through the App server's
+// sweeps.
 amends "PatchulaConfig.pkl"
 
 // mise never loads defaults.toml (the lockfile jobs' default tools), so it is added here.
@@ -10,8 +10,8 @@ files {
   }
 }
 
-// Once a day: updates are proposed after 03:00 UTC, in time for the scheduled
-// workflow run at 03:17. Security fixes and reference data skip the window.
+// Once a day: updates are proposed after 03:00 UTC. Security fixes and
+// reference data skip the window.
 defaults {
   windows {
     new Window { cron { "0 3 * * *" } }
