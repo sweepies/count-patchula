@@ -13,7 +13,7 @@ requirement strings are skipped too, and so are gems with no requirement at all:
 
 ## Registry selection {#registry}
 
-For a literal Gemfile the Count checks the gem’s `source:`, enclosing
+For a literal Gemfile the Count checks the gem's `source:`, enclosing
 `source` block and single global source in that order. A source recorded in
 `Gemfile.lock` must agree. For conditional Ruby, multiple global sources,
 multiline declarations or constructs such as `eval_gemfile`, commit a lock
@@ -21,7 +21,7 @@ with an unambiguous `remote:`.
 
 Mirrors and settings such as `BUNDLE_GEMFILE` in `.bundle/config` can
 redirect the whole project and block lookups. Git, path and GitHub gems
-are skipped. A private server must supply Bundler’s `info/<gem>` compact
+are skipped. A private server must supply Bundler's `info/<gem>` compact
 index. [Regenerating the lock](/internals/tools/#uv-and-bundler-run-no-repository-or-package-code)
 has stricter requirements.
 

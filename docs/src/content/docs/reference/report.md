@@ -35,7 +35,7 @@ too, so a new field means a new version. Version 11 added a dependency's
 `deprecated` metadata. Version 10 turned each
 [`warnings`](#warnings) entry from a string into an object with a `scope`
 and a `message`. Version 9 removed a `heldBack`
-entry's `count`, which always equalled the length of its `versions`.
+entry's `count`, which always equaled the length of its `versions`.
 Version 8 added `cooldown` to a
 `heldBack` entry, naming the repository's committed Cargo cooldown (`hours`
 and the config `file` that commits it) when the cooldown rather than
@@ -68,10 +68,10 @@ update; version 3 added an image rebuild's `image` check.
 
 A `complete` repository with no package files had nothing the Count supports.
 
-A `stale` repository is one that changed under the run — its default branch
+A `stale` repository is one that changed under the run (its default branch
 moved, a pull request it was reconciling changed, its write inventory
 disagreed with what the run read, or a catalog it served from the cache
-changed before the write read it again — so the run stopped before writing
+changed before the write read it again), so the run stopped before writing
 against the stale view rather than report a failure. Only a real run reports it: the
 report carries `actions` and is never a dry run. The server runs the
 repository again, and `run` exits 5 when a repository went stale and none
@@ -166,7 +166,7 @@ when this list is not empty.
 | `source`, `kinds` | Where the dependency came from and its kinds, such as `devDependencies`, or `transitive` for a vulnerable package only a lockfile records |
 | `locations` | Byte offsets, line, column and a pointer into the file |
 | `via` | For a `transitive` package, the direct dependencies whose dependency graph reaches it, as `Cargo.lock`, `package-lock.json` or `aube-lock.yaml` records the graph; absent otherwise |
-| `resolution` | How `current.version` was found: `declared`, `lockfile`, `pinned-commit`, `floating-ref`, `release-line` (an installed pin, such as a `.tool-versions` or `.nvmrc` version) or `supported-range` (a runtime constraint such as `engines.node`). `lockfile` covers every manager whose lockfile recorded the resolved version — npm, Bun, Cargo, Bundler, Composer, Pyproject, Go (a `require` version in `go.mod` is the version Go's resolution recorded) and Terraform providers |
+| `resolution` | How `current.version` was found: `declared`, `lockfile`, `pinned-commit`, `floating-ref`, `release-line` (an installed pin, such as a `.tool-versions` or `.nvmrc` version) or `supported-range` (a runtime constraint such as `engines.node`). `lockfile` covers every manager whose lockfile recorded the resolved version: npm, Bun, Cargo, Bundler, Composer, Pyproject, Go (a `require` version in `go.mod` is the version Go's resolution recorded) and Terraform providers |
 | `heldBack` | Updates waiting on release age, per update type, with when they become eligible. An entry's optional `cooldown` (`hours`, `file`) names a committed Cargo cooldown holding the release, in which case `eligibleAt` follows it and the dashboard offers no early-create box |
 | `lookup` | When the lookup ran, whether a stored catalog view was reused (`catalog` with `fetchedAt` and `reused`), disabled update types, and versions rejected as deprecated or yanked. Only a dependency that reads its release catalog has a `catalog` and rejected versions. An ignored dependency reads none. Otherwise it reads one when a version update (major, minor, patch or pin) is active for it and it has a version to compare (a lockfile-only package, a branch ref or a runner's `latest` has none), when it is a forge action pinned to a commit whose digest updates are on (its tags' commits come from that catalog), or when it has an advisory and `security.apply` leaves a version update active for its fix |
 | `tagDigests` | For GitHub Actions, the commit each proposed tag points at, the same one its update pins: the commit this run read for the tag, or the catalog's commit when nothing read the tag this run. A tag whose read failed has no entry |
@@ -218,8 +218,8 @@ branches](/guide/pull-requests/#tainted-branches)). `protected` means he left
 it alone for another reason, such as another account's pull request open on
 it. A pull request's status is one of `planned`, `created`, `updated`,
 `unchanged`, `closed`, `merged`, `skipped`, `stale`, `protected`, `tainted`
-and `error`; `stale` means a publish race — the PR changed under the run, or
-its head did not show the published commit — so a rerun retries it, and
+and `error`; `stale` means a publish race (the PR changed under the run, or
+its head did not show the published commit), so a rerun retries it, and
 `tainted` marks the PR of a tainted branch, including an obsolete PR left
 open because its branch is tainted. A dry run never reports a write
 (`created`, `updated`, `rebased`, `closed`, `merged` or `deleted`) and has no

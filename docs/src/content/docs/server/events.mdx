@@ -9,7 +9,7 @@ description: "Trace events, retries and periodic sweeps through the server queue
 |---|---|
 | Default-branch push or new installation | The affected repository or newly accessible repositories |
 | Dashboard or PR checkbox | A recheck, batch change, [take-back](/guide/pull-requests/#tainted-branches) or other selected action |
-| PR closure or completed checks | The repository that owns the Count’s PR |
+| PR closure or completed checks | The repository that owns the Count's PR |
 | Container image published to GHCR | Every repository that [reads the image](#published-images) |
 | Sweep schedule | Repositories due for a [sweep](#quiet-sweeps) |
 
@@ -25,7 +25,7 @@ an otherwise populated receipt set can wait for the next run. After a
 **Rechecks.** The server can display a [rebasing banner](/guide/pull-requests/#the-rebasing-banner)
 as soon as it queues a click. The box stays ticked until the batch handles
 it. Active or waiting runs manage their own banners. Updates to the same
-PR take turns. On shutdown, pending acknowledgements get ten seconds to finish.
+PR take turns. On shutdown, pending acknowledgments get ten seconds to finish.
 
 ## Published images
 
@@ -46,7 +46,7 @@ learns nothing from the event. A missed event costs nothing but time: the
 poller and the sweep find the release as they would have.
 
 The App needs the [Packages permission and the registry package
-event](/server/app/). A repository or organisation webhook can send the
+event](/server/app/). A repository or organization webhook can send the
 `package` event to the same effect. Turn the trigger off with
 `triggers.packages`.
 
@@ -64,17 +64,17 @@ parsing JSON. Rejections include a JSON `error_kind`.
 | 503 | SQLite busy or server draining. The delivery ID remains eligible for retry. |
 
 Queued delivery IDs are deduplicated for seven days. For repository or
-organisation webhooks without an installation ID, the server looks up the
+organization webhooks without an installation ID, the server looks up the
 installation and caches it for five minutes.
 
 ### Recovering missed deliveries
 
-For the App’s own webhook the server checks
+For the App's own webhook the server checks
 [failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
 at startup and every ten minutes. It requests redelivery if no attempt
 succeeded and the latest timed out, received no response or returned
 408, 429 or a 5xx. A retry must fail before another can be requested.
-Repository and organisation webhooks need separate recovery.
+Repository and organization webhooks need separate recovery.
 
 The first pass reads up to 100,000 recent deliveries, newest first. Older
 gaps fall to the sweep. Subsequent passes resume from the saved position
@@ -130,11 +130,11 @@ event gets a full run.
   branches, PRs and dashboard against the last complete run. It also checks
   relevant CI results for fallback merges. Unexpected changes trigger a run.
 - **An update is due.** The server considers release ages, schedule windows,
-  maintenance and hourly PR slots even if the repository hasn’t changed.
+  maintenance and hourly PR slots even if the repository hasn't changed.
 - **Nothing changed.** The server can reuse the previous answer or rebuild
   the report from cached inputs. Digest refreshes and discovery still cost
   requests. A missing config needs only a check for a newly added file.
-- **The probe can’t answer.** Two consecutive failures for a repository
+- **The probe can't answer.** Two consecutive failures for a repository
   trigger a full run. When the installation has less than half its GraphQL
   budget left, probing pauses until reset and sweeps rely on saved answers.
 

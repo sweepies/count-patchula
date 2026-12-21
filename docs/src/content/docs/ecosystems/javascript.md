@@ -20,8 +20,8 @@ Edit the package in the owning `catalog` or named `catalogs` table.
 | Bun | `package.json` in the outermost workspace whose `workspaces` include the member |
 | Yarn 4 | `.yarnrc.yml` at or above the project root. The nearest definition wins. |
 
-Yarn follows nested workspaces. In pnpm and Bun a member’s own workspace
-list cannot extend its parent’s coverage. A member-local catalog, an
+Yarn follows nested workspaces. In pnpm and Bun a member's own workspace
+list cannot extend its parent's coverage. A member-local catalog, an
 unreadable catalog or competing tools defining the same reference can
 leave it unlinked.
 
@@ -43,7 +43,7 @@ from highest to lowest priority.
 | `.npmrc` | `registry=` | `@scope:registry=` |
 
 A file without a registry leaves inherited settings in effect. The rules
-apply to lockfile-only packages and both JavaScript managers. Corepack’s
+apply to lockfile-only packages and both JavaScript managers. Corepack's
 `packageManager` pin stays on the public registry. For tools installed by
 mise see [package backends](/guide/mise/#package-backends-and-the-projects-settings).
 
@@ -51,7 +51,7 @@ Bun accepts registry strings and tables containing `url`, `token`,
 `username` or `password`. A general table without `url` selects the public
 default. A scoped table needs a URL. Malformed TOML, unknown install keys,
 invalid registry shapes and non-string registry values block lookups below
-that file. Other sections such as `[test]` and `[run]` don’t affect selection.
+that file. Other sections such as `[test]` and `[run]` don't affect selection.
 
 ## Why aube for npm, pnpm and Yarn Classic
 
@@ -63,7 +63,7 @@ The trade-offs depend on the format.
 | npm | The lock works with `npm ci`. A later `npm install` may adjust hoisting or funding metadata. Set `lockfiles.npmEngine = "npm"` for native npm. Trees with local `file:` dependencies [stay with aube](https://github.com/aubepkg/aube/issues/1796). |
 | pnpm | Large graphs can contain an extra copy of a package pnpm would deduplicate. |
 | Yarn Classic | Unchanged locks [keep their bytes](https://github.com/aubepkg/aube/issues/1885). Some new `resolved` URLs omit the optional `#sha1` suffix. |
-| Yarn Berry | Yarn regenerates its own lock because it [rejects aube’s output](https://github.com/aubepkg/aube/issues/1794). The version comes from `packageManager`, then a Yarn 2+ mise pin, then the [runner default](/guide/lockfiles/#which-tool-version). |
+| Yarn Berry | Yarn regenerates its own lock because it [rejects aube's output](https://github.com/aubepkg/aube/issues/1794). The version comes from `packageManager`, then a Yarn 2+ mise pin, then the [runner default](/guide/lockfiles/#which-tool-version). |
 | Bun | Bun regenerates `bun.lock`. |
 
 For the command used with each lock format, see [tools by lockfile](/guide/lockfiles/#tools-by-lockfile). If only a nested package is vulnerable, check [lockfile-only packages](/guide/lockfiles/#lockfile-only-packages).

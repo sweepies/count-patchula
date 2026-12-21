@@ -97,7 +97,7 @@ update is held with the reason rather than opening a PR whose lock would be
 stale. [Lockfile maintenance](/guide/lockfile-maintenance/) also
 relocks the refs that moved upstream in the workflows it lists. The Count
 never adds a workflow or an action to the lockfile, and repositories without
-the file — and workflows it does not list — are unchanged. In a listed workflow he adds no new step-level SHA pin, since
+the file (and workflows it does not list) are unchanged. In a listed workflow he adds no new step-level SHA pin, since
 the lockfile is the pin; an existing pin still upgrades, and reusable
 workflows still pin. See
 [the lockfile run](#lockfile) for how the tool is
@@ -112,7 +112,7 @@ and updated the same way. An action can be named by URL there, such as
 `https://code.forgejo.org/actions/setup-forgejo@v3`. A URL on `github.com` is
 looked up as GitHub tags; a URL on a Gitea or Forgejo host is looked up as
 `forge-tags` on that host, and the Count keeps the URL when he rewrites the
-ref. Hosts are recognised by name: `codeberg.org`, `gitea.com`, and hosts
+ref. Hosts are recognized by name: `codeberg.org`, `gitea.com`, and hosts
 with a `gitea` or `forgejo` label such as `code.forgejo.org` or
 `git.forgejo.example.com`. Actions on other hosts are skipped.
 
@@ -143,21 +143,21 @@ the way refs are written, including SHA pins.
 | Workflow already in the lock | That workflow |
 | Unlisted workflow or local `./` composite | No lock change |
 | Same-repository `$/<dir>` composite | Every listed workflow that reaches it, including nested calls |
-| Reusable workflow at `jobs.<id>.uses` | Outside the tool’s step-level coverage |
+| Reusable workflow at `jobs.<id>.uses` | Outside the tool's step-level coverage |
 
 An unreadable workflow or composite can make the caller set unknown.
 The Count holds the affected update. Symlinked workflow and action files
-stay out of the tool’s checkout. A private action needs a token that can
+stay out of the tool's checkout. A private action needs a token that can
 read it. Rate limits and outages make the update wait.
 
 The tool receives `GH_TOKEN`, `GH_HOST` and `GH_REPO` for github.com.
 The App server supplies a scoped installation token. CLI and Action runs
-use their run token. Neither `gh` nor `git` is on the tool’s `PATH`.
+use their run token. Neither `gh` nor `git` is on the tool's `PATH`.
 
 ### How verification works
 
 1. Run the offline `--verify-local` check over the same workflows.
-2. Check every covered step’s `uses:` under its workflow, using lowercase
+2. Check every covered step's `uses:` under its workflow, using lowercase
    owner and repository without the subpath. A pinned SHA must match the
    recorded commit.
 3. Run `--no-fix` online to check action manifests at their locked commits.
@@ -168,7 +168,7 @@ use their run token. Neither `gh` nor `git` is on the tool’s `PATH`.
 
 [Maintenance](/guide/lockfile-maintenance/) runs `--relock` across the whole
 workflow directory. Floating refs and moved tags advance only when the old
-commit is in the new history. There’s no age cutoff. The PR lists the old
+commit is in the new history. There's no age cutoff. The PR lists the old
 and new commits under each affected workflow.
 
 A broken ref or invalid file can stop this pass even in an unlisted workflow.

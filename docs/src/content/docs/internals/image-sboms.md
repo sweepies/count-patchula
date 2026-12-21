@@ -3,7 +3,7 @@ title: "Image SBOM advisories"
 description: "How the Count compares container image SBOMs through OSV.dev to find the advisories a digest update fixes."
 ---
 When a pinned image's digest is replaced, the Count compares the OS packages
-in the old and new digests' SBOMs through OSV.dev. The user-facing behaviour is
+in the old and new digests' SBOMs through OSV.dev. The user-facing behavior is
 in [container image rebuilds](/guide/security/#container-image-rebuilds);
 this page covers how it is built.
 
@@ -62,8 +62,8 @@ carries the first platform the index does list, skipping attestations) or
    then the index digest, then `.sbom` for both. A HEAD comes first, so a
    missing tag costs nothing against pull limits. Any OCI 1.1 fallback tag
    HEADs and the four cosign HEADs are sent at once, since most tags are
-   missing, and their answers are taken in order — referrers (platform, then
-   index), then `.att`, then `.sbom`: the first source that yields an SBOM
+   missing, and their answers are taken in order: referrers (platform, then
+   index), then `.att`, then `.sbom`. The first source that yields an SBOM
    wins, and an error ahead of it fails the read. A tag's manifest is read by
    the digest in `Docker-Content-Digest` (from the HEAD, or else from the GET)
    and checked against it; a registry that sends neither has its tag skipped.

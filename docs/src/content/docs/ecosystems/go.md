@@ -23,7 +23,7 @@ may keep checksums of the replaced versions.
 
 ## Replaced and local modules
 
-The Count skips a requirement if the workspace supplies the module or a `replace` directive names it. A version bump could otherwise bypass a version-specific replacement. He checks the module’s `go.mod`, the nearest `go.work` in the same directory or an ancestor, and the modules the workspace uses. An unreadable workspace, member or replacement fails lookups for the affected module.
+The Count skips a requirement if the workspace supplies the module or a `replace` directive names it. A version bump could otherwise bypass a version-specific replacement. He checks the module's `go.mod`, the nearest `go.work` in the same directory or an ancestor, and the modules the workspace uses. An unreadable workspace, member or replacement fails lookups for the affected module.
 
 ## Pseudo-versions
 
@@ -35,7 +35,7 @@ all three of Go's forms (`v0.0.0-20240101120000-abcdef123456`,
 ## Registry selection {#registry}
 
 Module paths go to `proxy.golang.org`, including private paths. The Count
-cannot infer your environment’s `GOPRIVATE` from committed files. Modules
+cannot infer your environment's `GOPRIVATE` from committed files. Modules
 covered by `replace` are skipped.
 
 The Count proposes only versions the proxy can serve under the requested

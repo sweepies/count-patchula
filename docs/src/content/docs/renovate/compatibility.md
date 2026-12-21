@@ -13,9 +13,10 @@ says what is missing.
 
 ## Platforms
 
-The Count runs on GitHub.com only. GitHub Enterprise Server, GitLab, Bitbucket,
-Azure DevOps, Gitea, Forgejo and Renovate's experimental platforms have no
-equivalent.
+The Count opens pull requests on GitHub.com only. GitHub Enterprise Server,
+GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and Renovate's experimental
+platforms have no equivalent; the [CLI](/guide/local/) updates any local
+checkout directly.
 
 ## Managers
 
@@ -195,7 +196,7 @@ The repository determines which registry a package uses.
 | Ecosystem | Where to configure it |
 |---|---|
 | [npm, Yarn and Bun](/ecosystems/javascript/#registry) | `.npmrc`, `.yarnrc.yml` and `bunfig.toml` |
-| [Python](/ecosystems/python/#registry) | The package’s recorded index in the project or workspace lock |
+| [Python](/ecosystems/python/#registry) | The package's recorded index in the project or workspace lock |
 | [RubyGems](/ecosystems/ruby/#registry) | A literal Gemfile source or `Gemfile.lock` remote |
 | [Composer](/ecosystems/php/#registry) | `composer.lock` and the ordered repositories in `composer.json` |
 | [NuGet](/ecosystems/dotnet/#registry) | Enabled v3 feeds and `packageSourceMapping` |

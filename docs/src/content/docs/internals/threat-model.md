@@ -15,8 +15,8 @@ and it breaks legitimate setups.
   may be hostile toward the Count and toward other repositories. There is no
   setting that trusts a repository.
 
-Someone who can change what the Count reads in a repository — its
-configuration, manifests or lockfiles on the branch he reads — already has
+Someone who can change what the Count reads in a repository (its
+configuration, manifests or lockfiles on the branch he reads) already has
 write access to that repository. Nothing the Count does can take that access
 away, and nothing needs to protect the repository from its own writers.
 
@@ -111,8 +111,8 @@ On top of that, each tool keeps the rule like this:
   what the Count wrote, in a directory of its own in the system's temporary
   directory, apart from the run's checkout and driver. The
   [temporary project](/internals/mise/#build-a-temporary-project) keeps
-  selected `[tools]`, `monorepo_root`, `[monorepo]`’s `config_roots` and
-  `lockfile`, and `[task_config]`’s `includes`. Tasks retain their tools
+  selected `[tools]`, `monorepo_root`, `[monorepo]`'s `config_roots` and
+  `lockfile`, and `[task_config]`'s `includes`. Tasks retain their tools
   and `extends` names, and templates retain their tools. File tasks keep
   the relevant headers without a body. Local configurations, `.miserc.toml`
   and `.tool-versions` stay out of the copy.
@@ -151,7 +151,7 @@ On top of that, each tool keeps the rule like this:
   whose version files hold one version and nothing else. mise reads no
   configuration above the copy (`MISE_CEILING_PATHS`), and its global and
   system configuration are empty files. The copy is the boundary. Safe mode
-  (`MISE_SAFE=1`) is defence in depth on top of it, always: no run trusts the
+  (`MISE_SAFE=1`) is defense in depth on top of it, always: no run trusts the
   copy. The copy holds no `[env]` and no settings, so mise resolves each tool
   from the source its name picks, and gets no operator credentials; a tool
   whose lookup failed because the project's configuration may move it is left
@@ -437,7 +437,7 @@ saves nothing when it cannot show that, a personal token included.
 ## Remote CLI discovery and sign-in
 
 `patchula remote` runs a lookup or run on a server chosen by `--server`,
-`PATCHULA_SERVER`, or — when targeting a single repository with neither set —
+`PATCHULA_SERVER`, or (when targeting a single repository with neither set)
 by scanning that repository's open issues and PRs for a hidden
 `patchula-server` advertisement.
 

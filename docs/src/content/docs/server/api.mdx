@@ -31,9 +31,9 @@ it from the browser. Set `publicApi = false` to turn it off.
 
 `updates` counts dependencies with at least one update, `pullRequests` counts
 the Count's open PRs, and `dashboard` is the dependency dashboard's issue
-number. `status` is the last run's repository status — `complete`,
-`skipped`, `stale` or `error`, as in the [report](/reference/report/) — and
-`reason` says why a non-complete one ended that way. A repository that has
+number. `status` is the last run's repository status (`complete`, `skipped`, `stale` or
+`error`, as in the [report](/reference/report/)) and `reason` says why a
+non-complete one ended that way. A repository that has
 not run yet has only `repository`, `ranAt: null` and `queued`. `queued` is
 `null`, or `{"at", "running"}` when work for the repository is waiting or in
 a batch.

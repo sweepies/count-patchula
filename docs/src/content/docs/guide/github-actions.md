@@ -171,12 +171,12 @@ step with an error naming the binary rather than running it.
 
 Where a repository keeps
 [`.github/workflows/actions.lock`](/ecosystems/github-actions/#actions-lock), the
-lockfile tool authenticates with the token the run was given — the
-`token` input's token — scoped to the repository when the App can mint one.
+lockfile tool authenticates with the token the run was given (the
+`token` input's token), scoped to the repository when the App can mint one.
 
-A run where a repository changed underneath it — a push moved the default
-branch while the Count was publishing, or a cached registry catalog changed
-before the write read it again, say — stops rather than write against the
+A run where a repository changed underneath it (for example, a push moved the
+default branch while the Count was publishing, or a cached registry catalog
+changed before the write read it again) stops rather than write against the
 stale view and `patchula run` exits 5. The action fails the step on that
 exit, so the race shows as a failed workflow run instead of a green run that
 wrote nothing; the next scheduled run retries the repository.

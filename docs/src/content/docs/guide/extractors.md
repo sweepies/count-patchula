@@ -22,7 +22,7 @@ extractors {
 `source`, `dependency`, `package` and `scheme` are templates. They can be
 literals or substitute captures with `{capture}`; by default they expect
 `source` and `dependency` captures, and the dependency doubles as the package
-identity. `scheme` picks the version comparison. `extract` normalises registry
+identity. `scheme` picks the version comparison. `extract` normalizes registry
 tags and needs a named `version` capture. `registry` is the URL of the [package
 registry](/guide/sources/#package-registries) to read, for npm, PyPI,
 Packagist, NuGet, RubyGems and Terraform, and is a template too.

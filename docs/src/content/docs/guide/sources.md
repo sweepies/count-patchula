@@ -10,7 +10,7 @@ manager, and rules can select by it.
 | `npm` | package name | the npm registry, full metadata for publication times, dist-tags and deprecations |
 | `crates` | crate name | the crates.io sparse index, or the sparse index of the alternate registry a dependency names, with publication times; yanked releases are skipped |
 | `go` | module path | the Go module proxy (`@v/list`, and `.info` once for each version whose date policy reads and that it has not dated yet) |
-| `pypi` | normalised name | the PyPI JSON API, falling back to the PEP 691 simple API |
+| `pypi` | normalized name | the PyPI JSON API, falling back to the PEP 691 simple API |
 | `docker` | image | registry v2 tags and manifests on Docker Hub, GHCR and other registries |
 | `oci` | `registry/chart` | OCI registry tags for Helm charts |
 | `helm` | `https://repo\|chart` | the repository's `index.yaml` |
@@ -33,9 +33,9 @@ names the source. The operator supplies any credentials separately.
 When the files leave the source ambiguous, the Count reports a failed
 lookup to avoid substituting a public package with the same name.
 
-<a id="npm-yarn-and-bun" href="/ecosystems/javascript/#registry">JavaScript and TypeScript</a> · <a id="rubygems" href="/ecosystems/ruby/#registry">Ruby</a> · <a id="composer" href="/ecosystems/php/#registry">PHP</a> · <a id="nuget" href="/ecosystems/dotnet/#registry">.NET and NuGet</a> · <a id="terraform" href="/ecosystems/terraform/#registry">Terraform</a> · <a id="cargo" href="/ecosystems/rust/#registry">Rust</a> · <a id="go" href="/ecosystems/go/#registry">Go</a> · <a id="maven-and-gradle" href="/ecosystems/java/#registry">Maven and Gradle</a> · <a id="python" href="/ecosystems/python/#registry">Python</a>
+[JavaScript and TypeScript](/ecosystems/javascript/#registry) · [Ruby](/ecosystems/ruby/#registry) · [PHP](/ecosystems/php/#registry) · [.NET and NuGet](/ecosystems/dotnet/#registry) · [Terraform](/ecosystems/terraform/#registry) · [Rust](/ecosystems/rust/#registry) · [Go](/ecosystems/go/#registry) · [Maven and Gradle](/ecosystems/java/#registry) · [Python](/ecosystems/python/#registry)
 
-<a id="private-registries" href="/guide/private-registries/">Private registries</a> · <a id="shared-rules-for-project-settings" href="/guide/private-registries/#shared-rules-for-project-settings">Shared project settings</a> · <a id="mirrors" href="/guide/private-registries/#mirrors">Mirrors</a> · <a id="custom-extractors" href="/guide/extractors/#registry">Custom extractors</a> · <a id="registries-and-limits" href="/ecosystems/containers/#registries-and-limits">Container registry limits</a>
+[Private registries](/guide/private-registries/) · [Shared project settings](/guide/private-registries/#shared-rules-for-project-settings) · [Mirrors](/guide/private-registries/#mirrors) · [Custom extractors](/guide/extractors/#registry) · [Container registry limits](/ecosystems/containers/#registries-and-limits)
 
 ## Fetching less
 
@@ -45,7 +45,7 @@ conditional request. Registry responses can also stay fresh for their declared
 lists, OCI tag pages and OCI referrers lists get a one-hour local freshness
 floor, even when they carry an ETag or Last-Modified
 (`http.goFreshnessSecs` and `http.registryFreshnessSecs` in the
-[settings](/reference/settings/); `0` restores upstream behaviour), because those endpoints would otherwise be read on every run.
+[settings](/reference/settings/); `0` restores upstream behavior), because those endpoints would otherwise be read on every run.
 OSV advisory listings get the same: `http.advisoryFreshnessSecs` (one hour by
 default) keeps a version's listed advisories local, so only stale or missing
 queries are posted. A new advisory for a version already in use can go unseen
@@ -68,7 +68,7 @@ GitHub histories are read in pieces:
 A history-head check cannot see a release deleted or edited behind an
 unchanged head. Webhook invalidation or periodic reconciliation covers that.
 
-<a id="mise-lookups" href="/guide/mise/#mise-lookups">mise lookups</a> · <a id="package-backends-and-the-projects-settings" href="/guide/mise/#package-backends-and-the-projects-settings">Package backends</a>
+[mise lookups](/guide/mise/#mise-lookups) · [Package backends](/guide/mise/#package-backends-and-the-projects-settings)
 
 ## mise-versions host
 
@@ -103,7 +103,7 @@ version or runtime range can make the entire listing relevant.
 | npm, crates.io, PyPI, RubyGems, Packagist | Registry metadata. Private gem indexes need a push date and Composer repositories need `time`. |
 | Go | Proxy `.info` for versions [policy needs](/internals/engine/#release-dates-and-policy). Versions the proxy cannot serve drop out. |
 | NuGet | Registration pages containing potential upgrades |
-| Maven | The candidate POM’s `Last-Modified` header, through the [mirror](/guide/private-registries/#mirrors) when configured |
+| Maven | The candidate POM's `Last-Modified` header, through the [mirror](/guide/private-registries/#mirrors) when configured |
 | GitHub tags | Matching release date, then annotated tag date |
 | GitLab tags | Annotated tag date |
 | mise | The date supplied by the backend |

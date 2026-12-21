@@ -41,7 +41,7 @@ by each declaration.
 | `node` 22 | `shared.toml` | `b/mise.lock` |
 | `nodejs` 24 | `a/mise.toml` | `a/mise.lock` |
 
-The configuration’s own `[tools]` wins. Among included files, the last one
+The configuration's own `[tools]` wins. Among included files, the last one
 to declare the tool wins. Aliases such as `nodejs` and `node` count as one
 tool. A project that overrides a shared declaration contributes neither its
 lockfile nor its settings to the lookup for the overridden version.
@@ -55,7 +55,7 @@ lockfile nor its settings to the lookup for the overridden version.
 | `.config/mise.toml` | `.config/mise.lock` |
 | `mise/config.toml` or `mise/conf.d/tools.toml` | `mise/mise.lock` |
 | `mise.ci.toml` | `mise.ci.lock` under `MISE_ENV=ci` |
-| Included tools, task tools and inherited template tools | Each configuration’s lockfile where that tool is used |
+| Included tools, task tools and inherited template tools | Each configuration's lockfile where that tool is used |
 | Project covered by a shared monorepo lock | Root lockfile |
 | `.tool-versions` | Only the declaration changes |
 
@@ -65,7 +65,7 @@ has no committed lockfile for the declaration, he updates the manifest alone.
 ### File discovery
 
 The `mise` manager reads strings, arrays and version tables. In addition to
-the examples above, it recognises `config.toml` under `mise/`, `.mise/` and
+the examples above, it recognizes `config.toml` under `mise/`, `.mise/` and
 `.config/mise/`, plus `.config/mise/mise.toml`. In each of those directories,
 `conf.d/` can contain non-hidden TOML files or a non-hidden folder with its
 own `mise.toml`. Fragments share the lockfile in the directory containing
@@ -75,10 +75,10 @@ Files with `.local.` in their names are checkout-specific and skipped for update
 Use [`files`](/guide/configuration/#choosing-files-and-managers) to add a
 tool list or `exclude` to remove paths. A custom TOML file that mise never
 loads and no configuration includes is a standalone list. It can use a
-neighbouring `mise.lock` unless a configuration already owns that lock.
-Project registry settings normally don’t govern standalone lists. A
+neighboring `mise.lock` unless a configuration already owns that lock.
+Project registry settings normally don't govern standalone lists. A
 `.miserc.toml` can change discovery. If you override filenames in your shell,
-use a recognised configuration name in the repository so the Count can find it.
+use a recognized configuration name in the repository so the Count can find it.
 
 ### Shared monorepo locks
 
@@ -110,7 +110,7 @@ invalid files fail lookups for the configuration. An included file can
 contain tools, environment entries, variables, hooks and other keys mise
 accepts in fragments. Move `[settings]`, tasks and any further `include`
 to the configuration itself. The included environment applies to the
-including project’s tools.
+including project's tools.
 
 Paths resolve one component at a time. In `dir/../tasks.toml`, `dir` must
 exist as a directory. Neither `file.toml/../tasks.toml` nor `file.toml/`
@@ -145,13 +145,13 @@ Use one level of `extends` and define the template in a configuration.
 Missing templates, template chains and definitions in task files are
 unsupported. Check for options on a matching `[tools]` entry too, including
 aliases. The Count cannot reproduce how mise combines those options with
-task versions. Bracketed options on the task tool’s own name work.
+task versions. Bracketed options on the task tool's own name work.
 
 In file tasks, `#MISE tools={...}`, `# [MISE]`, `// MISE`, `-- MISE` and
 `:: MISE` headers merge in order. Later values replace earlier ones, split
 tables retain their keys and the last `extends` wins. Use a single version
 or a table with `version`, `path`, `prefix` or `ref` for each task tool.
-A list can invalidate the file task’s entire tool set or the containing TOML
+A list can invalidate the file task's entire tool set or the containing TOML
 file. A malformed TOML header can stop mise from loading any tasks.
 
 ## mise lookups
@@ -164,12 +164,12 @@ release dates and links when the backend knows them.
 Use a short name like `jq` or a backend such as `aqua`, `github`, `gitlab`,
 `forgejo`, `packslip`, `npm`, `pypi`, `cargo`, `go`, `gem`, `dotnet`, `conda`,
 `spm` or `core`. Packslip accepts `owner/repo`, `github.com/owner/repo`,
-a nested tool path or a publisher’s domain. See [which file changes](#which-file-changes) and [how to find the lockfile](#find-the-lockfile).
+a nested tool path or a publisher's domain. See [which file changes](#which-file-changes) and [how to find the lockfile](#find-the-lockfile).
 
-- **Options.** A tool’s table options or bracketed options travel with the
+- **Options.** A tool's table options or bracketed options travel with the
   lookup, including `api_url` and `version_list_url`. Each declaration has
-  its own options. An array uses the first version’s options for listing.
-- **Release policy.** The Count disables mise’s default 24-hour wait when
+  its own options. An array uses the first version's options for listing.
+- **Release policy.** The Count disables mise's default 24-hour wait when
   listing versions. His [release-age rules](/guide/lookup-policy/#the-release-age-wait)
   decide when to propose each update, so `waitHours = 0` lets a tool update
   as soon as a lookup finds the release. [Prerelease rules](/guide/lookup-policy/) apply to
@@ -191,7 +191,7 @@ a nested tool path or a publisher’s domain. See [which file changes](#which-fi
   change you make yourself. A mise that prints no such field reports no
   tool as deprecated.
 - **Caching.** Listings, with what `mise tool` said, last an hour per tool,
-  options, mirror and access scope. Public data can be shared. A private repository’s own releases
+  options, mirror and access scope. Public data can be shared. A private repository's own releases
   and uncertain sources such as tools with options stay repository-scoped.
   A manual retry or failed lookup triggers a fresh request.
 
@@ -205,10 +205,10 @@ before enabling custom endpoints.
 
 ### Package backends and the project's settings
 
-A lookup runs without the project’s configuration. If that configuration
+A lookup runs without the project's configuration. If that configuration
 could send an install to another registry, index or proxy, the Count
 refuses the affected lookup. Otherwise he could propose a public package
-with the same name. Maintenance leaves that tool’s lock entry in place.
+with the same name. Maintenance leaves that tool's lock entry in place.
 
 | Backend | Settings and variables to check |
 |---|---|
@@ -223,7 +223,7 @@ with the same name. Maintenance leaves that tool’s lock entry in place.
 | `npm` | Registry variables, scoped registries and npm settings other than `package_manager` |
 
 These checks include aliases and short names such as `aws-cdk` that resolve
-to a package backend. The backend’s own `[settings]` table and variables
+to a package backend. The backend's own `[settings]` table and variables
 that select its user configuration directory can also affect lookup.
 An unknown backend can read any variable, so any `[env]` entry can block it.
 
@@ -233,12 +233,12 @@ exports them to a task or activated shell. Check `NPM_CONFIG_REGISTRY`,
 even if npm is a fallback. External npm, pnpm, Bun and `aube_cli` installers
 also see `NPM_CONFIG_*`, `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
 `BUN_*` and user config locations (`HOME`, `USERPROFILE`, `APPDATA`,
-`XDG_CONFIG_HOME`). Choosing an installer alone doesn’t redirect a tool.
+`XDG_CONFIG_HOME`). Choosing an installer alone doesn't redirect a tool.
 
 **Project files.** In mise 2026.12.12 these installers generally run globally
-or in the tool’s own directory. The project’s `.npmrc`, `.yarnrc.yml`,
+or in the tool's own directory. The project's `.npmrc`, `.yarnrc.yml`,
 `bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and `.cargo/config.toml`
-therefore don’t redirect mise tools. NuGet feeds are the exception above.
+therefore don't redirect mise tools. NuGet feeds are the exception above.
 The same files can still affect dependencies handled by other managers.
 
 **If all tools fail**, check for unreadable configurations, unsupported
@@ -246,7 +246,7 @@ tables (`[plugins]`, `[tool_alias]`, `[secrets]`), `MISE_*` variables,
 `_.file`, `_.source` or settings such as `override_config_filenames`,
 `disable_backends` and `use_versions_host`. Hooks, skills, task settings,
 lockfile settings and supported [includes and templates](#include-tools-or-tasks)
-can coexist with updates. A fragment’s environment applies wherever it is
+can coexist with updates. A fragment's environment applies wherever it is
 included.
 
 ## Why did the update stop?
@@ -254,7 +254,7 @@ included.
 | Symptom | What to check |
 |---|---|
 | Tool skipped | For `http:` set `version_list_url`. For `s3:` supply a listing URL or `version_prefix`, optionally per platform. A Git-ref install that lists only `HEAD` has no release versions. |
-| One lookup fails | Check the tool’s backend, options and [registry settings](#package-backends-and-the-projects-settings). The Count refuses a public fallback if the project could use a different registry. |
+| One lookup fails | Check the tool's backend, options and [registry settings](#package-backends-and-the-projects-settings). The Count refuses a public fallback if the project could use a different registry. |
 | Several tools fail together | Check the named include, unsupported settings, task headers and monorepo roots. A `.miserc.toml`, `.miserc.local.toml` or `.config/miserc.toml` can change which files mise loads. |
 | A lock fails | Check for duplicate aliases, invalid platforms, task files outside the root or a missing sidecar. [Lock verification](/internals/mise/#verify-the-result) lists the checks. |
 
@@ -262,7 +262,7 @@ included.
 
 Table options and bracketed options go to [mise lookups](#mise-lookups).
 Use one form per declaration. Installation-only options (`os`, `depends`,
-`postinstall`, `lazy`, `lazy_bins` and Rust’s `profile`, `components`, `targets`
+`postinstall`, `lazy`, `lazy_bins` and Rust's `profile`, `components`, `targets`
 and `mr_boxington`) can share a PR with the plain tool. For example,
 `rust = "1.100.0"` and `rust = { version = "1.100.0", profile = "minimal" }`
 can move together. A branch normally omits options, but when different
@@ -274,16 +274,16 @@ by keeping those options in their names.
 [Maintenance](/guide/lockfile-maintenance/) refreshes declared
 entries and preserves orphaned entries and tools whose sources cannot be
 reproduced. For `npm:` and `pipx:` tools, commit the corresponding sidecar
-directory alongside the lock. An update replaces the old version’s graph
+directory alongside the lock. An update replaces the old version's graph
 under `.mise/locks/<tool>/<version>/` or `.config/mise/locks/<tool>/<version>/`.
 
 If `idiomatic_version_file_enable_tools` is set, maintenance can relock a
 plain single-version file like `.node-version`. The npm manager edits that
 file, so the mise lock catches up at maintenance. Entries stay unchanged
 if mise could also pick up a version from `package.json`, `go.mod`, `go.work`,
-`Gemfile` or `.sdkmanrc`, or if there’s no plain version file.
+`Gemfile` or `.sdkmanrc`, or if there's no plain version file.
 
-By default mise uses the lockfile’s recorded platforms, including for tools
+By default mise uses the lockfile's recorded platforms, including for tools
 like Rust that have no platform entries of their own. With
 `lockfile_platforms`, mise uses that list and adds the running platform.
 Invalid platforms or conflicting settings block the update.

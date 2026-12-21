@@ -24,14 +24,14 @@ For details, see the [compatibility matrix](/renovate/compatibility/),
 | Webhook server | Included in the MIT binary | Free, closed source |
 | Reporting API and scaling | [Included](/server/api/) | Paid Enterprise Edition |
 | Hosted service | None; self-host the [server](/guide/server/) or run the [Action](/guide/github-actions/) | Mend's hosted app |
-| Licence | MIT | AGPL-3.0 |
+| License | MIT | AGPL-3.0 |
 
 ## Where Count Patchula fits better
 
 - **Speed and memory.** On `grafana/grafana`, a cold lookup takes 10.5 s and
   257 MB peak RSS instead of Renovate's 955 s and 4.1 GB. Warm runs skip
   unchanged work using validators and receipts. See [benchmarks](/benchmarks/).
-- **Self-hosted server without an enterprise licence.** One MIT binary runs
+- **Self-hosted server without an enterprise license.** One MIT binary runs
   the [GitHub App server](/guide/server/): webhooks, scheduled sweeps,
   multiple installations, a priority queue for dashboard clicks and a
   [JSON API](/server/api/).

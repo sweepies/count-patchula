@@ -26,7 +26,7 @@ describe where the app is deployed, not the runner.
    disables a later entry of that name. Respect `only` and `exclude`.
 3. **Combine versions.** Stop at the first matching canonical repository
    (the default). With `canonical: false` continue, keeping the earlier
-   source’s version when two sources supply it.
+   source's version when two sources supply it.
 
 Composer 2 repositories supply `packages.json` and either `metadata-url`
 or inline packages with recursive `includes`. Availability lists and

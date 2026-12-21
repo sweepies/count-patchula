@@ -23,11 +23,11 @@ description: "The environment variables patchula reads, the commands that use th
 | `PATCHULA_SERVER_CACHE` | server | the server's cache and queue directory |
 | `PATCHULA_LISTEN` | server | bind address; default `127.0.0.1:8080` |
 | `PATCHULA_SHUTDOWN_TIMEOUT_SECS` | server | drain deadline on SIGTERM, 1 to 3600; default 60 |
-| `NO_COLOR` | all | any non-empty value turns colour off for help, reports, the spinner and errors, unless `--color always` forces it |
-| `CLICOLOR_FORCE` | `--help` | any value but `0` colours help that is piped; `NO_COLOR` still wins |
+| `NO_COLOR` | all | any non-empty value turns color off for help, reports, the spinner and errors, unless `--color always` forces it |
+| `CLICOLOR_FORCE` | `--help` | any value but `0` colors help that is piped; `NO_COLOR` still wins |
 | `COLUMNS` | `--help` | the width help wraps to; default the terminal's, else 80 |
-| `COLORTERM` | all | `truecolor` or `24bit` draws the Count's colours exactly |
-| `TERM` | all | without `COLORTERM`, a value containing `256color` uses the nearest of 256 colours, and anything else the 16 ANSI colours; `dumb` hides the spinner |
+| `COLORTERM` | all | `truecolor` or `24bit` draws the Count's colors exactly |
+| `TERM` | all | without `COLORTERM`, a value containing `256color` uses the nearest of 256 colors, and anything else the 16 ANSI colors; `dumb` hides the spinner |
 
 Flags override their environment variables. For each secret, set either the
 file or the value, not both.

@@ -3,19 +3,19 @@ title: "Private registries"
 description: "Configure operator credentials, project registry settings, mirrors and authentication for lockfile tools."
 ---
 
-First [check which registry the project selects](/guide/sources/#package-registries). Then configure access in the operator’s settings. If lookup works and regeneration fails, check [access for lockfile tools](#private-registries-in-lockfile-tools).
+First [check which registry the project selects](/guide/sources/#package-registries). Then configure access in the operator's settings. If lookup works and regeneration fails, check [access for lockfile tools](#private-registries-in-lockfile-tools).
 
 The operator [settings](/reference/settings/) hold credentials for private
 registries, keyed by an https URL prefix. Repository configs never name
 credentials: a `patchula.pkl` can point a dependency at any URL, so in the
-server it could otherwise read another organisation's registry. As
+server it could otherwise read another organization's registry. As
 hygiene, a repository that commits a credential anyway is refused
 outright: the repository's report is an error and nothing runs for it.
 Move the credential to the operator's `registries` settings;
 `${VAR}`-style environment references and `$()` command substitutions
 stay allowed, since the secret lives outside the file.
 
-The refusal is hygiene, not a security boundary — only the settings a
+The refusal is hygiene, not a security boundary. Only the settings a
 tool or a registry lookup reads as a credential are checked, with each
 format's parser so escapes cannot hide one: `_authToken`, `_auth` and
 `_password` keys in `.npmrc` or `pnpm-workspace.yaml` with literal values;
@@ -28,16 +28,16 @@ keys (`http-basic`, `bearer`, `github-oauth`, `gitlab-oauth`,
 Poetry `http-basic` and `pypi-token` literals in `poetry.toml` or
 `pyproject.toml`; a Cargo registry `token` in `.cargo/config*`; and a URL
 carrying a user **and** password in a field that names a registry, index
-or source URL — `.npmrc` `registry`/`@scope:registry`, `.yarnrc.yml`
+or source URL (`.npmrc` `registry`/`@scope:registry`, `.yarnrc.yml`
 `npmRegistryServer`, `bunfig.toml` `install.registry` and `install.scopes`,
 pyproject/uv/poetry index and source URLs, Composer
 `repositories[].url`, `nuget.config` `packageSources`, pip index URLs,
-Gemfile `source` lines, and Cargo registry `index` values.
+Gemfile `source` lines, and Cargo registry `index` values).
 
 Everything else is left alone: a database DSN in a test script, a
 user-only userinfo like `https://user@bitbucket.org`, `.bundle/config`
 `BUNDLE_*` keys (no tool of the Count's reads them), empty values, lockfile
-`resolved` URLs and CI workflows — none of those is a credential a tool
+`resolved` URLs and CI workflows. None of those is a credential a tool
 reads, so none refuses a repository.
 
 ```pkl
@@ -88,7 +88,7 @@ registries {
   a request that sent some: a request without credentials never gains any on
   a redirect. A token issued under an entry stays within that entry's prefix.
 
-A registry entry authorises requests to a matching URL. It doesn’t add a
+A registry entry authorizes requests to a matching URL. It doesn't add a
 new package source or enable an unsupported registry type. Check the
 [ecosystem rules](/guide/sources/#package-registries). Lockfile tools receive
 credentials only for entries with `tools = true`. See
@@ -163,7 +163,7 @@ registries {
 
 ## Private registries in lockfile tools
 
-Lockfile tools get a registry entry’s
+Lockfile tools get a registry entry's
 credentials only when the entry sets `tools = true`; APM, Nix and the Gradle
 wrapper read no private registries and get none, and neither does `mise
 lock`, which relocks every tool from the source its name picks. In the server,
@@ -194,15 +194,15 @@ outside the repository and reads none of its configuration; it gets each
 registry that the `.cargo/config.toml` and `.cargo/config` files at or above
 the project define under a `tools` entry, by name, index and token, and
 the directory's committed [publish-age
-cooldown](/guide/lookup-policy/#cargos-cooldown) — or the job's `waitHours`
-when that is longer — by environment, so crates a resolve newly locks wait
+cooldown](/guide/lookup-policy/#cargos-cooldown) (or the job's `waitHours`
+when that is longer) by environment, so crates a resolve newly locks wait
 as long as the ones an update names. A configuration that is a symlink to a
 file inside the repository is read from that file, as extraction reads
 it; one whose link leaves the repository or ends anywhere else, that sits
 in a linked `.cargo` folder, or that is not text fails the directory's
 Cargo jobs with the reason, rather than running Cargo without its
 registries. Cargo resolves a lockfile in one
-pass, so the job's one wait covers everything that resolve newly locks —
+pass, so the job's one wait covers everything that resolve newly locks:
 the crate the update names and transitive crates alike. A semver-crossing
 update runs `cargo update --workspace`, and when the age check leaves a
 release it needs out of reach the failure reads as Cargo's ordinary

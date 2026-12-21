@@ -40,14 +40,14 @@ Want to see a diff before you deploy? [Try the CLI](#try-the-cli).
    amends "PatchulaConfig.pkl"
    ```
 
-   That is a complete config. Commit it to the default branch when you’re
+   That is a complete config. Commit it to the default branch when you're
    ready for the Count to open pull requests. The push triggers a run.
    If the repository already has this file, the Count can start as soon
    as the App has access.
 
 3. ### Check the dashboard
 
-   Open **Count Patchula’s dependency dashboard** in the repository’s
+   Open **Count Patchula's dependency dashboard** in the repository's
    issues. Look for open PRs, pending updates and lookup failures. The
    [defaults](/guide/configuration/#defaults) include a 24-hour wait for
    ordinary releases, so a first run can finish without opening a PR.
@@ -57,7 +57,7 @@ Want to see a diff before you deploy? [Try the CLI](#try-the-cli).
 
 </Steps>
 
-To add another repository, give the App access, check the server’s
+To add another repository, give the App access, check the server's
 [allowlists](/server/settings/) and commit the config there too.
 
 ## Try the CLI
@@ -97,7 +97,7 @@ planned  patchula/lodash-4.x  1 file
 ```
 
 The live run also regenerates any required [lockfiles](/guide/lockfiles/)
-before opening the PR. Those changes won’t appear in the dry-run diff.
+before opening the PR. Those changes won't appear in the dry-run diff.
 
 ### Open pull requests
 

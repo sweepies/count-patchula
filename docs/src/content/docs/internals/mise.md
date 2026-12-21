@@ -29,7 +29,7 @@ lookups and three minutes per lookup.
 
 Reject leading dashes in tool names, option keys and string values.
 Allow `@` only for an npm scope. Enforce length limits and accept
-comma-separated `key="value"` pairs or mise’s plain `key=value` form.
+comma-separated `key="value"` pairs or mise's plain `key=value` form.
 Unquoted values must remain strings when parsed.
 
 The runner disables `asdf` and `vfox` with `MISE_DISABLE_BACKENDS`,
@@ -69,7 +69,7 @@ platform and idiomatic version file settings separately. It omits project
 |---|---|
 | Configuration | Selected `[tools]`, monorepo root and lock settings, `config_roots` and task includes |
 | Top-level `include` | Merged tools in the including configuration, in precedence order. Safe mode ignores the directive itself. |
-| Task or template | Selected tools and the task’s `extends` relationship. File tasks retain only the necessary headers. |
+| Task or template | Selected tools and the task's `extends` relationship. File tasks retain only the necessary headers. |
 | Lockfile | Selected tool entries, metadata and package pins. The runner keeps `tool-stubs` aside. |
 | Sidecar | Only `package.json`, `aube-lock.yaml`, `pyproject.toml` and `uv.lock` |
 
@@ -80,7 +80,7 @@ separate case. The runner can reproduce that inheritance.
 
 A configuration with an unresolved include supplies no tools. The runner
 rejects `path:` installs, `file://` URLs and unsafe options such as
-`install_env` or an HTTP backend’s `version_expr`, `version_date_expr`,
+`install_env` or an HTTP backend's `version_expr`, `version_date_expr`,
 `version_date_next_expr` and `checksum_expr`. A committed entry must name
 a backend the tool can select and contain no URL with a login. When the
 first backend is a disabled plugin, mise can use the next backend, such
@@ -88,7 +88,7 @@ as `aqua:yarnpkg/berry` for Yarn or `pypi:poetry` for Poetry.
 
 ## Verify the result
 
-1. Match entries by mise’s lock key. Strip bracket options and `core:`,
+1. Match entries by mise's lock key. Strip bracket options and `core:`,
    then map `nodejs`, `golang` and `dotnet-core` to `node`, `go` and
    `dotnet`. Reject ambiguous declarations under the same key.
 2. Check that only the expected entries changed. Reject unexpected additions,
@@ -97,7 +97,7 @@ as `aqua:yarnpkg/berry` for Yarn or `pypi:poetry` for Poetry.
    the same repository as provenance.
 3. Check each sidecar against its path and digest. Reject a missing dependency
    graph, an unreferenced sidecar or an unexpected file. Replace the updated
-   tool’s old sidecar with the new one.
+   tool's old sidecar with the new one.
 4. Restore unrelated entries, unknown fields and `tool-stubs` from the
    committed bytes. Other managers ignore the sidecar files.
 

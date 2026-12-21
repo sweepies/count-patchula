@@ -2,8 +2,8 @@
 title: "Dependency dashboard"
 description: "The dependency dashboard issue: what it lists, the checkboxes that act on updates, and how to turn it off."
 ---
-Open **Count Patchula's dependency dashboard** in your repository’s issues
-to see what needs attention. You can rename the issue. The Count recognises
+Open **Count Patchula's dependency dashboard** in your repository's issues
+to see what needs attention. You can rename the issue. The Count recognizes
 his own issue by its author and hidden marker.
 
 If GitHub Issues is disabled, the Count skips the dashboard and reports a
@@ -15,12 +15,12 @@ off, set `prs { dashboard = false }` to silence the warning.
 
 | If you want to… | Look for |
 |---|---|
-| Prioritise fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
+| Prioritize fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
 | Check whether auto-merge is appropriate | [Tooling warnings](/guide/auto-merge/#tooling-warnings) and affected PRs |
 | Investigate missing image evidence | [Image checks](/guide/security/#container-image-rebuilds) and the reason a comparison failed |
 | Spot tools to replace | **Deprecated packages**: each dependency whose source marks the whole package deprecated, such as a [mise tool](/guide/mise/#mise-lookups) its registry renamed, with the file and the source's own message |
 | Track work | Open PRs, updates in the [batch](/guide/batch/) and merged PRs |
-| [Find out why a PR hasn’t opened](/troubleshooting/pull-requests/) | Pending updates grouped by release age, cooldown, schedule, PR limits or another hold |
+| [Find out why a PR hasn't opened](/troubleshooting/pull-requests/) | Pending updates grouped by release age, cooldown, schedule, PR limits or another hold |
 | Find updates that need a manual edit | [Copier templates](/ecosystems/developer-tools/#copier), blocked version constraints and skipped declarations with file and line |
 | Restore a target | **Updates you closed** |
 | [Diagnose a lookup](/troubleshooting/failed-lookups/) | Errors, stale results and warnings matched by package and source. Each retry covers one manager, package and source across files. |
@@ -53,8 +53,8 @@ CLI, checked actions wait for the next live run.
   [batch PR](/guide/batch/) and close the original, the same as ticking the box
   on the PR itself.
 - Create a held-back update now: skip the release-age wait, PR limit or
-  schedule window for that one update. Everything else, digest pins, lockfile
-  generation and ownership checks, still applies — and a hold by a committed
+  schedule window for that one update. Everything else (digest pins, lockfile
+  generation and ownership checks) still applies, and a hold by a committed
   Cargo cooldown is the wait a tick cannot waive, so it carries no box.
 - Recreate a closed update: open a new PR for the same target and leave the old
   one closed.
@@ -77,8 +77,8 @@ still running.
 ## Issue updates
 
 The Count compares the rendered dashboard with the live issue body so
-he notices clicks and edits. A change to the footer’s release alone
-doesn’t trigger a rewrite. The body respects GitHub’s size limit.
+he notices clicks and edits. A change to the footer's release alone
+doesn't trigger a rewrite. The body respects GitHub's size limit.
 The Count escapes mentions and issue references in external text and
 routes GitHub issue and PR links through `redirect.github.com`.
 

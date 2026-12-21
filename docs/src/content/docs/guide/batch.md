@@ -9,7 +9,7 @@ The batch keeps the versions you reviewed.
 
 Tick **add to the batch** on an eligible PR or its [dashboard](/guide/dashboard/)
 row. On the next run the Count moves it to `patchula/batch` and closes
-the original with a link to the batch. This closure doesn’t suppress updates.
+the original with a link to the batch. This closure doesn't suppress updates.
 
 A newer release can open a separate PR. Adding that PR replaces the
 previous target for the same item. Two groups on different branches remain

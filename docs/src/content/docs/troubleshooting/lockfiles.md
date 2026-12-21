@@ -10,8 +10,8 @@ Expand the error on the [dashboard](/guide/dashboard/) and find the first failin
 | Symptom | Next check |
 |---|---|
 | The tool or command is unexpected | Match the committed file to [the lockfile command](/guide/lockfiles/#tools-by-lockfile). Check [repository pins and defaults](/guide/lockfiles/#which-tool-version). |
-| Lookup worked, but the tool gets a 401 or 403 | Check the operator’s [`tools` setting and allowed installations](/guide/private-registries/#private-registries-in-lockfile-tools). |
-| The tool finished, but the result was rejected | Check [result verification](/guide/lockfiles/#checking-the-result) and the [ecosystem’s lockfile rules](/ecosystems/overview/). |
+| Lookup worked, but the tool gets a 401 or 403 | Check the operator's [`tools` setting and allowed installations](/guide/private-registries/#private-registries-in-lockfile-tools). |
+| The tool finished, but the result was rejected | Check [result verification](/guide/lockfiles/#checking-the-result) and the [ecosystem's lockfile rules](/ecosystems/overview/). |
 | The same refusal returns every run | Find the format or declaration below. A retry alone cannot change the repository. |
 | Only the scheduled refresh is missing | Check [maintenance timing](/guide/lockfile-maintenance/) and whether a previous refresh already succeeded this week. |
 

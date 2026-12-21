@@ -18,7 +18,7 @@ uses the same engine.
    the GitHub API. Commit `patchula.pkl` at the root to opt in. The server
    limits each batch to repositories in one installation.
 2. **Find dependencies.** Each [manager](/guide/managers/) reads the
-   files it recognises and records where to edit each version. An unchanged
+   files it recognizes and records where to edit each version. An unchanged
    commit and configuration can reuse the previous extraction.
 3. **Check releases.** Repositories can share a lookup when the package,
    source, registry and access permissions agree. Cached responses and
@@ -32,7 +32,7 @@ uses the same engine.
 5. **Publish eligible branches.** Schedule windows and PR limits control
    when ordinary updates go out. The Count edits the declarations,
    regenerates required [lockfiles](/guide/lockfiles/) and writes a
-   GitHub-signed commit. He leaves branches with other people’s commits
+   GitHub-signed commit. He leaves branches with other people's commits
    alone.
 6. **Remember what changed.** On the next run the Count checks the live
    branch and PR inventory. With matching [receipts](/guide/pull-requests/)

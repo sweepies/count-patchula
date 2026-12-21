@@ -38,7 +38,7 @@ Versions keep their release variant: Guava's `33.4.8-android` never becomes
 
 ## Registry selection {#registry}
 
-The Count uses Maven Central, Google’s Maven repository for Android groups
+The Count uses Maven Central, Google's Maven repository for Android groups
 and the Gradle Plugin Portal for plugins. Another repository anywhere in
 the build can change which artifact wins. Private Maven repositories are
 unsupported. One warning identifies the offending file and, when available,
@@ -48,7 +48,7 @@ its repository address.
 POMs, profiles, `*settings.xml` and files referenced through modules,
 `relativePath` or `.mvn/maven.config`. Publishing destinations in
 `distributionManagement` and template or test POMs
-don’t count.
+don't count.
 
 **Gradle.** Check scripts, included builds, `buildSrc`, `build-logic`,
 `build-conventions` and `gradle/plugins`. Test and resource sets, imports,
@@ -60,5 +60,5 @@ content filters. Keep `includeBuild` literal and in settings. Use a plain
 path, `file(…)`, `rootProject.file(…)`, `$rootDir` or `$projectDir` for
 `apply from`. Unreadable or computed build logic can block discovery.
 
-The Count can’t see extra repositories supplied by plugins, build extensions,
+The Count can't see extra repositories supplied by plugins, build extensions,
 init scripts or CI settings outside the repository.

@@ -16,7 +16,7 @@ prove replay never reaches the network.
 JSON cassettes live under `fixtures/`, one per scenario, with a schema version,
 provenance, requests and responses. Bodies are parsed JSON, so they diff well
 and ignore key order, or UTF-8 text; binary and streaming bodies fail.
-Requests match on the method, sanitised URL, selected headers and the complete
+Requests match on the method, sanitized URL, selected headers and the complete
 body, including GraphQL query and variables. The matched headers are
 `Accept`, `Content-Type`, `If-None-Match`, `If-Modified-Since` and
 `X-GitHub-Api-Version`. Repeated identical
@@ -40,7 +40,7 @@ mise run test
 ```
 
 Every real cassette must say it was recorded by patchula, with the endpoint
-URLs. Simulated rate-limit and transport responses are labelled as such.
+URLs. Simulated rate-limit and transport responses are labeled as such.
 Never import another bot's fixtures, including Renovate's.
 
 ## Redaction
@@ -78,24 +78,24 @@ printing the match.
 
 ## Stateful GitHub tests
 
-Tests that simulate GitHub repository state — branches, commits, pulls,
-discovery listings — share one in-memory fake,
+Tests that simulate GitHub repository state (branches, commits, pulls,
+discovery listings) share one in-memory fake,
 `patchula_testkit::github::FakeGitHub`, instead of per-test transport
 scripts. The fake answers the REST and GraphQL routes the client calls,
 applies writes to its state, and scripts faults through `on(Matcher)`.
-Its pulls listing honours `state`, `sort=created`, `direction`,
+Its pulls listing honors `state`, `sort=created`, `direction`,
 `per_page` and `page` with GitHub's documented defaults and panics on
 parameters it does not model, and `repository.pullRequests` resolves
 `headRefName`/`states`/`orderBy` filtering with `first`/`after` paging.
-`Hosts` fronts it for a test's other endpoints — OSV, npm, registries —
+`Hosts` fronts it for a test's other endpoints (OSV, npm, registries),
 so one transport covers a whole run.
 
-Each test pins its requests in the suite’s `tests/transcripts.tsv`. The
+Each test pins its requests in the suite's `tests/transcripts.tsv`. The
 hash covers normalized requests, including repeated calls, in sorted order
 because concurrent requests can arrive in either order.
 
 For fixed GraphQL queries the test pins the operation name, variables and
-other request fields. The workspace’s `tests/graphql-queries.tsv` pins the
+other request fields. The workspace's `tests/graphql-queries.tsv` pins the
 document once per operation. Adding an inventory field changes one row.
 Generated queries such as `Probe` can select different fields under one
 name, so each test still pins their full text, as it does for mutations.
@@ -103,12 +103,12 @@ name, so each test still pins their full text, as it does for mutations.
 `settings.latency` sleeps a fixed time on Tokio's paused clock before the
 fake answers, and `Hosts::set_latency` charges the same latency on the
 scripted routes, so one knob times a whole run. Virtual elapsed time
-divided by that latency is the run's depth — the round trips on its
+divided by that latency is the run's depth: the round trips on its
 critical path. Depth pins live beside the transcripts in `tests/depth.tsv`
 (a warm lookup, a no-op real run, and full writes of one and three plans)
 and the pin is exact: every repetition ends the pinned number of waves
 after it began, and an elapsed that does not divide by the latency fails
-too — a wobble means a wait reached the run without the clock seeing it,
+too. A wobble means a wait reached the run without the clock seeing it,
 not noise to tolerate. A deterministic extra request moves the pin a wave
 and fails it the way a changed request fails a transcript; so does an
 improvement. `mise run transcripts:snapshot` rewrites the transcripts, query documents and depth pins.
@@ -117,7 +117,7 @@ Exactness is a property of the runtime, not a tolerance in the check.
 Tokio's paused clock auto-advances when the runtime looks idle, and a
 wait on a `std::thread` is invisible to it: the cache serves SQLite
 through worker threads behind a channel, and while a reply was in
-flight the clock could jump — whether a later request landed before or
+flight the clock could jump. Whether a later request landed before or
 after an earlier request's latency then depended on real scheduling,
 and a measured wave slipped either way. `patchula-cache`'s
 `paused-clock` feature, enabled only by the dev-dependencies of the
@@ -128,7 +128,7 @@ every wait on the run's path is either a virtual timer on the latency
 grid or a held real wait. What depth never changes is the transcript's
 job: the request multiset still pins exactly which requests each test
 makes. And a write pin's depth is mostly the governor's one-second
-write pacing, not round trips — a read that fits inside a pacing
+write pacing, not round trips: a read that fits inside a pacing
 window adds no wave.
 
 ## Fleet simulation
@@ -409,7 +409,7 @@ HTTPS CONNECT proxy (`GitHubProxy` in
 `api.github.com:443` and refuses every other target, terminates TLS with a
 certificate `rcgen` mints for the test, and answers each request from the
 same cassette format as everything else, recorded with the same
-`PATCHULA_RECORD=1` flow and the same redaction — the token reaches the
+`PATCHULA_RECORD=1` flow and the same redaction: the token reaches the
 tool as `GH_TOKEN` and is redacted before a cassette is written. The suite
 also exercises the tool's real flag contract against a frozen lockfile:
 `--no-interactive --no-onboard --no-narrow --ignore-local-actions

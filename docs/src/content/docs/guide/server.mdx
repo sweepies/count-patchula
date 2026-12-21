@@ -34,16 +34,16 @@ You can manage updates from GitHub and leave the lockfile tools on the server.
    on the default branch can receive PRs once the server starts.
 4. **[Deploy](/server/deployment/) and [check readiness](/server/monitoring/).**
    The binary listens on `127.0.0.1:8080` by default. The container listens
-   on `0.0.0.0:8080`. Route GitHub’s HTTPS deliveries to `POST /webhook`.
+   on `0.0.0.0:8080`. Route GitHub's HTTPS deliveries to `POST /webhook`.
 5. **[Opt in a repository](/getting-started/#add-a-config).** Commit
    `patchula.pkl` to its default branch. Check that GitHub received a
    `202` for the push and look for the [dashboard](/guide/dashboard/) in
-   the repository’s issues.
+   the repository's issues.
 
 ## Use the server from your terminal
 
 If you have push access, you can preview a run against the default branch
-using the server’s tools and credentials. Replace the host and repository
+using the server's tools and credentials. Replace the host and repository
 with yours.
 
 ```sh
@@ -53,16 +53,16 @@ patchula remote run --server https://patchula.example.com --dry-run acme/my-app
 On first use, sign in through GitHub. Once the Count advertises the server
 on a PR or dashboard, the CLI can [find it automatically](/server/remote/#found-from-a-repository).
 
-## Operator’s guide
+## Operator's guide
 
 | Task | Jump to |
 |---|---|
-| Creating a GitHub App | <a id="create-the-github-app" href="/server/app/">App permissions and events</a> |
-| Settings and credentials | <a id="settings" href="/server/settings/#settings">Operator settings</a> · <a id="credentials-and-startup" href="/server/settings/#credentials-and-startup">Credentials and startup</a> |
-| Deployment | <a id="container-image" href="/server/deployment/#container-image">Container image</a> · <a id="mise-on-first-start" href="/server/deployment/#mise-on-first-start">First startup</a> · <a id="offline-hosts" href="/server/deployment/#offline-hosts">Offline hosts</a> · <a id="hosting-on-railway" href="/server/deployment/#hosting-on-railway">Railway</a> · <a id="systemd" href="/server/deployment/#systemd">systemd</a> |
-| Webhooks and scheduling | <a id="what-starts-a-batch" href="/server/events/#what-starts-a-batch">Triggers</a> · <a id="webhook-handling" href="/server/events/#webhook-handling">Webhook delivery</a> · <a id="recovering-missed-deliveries" href="/server/events/#recovering-missed-deliveries">Missed deliveries</a> · <a id="the-queue" href="/server/events/#the-queue">Queue</a> · <a id="retries-and-shutdown" href="/server/events/#retries-and-shutdown">Retries and shutdown</a> · <a id="how-quickly-changes-appear" href="/server/events/#how-quickly-changes-appear">Update timing</a> · <a id="quiet-sweeps" href="/server/events/#quiet-sweeps">Quiet sweeps</a> |
-| Remote commands | <a id="run-from-your-machine" href="/server/remote/">Remote commands</a> · <a id="found-from-a-repository" href="/server/remote/#found-from-a-repository">Server discovery</a> |
-| Repository API | <a id="repository-api" href="/server/api/">Repository API</a> |
-| Monitoring | <a id="health-check" href="/server/monitoring/#health-check">Health checks</a> |
+| Creating a GitHub App | [App permissions and events](/server/app/) |
+| Settings and credentials | [Operator settings](/server/settings/#settings) · [Credentials and startup](/server/settings/#credentials-and-startup) |
+| Deployment | [Container image](/server/deployment/#container-image) · [First startup](/server/deployment/#mise-on-first-start) · [Offline hosts](/server/deployment/#offline-hosts) · [Railway](/server/deployment/#hosting-on-railway) · [systemd](/server/deployment/#systemd) |
+| Webhooks and scheduling | [Triggers](/server/events/#what-starts-a-batch) · [Webhook delivery](/server/events/#webhook-handling) · [Missed deliveries](/server/events/#recovering-missed-deliveries) · [Queue](/server/events/#the-queue) · [Retries and shutdown](/server/events/#retries-and-shutdown) · [Update timing](/server/events/#how-quickly-changes-appear) · [Quiet sweeps](/server/events/#quiet-sweeps) |
+| Remote commands | [Remote commands](/server/remote/) · [Server discovery](/server/remote/#found-from-a-repository) |
+| Repository API | [Repository API](/server/api/) |
+| Monitoring | [Health checks](/server/monitoring/#health-check) |
 
-If a run completed but a dependency didn’t update, start with [Missing updates](/troubleshooting/missing-updates/).
+If a run completed but a dependency didn't update, start with [Missing updates](/troubleshooting/missing-updates/).
