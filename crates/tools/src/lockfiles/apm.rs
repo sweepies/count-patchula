@@ -86,11 +86,16 @@ fn local_source(source: &str) -> bool {
 /// `dependencies.apm` and `devDependencies.apm`, written as a path or as an
 /// object's `path` (a registry or marketplace entry's `path` is a subpath
 /// of what it fetches), `git` sources that are paths, `replace` targets,
-/// and `marketplaces` sources that are paths.
+/// and `marketplaces` sources that are paths. Each is trimmed, as APM
+/// trims it before deciding what it names.
 fn local_paths(text: &str) -> Result<Vec<String>, String> {
     let document: Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
-    let string =
-        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let string = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+    };
     fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
         value.and_then(Value::as_sequence).into_iter().flatten()
     }
@@ -98,7 +103,9 @@ fn local_paths(text: &str) -> Result<Vec<String>, String> {
     for section in ["dependencies", "devDependencies"] {
         for entry in list(document.get(section).and_then(|s| s.get("apm"))) {
             match entry {
-                Value::String(entry) if local_source(entry) => paths.push(entry.clone()),
+                Value::String(entry) if local_source(entry.trim()) => {
+                    paths.push(entry.trim().to_owned());
+                }
                 Value::Mapping(_) => {
                     if let Some(git) = string(entry, "git") {
                         if local_source(&git) {
@@ -116,7 +123,13 @@ fn local_paths(text: &str) -> Result<Vec<String>, String> {
         }
     }
     for entry in list(document.get("replace")) {
-        paths.extend(entry.get("with").and_then(|with| string(with, "path")));
+        // A `with` that names a `git` source reads `path` from that remote.
+        paths.extend(
+            entry
+                .get("with")
+                .filter(|with| with.get("git").is_none())
+                .and_then(|with| string(with, "path")),
+        );
     }
     for entry in list(document.get("marketplaces")) {
         paths.extend(string(entry, "source").filter(|source| local_source(source)));
@@ -531,10 +544,20 @@ mod tests {
     }
 
     #[test]
+    fn local_paths_are_trimmed_as_apm_trims_them() {
+        let text = "dependencies:\n  apm:\n    - \" /abs/a\"\n    - path: \"\t/abs/b\"\n    \
+                    - git: \" ../c\"\nreplace:\n  - with:\n      path: \" /abs/d\"\n\
+                    marketplaces:\n  - name: m\n    source: \" ~/e\"\n";
+        let paths = local_paths(text).unwrap();
+        assert_eq!(paths, ["/abs/a", "/abs/b", "../c", "/abs/d", "~/e"]);
+        assert!(paths.iter().all(|p| resolve("", p).is_none()));
+    }
+
+    #[test]
     fn every_local_source_apm_reads_is_vetted() {
         let text = "dependencies:\n  apm:\n    - git: /srv/clones/x\n    - git: file:///x\n    \
                     - id: acme/x\n      path: ../sub\n    - file:///y\nreplace:\n  - with:\n      \
-                    path: ../z\nmarketplaces:\n  - name: m\n    source: /abs/catalog\n  - name: r\n    \
+                    path: ../z\n  - with:\n      git: https://x/y\n      path: /sub\nmarketplaces:\n  - name: m\n    source: /abs/catalog\n  - name: r\n    \
                     source: acme/catalog\n";
         let paths = local_paths(text).unwrap();
         assert_eq!(
