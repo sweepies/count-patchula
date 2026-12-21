@@ -147,7 +147,7 @@ tool unpinned, the runner uses the version in
 | Pkl | 0.33.1 |
 | Ruby | 4.0.10 |
 | PHP, Composer | 8.5.8, 2.10.3 |
-| APM | 0.38.1 |
+| APM | 1.0.0 |
 | gh-actions-lock | 0.5.1 |
 
 ## Running the tools
