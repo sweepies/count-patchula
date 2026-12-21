@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-#MISE description="Run the tests that drive real tools: the lockfile engines, installed as the runner installs them (defaults.toml's versions, from a sandbox config without the repository's, checked against crates/tools/src/lockfiles/mise.lock), and Pkl for checksummed package URIs"
+#MISE description="Run the tests that drive real tools: the lockfile engines, installed as the runner installs them and driven by the mise the server image ships (defaults.toml's versions, from a sandbox config without the repository's, checked against crates/tools/src/lockfiles/mise.lock), and Pkl for checksummed package URIs"
 #USAGE flag "--lock" help="Rewrite crates/tools/src/lockfiles/mise.lock for the sandbox config instead of running the tests"
 #USAGE flag "--check" help="With --lock, fail when the lock is out of date instead of rewriting it"
 #USAGE flag "--relock" help="Run only the real mise relock contract, which locks real tools from their registries, instead of the default tests"
@@ -74,6 +74,17 @@ def clear-plugin-installs [...tools: string] {
   }
 }
 
+# Run `body` with the mise the server image ships first on PATH: the tests
+# drive the mise on PATH, as the server does, so they run the version
+# defaults.toml pins, installed into the developer's store, and not whichever
+# mise runs this task.
+def with-shipped-mise [body: closure] {
+  let spec = $"aqua:jdx/mise@(open $"($LOCKFILES)/defaults.toml" | get tools.mise)"
+  ^mise --no-config install $spec
+  let mise = ^mise --no-config exec $spec -- sh -c "command -v mise" | str trim
+  with-env {PATH: ($env.PATH | prepend ($mise | path dirname))} { do $body }
+}
+
 # A sandbox outside the repository holding the config and a copy of the lock.
 def sandbox [] {
   let dir = mktemp --directory --tmpdir
@@ -90,11 +101,11 @@ def main [--lock, --check, --relock] {
   if $relock and $lock {
     error make {msg: "--relock and --lock run different things"}
   }
-  # The relock contract needs only the pinned mise, which it installs, and
-  # the registries of the tools it moves.
+  # The relock contract needs only the shipped mise and the registries of
+  # the tools it moves.
   if $relock {
     hide-env --ignore-errors MISE_LOCKED
-    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_mise_relock
+    with-shipped-mise { ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_mise_relock }
     return
   }
   let dir = sandbox
@@ -122,7 +133,9 @@ def main [--lock, --check, --relock] {
     # The runner's own mise, which the tests drive, runs unlocked.
     hide-env --ignore-errors MISE_LOCKED
     # The relock contract reaches the network; `--relock` runs it.
-    ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_ --skip lockfiles::tests::real_mise_relock
-    ^cargo test --locked -p patchula-engine --test pkl_real --no-fail-fast
+    with-shipped-mise {
+      ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_ --skip lockfiles::tests::real_mise_relock
+      ^cargo test --locked -p patchula-engine --test pkl_real --no-fail-fast
+    }
   }
 }
