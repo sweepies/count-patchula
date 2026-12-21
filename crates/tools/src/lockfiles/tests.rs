@@ -40,6 +40,7 @@ fn validate_targets(
 
 mod flux_bundles;
 mod real_actions_lock;
+mod real_apm;
 mod real_helm_registries;
 mod real_mise_download_store;
 mod real_mise_layouts;
@@ -494,7 +495,12 @@ impl Executor for Fixture {
                 }
                 return SystemExecutor.run(spec).await;
             }
-            let root = run_tree(&spec.cwd);
+            // APM runs in a tree of its own, from the project's directory.
+            let root = if spec.args.iter().any(|s| s == "apm") {
+                spec.cwd.clone()
+            } else {
+                run_tree(&spec.cwd)
+            };
             if actions_call && let Some(actions) = &self.actions {
                 // The run's shell redirects the tool's streams and status
                 // into the driver directory; the fixture writes what the
@@ -616,7 +622,7 @@ async fn real_apm_relocks_offline() {
     assert!(
         recorded(&calls)
             .iter()
-            .any(|(_, args)| starts(args, &["apm", "lock"])),
+            .any(|(_, args)| starts(args, &["apm", "install"])),
         "{calls:?}"
     );
 }
@@ -633,12 +639,12 @@ fn assert_already_current(p: &Plan) {
     );
 }
 
-/// apm.lock.yaml is refreshed by APM's lock-only command, with APM from the
-/// tool store: `--update` only for maintenance. The downloaded apm_modules
-/// tree never enters the commit, and an edit that leaves the lock unchanged
-/// fails the branch.
+/// apm.lock.yaml is refreshed by `apm install`, with APM from the tool
+/// store: `--update` for maintenance and `--no-frozen` for an update, since
+/// the sandbox is a CI. The downloaded apm_modules tree never enters the
+/// commit, and an edit that leaves the lock unchanged fails the branch.
 #[tokio::test]
-async fn apm_locks_use_the_lock_only_command() {
+async fn apm_locks_use_apm_install() {
     let manifest = "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - owner/repo#v1.0.0\n";
     for (lock, is_refresh, error) in [
         ("lockfile_version: '1'\n", true, false),
@@ -664,9 +670,9 @@ async fn apm_locks_use_the_lock_only_command() {
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         let calls = executor.calls.lock().unwrap();
         let expected: &[&str] = if is_refresh {
-            &["apm", "lock", "--update"]
+            &["apm", "install", "--update"]
         } else {
-            &["apm", "lock"]
+            &["apm", "install", "--no-frozen"]
         };
         assert!(
             recorded(&calls).iter().any(|(specs, args)| specs

@@ -78,7 +78,7 @@ fn local_config(listed: &[u8]) -> BTreeMap<String, Vec<String>> {
 }
 
 impl Runner {
-    async fn git(
+    pub(super) async fn git(
         &self,
         driver: &Path,
         git_dir: &Path,
@@ -120,6 +120,24 @@ impl Runner {
                 failure,
             })
     }
+    /// The repository's persistent partial clone, held against the other
+    /// checkouts that share it until the returned lock is dropped.
+    pub(super) async fn locked_clone(
+        &self,
+        work: &Work<'_>,
+    ) -> Result<(std::path::PathBuf, std::fs::File), Failure> {
+        let clones = self.cache.join("clones");
+        std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
+        let name = hash(work.repository.as_bytes());
+        let lock =
+            open_or_create(clones.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
+        // Commands in other checkouts share the clone; wait for theirs to finish.
+        let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("cannot lock the repository clone: {e}"))?;
+        Ok((clones.join(name), lock))
+    }
     /// Check `work`'s base tree out into `root`. Every file the run may
     /// need that is not a regular file — a symlink or a submodule — stays
     /// out of the tree, so no tool follows a link anywhere; which jobs it
@@ -131,17 +149,7 @@ impl Runner {
         root: &Path,
         driver: &Path,
     ) -> Result<Checkout, Failure> {
-        let clones = self.cache.join("clones");
-        std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
-        let name = hash(work.repository.as_bytes());
-        let clone = clones.join(&name);
-        let lock =
-            open_or_create(clones.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
-        // Commands in other checkouts share the clone; wait for theirs to finish.
-        let _lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("cannot lock the repository clone: {e}"))?;
+        let (clone, _lock) = self.locked_clone(work).await?;
         let created = !clone.join("HEAD").is_file();
         if created {
             self.git(

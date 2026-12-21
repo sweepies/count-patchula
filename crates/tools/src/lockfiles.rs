@@ -373,6 +373,8 @@ impl Runner {
         let mut relock_failure = None;
         // The mise sidecar files a mise lock update wrote or removed.
         let mut sidecars = BTreeSet::new();
+        // What APM changed, in the tree it runs in apart from the others.
+        let mut apm_files = BTreeMap::new();
         for (ecosystem, directory) in groups {
             if skipped.contains(&(ecosystem, directory.clone())) {
                 continue;
@@ -419,7 +421,7 @@ impl Runner {
                 Ecosystem::Ruby => self.bundle_lock(context, &jobs).await?,
                 Ecosystem::Php => self.composer_lock(context, &jobs).await?,
                 Ecosystem::Nix => self.flake_lock(context, &jobs).await?,
-                Ecosystem::Apm => self.apm_lock(context).await?,
+                Ecosystem::Apm => apm_files.extend(self.apm_lock(context, work).await?),
                 Ecosystem::Actions if work.maintenance => {
                     let before = collect_off_thread(&root).await?;
                     match self.actions_relock(context, work, &before, &unread).await {
@@ -485,6 +487,7 @@ impl Runner {
                 },
             );
         }
+        files.extend(apm_files);
         if let Some(failure) = relock_failure {
             if files.is_empty() {
                 return Err(failure);

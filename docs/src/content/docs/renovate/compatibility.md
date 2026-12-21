@@ -58,7 +58,7 @@ Managers the Count supports, under Renovate's names:
 | `gitlabci` | `gitlabci` | GitLab CI variables in images are skipped, not aliased |
 | `gitlabci-include` | `gitlabci-include` | |
 | `nix` | `nix` | on by default; inputs resolved by nix itself, not `git-refs` |
-| `apm` | `apm` | `apm.lock.yaml` refreshed with `apm lock`; commit pins by default |
+| `apm` | `apm` | `apm.lock.yaml` and deployed files refreshed with `apm install`; commit pins by default |
 | `pkl` | `pkl` | Renovate's manager is still an open pull request; looked up in a `pkl` source rather than `github-releases`, so packages of one repository stay apart; a package shares a PR with its repository's other dependencies, such as the mise tool or Go module it ships with; packages on any host, found through their metadata, and URIs that pin a checksum, updated with the new version's; `PklProject` dependencies read without evaluating the project, a `checksums` block moved with its version, and `PklProject.deps.json` regenerated; local project dependencies are not followed |
 | `regex` | `regex` | Pkl extractors |
 
