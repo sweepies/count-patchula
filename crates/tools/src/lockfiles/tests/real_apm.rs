@@ -407,6 +407,33 @@ async fn real_apm_runs_in_a_git_work_tree() {
     );
 }
 
+/// A local package can be a single file beside the project's directory:
+/// the work tree holds it, and APM installs it.
+#[tokio::test]
+async fn real_apm_installs_a_single_file_package_beside_the_project() {
+    let files = text(&[
+        (
+            "app/apm.yml",
+            "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../shared/review.agent.md\n",
+        ),
+        ("app/apm.lock.yaml", EMPTY_LOCK),
+        ("app/.claude/keep.md", "keep\n"),
+        (
+            "shared/review.agent.md",
+            "---\ndescription: Review code\n---\nReview carefully.\n",
+        ),
+    ]);
+    let (plan, _) = maintain(&files).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    let lock = &plan.contents()["app/apm.lock.yaml"];
+    assert!(lock.contains("review.agent.md"), "{lock}");
+}
+
 /// An update installs with `--no-frozen`, since the sandbox is a CI, and an
 /// edit that leaves the lock as it was fails the branch.
 #[tokio::test]

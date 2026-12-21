@@ -45,11 +45,12 @@ fn scratched(scratch: &BTreeSet<&'static str>, path: &str) -> bool {
     path.split('/').any(|part| scratch.contains(part))
 }
 
-/// Whether a tree built for `roots` holds `path`: a path under one of
-/// them, or a file Git reads above one.
+/// Whether a tree built for `roots` holds `path`: one of them (a local
+/// package can be a single file), a path under one, or a file Git reads
+/// above one.
 fn holds(roots: &BTreeSet<String>, path: &str) -> bool {
     roots.iter().any(|root| {
-        under(path, root)
+        within(path, root)
             || (GIT_FILES.contains(&roles::leaf(path)) && within(root, directory(path)))
     })
 }
@@ -257,11 +258,11 @@ impl Runner {
                 if deleted {
                     continue;
                 }
-                return Err(match base.and_then(|base| Mode::of(&base.mode)) {
-                    Some(_) => format!("tool wrote {path}, which is outside its directories"),
-                    None => format!(
+                return Err(match base {
+                    Some(base) if Mode::of(&base.mode).is_none() => format!(
                         "tool wrote {path}, which the repository holds as a link or submodule"
                     ),
+                    _ => format!("tool wrote {path}, which is outside its directories"),
                 }
                 .into());
             }
