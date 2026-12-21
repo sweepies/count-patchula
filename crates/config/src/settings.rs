@@ -300,7 +300,8 @@ impl Settings {
         let source = std::fs::read_to_string(path)
             .into_diagnostic()
             .wrap_err_with(|| format!("cannot read settings {}", path.display()))?;
-        let value = crate::evaluate_local(path, SCHEMA_NAME, SCHEMA)?;
+        let value = crate::evaluate_local(path, SCHEMA_NAME, SCHEMA)
+            .map_err(|error| crate::evaluation_problem(path, &source, error))?;
         let settings: Self = serde_path_to_error::deserialize(value).map_err(|error| {
             let (field, message) = deserialize_problem(&error);
             crate::problem(path, &source, &field, &message)

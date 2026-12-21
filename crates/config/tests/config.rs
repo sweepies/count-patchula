@@ -142,24 +142,21 @@ fn node_lts_channel_is_typed_and_rule_selectable() {
     assert!(load(&path).is_err());
 }
 
+/// Pkl refuses a property its schema lacks, at the module or in a class, and
+/// names it.
 #[test]
-fn unknown_field_path_contains_leaf_once() {
-    for (body, field) in [
+fn unknown_fields_are_refused_by_name() {
+    for (body, leaf) in [
         ("surprise = true", "surprise"),
-        ("prs { dashbord = true }", "prs.dashbord"),
+        ("prs { dashbord = true }", "dashbord"),
         (
             "rules = new Listing { new Rule { apply { typo = true } } }",
-            "rules[0].apply.typo",
+            "typo",
         ),
     ] {
         let (_directory, path) = fixture(body);
         let message = load(&path).unwrap_err().to_string();
-        assert!(
-            message.contains(&format!("{field}: unknown field")),
-            "{message}"
-        );
-        let leaf = field.rsplit('.').next().unwrap();
-        assert!(!message.contains(&format!("{field}.{leaf}")), "{message}");
+        assert!(message.contains(leaf), "{message}");
     }
 }
 

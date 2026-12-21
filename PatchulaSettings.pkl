@@ -49,7 +49,7 @@ class Registry {
   username: String? = null
   /// Where the secret is read from, never the secret itself. Required with
   /// `auth`, and refused without it.
-  secret: Secret? = null
+  secret: Secret? = Null(new Secret {})
   /// A public registry's https URL prefix that this entry stands in for, such
   /// as "https://registry.npmjs.org". Requests under it go to this entry's
   /// prefix instead, with no fallback. Container registries are not mirrored.
