@@ -4,9 +4,9 @@
 #USAGE flag "--dry-run" help="Make every check and print the tag, but push nothing"
 
 # The owner points a server at the prerelease image, watches it work, and only
-# then releases: release:merge merges only a head that a prerelease tag points
-# at. The tag must come from the App token, as release:tag's does, for the
-# release workflow to start.
+# then releases: release:merge merges only a head that matches a prerelease
+# outside docs/. The tag must come from the App token, as release:tag's does,
+# for the release workflow to start.
 const BRANCH = "release-next"
 
 def main [--dry-run] {
