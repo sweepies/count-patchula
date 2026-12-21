@@ -257,8 +257,20 @@ On top of that, each tool keeps the rule like this:
   and from every package it restores, so every update that would move one is
   refused.
 - **Composer**: `--no-scripts --no-plugins --no-install`.
-- **Cargo**, **Go**, **Terraform**, **APM** and **gh-actions-lock** resolve
-  from metadata and checksums and run nothing they fetch. **Helm**
+- **Cargo**, **Go**, **Terraform** and **gh-actions-lock** resolve
+  from metadata and checksums and run nothing they fetch. **APM**
+  (`apm install`) copies package content into the project's harness
+  folders but runs none of it: hooks, MCP servers and plugins are written,
+  never started, and `APM_NO_SCRIPTS=1` keeps lifecycle scripts off. It runs
+  in a tree of its own holding only the project's files, its
+  dot-directories, the `.gitignore` files above it, compiled `AGENTS.md`,
+  `CLAUDE.md` and `GEMINI.md` files below it, and its local packages, so no
+  other tool of the run sees what it checks out. A local package must name
+  a path inside the checkout, lexically and through no symlink or
+  submodule, or the update is refused before APM starts. Of what APM
+  changes, only text files in the project's own directory or its
+  dot-directories come back, never one another manager reads, and new
+  files only where the repository's `.gitignore` files do not ignore them. **Helm**
   (`helm dependency update`) downloads chart archives and repository
   indexes and renders nothing: a chart's templates and hooks run only at
   install. It runs with an empty plugin directory, so no downloader plugin
