@@ -73,7 +73,7 @@ becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
 
 ### Cargo's cooldown
 
-For crates.io updates, Cargo’s committed minimum publish age sets a floor
+For crates.io updates, Cargo's committed minimum publish age sets a floor
 under `waitHours`. The Count reads `registry.global-min-publish-age`,
 `registry.min-publish-age` and `registries.<name>.min-publish-age` from
 applicable `.cargo/config.toml` and `.cargo/config` files. The strictest

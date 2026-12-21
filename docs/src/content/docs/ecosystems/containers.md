@@ -7,11 +7,11 @@ description: "Update image tags and digests in Dockerfiles, Compose, Kubernetes,
 
 Dockerfiles support global `ARG` substitution, continuations, `--platform` and stage aliases. The Count skips `scratch` and references to earlier stages. Heredoc bodies are never instructions. As in BuildKit, a heredoc opens only at a whole unquoted word (`<<EOF`, `<<-EOF`, `<<"EOF"`). Quoted text and here-strings (`<<<word`) do not start one.
 
-In Compose the Count reads each service’s `image`. He skips services with a `build` path or definition. Compose builds that image locally and may use the name only as a tag.
+In Compose the Count reads each service's `image`. He skips services with a `build` path or definition. Compose builds that image locally and may use the name only as a tag.
 
 ## Workloads and digests
 
-Image updates preserve the tag’s [variant](/guide/versioning/#docker-tags).
+Image updates preserve the tag's [variant](/guide/versioning/#docker-tags).
 
 - **Kubernetes** reads workload images. ConfigMaps, Secrets and annotations are ignored.
 - **Kustomize** reads `images` and `helmCharts` transforms. Pinning adds a missing `digest` field beside the tag.

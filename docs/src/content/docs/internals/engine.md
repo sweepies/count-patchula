@@ -48,7 +48,7 @@ rereads the dashboard before patching it.
 
 `repo_config.rs` discovers `patchula.pkl` and its local `amends` and `import`
 targets. The evaluator accepts literal paths inside the repository and
-supplies `PatchulaConfig.pkl` when the repository doesn’t vendor it.
+supplies `PatchulaConfig.pkl` when the repository doesn't vendor it.
 A local `--config` override is evaluated before network access.
 `config check` uses the same evaluator.
 
@@ -56,7 +56,7 @@ The [repository cache](/internals/cache/#repository-state) can answer an
 unchanged commit without listing the tree or reading blobs. A new commit
 requires a current tree, including paths and unsupported files. Blob hashes
 and content keys let the engine reuse evaluation and extraction when the
-selected inputs haven’t changed.
+selected inputs haven't changed.
 
 ### Missing and unreadable files
 
@@ -87,7 +87,7 @@ registry requests.
    queries, with up to four chunks of 1,000 queries in flight. Current refs
    wait for prefetch so they can reuse its results.
 3. **Revisit vulnerable packages.** Once advisories arrive, promote affected
-   lockfile-only packages and read vulnerable dependencies’ catalogs live.
+   lockfile-only packages and read vulnerable dependencies' catalogs live.
    This lets a new fix appear while a cached listing is still fresh.
 
 On the server, [confirmed catalog views](/internals/scheduler/#runs-read-the-store)
@@ -99,11 +99,11 @@ catalogs live. Closure of obsolete PRs can precede this check.
 
 ## Release dates and policy
 
-A Go listing gives version names. The proxy’s `.info` response establishes
+A Go listing gives version names. The proxy's `.info` response establishes
 whether it can serve a version and when it was published. Fetching that
 for every version would turn a single listing into many requests.
 
-`patchula-lookup` evaluates candidates against the repository’s rules,
+`patchula-lookup` evaluates candidates against the repository's rules,
 advisories and dashboard controls. When a decision needs an unresolved
 date, `EvaluationError::NeedsDates` returns the versions to fetch without
 producing proposals. The engine combines requests by catalog and reevaluates
@@ -118,7 +118,7 @@ for the poller and write checks use the original listing. Failed date reads
 leave an input without content so the next run evaluates it again.
 
 The evaluator records selected versions, holds and reasons for rejecting
-candidates. The writer reuses the repository’s evaluator for regular plans,
+candidates. The writer reuses the repository's evaluator for regular plans,
 batches and Cargo maintenance. The [dashboard](/guide/dashboard/) model
 matches package warnings by source and package before rendering Markdown.
 Retry actions also identify the manager.
@@ -146,14 +146,14 @@ still has no config needs no further work.
 
 ### When can the server skip evaluation?
 
-All of the following checks must pass to reuse a configured repository’s
+All of the following checks must pass to reuse a configured repository's
 answer directly.
 
 | Check | Evidence |
 |---|---|
 | Context | Same build, credential and registry scope, HTTP and GitHub settings, versions host, advisory settings and polling interval |
 | Inputs | The [input and watch rows](/internals/cache/#watch-and-input-rows) match the saved fingerprint of kind, scope, key, content and bound. Each watch confirms that content within the shorter applicable bound. |
-| Digests | Recheck mutable tags, refs and image tags in the shared prefetch. A ref resolved entirely from a forge catalog relies on that catalog’s content. |
+| Digests | Recheck mutable tags, refs and image tags in the shared prefetch. A ref resolved entirely from a forge catalog relies on that catalog's content. |
 | Images | The verified index fixes the attestation by digest or proves that the platform is absent. A referrer, cosign tag or missing SBOM can change independently. |
 | Time | `next_due` has yet to pass and the last rebuild is less than a day old. |
 
@@ -209,7 +209,7 @@ A dry run keeps the text needed to show diffs.
 Planning matches reports to declarations and derives a branch identity for
 pins, groups, flake inputs or individual updates. A reference that inherits
 a Cargo workspace version, a catalog entry or a central NuGet version joins
-the root declaration’s branch. Only the root needs an edit.
+the root declaration's branch. Only the root needs an edit.
 
 Renderers handle npm aliases, action refs and comments, and Go directive
 prefixes. They check overlaps and UTF-8 boundaries before applying edits in
@@ -233,7 +233,7 @@ checks the tree. Each commit outside the base must satisfy three conditions.
 
 - The authenticated actor authored it.
 - The bot or GitHub committed it and GitHub verified it.
-- It carries the Count’s version and identity trailers.
+- It carries the Count's version and identity trailers.
 
 A failed ownership check leaves the branch [tainted](/guide/pull-requests/#tainted-branches).
 The PR offers a take-back action tied to that exact head. Accepting it
@@ -275,7 +275,7 @@ cleanup before the first deletion.
 ### Handle races
 
 `Error::Raced` records a state change during inventory, publication, PR
-closure, cleanup or the dashboard’s final check. The write either stopped
+closure, cleanup or the dashboard's final check. The write either stopped
 before using stale information or can safely repeat its effects.
 
 The affected action becomes `stale`. The repository takes that status unless
@@ -294,7 +294,7 @@ change that snapshot.
 |---|---|
 | One target | A repository warning, its source warning, a warning or failure for its source and package, or a file warning in the same directory or an ancestor |
 | Extraction, including lockfile maintenance | A repository or file warning |
-| Grouped targets | Any member’s uncertainty, plus any file or source warning because an unseen member could be missing |
+| Grouped targets | Any member's uncertainty, plus any file or source warning because an unseen member could be missing |
 | Everything | Any warning scope except `Run` |
 
 Plans include every published or removed file, including lockfile outputs
@@ -323,7 +323,7 @@ wanted branches still fill the limit.
 For a full write, the updater requests the history each decision needs.
 
 - **Open PRs and branches.** Use the inventory if the branch walk covers
-  the Count’s branches, every ref decoded and its open PRs and labels are
+  the Count's branches, every ref decoded and its open PRs and labels are
   complete. Otherwise list open PRs and branches over REST. The
   [prefix rules](/internals/cache/#when-the-branch-inventory-can-narrow)
   determine when a narrower walk is enough.
@@ -340,10 +340,10 @@ the Count makes the run stale.
 
 ### Return open PRs to the server
 
-`Engine::run_settled_at` also returns the Count’s remaining open PRs
+`Engine::run_settled_at` also returns the Count's remaining open PRs
 through `patchula_update::open`. Receipt reuse starts from the inventory
 and applies changes such as enabling auto-merge. A full write uses the
-lifecycle’s listing and replaces entries with each write’s result. Only
+lifecycle's listing and replaces entries with each write's result. Only
 unchanged heads retain mergeability from the inventory.
 
 The view excludes closed and merged PRs and deleted branches. An incomplete

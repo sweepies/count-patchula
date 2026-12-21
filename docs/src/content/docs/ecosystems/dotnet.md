@@ -18,7 +18,7 @@ that reason (see [what is refused](/troubleshooting/lockfiles/#what-is-refused))
 
 ## Registry selection {#registry}
 
-`packages.lock.json` doesn’t identify a feed. The Count merges
+`packages.lock.json` doesn't identify a feed. The Count merges
 `nuget.config` files from root to project, starting with nuget.org.
 Nearer keys override earlier ones. A leading `<clear />` resets a section
 and `disabledPackageSources` disables named feeds.

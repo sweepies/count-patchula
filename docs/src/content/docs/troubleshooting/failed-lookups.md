@@ -11,10 +11,10 @@ Run `patchula lookup --json` in the checkout. For each `lookupFailures` item, ma
 
 | Kind | What to check |
 |---|---|
-| `auth` | Confirm the [registry URL](/guide/sources/#package-registries) and the operator’s [credentials and installation access](/guide/private-registries/). |
+| `auth` | Confirm the [registry URL](/guide/sources/#package-registries) and the operator's [credentials and installation access](/guide/private-registries/). |
 | `not-found` | Compare the package name and registry with the declaration. Check for a renamed package, missing tag or incorrect scope mapping. |
-| `network` | Check connectivity from the runner and the registry’s response. Retry after a temporary outage. |
-| `rate-limit` | Wait for the host’s limit to reset. Check for a stale-data warning before relying on a cached result. |
+| `network` | Check connectivity from the runner and the registry's response. Retry after a temporary outage. |
+| `rate-limit` | Wait for the host's limit to reset. Check for a stale-data warning before relying on a cached result. |
 | `parse` | The source returned a response the Count could not read. Verify the endpoint and expected [source format](/guide/sources/). |
 | `other` | Follow the message for that package. A missing image digest can fail even after the tag lookup worked. |
 

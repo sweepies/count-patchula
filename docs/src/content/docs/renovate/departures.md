@@ -90,19 +90,19 @@ See [Pkl](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-depend
 ### One other Maven repository fails every lookup {#maven-repositories}
 
 - **Renovate:** Queries every repository a POM, `settings.xml` or Gradle script names and merges what they list
-- **The Count:** Looks artifacts up on Maven Central, Google's Maven repository and the Gradle Plugin Portal only when no build file in the repository names another repository; with one anywhere, every lookup of that build system fails — a warning names the file and repository once per build. See [package registries](/guide/sources/#package-registries)
+- **The Count:** Looks artifacts up on Maven Central, Google's Maven repository and the Gradle Plugin Portal only when no build file in the repository names another repository. With one anywhere, every lookup of that build system fails, with a warning naming the file and repository once per build. See [package registries](/guide/sources/#package-registries)
 - **Why:** Maven and Gradle take an artifact from the first repository that has it and record nothing about which, so merging lists can propose a public artifact that shadows a private one of the same coordinates
 
 ### Registry credentials are operator settings {#registry-credentials}
 
 - **Renovate:** `hostRules` in the repository config, with secrets encrypted for the app or passed in by the self-hosted runner
-- **The Count:** [`registries`](/guide/private-registries/) in the operator settings file, keyed by URL prefix, with secrets from environment variables or files. A repository config cannot name a credential or a host to send one to — and a repository that commits one anyway, as an explicit credential setting a tool or lookup reads (auth keys in `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `composer.json`, `nuget.config`, `poetry.toml`, `pyproject.toml` or `.cargo/config`, or a user **and** password in a field that names a registry URL), is refused outright as hygiene: no lookups, no branches. Credentials cover registry reads, version lookups and image manifest and SBOM reads alike, for the sources that take a registry URL. Lockfile tools get an entry's credentials only when it sets `tools = true`, and any repository given them can fetch through them by naming that registry
+- **The Count:** Uses [`registries`](/guide/private-registries/) in the operator settings file, keyed by URL prefix, with secrets from environment variables or files. A repository config cannot name a credential or a host to send one to. Repositories that commit explicit credential settings are refused outright (no lookups, no branches): auth keys in `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `composer.json`, `nuget.config`, `poetry.toml`, `pyproject.toml` or `.cargo/config`, or a user **and** password in a field that names a registry URL. Credentials cover registry reads, version lookups and image manifest and SBOM reads for sources that take a registry URL. Lockfile tools get an entry's credentials only when `tools = true` is set, and any repository given them can fetch through them by naming that registry
 - **Why:** One server serves many organisations, and a repository config can point a dependency at any URL
 
 ### Packages come from their lockfile {#lockfile-registries}
 
 - **Renovate:** Looks a Python package up in every index the project names, `--extra-index-url` included, and a gem in the sources its Gemfile names
-- **The Count:** Takes each Python package's index from what `uv.lock`, `poetry.lock` or `pylock.toml` records, and each gem's source from `Gemfile.lock`, or from a Gemfile made only of a few plain forms. A package neither settles fails its lookup, with a message to commit a lockfile, in a project that configures any registry besides the public one, or whose settings the Count does not know; for gems, that includes a Gemfile line such as a condition or a `git_source`. A PHP package's registry also comes from `composer.lock` when it records one, before the repositories `composer.json` lists. See [package registries](/guide/sources/#package-registries)
+- **The Count:** Takes each Python package's index from `uv.lock`, `poetry.lock` or `pylock.toml`, and each gem's source from `Gemfile.lock` or a plain Gemfile. In a project that configures a non-public registry or uses settings the Count cannot parse (such as a Gemfile condition or `git_source`), any package not settled by the lockfile fails its lookup and asks for a committed lockfile. PHP packages also take their registry from `composer.lock` when recorded, before checking `composer.json` repositories. See [package registries](/guide/sources/#package-registries)
 - **Why:** With several registries, the same name can be a private package in one and anyone's package on the public one. The lockfile is the tool's own answer; a Gemfile is Ruby, and uv and Poetry pick indexes by rules the Count has not reproduced, so a guess there is how dependency confusion happens
 
 ### pip requirements files are not maintained {#pip-requirements}
@@ -204,7 +204,7 @@ See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 ### The wait binds what Cargo locks {#cargo-transitive-wait}
 
 - **Renovate:** `minimumReleaseAge` checks only the dependency it updates; what the lockfile gains in the same run is not age-checked
-- **The Count:** tells Cargo `registry.global-min-publish-age`, so every release a Cargo update or maintenance resolve newly locks — dependencies it names and transitive crates alike — has waited as long
+- **The Count:** tells Cargo `registry.global-min-publish-age`, so every release a Cargo update or maintenance resolve newly locks (dependencies it names and transitive crates alike) has waited as long
 - **Why:** Holding the named dependency while Cargo locks a newer release of something else quietly defeats the wait; a `security.apply` fix inside the window alone runs `resolver.incompatible-publish-age = "allow"`
 
 See [Cargo's cooldown](/guide/lookup-policy/#cargos-cooldown). Rust older than 1.100 does not understand the keys; the run warns that transitive crates do not wait.
@@ -254,7 +254,7 @@ See [tooling warnings](/guide/auto-merge/#tooling-warnings).
 ### No new step-level SHA pins in locked workflows {#actions-lock-pinning}
 
 - **Renovate:** `pinDigests` pins every action reference to a commit SHA
-- **The Count:** In a workflow `.github/workflows/actions.lock` lists, he adds no *new* SHA pin to a step's `uses:` — the lockfile records the commit itself, so `gh actions-lock` would treat his pin as something to unpin. An existing pin still moves with its update, `jobs.<id>.uses` reusable workflows still pin, and workflows the lockfile does not list pin as before
+- **The Count:** In a workflow `.github/workflows/actions.lock` lists, he adds no *new* SHA pin to a step's `uses:`. Because the lockfile records the commit itself, `gh actions-lock` would treat the pin as something to unpin. Existing pins still move with updates, `jobs.<id>.uses` reusable workflows still pin, and unlisted workflows pin as before
 - **Why:** Two tools writing the same line disagree about who owns the ref; the lockfile is the pin
 
 See [actions.lock](/ecosystems/github-actions/).
@@ -305,12 +305,12 @@ See [container image rebuilds](/guide/security/#container-image-rebuilds).
 
 - **Renovate:** Regenerates npm, pnpm and Yarn locks with npm, pnpm and Yarn, using npm 6 for a format v1 `package-lock.json`
 - **The Count:** Regenerates `aube-lock.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `npm-shrinkwrap.json` and Yarn Classic `yarn.lock` with aube; `lockfiles.npmEngine = "npm"` restores native npm for npm lockfiles. Berry `yarn.lock` stays with Yarn. A format v1 npm lock (`lockfileVersion: 1`) is [refused](/troubleshooting/lockfiles/#what-is-refused); upgrade it with `npm install --package-lock-only`
-- **Why:** Lockfile updates are 10 to 30 times faster; [why aube](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic) lists how its output differs from each tool's
+- **Why:** Lockfile updates are 10 to 30 times faster across npm, pnpm and Yarn Classic (up to ~30× for Yarn Classic); [why aube](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic) lists how its output differs from each tool's
 
 ### Lockfiles that need repository or package code are refused {#refused-lockfiles}
 
-- **Renovate:** Runs each lockfile tool as the tool runs, so regenerating a lock may run code from the repository and its dependencies: `bundle lock` evaluates the Gemfile and gemspecs, `dotnet restore` evaluates MSBuild projects and package targets, uv, Poetry, PDM and pipenv build source distributions and path dependencies for their metadata, PDM runs lock hooks, and npm and Yarn pack git dependencies, running their scripts
-- **The Count:** Never runs code a repository or one of its packages chose. An update whose lock cannot be regenerated without it is skipped with the reason, and lockfile maintenance is held the same way: `packages.lock.json`, `Pipfile.lock` and `poetry.lock` are never regenerated (Poetry can build packages and load plugins while it locks; uv, which locks without building, keeps a Python lock current); npm (native) and Yarn Berry locks are refused when a manifest, override, catalog or the lock names a git, forge or `exec:` source; uv locks without building, a `pylock.toml` only when uv exported it, and Bundler only from a Gemfile the Count renders, with `gemspec`, `path:`, `git:` and other forms he does not render refused. See [what is refused](/troubleshooting/lockfiles/#what-is-refused)
+- **Renovate:** Runs each lockfile tool as the tool runs, so regenerating a lock may run code from the repository and its dependencies. `bundle lock` evaluates the Gemfile and gemspecs, `dotnet restore` evaluates MSBuild projects and package targets, uv, Poetry, PDM and pipenv build source distributions and path dependencies for their metadata, PDM runs lock hooks, and npm and Yarn pack git dependencies and run their scripts
+- **The Count:** Never runs code a repository or one of its packages chose. Any update or maintenance run whose lock cannot be regenerated without executing such code is skipped with the reason. `packages.lock.json`, `Pipfile.lock` and `poetry.lock` are never regenerated (use uv for a Python lock that resolves without building). Native npm and Yarn Berry locks are refused when a manifest, override, catalog or lock names a git, forge or `exec:` source. uv locks without building, `pylock.toml` is updated only when exported by uv, and Bundler runs only from a Gemfile the Count renders (`gemspec`, `path:`, `git:` and other unrendered forms are refused). See [what is refused](/troubleshooting/lockfiles/#what-is-refused)
 - **Why:** The Count runs as one user for every repository, with its credentials and cache; code one repository's dependency runs there reaches all of them. See the [threat model](/internals/threat-model/)
 
 ### Binary lockfiles and chart archives {#binary-lockfiles}
@@ -322,7 +322,7 @@ See [container image rebuilds](/guide/security/#container-image-rebuilds).
 ### actions.lock {#actions-lock}
 
 - **Renovate:** Runs `gh actions-lock` over the whole `.github/workflows` directory
-- **The Count:** Runs it only over the edited workflows the lockfile already lists, with `--no-onboard` and `--no-narrow` always set: the Count never adds a workflow or an action to the lockfile and never rewrites a `uses:` ref he did not edit. Local `./` composites are never locked, so an update inside one makes no run; a `$/` composite is relocked under the listed workflows that call it
+- **The Count:** Runs it only over edited workflows the lockfile already lists, with `--no-onboard` and `--no-narrow` always set. He never adds a workflow or action to the lockfile and never rewrites a `uses:` ref he did not edit. Local `./` composites are never locked, so edits inside them skip the run; a `$/` composite is relocked under the listed workflows that call it
 - **Why:** Someone else's broken or unpinned action in an unlisted workflow must not hold the Count's update, and a run that onboards would grow the lockfile he was never asked to write
 
 Lockfile maintenance also runs the tool, with `--relock` over the whole
@@ -332,9 +332,8 @@ the maintenance PR lists each moved ref. Renovate's documentation does not
 describe a relock, so a Renovate user should expect `actions.lock` in the
 maintenance PR. No release-age wait applies to what the relock picks up.
 
-The run authenticates with the run's own GitHub token — a scoped
-installation token on the App server, the token the run was given for the
-CLI and the GitHub Action, as Renovate hands its token to tools — and
-reaches github.com only. An action the token cannot read, such as a
-private one, holds the update with the reason rather than publishing a
-lock that drops it. See [actions.lock](/ecosystems/github-actions/).
+The run authenticates with the run's own GitHub token (a scoped installation
+token on the App server, or the token given to the CLI or GitHub Action, as
+Renovate hands its token to tools) and reaches github.com only. An action the
+token cannot read, such as a private one, holds the update with the reason
+rather than publishing a lock that drops it. See [actions.lock](/ecosystems/github-actions/).

@@ -8,7 +8,7 @@ Start with the [command and version](/guide/lockfiles/) for the lockfile. For a 
 ## The tool store
 
 Persist `PATCHULA_TOOLS_DIR` or the default `tools/` under the cache
-directory. On first use, mise on `PATH` bootstraps the Count’s pinned mise.
+directory. On first use, mise on `PATH` bootstraps the Count's pinned mise.
 The Count records each installation and refreshes its timestamp after
 successful runs. Failed runs keep installed tools. An interrupted install
 without a record is rebuilt after a 30-minute allowance.
@@ -58,7 +58,7 @@ If resolving dependencies requires executing a build or evaluating project
 code, the Count holds the update or maintenance run. The dashboard and
 report explain why.
 
-See [uv’s build restrictions](/ecosystems/python/#uv-lock) and [Bundler’s generated Gemfile](/ecosystems/ruby/#lockfile).
+See [uv's build restrictions](/ecosystems/python/#uv-lock) and [Bundler's generated Gemfile](/ecosystems/ruby/#lockfile).
 
 ### Process lifetime and output
 
@@ -74,21 +74,21 @@ Lockfile tools keep the package data they download in `tool-caches/` under
 the cache directory, split into partitions so a run never shares a cache
 with something it should not reach. A run chooses its partition like this:
 
-- **`public`** — shared by every installation and the CLI. A run may use
+- **`public`:** shared by every installation and the CLI. A run may use
   it only when the extraction decided every file it can read is
   public-only: every registry, index or fetch source its manifests,
   settings and lockfiles name is the ecosystem's well-known public
   registry, a well-known public forge, or a local source that fetches
   nothing. Anything uncertain, unreadable or undecided fails closed, and
   so does a run with no such file to decide on.
-- **`installation-<hash>`** — one partition per installation
+- **`installation-<hash>`:** one partition per installation
   (`installation-<sha256 of the GitHub credentials scope>`, or
   `installation-local` for the CLI), for every run that is not provably
   public-only and holds no operator credentials: a private or unreadable
-  `.npmrc`, a Gemfury-style index URL, a lockfile `resolved` URL on a
-  non-public host — and equally two installations that happen to name the
-  same private registry, which never share a partition.
-- **`private-<hash>`** — for runs given operator credentials, named by a
+  `.npmrc`, a Gemfury-style index URL, or a lockfile `resolved` URL on a
+  non-public host. Two installations that happen to name the same private
+  registry never share a partition.
+- **`private-<hash>`:** for runs given operator credentials, named by a
   hash of the credentials' scopes.
 
 There is no read-only lower layer: a run never reads a partition it did
@@ -98,8 +98,8 @@ Credential files still live only in the run's own directory and are
 deleted when it finishes.
 
 Go needs no file verdicts: in `public` it runs with
-`GOPROXY=https://proxy.golang.org` — no `direct`, which could fetch
-anonymously from a host only the server's network reaches — so what it
+`GOPROXY=https://proxy.golang.org` (no `direct`, which could fetch
+anonymously from a host only the server's network reaches), so what it
 can fetch is public by construction. A Go run that fails there, on an
 internal module the proxy cannot serve, is rerun in the installation
 partition with Go's default environment, so repositories with internal
@@ -111,8 +111,8 @@ every platform the lockfile records, and keeps only mise's download store
 and request headers, asking the server whether it changed before reusing it,
 or by a checksum together with the URL that served it, and hashes it again
 before use, so a download one repository caused cannot stand in for another
-URL's. The rest of mise's cache — version listings and release metadata,
-which mise keys by tool name and not by every option that steers them —
+URL's. The rest of mise's cache (version listings and release metadata,
+which mise keys by tool name and not by every option that steers them)
 stays in the run. The store is `public` when every tool the run locks fetches
 from the source its name picks: a core tool, an `aqua:` package, a `github:`
 repository, or a shorthand whose every backend in mise's registry is one of
@@ -120,7 +120,7 @@ those, with no option but the ones that change only how mise installs it
 (`os`, `depends`, `postinstall`, `lazy`, `lazy_bins`, and Rust's toolchain
 options). A URL or a checksum in the committed `mise.lock` does not count:
 mise resolves an entry it has to complete from the tool's own source. Any
-other tool — an `http:` URL, an `api_url`, an npm or PyPI package — puts the
+other tool (an `http:` URL, an `api_url`, an npm or PyPI package) puts the
 run in its installation's partition.
 
 Partitions keep each repository's private packages apart. No lockfile tool
@@ -129,8 +129,8 @@ fetches: a run reads only the partition it chose, and a package it caches
 there is never served to a run that could not have fetched it.
 
 A partition a run uses is held shared, so eviction never removes one in use,
-and tools whose caches are not documented for concurrent use — aube, Bun,
-Yarn, Composer, Bundler, Helm and mise — run one at a time in it.
+and tools whose caches are not documented for concurrent use (aube, Bun,
+Yarn, Composer, Bundler, Helm and mise) run one at a time in it.
 Partitions unused for 14 days are pruned, and `lockfiles.cacheGiB` (default
 20, minimum 1) caps their size: the least recently used private partitions
 go first, `public` last.

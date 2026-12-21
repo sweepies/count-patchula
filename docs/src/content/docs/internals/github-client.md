@@ -184,9 +184,9 @@ Every REST write (POST, PATCH and PUT), and every GraphQL document
 that does not parse as a query (comments and whitespace skipped, so a
 mutation behind a leading comment counts; shorthand `{ … }` is a query),
 runs one at a time across all clones of a client, paced by a token bucket of
-`github.writeBurst` tokens (12 by default) refilling one a second — the
+`github.writeBurst` tokens (12 by default) refilling one a second (so the
 first writes of a run go out without a pause, and no minute holds more than
-`writeBurst` + 60 (72 by default, at most 79) — and at most 500 an hour,
+`writeBurst` + 60, i.e. 72 by default and at most 79), and at most 500 an hour,
 inside GitHub's
 [best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)
 and content-creation limit. Any secondary-rate-limit answer cuts the budget
@@ -212,16 +212,16 @@ marks the page incomplete and stays out of `items`, so a partial read blocks
 every action that depends on the whole set rather than silently acting on
 the readable subset.
 
-Static GraphQL documents — the inventory, status-check, ref-update,
-auto-merge, repository-head and releases operations — live as `.graphql`
+Static GraphQL documents (the inventory, status-check, ref-update,
+auto-merge, repository-head and releases operations) live as `.graphql`
 files beside the code that issues them. `graphql_client`'s `GraphQLQuery`
 derive checks each against the vendored schema at
 `crates/github/graphql/schema.docs.graphql` and generates the response types:
 a schema-required field generates a plain field, a nullable one an `Option`,
 and interface and union selections generate enums decoded on `__typename`,
 which the document must therefore select. `mise run github:schema` refreshes
-the vendored schema. Dynamic documents — the alias batches that read many
-objects in one query — keep hand-written response types, since generated
+the vendored schema. Dynamic documents (the alias batches that read many
+objects in one query) keep hand-written response types, since generated
 code cannot name them.
 
 ## Rate limits

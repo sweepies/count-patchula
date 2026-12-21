@@ -19,7 +19,7 @@ points at. Without a `version` it is ignored.
 Crates default to crates.io. Git and path dependencies are skipped.
 For an alternate registry, give `registry-index` directly or define
 `[registries.<name>]` in `.cargo/config.toml` or `.cargo/config` in the
-manifest directory or an ancestor. A sibling’s definition doesn’t apply.
+manifest directory or an ancestor. A sibling's definition doesn't apply.
 Use a `sparse+https://` index and commit the matching `Cargo.lock`.
 Regeneration also needs an [operator entry](/guide/private-registries/) with
 `tools = true` because Cargo runs outside the repository.
@@ -44,4 +44,4 @@ may still require it. The Count runs `cargo update --workspace` for it, which
 locks what the edited manifests need and moves no other package, then pins the
 entry to the target with `--precise` if Cargo locked a newer release.
 
-See also [Cargo’s cooldown](/guide/lookup-policy/#cargos-cooldown) and [lockfile-only packages](/guide/lockfiles/#lockfile-only-packages).
+See also [Cargo's cooldown](/guide/lookup-policy/#cargos-cooldown) and [lockfile-only packages](/guide/lockfiles/#lockfile-only-packages).

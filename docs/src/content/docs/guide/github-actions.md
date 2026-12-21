@@ -1,6 +1,6 @@
 ---
 title: "Run with GitHub Actions"
-description: "Run Count Patchula on a schedule with the GitHub Action, for one repository or a whole organization, and the action's inputs."
+description: "Run Count Patchula on a schedule with the GitHub Action, for one repository or a whole organisation, and the action's inputs."
 ---
 Use the GitHub Action if you want scheduled updates without hosting a
 service. For updates as you push and [dashboard actions](/guide/dashboard/#checkboxes)
@@ -52,10 +52,10 @@ jobs:
           token: ${{ steps.app.outputs.token }}
 ```
 
-## A whole organization
+## A whole organisation
 
 One dedicated repository, such as `my-org/patchula-runner`, runs the Count for
-every repository the App is installed on. Install the App on the organization
+every repository the App is installed on. Install the App on the organisation
 with access to the repositories you want updated; the runner repository needs
 no access of its own. Shared policy can live in the runner repository and be
 passed with `--config-dir`.
@@ -89,7 +89,7 @@ jobs:
         with:
           client-id: ${{ vars.PATCHULA_CLIENT_ID }}
           private-key: ${{ secrets.PATCHULA_APP_PRIVATE_KEY }}
-          # Every repository the App is installed on in this organization.
+          # Every repository the App is installed on in this organisation.
           owner: ${{ github.repository_owner }}
       - uses: sweepies/count-patchula@v@@version@@
         with:
@@ -112,7 +112,7 @@ amends "PatchulaConfig.pkl"
 
 Policy files amend `PatchulaConfig.pkl` like any config, and the Count supplies it. See
 [sharing policy](/guide/configuration/#sharing-policy-across-repositories) to
-build these files on one organization module.
+build these files on one organisation module.
 
 ## Inputs
 
@@ -142,7 +142,7 @@ ones included, and a pull request from a fork can restore a public
 repository's cache. So in a public repository the action saves the cache
 only when the token is an installation token that reaches that repository
 alone, such as the one-repository setup above or `GITHUB_TOKEN`. Run an
-organization-wide token from a private runner repository. A run that cannot
+organisation-wide token from a private runner repository. A run that cannot
 save says so in a notice and still works, just without the cache. If an older
 release of the action already saved a cache in a public repository with a
 wider token, delete those caches (`gh cache delete --all`).
@@ -171,12 +171,12 @@ step with an error naming the binary rather than running it.
 
 Where a repository keeps
 [`.github/workflows/actions.lock`](/ecosystems/github-actions/#actions-lock), the
-lockfile tool authenticates with the token the run was given — the
-`token` input's token — scoped to the repository when the App can mint one.
+lockfile tool authenticates with the token the run was given (the
+`token` input's token), scoped to the repository when the App can mint one.
 
-A run where a repository changed underneath it — a push moved the default
-branch while the Count was publishing, or a cached registry catalog changed
-before the write read it again, say — stops rather than write against the
+A run where a repository changed underneath it (for example, a push moved the
+default branch while the Count was publishing, or a cached registry catalog
+changed before the write read it again) stops rather than write against the
 stale view and `patchula run` exits 5. The action fails the step on that
 exit, so the race shows as a failed workflow run instead of a green run that
 wrote nothing; the next scheduled run retries the repository.

@@ -9,11 +9,11 @@ Start with the default branch the Count sees on GitHub. Replace `acme/my-app` wi
 patchula lookup --json acme/my-app
 ```
 
-Find the repository in the [report](/reference/report/#repositories). If its status is `skipped` or `error`, read `reason` first. Otherwise, search for the dependency’s file path.
+Find the repository in the [report](/reference/report/#repositories). If its status is `skipped` or `error`, read `reason` first. Otherwise, search for the dependency's file path.
 
 ## The file is missing
 
-Check the [manager’s file patterns](/guide/managers/) and [file selection](/guide/configuration/#choosing-files-and-managers). A `managers` list replaces the defaults. Directories such as `tests` and `examples` are excluded by default. Check `warnings` for a parse error.
+Check the [manager's file patterns](/guide/managers/) and [file selection](/guide/configuration/#choosing-files-and-managers). A `managers` list replaces the defaults. Directories such as `tests` and `examples` are excluded by default. Check `warnings` for a parse error.
 
 If the file exists only in your checkout, compare the result with `patchula lookup` there. That command includes uncommitted local changes.
 

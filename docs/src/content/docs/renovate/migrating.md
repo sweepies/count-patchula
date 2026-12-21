@@ -2,10 +2,9 @@
 title: "Migrating a config"
 description: "Translate a renovate.json into a patchula.pkl by hand: presets that are already defaults, and the equivalent of common rules."
 ---
-There is no converter. A `renovate.json` is usually a handful of presets and a
-few rules, and most of those presets turn out to be the Count's defaults
-already. Translating by hand, or asking an agent to, takes minutes and leaves you
-with a config you understand.
+There is no automated converter. Most `renovate.json` files consist of a few
+presets and rules, and those presets largely match the Count's defaults.
+Translate the options you need by hand using the table below.
 
 ## Start from the defaults
 

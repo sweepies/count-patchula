@@ -47,7 +47,7 @@ of its own. The report, dashboard and TUI show these packages as
 
 For [lockfile-only fixes](/guide/lockfiles/#lockfile-only-packages) the
 Count chooses the lowest non-breaking version that fixes the most advisories.
-If a dependent’s range excludes it or only a breaking release fixes the
+If a dependent's range excludes it or only a breaking release fixes the
 issue, update the dependent first. Other transitive updates arrive through
 a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).
 
@@ -151,7 +151,7 @@ Linux or Amazon Linux, are not checked yet and are listed as not covered.
 ### Read an image comparison
 
 The PR shows fixed and introduced advisories, package versions and
-platforms. A removed package appears as “removed”. The summary prioritises
+platforms. A removed package appears as "removed". The summary prioritises
 distribution notices such as DSA, DLA or USN over individual CVE tracker
 entries, then newer IDs. This ordering approximates importance because the
 OSV batch result lacks severity.
@@ -203,7 +203,7 @@ to transitive fixes, image rebuilds and branches where only some occurrences
 of a package need the fix.
 
 Security PRs bypass `prs.concurrent` and `prs.perHour`. The Count refreshes
-the vulnerable package’s release list so a new fix can appear immediately.
+the vulnerable package's release list so a new fix can appear immediately.
 
 You can still set a security-specific wait or window. To enable a fix for a
 disabled update type, set `active = true` in `security.apply`. Set

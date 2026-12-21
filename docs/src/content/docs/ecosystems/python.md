@@ -34,7 +34,7 @@ rules {
 
 | Lockfile | Index evidence |
 |---|---|
-| `uv.lock` | Package index at the nearest workspace root that includes the project, or the project’s own lock outside a workspace |
+| `uv.lock` | Package index at the nearest workspace root that includes the project, or the project's own lock outside a workspace |
 | `poetry.lock` | Package source, with PyPI as the implicit default |
 | `pylock.toml` | Package `index` |
 
@@ -42,7 +42,7 @@ Conflicting lock entries are ambiguous. If the project sets an index but
 the package is missing from the lock, commit an updated lock. With no index
 settings, unrecorded packages default to PyPI. Git, URL, path and workspace
 dependencies are skipped. A stale lock can still point to PyPI. During
-regeneration uv resolves against the project’s actual settings.
+regeneration uv resolves against the project's actual settings.
 [Poetry locks](/troubleshooting/lockfiles/#what-is-refused) cannot be regenerated.
 
 Check `uv.toml`, `[tool.uv]` (including pip settings), `[tool.uv.sources]`,
@@ -92,6 +92,6 @@ is read, not a named `pylock.<name>.toml`.
 
 ### pip requirements files
 
-The Count reports each requirements file as skipped. pip can take its index from the file, an included file or the environment. Guessing the index could select someone else’s package with the same name.
+The Count reports each requirements file as skipped. pip can take its index from the file, an included file or the environment. Guessing the index could select someone else's package with the same name.
 
 To switch to uv, run `uv init --bare` and then `uv add -r requirements.txt`. See [how this differs from Renovate](/renovate/departures/#pip-requirements).

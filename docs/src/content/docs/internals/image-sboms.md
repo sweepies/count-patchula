@@ -62,8 +62,8 @@ carries the first platform the index does list, skipping attestations) or
    then the index digest, then `.sbom` for both. A HEAD comes first, so a
    missing tag costs nothing against pull limits. Any OCI 1.1 fallback tag
    HEADs and the four cosign HEADs are sent at once, since most tags are
-   missing, and their answers are taken in order — referrers (platform, then
-   index), then `.att`, then `.sbom`: the first source that yields an SBOM
+   missing, and their answers are taken in order: referrers (platform, then
+   index), then `.att`, then `.sbom`. The first source that yields an SBOM
    wins, and an error ahead of it fails the read. A tag's manifest is read by
    the digest in `Docker-Content-Digest` (from the HEAD, or else from the GET)
    and checked against it; a registry that sends neither has its tag skipped.

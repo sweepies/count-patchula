@@ -44,7 +44,7 @@ reports a [notice](/reference/report/) under **Newer versions not proposed**
 on the dashboard. Other updates can proceed.
 
 `preserve` keeps the original precision where possible. For example,
-`~=2.28` becomes `~=3.1` and Terraform’s `~> 6.0` becomes `~> 7.1`.
+`~=2.28` becomes `~=3.1` and Terraform's `~> 6.0` becomes `~> 7.1`.
 Exact specifiers such as `==2.28` take the full target version.
 
 ### What `widen` does per ecosystem

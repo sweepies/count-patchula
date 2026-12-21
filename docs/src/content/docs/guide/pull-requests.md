@@ -70,7 +70,7 @@ A simple rebase without a recheck or lockfile work needs no banner.
 - **Closed or merged while rebuilding.** The Count removes the banner
   from the closed description too.
 
-The banner uses a release-pinned image with alt text “🦷 rebasing…”.
+The banner uses a release-pinned image with alt text "🦷 rebasing…".
 It costs one extra [description write](/internals/github-client/#writes)
 if the PR needed a rewrite anyway, otherwise two.
 
@@ -192,7 +192,7 @@ He checks the branch head and stops cleanup if the base moves.
 [Tainted branches](#tainted-branches) stay protected.
 
 A PR records its targets so the Count can distinguish a removed dependency
-from a failed lookup. An unrelated lookup failure needn’t block cleanup.
+from a failed lookup. An unrelated lookup failure needn't block cleanup.
 
 | What failed | What stays open |
 |---|---|
@@ -203,9 +203,9 @@ from a failed lookup. An unrelated lookup failure needn’t block cleanup.
 
 Groups also wait for file and source problems anywhere in the extraction
 because an unseen member might belong to the group. Batches inherit every
-item’s requirements. Maintenance depends on extraction alone. An unreadable
+item's requirements. Maintenance depends on extraction alone. An unreadable
 target marker or a branch without a PR requires a clear result across the
-repository. Tool and cache warnings from the write itself don’t change
+repository. Tool and cache warnings from the write itself don't change
 [cleanup evidence](/internals/engine/#decide-when-cleanup-and-merging-are-safe).
 
 ## Limits and holds
@@ -252,7 +252,7 @@ reads and tool runs. Changes to the base, plan, title, body or labels can
 require reconciliation.
 
 The inventory can narrow to `prs.branch` after a full scan confirms the
-prefix covers the Count’s branches. A missing branch can mean a rename
+prefix covers the Count's branches. A missing branch can mean a rename
 and triggers a wider check. A copy outside the prefix has no receipt and
 may remain undiscovered until a full scan, for example after a cache reset
 or prefix change. See [write receipts](/internals/cache/#write-receipts).

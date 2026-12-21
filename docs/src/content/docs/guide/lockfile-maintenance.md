@@ -4,7 +4,7 @@ description: "Schedule a weekly refresh of committed lockfiles within existing v
 ---
 
 The Count uses one `patchula/lock-file-maintenance` branch to refresh
-committed locks within the manifests’ ranges.
+committed locks within the manifests' ranges.
 
 Add this block to `patchula.pkl` to enable weekly maintenance with a minimum of seven days between successful refreshes.
 
@@ -22,11 +22,11 @@ lockfiles {
 | Update windows | Replace the default Monday 00:00–04:00 UTC window |
 
 The first run after a scheduled time picks up the refresh. Failed attempts
-don’t count as completed refreshes. Closing the PR allows another next week.
+don't count as completed refreshes. Closing the PR allows another next week.
 An [unsupported lock](/troubleshooting/lockfiles/#what-is-refused) can hold maintenance.
 
 - **Cargo** uses the strictest active release wait across update classes
-  for the repository’s crates.io dependencies. If a rule cannot be evaluated,
+  for the repository's crates.io dependencies. If a rule cannot be evaluated,
   the error names the dependency and holds the job.
 - **GitHub Actions** [relocks moved refs](/ecosystems/github-actions/#refreshing-moved-refs) without
   a release-age wait. If this fails while other locks change, the PR keeps

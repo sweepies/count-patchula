@@ -29,21 +29,21 @@ Before publishing, push any config changes and run `patchula run --dry-run` to c
 | `patchula lookup` | Current working tree | Report only |
 | `patchula apply` or `patchula tui` | Current working tree | Local files |
 | `patchula lookup acme/my-app` | Default branch on GitHub | Report only |
-| `patchula run` | Default branch of the checkout’s GitHub repository | GitHub |
+| `patchula run` | Default branch of the checkout's GitHub repository | GitHub |
 | `patchula run --dry-run` | Same GitHub branch as `run` | Preview only |
 | `patchula run --dry-run --dir .` | Local directory with `patchula.pkl` | Preview only |
 
-Without a repository argument, `run` uses the checkout’s `origin` or its only
+Without a repository argument, `run` uses the checkout's `origin` or its only
 remote. To include uncommitted changes, use a working-tree command. For
 `lookup`, [`apply`](/guide/apply/) and [`tui`](/guide/tui/), see
 [local config discovery](/guide/configuration/#where-the-config-lives) if you
-haven’t created a config yet.
+haven't created a config yet.
 
-Local scans include tracked files and untracked files that Git doesn’t
+Local scans include tracked files and untracked files that Git doesn't
 ignore. Outside a checkout the Count reads the directory except for `.git`.
 Your `exclude` rules still apply, and lookups still contact registries.
 Reports identify the checkout as `local/<directory name>`. For names that
-aren’t valid repository names the Count uses the SHA-256 of the name instead.
+aren't valid repository names the Count uses the SHA-256 of the name instead.
 
 ## Tokens
 

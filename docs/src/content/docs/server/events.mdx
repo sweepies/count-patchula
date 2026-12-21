@@ -9,7 +9,7 @@ description: "Trace events, retries and periodic sweeps through the server queue
 |---|---|
 | Default-branch push or new installation | The affected repository or newly accessible repositories |
 | Dashboard or PR checkbox | A recheck, batch change, [take-back](/guide/pull-requests/#tainted-branches) or other selected action |
-| PR closure or completed checks | The repository that owns the Count’s PR |
+| PR closure or completed checks | The repository that owns the Count's PR |
 | Container image published to GHCR | Every repository that [reads the image](#published-images) |
 | Sweep schedule | Repositories due for a [sweep](#quiet-sweeps) |
 
@@ -69,7 +69,7 @@ installation and caches it for five minutes.
 
 ### Recovering missed deliveries
 
-For the App’s own webhook the server checks
+For the App's own webhook the server checks
 [failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
 at startup and every ten minutes. It requests redelivery if no attempt
 succeeded and the latest timed out, received no response or returned
@@ -130,11 +130,11 @@ event gets a full run.
   branches, PRs and dashboard against the last complete run. It also checks
   relevant CI results for fallback merges. Unexpected changes trigger a run.
 - **An update is due.** The server considers release ages, schedule windows,
-  maintenance and hourly PR slots even if the repository hasn’t changed.
+  maintenance and hourly PR slots even if the repository hasn't changed.
 - **Nothing changed.** The server can reuse the previous answer or rebuild
   the report from cached inputs. Digest refreshes and discovery still cost
   requests. A missing config needs only a check for a newly added file.
-- **The probe can’t answer.** Two consecutive failures for a repository
+- **The probe can't answer.** Two consecutive failures for a repository
   trigger a full run. When the installation has less than half its GraphQL
   budget left, probing pauses until reset and sweeps rely on saved answers.
 

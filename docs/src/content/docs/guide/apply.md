@@ -3,7 +3,7 @@ title: "Applying updates locally"
 description: "Write dependency updates into a local checkout with patchula apply, for scripts, Makefiles and pre-commit hooks. No branches or PRs."
 ---
 Use `patchula apply` to update files in the current working tree. Review
-the diff and commit it yourself. It’s also suitable for scripts and hooks.
+the diff and commit it yourself. It's also suitable for scripts and hooks.
 
 ```sh
 patchula apply                                  # write every update

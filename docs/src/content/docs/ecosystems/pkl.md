@@ -5,7 +5,7 @@ description: "Match Pkl imports to releases and update PklProject dependencies a
 
 The `pkl` manager reads literal `package://` URIs in `amends`, `extends`,
 `import`, `import*` and `import(…)`. It ignores comments, imports embedded
-in strings and the repository’s `patchula.pkl`, which requires local imports.
+in strings and the repository's `patchula.pkl`, which requires local imports.
 
 Python pickles and Git LFS pointers can share the `.pkl` extension. The
 manager skips binary files, files over 1 MiB and files without `package:`.
@@ -32,14 +32,14 @@ both the tag and the suffix, preserving the `v`. The package key uses
 `github.com/jdx/hk/releases/download/v%version%/hk`. The usual
 [prerelease rules](/guide/lookup-policy/) apply.
 
-For another host the Count checks the declared version’s `packageZipUrl`.
+For another host the Count checks the declared version's `packageZipUrl`.
 It must identify a GitHub release asset with the version appearing once
-in its tag. The host must serve matching metadata at the new version’s
+in its tag. The host must serve matching metadata at the new version's
 URL before an update can proceed. Only the suffix after `@` changes.
 [Operator credentials](/guide/private-registries/) apply only to
 covered URLs.
 
-A `::sha256:` pin requires the new metadata’s SHA-256. The Count skips
+A `::sha256:` pin requires the new metadata's SHA-256. The Count skips
 invalid checksums (use 64 lowercase hex digits), non-semantic versions,
 escaped URIs, text blocks, user information, non-DNS hosts and query
 strings. Paths permit letters, digits and `._+@-` in each segment.

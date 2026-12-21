@@ -6,7 +6,7 @@ Managers recognise dependency files and edit version declarations. For a walkthr
 All are enabled by default. Set [`managers`](/guide/configuration/#choosing-files-and-managers)
 to replace the list, `files` to add patterns or `exclude` to omit paths.
 
-For scalar edits the Count replaces only the version’s bytes, preserving
+For scalar edits the Count replaces only the version's bytes, preserving
 comments and surrounding formatting. He quotes new YAML values when
 necessary to keep their meaning. For example, `tag: 1.9` can become
 `tag: "1.10"` so the tag survives a YAML round trip.
@@ -44,7 +44,7 @@ necessary to keep their meaning. For example, `tag: 1.9` can become
 | <span id="pkl">[`pkl`](/ecosystems/pkl/)</span> | `*.pkl` except the root `patchula.pkl`, and `PklProject` | `PklProject.deps.json` |
 | [`regex`](/guide/extractors/) | whatever your [extractors](/guide/extractors/) select | |
 
-<a id="where-to-edit-a-catalog-version" href="/ecosystems/javascript/#where-to-edit-a-catalog-version">Catalog versions</a> · <a id="version-inputs" href="/ecosystems/github-actions/#version-inputs">Tool inputs</a> · <a id="actions-lock" href="/ecosystems/github-actions/#actions-lock">actions.lock</a> · <a id="forgejo-and-gitea-actions" href="/ecosystems/github-actions/#forgejo-and-gitea-actions">Forgejo and Gitea</a> · <a id="match-a-package-to-its-releases" href="/ecosystems/pkl/#match-a-package-to-its-releases">Pkl releases</a> · <a id="pklproject" href="/ecosystems/pkl/#pklproject">PklProject</a> · <a id="pkl-packages-move-with-their-repositorys-other-dependencies" href="/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies">Pkl groups</a> · <a id="flux-bundles" href="/ecosystems/containers/#flux-bundles">Flux bundles</a>
+[Catalog versions](/ecosystems/javascript/#where-to-edit-a-catalog-version) · [Tool inputs](/ecosystems/github-actions/#version-inputs) · [actions.lock](/ecosystems/github-actions/#actions-lock) · [Forgejo and Gitea](/ecosystems/github-actions/#forgejo-and-gitea-actions) · [Pkl releases](/ecosystems/pkl/#match-a-package-to-its-releases) · [PklProject](/ecosystems/pkl/#pklproject) · [Pkl groups](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) · [Flux bundles](/ecosystems/containers/#flux-bundles)
 
 Lockfiles provide the current version where they exist. Their transitive
 entries only become dependencies of their own, of kind `transitive`, when they
@@ -76,11 +76,11 @@ updates independently. `patchula apply` follows the same rules.
 
 For nested pnpm and Bun workspaces the Count resolves member references
 from the outer workspace, as the tools do when run there. A nested
-catalog’s own definitions still update where declared.
+catalog's own definitions still update where declared.
 
 Gradle catalogs and Maven properties in the same POM update at their
 definitions. The Count skips Gradle `libs.` accessors and references to
-properties defined in a parent POM. Go and uv workspaces don’t hold member
+properties defined in a parent POM. Go and uv workspaces don't hold member
 versions centrally.
 
 ## Kinds

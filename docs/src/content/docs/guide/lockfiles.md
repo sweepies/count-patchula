@@ -36,16 +36,16 @@ without a manifest edit.
 
 ### Ecosystem details
 
-<a id="cargo" href="/ecosystems/rust/#lockfile">Cargo</a> · <a id="php" href="/ecosystems/php/#lockfile">PHP</a> · <a id="nix" href="/ecosystems/nix/#lockfile">Nix</a> · <a id="helm" href="/ecosystems/helm/#lockfile">Helm</a> · <a id="pkl" href="/ecosystems/pkl/#lockfile">Pkl</a> · <a id="pylocktoml" href="/ecosystems/python/#lockfile">pylock.toml</a> · <a id="apm" href="/ecosystems/apm/#lockfile">APM</a> · <a id="gh-actions-lock" href="/ecosystems/github-actions/#lockfile">gh-actions-lock</a>
+[Cargo](/ecosystems/rust/#lockfile) · [PHP](/ecosystems/php/#lockfile) · [Nix](/ecosystems/nix/#lockfile) · [Helm](/ecosystems/helm/#lockfile) · [Pkl](/ecosystems/pkl/#lockfile) · [pylock.toml](/ecosystems/python/#lockfile) · [APM](/ecosystems/apm/#lockfile) · [gh-actions-lock](/ecosystems/github-actions/#lockfile)
 
-<a id="how-verification-works" href="/ecosystems/github-actions/#how-verification-works">Verifying actions.lock</a> · <a id="refreshing-moved-refs" href="/ecosystems/github-actions/#refreshing-moved-refs">Refreshing moved refs</a> · <a id="why-aube-for-npm-pnpm-and-yarn-classic" href="/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic">Why aube?</a>
+[Verifying actions.lock](/ecosystems/github-actions/#how-verification-works) · [Refreshing moved refs](/ecosystems/github-actions/#refreshing-moved-refs) · [Why aube?](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic)
 
 ### mise
 
 The Count regenerates each committed lock that uses the declaration.
 See [Updating mise tools](/guide/mise/) to find the lock for a configuration,
 included file, task or template. Updates preserve unrelated entries and
-replace the changed tool’s sidecars. The [mise runner](/internals/mise/)
+replace the changed tool's sidecars. The [mise runner](/internals/mise/)
 describes the reduced configuration and verification checks.
 
 ### Checking the result
@@ -69,7 +69,7 @@ the Count can change the lock alone in two formats.
 - **npm** runs twice for `package-lock.json` regardless of `lockfiles.npmEngine`.
   A temporary root override moves every copy at the vulnerable version.
   The second pass restores the original manifest and lets npm check every
-  dependent’s range.
+  dependent's range.
 
 Every vulnerable copy must move to the fix and other versions must stay
 in place. If a dependent blocks the fix, update that dependent first.
@@ -141,6 +141,7 @@ tool unpinned, the runner uses the version in
 | Rust | 1.100.1 |
 | Go | 1.27.4 |
 | Terraform | 1.17.3 |
+| mise | 2026.12.12 |
 | Python, uv | 3.15.2, 0.13.13 |
 | Helm | 4.3.2 |
 | Pkl | 0.33.1 |
@@ -151,6 +152,6 @@ tool unpinned, the runner uses the version in
 
 ## Running the tools
 
-<a id="private-registries-in-lockfile-tools" href="/guide/private-registries/#private-registries-in-lockfile-tools">Registry credentials</a> · <a id="what-is-refused" href="/troubleshooting/lockfiles/#what-is-refused">Refused updates</a> · <a id="lockfile-maintenance" href="/guide/lockfile-maintenance/">Lockfile maintenance</a>
+[Registry credentials](/guide/private-registries/#private-registries-in-lockfile-tools) · [Refused updates](/troubleshooting/lockfiles/#what-is-refused) · [Lockfile maintenance](/guide/lockfile-maintenance/)
 
-<a id="the-tool-store" href="/internals/tools/#the-tool-store">Tool store</a> · <a id="isolation" href="/internals/tools/#isolation">Isolation</a> · <a id="uv-and-bundler-run-no-repository-or-package-code" href="/internals/tools/#uv-and-bundler-run-no-repository-or-package-code">uv and Bundler</a> · <a id="process-lifetime-and-output" href="/internals/tools/#process-lifetime-and-output">Process limits</a> · <a id="tool-caches" href="/internals/tools/#tool-caches">Tool caches</a>
+[Tool store](/internals/tools/#the-tool-store) · [Isolation](/internals/tools/#isolation) · [uv and Bundler](/internals/tools/#uv-and-bundler-run-no-repository-or-package-code) · [Process limits](/internals/tools/#process-lifetime-and-output) · [Tool caches](/internals/tools/#tool-caches)

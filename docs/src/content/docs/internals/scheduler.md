@@ -268,10 +268,10 @@ an observation the probe would find different. The run therefore also
 stores its receipts: the tip of each branch it pushed or that it deleted
 one, the pull requests it opened and those it closed or merged, and when
 its writes ended, and the dashboard issue it created, edited or closed.
-The probe accepts a difference that matches them — a branch at the tip
+The probe accepts a difference that matches them (a branch at the tip
 the run pushed or gone because it deleted or merged it, a pull request it
 closed, a dashboard it closed, anything else last updated no later than
-the run's writes — and stores its answer as the new observation without
+the run's writes) and stores its answer as the new observation without
 running the repository. A pull request the run opened that is no longer
 open, a pull request that appeared on one of his branches that the run
 did not open, or anything updated after the run's writes, runs it.

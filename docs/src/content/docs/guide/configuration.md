@@ -93,7 +93,7 @@ at any depth.
 
 Use [rules and selectors](/guide/rules/) to change policy for matching dependencies. For example, you can [group related packages](/guide/grouping/), choose a [release channel](/guide/lookup-policy/#release-channels) or enable [auto-merge](/guide/auto-merge/).
 
-<a id="what-a-rule-can-change" href="/guide/rules/#what-a-rule-can-change">See all fields a rule can change</a>.
+[See all fields a rule can change](/guide/rules/#what-a-rule-can-change).
 
 ## Reference data
 

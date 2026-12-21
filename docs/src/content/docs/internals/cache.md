@@ -2,7 +2,7 @@
 title: "SQLite cache"
 description: "How the SQLite cache is laid out: HTTP entries, releases and state, registry tokens, host limits and freshness floors."
 ---
-`patchula-cache` uses bundled SQLite. Start with the kind of work you’re
+`patchula-cache` uses bundled SQLite. Start with the kind of work you're
 trying to explain.
 
 | Question | Where to look |
@@ -64,8 +64,8 @@ data they include a digest of the credential namespace, never a raw token.
 GitHub's namespace is the credential scope, which names the credential's
 reach (see [token scope](/internals/github-client/#token-scope)); hints,
 catalogs, listings and `inventory-actor` state are keyed by it too.
-The conditional-GET protocol the registry cache and the GitHub client share —
-keys, entries, validators, 304 merges, `Retry-After` and bounded decoding —
+The conditional-GET protocol the registry cache and the GitHub client share
+(keys, entries, validators, 304 merges, `Retry-After` and bounded decoding)
 lives in `patchula_http::conditional`; each client keeps its own freshness
 policy, sender and error mapping on top.
 An entry stores the status, validators, selected response headers such as
@@ -148,7 +148,7 @@ fingerprints. It is one indexed join per table: a name's keys are the range
 `name@v` to `name@w`, found through the state table's primary key and an
 index on the representation an HTTP key names (migration 015). Names that
 are no longer tabled are not pruned. Two builds that share a cache directory
-and differ in format, source or dependency version prune each other’s entries for
+and differ in format, source or dependency version prune each other's entries for
 those names, so each misses once after the other has run.
 
 Opening returns an `Opened` summary, which the CLI prints before a batch and
@@ -186,7 +186,7 @@ prefix apart from initial pagination. The newest item is also kept in
 
 The `release-dates` state records each known publication date or confirmed
 missing version by package and operator registry entry, including mirrors.
-Maven checks the POM’s `Last-Modified` for candidates that lack an answer.
+Maven checks the POM's `Last-Modified` for candidates that lack an answer.
 Go first lists pending versions. [Policy evaluation](/internals/engine/#release-dates-and-policy)
 requests `.info` only for the versions it needs.
 
@@ -236,7 +236,7 @@ that finds those texts missing or from a different commit extracts again.
 
 ### When to bump a version
 
-A permanent result derived from an input that doesn’t identify the decoded
+A permanent result derived from an input that doesn't identify the decoded
 answer needs `CODE_VERSIONED`. Examples include evaluated Pkl, extracted
 dependencies and parsed changelogs. Receipts, history, permits and timestamps
 record observed facts. A bounded freshness period or a hint that only
@@ -461,10 +461,10 @@ before and says nothing new. The receipts path writes the entry after every
 walk of every branch, so a branch renamed out of the prefix, or an obsolete
 PR left on an old prefix, keeps runs walking every branch until nothing of
 his remains outside.
-Every branch the receipts name must also appear in the answer — one that
-does not, renamed outside the prefix while its pull request stayed open or
-deleted, takes the full write path rather than settling around a branch it
-cannot see. No receipt — a first run, a cold cache or a changed prefix —
+Every branch the receipts name must also appear in the answer. One that
+does not (renamed outside the prefix while its pull request stayed open or
+deleted) takes the full write path rather than settling around a branch it
+cannot see. No receipt (a first run, a cold cache or a changed prefix)
 walks every branch as before, and that run is a full write whose cleanup
 sees every branch. One consequence remains: a copy of a Count branch
 under a name outside the prefix has no receipt, so it is invisible to a warm
