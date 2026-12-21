@@ -14,7 +14,7 @@ pkl = "0.33.1"
 # Linters that check only some files install the first time hk runs them
 # (lazy), so a change that touches none of their files never downloads them.
 # The registry shorthand `arbitre` needs mise 2026.12.11; CI pins an older one.
-"github:jdx/arbitre" = { version = "3.0.0", lazy = true, lazy_bins = [
+"github:jdx/arbitre" = { version = "3.1.0", lazy = true, lazy_bins = [
   "arbitre",
 ] }
 betterleaks = "1.10.1"
