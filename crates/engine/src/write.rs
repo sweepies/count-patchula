@@ -996,10 +996,13 @@ impl patchula_lockfiles::Generate for PinnedBundles<'_> {
                 let Some(file) = generated.files.get_mut(path) else {
                     continue;
                 };
-                let (Some(base), Some(content)) = (&file.base, &mut file.content) else {
+                let (Some(base), Some(written)) = (&file.base, &mut file.written) else {
                     continue;
                 };
-                if !flux_bundle::pinned(&base.content) {
+                let (Some(base), Some(content)) = (&base.text, written.as_text()) else {
+                    continue;
+                };
+                if !flux_bundle::pinned(base) {
                     continue;
                 }
                 let mut digests = std::collections::BTreeMap::new();
@@ -1011,7 +1014,7 @@ impl patchula_lockfiles::Generate for PinnedBundles<'_> {
                         .map_err(|e| format!("{path}: digest of {image}:{tag}: {e}"))?;
                     digests.insert((image, tag), digest);
                 }
-                *content = flux_bundle::pin(content, &digests)?;
+                written.bytes = flux_bundle::pin(content, &digests)?.into_bytes();
             }
             Ok(generated)
         })

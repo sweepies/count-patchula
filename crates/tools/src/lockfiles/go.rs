@@ -10,6 +10,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::Declared,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The Go to run: the newest of the pin and the edited `go.mod`'s `go` and

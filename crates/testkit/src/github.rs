@@ -132,6 +132,11 @@ fn commit_author(commit: &Value, key: &str, default: &str) -> Value {
 /// on the client it fakes (github dev-depends on testkit), so the fake
 /// computes it itself.
 fn blob_sha(content: &str) -> String {
+    blob_sha_of(content.as_bytes())
+}
+
+/// [`blob_sha`] for a blob that need not be text.
+fn blob_sha_of(content: &[u8]) -> String {
     use sha1::Digest;
     let mut digest = sha1::Sha1::new();
     digest.update(format!("blob {}\0", content.len()));
@@ -2632,10 +2637,18 @@ impl FakeGitHub {
                     json(201, json!({"id":1,"body":body["body"]}))
                 }
                 "git/blobs" => {
-                    assert_eq!(body["encoding"], "utf-8");
                     let content = body["content"].as_str().unwrap();
-                    let sha = blob_sha(content);
-                    repo.blobs.insert(sha.clone(), content.to_owned());
+                    let bytes = match body["encoding"].as_str() {
+                        Some("utf-8") => content.as_bytes().to_vec(),
+                        Some("base64") => STANDARD.decode(content).unwrap(),
+                        other => panic!("unexpected blob encoding {other:?}"),
+                    };
+                    let sha = blob_sha_of(&bytes);
+                    // The store answers reads with text; a blob that is
+                    // not text is known by its sha alone.
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        repo.blobs.insert(sha.clone(), text);
+                    }
                     json(201, json!({"sha":sha}))
                 }
                 "git/trees" => self.create_tree(body, repo),

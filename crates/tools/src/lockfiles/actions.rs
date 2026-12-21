@@ -33,6 +33,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Shell,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The findings `--json` reports for a run. `findings` repeats every
@@ -406,7 +407,7 @@ impl Runner {
         &self,
         context: context::Context<'_>,
         work: &Work<'_>,
-        before: &BTreeMap<String, String>,
+        before: &BTreeMap<String, Blob>,
         unread: &BTreeSet<String>,
     ) -> Result<Vec<contract::MovedRef>, Failure> {
         let context::Context {
@@ -457,7 +458,7 @@ impl Runner {
         }
         // The tool removes a lockfile it pruned empty. That is the change
         // only when every workflow the lock listed is gone.
-        let Some(lock) = after.get(contract::ACTIONS_LOCK) else {
+        let Some(lock) = after.get(contract::ACTIONS_LOCK).and_then(Blob::as_text) else {
             if kept.is_empty() {
                 return Ok(Vec::new());
             }

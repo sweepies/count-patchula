@@ -11,6 +11,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::DeclaredAndResolved,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The mise tool specs for PHP and Composer. Both use the http backend for

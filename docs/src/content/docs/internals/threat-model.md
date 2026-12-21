@@ -257,7 +257,37 @@ On top of that, each tool keeps the rule like this:
   and from every package it restores, so every update that would move one is
   refused.
 - **Composer**: `--no-scripts --no-plugins --no-install`.
-- **Cargo**, **Go**, **Terraform**, **APM** and **gh-actions-lock** resolve
+- **APM** (`apm install`, then `apm compile` when APM's own
+  `apm compile --check` says a compiled file is out of date): APM downloads
+  each package and copies its files into the repository's agent folders,
+  the hooks, executables and MCP server configurations a package ships
+  among them. It copies them and starts none. The lifecycle scripts APM
+  itself would run come only from the project's `apm.yml`, never from a
+  package, and stay off twice over: `APM_NO_SCRIPTS=1`, and a trust record
+  under the run's own empty home that no run holds. What APM deployed
+  reaches the pull request as files to review, and nothing merges by
+  default. A package named by a path (in `dependencies.apm`,
+  `devDependencies.apm`, a `replace` or a marketplace `source`) must name a
+  directory inside the checkout, lexically and through no symlink or
+  submodule, in the project's manifest and in the manifest of every local
+  package it reaches, or the update is refused before APM starts: APM would
+  otherwise copy files from anywhere on the server into the commit. As a
+  backstop, a lock that records a local package no manifest the Count read
+  names is discarded; APM has read the package by then, so the check before
+  the run is what prevents the read. APM runs in a Git work tree of its
+  own, which holds the regular files of the project's directory and of its
+  local packages at the base commit, the plan's edits, and the
+  `.gitignore` and `.gitattributes` files above them. No symlink or
+  submodule is checked out. The tree's `.git` is written by the Count, names
+  no remote and carries no credential, and is deleted before he asks his
+  own clone what changed: the commit takes what `git add` would stage, so
+  an ignored file stays out. A write outside the tree's directories, a
+  symlink, and a changed file that any other manager reads (a deployed
+  `package.json`, a workflow) are refused, since such a file would steer a
+  later run of another tool. An MCP server named by registry is looked up
+  in the registry the manifest chooses; the run adds no guard of its own
+  against an instance-metadata address there.
+- **Cargo**, **Go**, **Terraform** and **gh-actions-lock** resolve
   from metadata and checksums and run nothing they fetch. **Helm**
   (`helm dependency update`) downloads chart archives and repository
   indexes and renders nothing: a chart's templates and hooks run only at

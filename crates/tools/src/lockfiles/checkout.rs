@@ -77,11 +77,56 @@ fn local_config(listed: &[u8]) -> BTreeMap<String, Vec<String>> {
     config
 }
 
+/// One entry of a recursive `ls-tree -z` listing: its mode, type, object
+/// and path.
+pub(super) struct TreeEntry<'a> {
+    pub mode: &'a str,
+    pub kind: &'a str,
+    pub oid: &'a str,
+    pub path: &'a str,
+}
+impl TreeEntry<'_> {
+    /// Whether the entry is a file Git checks out as one: neither a link
+    /// nor a submodule.
+    pub(super) fn regular(&self) -> bool {
+        matches!(self.mode, "100644" | "100755") && self.kind == "blob"
+    }
+}
+
+/// The entries `git ls-tree -rz` printed.
+pub(super) fn tree_entries(tree: &[u8]) -> impl Iterator<Item = Result<TreeEntry<'_>, String>> {
+    tree.split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let entry = std::str::from_utf8(entry).map_err(|_| "non UTF-8 repository path")?;
+            let (metadata, path) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
+            let mut parts = metadata.split(' ');
+            Ok(TreeEntry {
+                mode: parts.next().ok_or("missing tree mode")?,
+                kind: parts.next().ok_or("missing tree type")?,
+                oid: parts.next().ok_or("missing tree OID")?,
+                path,
+            })
+        })
+}
+
 impl Runner {
-    async fn git(
+    /// A git run on `git_dir` with the run's shared index.
+    pub(super) async fn git(
         &self,
         driver: &Path,
         git_dir: &Path,
+        args: Vec<String>,
+    ) -> Result<Vec<u8>, Failure> {
+        self.git_at(driver, git_dir, &driver.join("index"), args)
+            .await
+    }
+    /// A git run on `git_dir` with `index` as its index file.
+    pub(super) async fn git_at(
+        &self,
+        driver: &Path,
+        git_dir: &Path,
+        index: &Path,
         args: Vec<String>,
     ) -> Result<Vec<u8>, Failure> {
         let mut spec = self.git_command(driver);
@@ -95,10 +140,8 @@ impl Runner {
             format!("--git-dir={}", git_dir.display()),
         ]);
         spec.args.extend(args);
-        spec.env.insert(
-            "GIT_INDEX_FILE".into(),
-            driver.join("index").into_os_string(),
-        );
+        spec.env
+            .insert("GIT_INDEX_FILE".into(), index.as_os_str().into());
         spec.env.insert("GIT_CONFIG_COUNT".into(), "1".into());
         spec.env.insert(
             "GIT_CONFIG_KEY_0".into(),
@@ -131,17 +174,7 @@ impl Runner {
         root: &Path,
         driver: &Path,
     ) -> Result<Checkout, Failure> {
-        let clones = self.cache.join("clones");
-        std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
-        let name = hash(work.repository.as_bytes());
-        let clone = clones.join(&name);
-        let lock =
-            open_or_create(clones.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
-        // Commands in other checkouts share the clone; wait for theirs to finish.
-        let _lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("cannot lock the repository clone: {e}"))?;
+        let (clone, _lock) = self.locked_clone(work).await?;
         let created = !clone.join("HEAD").is_file();
         if created {
             self.git(
@@ -273,13 +306,15 @@ impl Runner {
         // all whenever the work holds a mise job.
         let scanner = patchula_manager::Scanner::new(config)?;
         let mise = work.jobs.iter().any(|j| j.ecosystem == Ecosystem::Mise);
-        for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-            let entry = std::str::from_utf8(entry).map_err(|_| "non UTF-8 repository path")?;
-            let (metadata, path) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
-            let mut parts = metadata.split(' ');
-            let mode = parts.next().ok_or("missing tree mode")?;
-            let kind = parts.next().ok_or("missing tree type")?;
-            let oid = parts.next().ok_or("missing tree OID")?;
+        for entry in tree_entries(&tree) {
+            let entry = entry?;
+            let regular = entry.regular();
+            let TreeEntry {
+                mode,
+                kind,
+                oid,
+                path,
+            } = entry;
             listed.insert(path, (mode, kind, oid));
             // A linked `.cargo` folder hides the configuration Cargo would
             // read there, as extraction finds it unreadable too.
@@ -309,7 +344,6 @@ impl Runner {
             if !safe_path(path) {
                 return Err("unsafe checkout path".into());
             }
-            let regular = matches!(mode, "100644" | "100755") && kind == "blob";
             if cargo {
                 cargo_paths.push(path.to_owned());
                 continue;
@@ -380,11 +414,13 @@ impl Runner {
         }
         let files = collect_off_thread(root).await?;
         let mut baseline = BTreeMap::new();
-        for (path, content) in files {
+        for (path, blob) in files {
             let (sha, mode) = entries.get(&path).ok_or("unexpected checkout file")?;
-            if blob_sha(content.as_bytes()) != *sha {
+            if blob_sha(&blob.bytes) != *sha {
                 return Err(format!("checkout blob SHA mismatch: {path}").into());
             }
+            let content =
+                String::from_utf8(blob.bytes).map_err(|_| format!("{path} is not text"))?;
             baseline.insert(
                 path,
                 BaseFile {
@@ -428,15 +464,51 @@ impl Runner {
         })
     }
 
-    /// Check `paths` out of `clone` at `base` into `tree` in one `git`
-    /// call, so the partial clone fetches every missing blob in one batch
-    /// rather than one round trip per group of paths.
+    /// The repository's clone in the cache, locked until the answer drops:
+    /// commands in other checkouts share the clone, and wait for theirs to
+    /// finish.
+    pub(super) async fn locked_clone(
+        &self,
+        work: &Work<'_>,
+    ) -> Result<(std::path::PathBuf, std::fs::File), Failure> {
+        let clones = self.cache.join("clones");
+        std::fs::create_dir_all(&clones).map_err(|e| e.to_string())?;
+        let name = hash(work.repository.as_bytes());
+        let clone = clones.join(&name);
+        let lock =
+            open_or_create(clones.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
+        let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("cannot lock the repository clone: {e}"))?;
+        Ok((clone, lock))
+    }
+
+    /// Check `paths` out of `clone` at `base` into `tree` with the run's
+    /// shared index.
     pub(super) async fn checkout_paths(
         &self,
         driver: &Path,
         clone: &Path,
         base: &str,
         tree: &Path,
+        paths: impl Iterator<Item = &String>,
+    ) -> Result<(), Failure> {
+        self.checkout_paths_at(driver, clone, base, tree, &driver.join("index"), paths)
+            .await
+    }
+
+    /// Check `paths` out of `clone` at `base` into `tree` in one `git`
+    /// call, so the partial clone fetches every missing blob in one batch
+    /// rather than one round trip per group of paths. `index` is the index
+    /// file the checkout records them in.
+    pub(super) async fn checkout_paths_at(
+        &self,
+        driver: &Path,
+        clone: &Path,
+        base: &str,
+        tree: &Path,
+        index: &Path,
         paths: impl Iterator<Item = &String>,
     ) -> Result<(), Failure> {
         // The paths go to git in a file, each ended by a NUL, so none is
@@ -466,7 +538,7 @@ impl Runner {
             "--pathspec-file-nul".into(),
             base.to_owned(),
         ];
-        self.git(driver, clone, args).await?;
+        self.git_at(driver, clone, index, args).await?;
         Ok(())
     }
 

@@ -75,6 +75,9 @@ enum FingerprintStage<'a> {
         contents: &'a BTreeMap<String, String>,
         deleted: &'a BTreeSet<String>,
         message: &'a str,
+        /// The blob of each file that is not text.
+        binary: BTreeMap<&'a String, String>,
+        modes: &'a BTreeMap<String, contract::Mode>,
     },
 }
 /// The plan fingerprint: the exact bytes the commit's `Patchula-Plan`
@@ -87,11 +90,31 @@ fn fingerprint(stage: FingerprintStage<'_>) -> String {
             lockfile_pending,
             lock_jobs,
         } => hash_json(&(contents, message, lockfile_pending, lock_jobs)),
+        // A plan of text files at the modes their paths already have
+        // hashes what it always has; one that says more hashes that too.
         FingerprintStage::Generated {
             contents,
             deleted,
             message,
-        } => hash_json(&(contents, deleted, message)),
+            binary,
+            modes,
+        } if binary.is_empty() && modes.is_empty() => hash_json(&(contents, deleted, message)),
+        FingerprintStage::Generated {
+            contents,
+            deleted,
+            message,
+            binary,
+            modes,
+        } => hash_json(&(
+            contents,
+            deleted,
+            message,
+            binary,
+            modes
+                .iter()
+                .map(|(path, mode)| (path, mode.as_str()))
+                .collect::<BTreeMap<_, _>>(),
+        )),
     }
     .expect("serializable plan")
 }
@@ -103,12 +126,28 @@ fn fingerprint(stage: FingerprintStage<'_>) -> String {
 enum Stage {
     /// From the planner. `jobs` is what the lockfile tools still owe; empty is ready.
     Built { jobs: Vec<contract::Job> },
-    /// The tools ran: `contents` holds what they wrote, `deleted` what they removed.
-    Generated { deleted: BTreeSet<String> },
+    /// The tools ran: `contents` holds the text they wrote, `deleted` what
+    /// they removed.
+    Generated {
+        deleted: BTreeSet<String>,
+        /// The files they wrote that are not text, by path.
+        binary: BTreeMap<String, Vec<u8>>,
+        /// The mode of each file they left with another than its path has
+        /// at base, or than a new file gets.
+        modes: BTreeMap<String, contract::Mode>,
+    },
     /// A verified receipt proved branch and PR already hold the plan.
     Restored {
         pr: Box<crate::pull_requests::Tracked>,
     },
+}
+/// What a lockfile run left beyond the text it wrote: the `Generated`
+/// stage's own data.
+#[derive(Debug, Default)]
+pub(crate) struct Generated {
+    pub(crate) deleted: BTreeSet<String>,
+    pub(crate) binary: BTreeMap<String, Vec<u8>>,
+    pub(crate) modes: BTreeMap<String, contract::Mode>,
 }
 #[derive(Debug)]
 pub struct Plan {
@@ -306,9 +345,36 @@ impl Plan {
     pub fn changes(&self) -> &[Change] {
         &self.changes
     }
-    /// The files the write puts on the branch, by path.
+    /// The text files the write puts on the branch, by path. A deleted
+    /// path is here too, with no text.
     pub fn contents(&self) -> &BTreeMap<String, String> {
         &self.contents
+    }
+    /// Every path the write changes on the branch, with the bytes it puts
+    /// there: `None` for a path it deletes.
+    pub fn writes(&self) -> BTreeMap<&String, Option<&[u8]>> {
+        let deleted = self.deleted();
+        let mut writes: BTreeMap<_, _> = self
+            .contents
+            .iter()
+            .map(|(path, text)| (path, (!deleted.contains(path)).then_some(text.as_bytes())))
+            .collect();
+        if let Stage::Generated { binary, .. } = &self.stage {
+            writes.extend(
+                binary
+                    .iter()
+                    .map(|(path, bytes)| (path, Some(bytes.as_slice()))),
+            );
+        }
+        writes
+    }
+    /// The mode a lockfile run left `path` with, when it is not the mode
+    /// the path has at base, or the one a new file gets.
+    pub fn mode(&self, path: &str) -> Option<contract::Mode> {
+        match &self.stage {
+            Stage::Generated { modes, .. } => modes.get(path).copied(),
+            _ => None,
+        }
     }
     /// The hash of the branch's identity, as the ownership marker names it.
     pub fn identity(&self) -> &str {
@@ -344,7 +410,7 @@ impl Plan {
     pub fn deleted(&self) -> &BTreeSet<String> {
         static NONE: BTreeSet<String> = BTreeSet::new();
         match &self.stage {
-            Stage::Generated { deleted } => deleted,
+            Stage::Generated { deleted, .. } => deleted,
             _ => &NONE,
         }
     }
@@ -616,11 +682,19 @@ impl Plan {
         // The generated files replace the planned ones: take the plan's
         // contents rather than copying every manifest and lockfile.
         let mut contents = std::mem::take(&mut self.contents);
-        let mut deleted = BTreeSet::new();
+        let mut generated_stage = Generated::default();
         let mut files = Vec::new();
         for (path, file) in generated.files {
-            let old = file.base.as_ref().map_or("", |b| b.content.as_ref());
-            let new = file.content.as_deref().unwrap_or("");
+            // A side with no text is a file that is not text, unless the
+            // path has no file on that side.
+            let old = match &file.base {
+                Some(base) => base.text.as_deref(),
+                None => Some(""),
+            };
+            let new = match &file.written {
+                Some(written) => written.as_text(),
+                None => Some(""),
+            };
             files.push(FileAction {
                 path: path.clone(),
                 blob_sha: file
@@ -628,14 +702,38 @@ impl Plan {
                     .as_ref()
                     .map(|b| b.sha.clone())
                     .unwrap_or_default(),
-                diff: unified(&path, old, new),
+                diff: match (old, new) {
+                    (Some(old), Some(new)) => unified(&path, old, new),
+                    _ => format!("Binary files a/{path} and b/{path} differ\n"),
+                },
             });
-            contents.insert(path.clone(), new.into());
-            if file.content.is_none() {
-                deleted.insert(path);
+            // The mode the write gives the path when the run says nothing.
+            let default = file
+                .base
+                .as_ref()
+                .map_or(crate::write::NEW_FILE_MODE, |base| base.mode.as_str());
+            match file.written {
+                None => {
+                    contents.insert(path.clone(), String::new());
+                    generated_stage.deleted.insert(path);
+                }
+                Some(written) => {
+                    if written.mode.as_str() != default {
+                        generated_stage.modes.insert(path.clone(), written.mode);
+                    }
+                    match String::from_utf8(written.bytes) {
+                        Ok(text) => {
+                            contents.insert(path, text);
+                        }
+                        Err(binary) => {
+                            contents.remove(&path);
+                            generated_stage.binary.insert(path, binary.into_bytes());
+                        }
+                    }
+                }
             }
         }
-        self.lockfiles_generated(contents, deleted, files);
+        self.lockfiles_generated(contents, generated_stage, files);
         if self.action.files.is_empty() {
             self.hold(Hold::LockfilesCurrent);
         }
@@ -687,17 +785,32 @@ impl Plan {
     pub(crate) fn lockfiles_generated(
         &mut self,
         contents: BTreeMap<String, String>,
-        deleted: BTreeSet<String>,
+        generated: Generated,
         files: Vec<patchula_report::FileAction>,
     ) {
         self.contents = contents;
         self.action.files = files;
         self.fingerprint = fingerprint(FingerprintStage::Generated {
             contents: &self.contents,
-            deleted: &deleted,
+            deleted: &generated.deleted,
             message: &self.action.message,
+            binary: generated
+                .binary
+                .iter()
+                .map(|(path, bytes)| (path, patchula_github::blob_sha(bytes)))
+                .collect(),
+            modes: &generated.modes,
         });
-        self.stage = Stage::Generated { deleted };
+        let Generated {
+            deleted,
+            binary,
+            modes,
+        } = generated;
+        self.stage = Stage::Generated {
+            deleted,
+            binary,
+            modes,
+        };
     }
     pub(crate) fn merged(&mut self) {
         self.action.status = BranchStatus::Merged;
@@ -1379,6 +1492,8 @@ fn build(
     let stage = if lock_jobs.is_empty() {
         Stage::Generated {
             deleted: BTreeSet::new(),
+            binary: BTreeMap::new(),
+            modes: BTreeMap::new(),
         }
     } else {
         Stage::Built { jobs: lock_jobs }
@@ -2432,6 +2547,8 @@ mod fingerprint_bytes {
             contents: &contents,
             deleted: &BTreeSet::from(["old.lock".to_owned()]),
             message: "chore: update fixture",
+            binary: BTreeMap::new(),
+            modes: &BTreeMap::new(),
         });
         assert_eq!(
             generated,

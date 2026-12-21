@@ -64,10 +64,12 @@ fn removed(plan: &mut Plan) -> &mut BTreeSet<String> {
     if !matches!(plan.stage, Stage::Generated { .. }) {
         plan.stage = Stage::Generated {
             deleted: BTreeSet::new(),
+            binary: Default::default(),
+            modes: Default::default(),
         };
     }
     match &mut plan.stage {
-        Stage::Generated { deleted } => deleted,
+        Stage::Generated { deleted, .. } => deleted,
         _ => unreachable!(),
     }
 }

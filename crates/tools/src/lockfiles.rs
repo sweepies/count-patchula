@@ -24,8 +24,9 @@ mod tool;
 mod tools;
 pub use patchula_lockfiles::{self as contract, *};
 pub use patchula_mise_run::on_path as mise_on_path;
-use tool::{Install, Output, Proof, Run, Tool, descriptor, descriptors};
+use tool::{Install, Output, Proof, Run, Tool, Tree, descriptor, descriptors};
 pub use tools::tools_dir;
+mod worktree;
 mod wrapper;
 use patchula_config::{Config, NpmEngine};
 use patchula_manager::hash;
@@ -69,6 +70,16 @@ fn public_only(
         .filter(|path| steers(descriptor, path))
         .peekable();
     steering.peek().is_some() && steering.all(|path| verdicts.get(path) == Some(&true))
+}
+
+/// Whether a run left `path` as the plan has it: holding the plan's edit
+/// of it, or absent where the plan edits nothing.
+fn as_planned(work: &Work<'_>, path: &str, after: Option<&Blob>) -> bool {
+    match (work.edits.get(path), after) {
+        (Some(edit), Some(after)) => after.as_text() == Some(edit),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn under(path: &str, root: &str) -> bool {
@@ -365,14 +376,38 @@ impl Runner {
         for (path, content) in work.edits {
             write(&root, path, content)?;
         }
+        // The ecosystems whose runs happen in a work tree of their own,
+        // built once for every directory they run in.
+        let own: BTreeSet<String> = groups
+            .iter()
+            .filter(|group| {
+                matches!(descriptor(group.0).tree, Tree::Own { .. }) && !skipped.contains(*group)
+            })
+            .map(|(_, directory)| directory.clone())
+            .collect();
+        let own = if own.is_empty() {
+            None
+        } else {
+            let listing = self.listing(work, &driver).await?;
+            let mut roots = own.clone();
+            for directory in &own {
+                roots.extend(apm::local_packages(work, &baseline, &listing, directory)?);
+            }
+            Some(
+                self.worktree(work, &driver, run.path().join("own"), listing, &roots)
+                    .await?,
+            )
+        };
         let mut warnings = Vec::new();
         let mut moved = Vec::new();
         // A maintenance relock of actions.lock that fails holds only
         // itself: the tree goes back to what the other jobs left, and the
         // failure fails the branch only when nothing else changed.
         let mut relock_failure = None;
-        // The mise sidecar files a mise lock update wrote or removed.
-        let mut sidecars = BTreeSet::new();
+        // The paths a run claims beyond the files its ecosystem's roles
+        // let it write: the mise sidecar files a mise lock update wrote or
+        // removed, and the bundle each Flux job regenerates.
+        let mut claimed = BTreeSet::new();
         for (ecosystem, directory) in groups {
             if skipped.contains(&(ecosystem, directory.clone())) {
                 continue;
@@ -390,7 +425,10 @@ impl Runner {
             let public = public_only(tool, &baseline, work.public_only);
             let context = context::Context {
                 driver: &driver,
-                root: &root,
+                root: match (&tool.tree, &own) {
+                    (Tree::Own { .. }, Some(own)) => own.root(),
+                    _ => &root,
+                },
                 baseline: &baseline,
                 directory: &directory,
                 config,
@@ -412,14 +450,14 @@ impl Runner {
                 }
                 Ecosystem::Go => self.go_locks(context, &jobs, &mut warnings).await?,
                 Ecosystem::Terraform => self.terraform_lock(context).await?,
-                Ecosystem::Mise => sidecars.extend(self.mise_lock(context, &jobs).await?),
+                Ecosystem::Mise => claimed.extend(self.mise_lock(context, &jobs).await?),
                 Ecosystem::Python => self.python_locks(context, &jobs).await?,
                 Ecosystem::GradleWrapper => self.gradle_wrapper(context).await?,
                 Ecosystem::Dotnet => return Err(dotnet::refused(context.directory)),
                 Ecosystem::Ruby => self.bundle_lock(context, &jobs).await?,
                 Ecosystem::Php => self.composer_lock(context, &jobs).await?,
                 Ecosystem::Nix => self.flake_lock(context, &jobs).await?,
-                Ecosystem::Apm => self.apm_lock(context).await?,
+                Ecosystem::Apm => self.apm_install(context).await?,
                 Ecosystem::Actions if work.maintenance => {
                     let before = collect_off_thread(&root).await?;
                     match self.actions_relock(context, work, &before, &unread).await {
@@ -431,13 +469,20 @@ impl Runner {
                     }
                 }
                 Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
-                Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
+                Ecosystem::FluxBundle => {
+                    self.flux_bundles(context, &jobs).await?;
+                    claimed.extend(
+                        jobs.iter()
+                            .filter_map(|job| job.package().map(str::to_owned)),
+                    );
+                }
                 Ecosystem::Helm => self.helm_lock(context).await?,
                 Ecosystem::Pkl => self.pkl_lock(context).await?,
             }
         }
-        // Only manifests and lockfiles can enter the API commit. Reject links,
-        // unexpected writes and binary output rather than silently publishing it.
+        // Only manifests, lockfiles and the paths a run claims can enter the
+        // API commit. Reject links and unexpected writes rather than
+        // silently publishing them.
         let generated = collect_off_thread(&root).await?;
         // A file written where the repository holds a link would replace
         // the link in the commit.
@@ -447,22 +492,21 @@ impl Runner {
             )
             .into());
         }
-        validate_targets(work, config, &generated)?;
+        validate_targets(work, config, &texts(&generated))?;
         let mut files = BTreeMap::new();
         let all: BTreeSet<_> = baseline.keys().chain(generated.keys()).cloned().collect();
         for path in all {
             let before = baseline.get(&path);
             let after = generated.get(&path);
-            if before.map(|b| &*b.content) == after.map(String::as_str) {
+            if let (Some(before), Some(after)) = (before, after)
+                && after.as_text() == Some(&*before.content)
+                && before.mode == after.mode.as_str()
+            {
                 continue;
             }
-            // A Flux bundle job rewrites the one bundle it names.
-            let bundle = work.jobs.iter().any(|j| {
-                j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path.as_str())
-            });
             if !patchula_manager::roles::roles(&path).writable
-                && work.edits.get(&path) != after
-                && !bundle
+                && !as_planned(work, &path, after)
+                && !claimed.contains(&path)
             {
                 return Err(format!("tool modified unexpected file {path}").into());
             }
@@ -474,16 +518,40 @@ impl Runner {
             {
                 return Err(format!("tool modified unexpected mise lockfile {path}").into());
             }
-            if patchula_mise::paths::sidecar(&path) && !sidecars.contains(&path) {
+            if patchula_mise::paths::sidecar(&path) && !claimed.contains(&path) {
                 return Err(format!("tool modified unexpected mise sidecar {path}").into());
             }
             files.insert(
                 path,
                 GeneratedFile {
-                    base: before.cloned(),
-                    content: after.cloned(),
+                    base: before.cloned().map(Into::into),
+                    written: after.cloned(),
                 },
             );
+        }
+        // An own tree's run claims every change Git reports there. A plan's
+        // own edit that the run left as written is the shared tree's to
+        // report, and one the run rewrote is the run's.
+        if let Some(own) = own {
+            for (path, file) in self.worktree_changes(work, &driver, own).await? {
+                if files.contains_key(&path) && as_planned(work, &path, file.written.as_ref()) {
+                    continue;
+                }
+                // A file another manager reads is that manager's, never
+                // what an own tree's tool deploys: published, it would
+                // steer the next run's updates, fetches or workflows.
+                if let Some(manager) = roles::owners(&path).find(|manager| {
+                    !contract::ecosystem(*manager)
+                        .is_some_and(|e| matches!(descriptor(e).tree, Tree::Own { .. }))
+                }) {
+                    return Err(Failure::Refused(format!(
+                        "the lockfile run changed {path}, a file the {} manager reads, \
+                         which it may not write",
+                        manager.as_str()
+                    )));
+                }
+                files.insert(path, file);
+            }
         }
         if let Some(failure) = relock_failure {
             if files.is_empty() {
@@ -1097,71 +1165,105 @@ fn remove(root: &Path, path: &str) -> Result<(), String> {
     }
     std::fs::remove_file(root.join(path)).map_err(|e| e.to_string())
 }
-/// Put the tree back to `files`, a `collect` of it: every file whose text
-/// differs is rewritten, and every file not in `files` removed.
-fn restore(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+/// Put the tree back to `files`, a `collect` of it: every file whose bytes
+/// or mode differ is rewritten, and every file not in `files` removed.
+fn restore(root: &Path, files: &BTreeMap<String, Blob>) -> Result<(), String> {
     let now = collect(root)?;
     for path in now.keys().filter(|path| !files.contains_key(*path)) {
         std::fs::remove_file(root.join(path)).map_err(|e| e.to_string())?;
     }
-    for (path, content) in files
+    for (path, blob) in files
         .iter()
-        .filter(|(path, content)| now.get(*path) != Some(content))
+        .filter(|(path, blob)| now.get(*path) != Some(blob))
     {
-        write(root, path, content)?;
+        if !safe_path(path) {
+            return Err("unsafe repository path".into());
+        }
+        let target = root.join(path);
+        std::fs::create_dir_all(target.parent().ok_or("missing parent")?)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&target, &blob.bytes).map_err(|e| e.to_string())?;
+        set_mode(&target, blob.mode)?;
     }
     Ok(())
 }
+/// Give the file at `path` the permissions Git checks `mode` out with.
+fn set_mode(path: &Path, mode: Mode) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = std::fs::Permissions::from_mode(match mode {
+        Mode::Regular => 0o644,
+        Mode::Executable => 0o755,
+    });
+    std::fs::set_permissions(path, permissions).map_err(|e| e.to_string())
+}
+/// The Git mode of a regular file with `metadata`: executable when its
+/// owner may execute it, as Git reads it.
+fn mode_of(metadata: &std::fs::Metadata) -> Mode {
+    use std::os::unix::fs::PermissionsExt;
+    if metadata.permissions().mode() & 0o100 == 0 {
+        Mode::Regular
+    } else {
+        Mode::Executable
+    }
+}
+/// Read the regular file at `path` as a run left it. Anything else there,
+/// or a file past the generated size limit, is an error.
+fn read_blob(path: &Path) -> Result<Blob, String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if metadata.file_type().is_symlink() {
+        return Err("tool produced a symbolic link".into());
+    }
+    if !metadata.is_file() {
+        return Err("tool produced a special file".into());
+    }
+    if metadata.len() > GENERATED_LIMIT {
+        return Err("generated file exceeds 16 MiB".into());
+    }
+    Ok(Blob {
+        bytes: std::fs::read(path).map_err(|e| e.to_string())?,
+        mode: mode_of(&metadata),
+    })
+}
+/// The text files among `files`, for the readers that parse them.
+fn texts(files: &BTreeMap<String, Blob>) -> BTreeMap<String, String> {
+    files
+        .iter()
+        .filter_map(|(path, blob)| Some((path.clone(), blob.as_text()?.to_owned())))
+        .collect()
+}
 /// [`collect`] on the blocking pool: a generated tree can hold many files,
 /// and reading them must not stall the runtime's other work.
-async fn collect_off_thread(root: &Path) -> Result<BTreeMap<String, String>, String> {
+async fn collect_off_thread(root: &Path) -> Result<BTreeMap<String, Blob>, String> {
     let root = root.to_owned();
     tokio::task::spawn_blocking(move || collect(&root))
         .await
         .map_err(|e| e.to_string())?
 }
-fn collect(root: &Path) -> Result<BTreeMap<String, String>, String> {
-    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+/// Every file in the shared tree, with its bytes and mode, past the
+/// directories its tools fill that never enter a commit.
+fn collect(root: &Path) -> Result<BTreeMap<String, Blob>, String> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Blob>) -> Result<(), String> {
         for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             if matches!(
                 entry.file_name().to_str(),
-                Some(
-                    "node_modules"
-                        | ".terraform"
-                        | "target"
-                        | ".git"
-                        | ".yarn"
-                        | ".aube"
-                        | "apm_modules"
-                )
+                Some("node_modules" | ".terraform" | "target" | ".git" | ".yarn" | ".aube")
             ) {
                 continue;
             }
             let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_symlink() {
-                return Err("tool produced a symbolic link".into());
-            }
             if kind.is_dir() {
                 walk(root, &path, files)?;
-            } else if kind.is_file() {
-                let relative = path
-                    .strip_prefix(root)
-                    .map_err(|e| e.to_string())?
-                    .to_str()
-                    .ok_or("non UTF-8 path")?
-                    .to_owned();
-                if entry.metadata().map_err(|e| e.to_string())?.len() > GENERATED_LIMIT {
-                    return Err("generated file exceeds 16 MiB".into());
-                }
-                files.insert(
-                    relative,
-                    std::fs::read_to_string(path).map_err(|e| e.to_string())?,
-                );
-            } else {
-                return Err("tool produced a special file".into());
+                continue;
             }
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("non UTF-8 path")?
+                .to_owned();
+            files.insert(relative, read_blob(&path)?);
         }
         Ok(())
     }

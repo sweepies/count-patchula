@@ -14,6 +14,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Mise,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// A tool pin one mise configuration file declares.
@@ -1100,7 +1101,7 @@ impl Runner {
             },
         )
         .await?;
-        let produced = collect(&scratch)?;
+        let produced = texts(&collect(&scratch)?);
         // Every file the Count wrote is as he wrote it.
         for (path, (text, _)) in &tree.files {
             if produced.get(path) != Some(text) {

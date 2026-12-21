@@ -12,6 +12,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Direct,
     output: Output::Complete,
+    tree: Tree::Shared,
 };
 
 /// The static nix the Count runs: Hydra's `buildStatic` binary of this

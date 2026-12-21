@@ -170,22 +170,21 @@ pub(crate) fn is_green(plan: &Plan) -> bool {
             }
         }
     }
-    let contents = plan.contents();
-    let deleted = plan.deleted();
-    if expected.len() != contents.len() {
+    let writes: BTreeMap<&str, Option<&[u8]>> = plan
+        .writes()
+        .into_iter()
+        .map(|(path, bytes)| (path.as_str(), bytes))
+        .collect();
+    if expected.len() != writes.len() {
         return false;
     }
-    expected
-        .into_iter()
-        .all(|(path, expected_sha)| match expected_sha {
-            None => deleted.contains(path) && contents.contains_key(path),
-            Some(sha) => {
-                !deleted.contains(path)
-                    && contents
-                        .get(path)
-                        .is_some_and(|content| crate::blob_sha(content) == sha)
-            }
-        })
+    expected.into_iter().all(
+        |(path, expected_sha)| match (expected_sha, writes.get(path)) {
+            (None, Some(None)) => true,
+            (Some(sha), Some(Some(bytes))) => patchula_github::blob_sha(bytes) == sha,
+            _ => false,
+        },
+    )
 }
 
 fn leaf_entries(entries: &[TreeEntry]) -> BTreeMap<&str, (&str, &str, &str)> {

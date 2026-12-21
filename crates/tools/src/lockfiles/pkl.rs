@@ -33,6 +33,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::Declared,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The reason a project's lock is not regenerated.

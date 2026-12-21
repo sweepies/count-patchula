@@ -9,6 +9,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 impl Runner {

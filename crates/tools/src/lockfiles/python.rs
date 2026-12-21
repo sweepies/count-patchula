@@ -18,6 +18,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::DeclaredAndResolved,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// Why the `poetry.lock` in `directory` is not regenerated.

@@ -16,6 +16,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// Why a `packages.lock.json` in `directory` is not regenerated.

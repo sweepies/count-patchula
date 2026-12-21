@@ -40,6 +40,7 @@ fn validate_targets(
 
 mod flux_bundles;
 mod real_actions_lock;
+mod real_apm;
 mod real_helm_registries;
 mod real_mise_download_store;
 mod real_mise_layouts;
@@ -559,10 +560,6 @@ impl Executor for Fixture {
                 "go.sum".into()
             } else if spec.args.iter().any(|s| s == "terraform") {
                 ".terraform.lock.hcl".into()
-            } else if spec.args.iter().any(|s| s == "apm") {
-                // APM downloads packages beside the lock to hash them.
-                write(&root, "apm_modules/owner/repo/SKILL.md", "skill\n").unwrap();
-                "apm.lock.yaml".into()
             } else {
                 "bun.lock".into()
             };
@@ -590,37 +587,6 @@ impl Executor for Fixture {
         })
     }
 }
-/// Real APM runs its lock-only command offline under the tool store's pin.
-#[tokio::test]
-async fn real_apm_relocks_offline() {
-    let files = BTreeMap::from([
-        (
-            "apm.yml".to_string(),
-            "name: demo\nversion: 1.0.0\ndependencies:\n  apm: []\n".to_string(),
-        ),
-        (
-            "apm.lock.yaml".to_string(),
-            "lockfile_version: '1'\n".to_string(),
-        ),
-    ]);
-    let executor = fixture(files.clone(), false, true);
-    let temp = tempfile::tempdir().unwrap();
-    let runner = test_runner(temp.path(), executor.clone());
-    let mut snapshot = snapshot(&files);
-    let config = config();
-    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
-    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-    // A manifest with no dependencies leaves the lock as APM wrote it.
-    assert_already_current(&p);
-    let calls = executor.calls.lock().unwrap();
-    assert!(
-        recorded(&calls)
-            .iter()
-            .any(|(_, args)| starts(args, &["apm", "lock"])),
-        "{calls:?}"
-    );
-}
-
 /// The tools ran and found every lock current: a skip for that reason, not
 /// one before any tool ran.
 fn assert_already_current(p: &Plan) {
@@ -631,76 +597,6 @@ fn assert_already_current(p: &Plan) {
         "{:?}",
         p.action()
     );
-}
-
-/// apm.lock.yaml is refreshed by APM's lock-only command, with APM from the
-/// tool store: `--update` only for maintenance. The downloaded apm_modules
-/// tree never enters the commit, and an edit that leaves the lock unchanged
-/// fails the branch.
-#[tokio::test]
-async fn apm_locks_use_the_lock_only_command() {
-    let manifest = "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - owner/repo#v1.0.0\n";
-    for (lock, is_refresh, error) in [
-        ("lockfile_version: '1'\n", true, false),
-        ("lockfile_version: '1'\n", false, false),
-        ("fixture deterministic lock\n", false, true),
-    ] {
-        let files = BTreeMap::from([
-            ("apm.yml".to_string(), manifest.to_string()),
-            ("apm.lock.yaml".to_string(), lock.to_string()),
-        ]);
-        let executor = fixture(files.clone(), false, false);
-        let temp = tempfile::tempdir().unwrap();
-        let runner = test_runner(temp.path(), executor.clone());
-        let mut snapshot = snapshot(&files);
-        let config = config();
-        let mut p = refresh(&config, &snapshot).unwrap().unwrap();
-        if !is_refresh {
-            p = Draft::from(p)
-                .update()
-                .content("apm.yml", manifest.replace("v1.0.0", "v1.1.0"))
-                .build();
-        }
-        prepare_one(&runner, &mut p, &mut snapshot, &config).await;
-        let calls = executor.calls.lock().unwrap();
-        let expected: &[&str] = if is_refresh {
-            &["apm", "lock", "--update"]
-        } else {
-            &["apm", "lock"]
-        };
-        assert!(
-            recorded(&calls).iter().any(|(specs, args)| specs
-                .iter()
-                .any(|s| *s == default_spec("apm"))
-                && args == expected),
-            "{calls:?}"
-        );
-        if error {
-            assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());
-            assert!(
-                p.action()
-                    .reason
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("apm.lock.yaml did not change"),
-                "{:?}",
-                p.action()
-            );
-            continue;
-        }
-        assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
-        assert_eq!(
-            p.contents()["apm.lock.yaml"],
-            "fixture deterministic lock\n"
-        );
-        assert!(
-            p.contents()
-                .keys()
-                .all(|path| !path.starts_with("apm_modules/")),
-            "{:?}",
-            p.contents().keys()
-        );
-    }
 }
 
 fn config() -> Config {
@@ -2936,7 +2832,7 @@ impl Executor for MiseFixture {
                 .filter(|(path, _)| {
                     !path.ends_with(".lock") && !patchula_mise::paths::sidecar(path)
                 })
-                .map(|(_, text)| text)
+                .map(|(_, blob)| blob.as_text().unwrap().to_owned())
                 .collect();
             self.tomls.lock().unwrap().push(written);
             let doc: toml_edit::DocumentMut = text.parse().unwrap();

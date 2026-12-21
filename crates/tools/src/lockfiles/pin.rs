@@ -25,7 +25,7 @@ pub(super) fn apply(
     if targets.is_empty() {
         return Ok(pinned);
     }
-    let files = collect(root)?;
+    let files = texts(&collect(root)?);
     let extraction = Scanner::new(config)?.extract(&patchula_manager::all_read(&files))?;
     let mut edits = BTreeMap::<&str, Vec<Edit>>::new();
     let mut found = BTreeSet::new();

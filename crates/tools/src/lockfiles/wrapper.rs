@@ -17,6 +17,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 const HOSTS: [&str; 2] = ["services.gradle.org", "downloads.gradle.org"];

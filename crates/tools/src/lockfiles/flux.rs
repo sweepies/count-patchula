@@ -23,6 +23,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::None,
     run: Run::Shell,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The mise version of the Flux release `version` (`v2.10.1`), which must

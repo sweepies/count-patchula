@@ -11,6 +11,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::DeclaredAndResolved,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// Workspace files whose `catalog`/`catalogs` feed `catalog:` specifiers.

@@ -63,6 +63,21 @@ pub(super) enum Output {
     Complete,
 }
 
+/// Where an ecosystem's runs happen, and so what they may read and change.
+pub(super) enum Tree {
+    /// The run's shared tree, which holds only the files the managers'
+    /// roles name. A change there is accepted by its path's role.
+    Shared,
+    /// A Git work tree of its own, holding every regular file under each
+    /// directory the ecosystem runs in. Its runs claim every change Git
+    /// reports there, whatever the path.
+    Own {
+        /// The directories its tool leaves in a directory it runs in that
+        /// never enter a commit.
+        scratch: &'static [&'static str],
+    },
+}
+
 /// What the lockfile driver needs to know about one ecosystem.
 pub(super) struct Tool {
     /// The managers whose files steer this ecosystem's fetches, for the
@@ -81,6 +96,8 @@ pub(super) struct Tool {
     pub proof: Proof,
     /// How much of the ecosystem's tool output a run keeps.
     pub output: Output,
+    /// The tree its runs happen in.
+    pub tree: Tree,
 }
 
 impl Tool {

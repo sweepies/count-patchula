@@ -1,7 +1,7 @@
 //! Pure extraction and surgical manifest edits: no tools, network or filesystem access.
 #![forbid(unsafe_code)]
 mod actions;
-mod apm;
+pub mod apm;
 mod bundler;
 pub mod bunfig;
 pub use bundler::{RenderedGemfile, render_gemfile};

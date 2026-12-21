@@ -1102,9 +1102,72 @@ pub struct MovedRef {
 /// One path the run left different from the base commit.
 pub struct GeneratedFile {
     /// The file at base; `None` when the run created it.
-    pub base: Option<BaseFile>,
+    pub base: Option<BaseBlob>,
     /// The file after the run; `None` when the run deleted it.
-    pub content: Option<String>,
+    pub written: Option<Blob>,
+}
+
+/// What the base commit holds at a path a run changed.
+#[derive(Clone, Debug)]
+pub struct BaseBlob {
+    pub sha: String,
+    pub mode: String,
+    /// The blob's text; `None` when its bytes are not UTF-8.
+    pub text: Option<std::sync::Arc<str>>,
+}
+impl From<BaseFile> for BaseBlob {
+    fn from(file: BaseFile) -> Self {
+        Self {
+            sha: file.sha,
+            mode: file.mode,
+            text: Some(file.content),
+        }
+    }
+}
+
+/// The Git mode of a regular file: whether its owner may execute it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    Regular,
+    Executable,
+}
+impl Mode {
+    /// The mode as a Git tree spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "100644",
+            Self::Executable => "100755",
+        }
+    }
+    /// The mode a Git tree spells `mode`; `None` for a link, a submodule
+    /// or a directory.
+    pub fn of(mode: &str) -> Option<Self> {
+        match mode {
+            "100644" => Some(Self::Regular),
+            "100755" => Some(Self::Executable),
+            _ => None,
+        }
+    }
+}
+
+/// A file as a run left it: its bytes, text or not, and its mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blob {
+    pub bytes: Vec<u8>,
+    pub mode: Mode,
+}
+impl Blob {
+    /// A text file of the mode a run gives a file it creates.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            bytes: text.into().into_bytes(),
+            mode: Mode::Regular,
+        }
+    }
+    /// The file's text; `None` when its bytes are not UTF-8.
+    pub fn as_text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes).ok()
+    }
 }
 
 /// Why lockfile generation failed: a tool's process failure kept structured

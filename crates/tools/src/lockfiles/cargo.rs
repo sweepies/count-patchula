@@ -10,6 +10,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::DeclaredAndResolved,
     run: Run::Rustup("rust"),
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// What a Cargo run is given.

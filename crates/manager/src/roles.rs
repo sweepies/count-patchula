@@ -930,6 +930,20 @@ pub fn eco_roles(manager: Manager, path: &str) -> EcoRoles {
     roles
 }
 
+/// The managers whose ecosystem gives `path` any role: reading it, writing
+/// it, or taking registries, settings or credentials from it.
+pub fn owners(path: &str) -> impl Iterator<Item = Manager> + '_ {
+    Manager::ALL.iter().copied().filter(move |manager| {
+        let roles = eco_roles(*manager, path);
+        roles.registry
+            || roles.settings
+            || roles.writable
+            || roles.read
+            || roles.steers
+            || roles.credential_scan.is_some()
+    })
+}
+
 /// The verdict rule that decides whether `path` is public-only: the one
 /// row of any ecosystem that gives it one.
 pub(crate) fn verdict_rule(path: &str) -> Option<Verdict> {

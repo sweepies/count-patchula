@@ -16,6 +16,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::DeclaredAndResolved,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 /// The `Gemfile.lock` sections whose gems Bundler takes from git, a path or

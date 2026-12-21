@@ -15,6 +15,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
     proof: Proof::Declared,
     run: Run::Direct,
     output: Output::Default,
+    tree: Tree::Shared,
 };
 
 const LOCK: &str = "Chart.lock";

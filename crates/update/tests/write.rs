@@ -353,6 +353,106 @@ async fn rechecks_repair_leftover_files_and_modes_even_when_planned_blobs_match(
     }
     check_transcript();
 }
+/// A lockfile run's files reach the commit as the run left them: a file
+/// that is not text byte for byte, and an executable one executable. The
+/// same plan again finds its tree already there.
+#[tokio::test(start_paused = true)]
+async fn generated_bytes_and_modes_reach_the_commit() {
+    use patchula_lockfiles::{Blob, Generated, GeneratedFile, Mode};
+    const LOGO: &[u8] = b"\x89PNG\x00\xff\xfe\x00logo";
+    const SCRIPT: &str = "#!/bin/sh\necho hi\n";
+    // A run reports every file it left different from the base commit:
+    // the plan's own edit with the two files it created.
+    let generated = |plan: &Plan, snapshot: &Snapshot| {
+        let file = |bytes: &[u8], mode| GeneratedFile {
+            base: None,
+            written: Some(Blob {
+                bytes: bytes.to_vec(),
+                mode,
+            }),
+        };
+        Generated {
+            files: BTreeMap::from([
+                (
+                    "mise.toml".to_owned(),
+                    GeneratedFile {
+                        base: Some(snapshot.files["mise.toml"].clone().into()),
+                        written: Some(Blob::text(plan.contents()["mise.toml"].clone())),
+                    },
+                ),
+                ("skills/logo.png".to_owned(), file(LOGO, Mode::Regular)),
+                (
+                    "skills/run.sh".to_owned(),
+                    file(SCRIPT.as_bytes(), Mode::Executable),
+                ),
+            ]),
+            warnings: Vec::new(),
+            moved: Vec::new(),
+        }
+    };
+    let (mut first, snapshot) = make_plan("22.0.0");
+    let files = generated(&first, &snapshot);
+    first.locked(Ok(files));
+    let server = fake(&snapshot);
+    let github = client(server.clone()).await;
+    patchula_update::apply_all(
+        &github,
+        std::slice::from_mut(&mut first),
+        &snapshot,
+        "main",
+        "patchula[bot]",
+        Rebase::Behind,
+        &patchula_update::Receipted::default(),
+    )
+    .await;
+    assert_eq!(
+        first.action().status,
+        BranchStatus::Created,
+        "{:?}",
+        first.action()
+    );
+    let writes = {
+        let state = server.state();
+        let entries = state.repo().trees[first.tree().unwrap()]
+            .as_array()
+            .unwrap();
+        let entry = |path: &str| {
+            entries
+                .iter()
+                .find(|entry| entry["path"] == path)
+                .unwrap_or_else(|| panic!("{path} is not in the tree"))
+        };
+        let logo = entry("skills/logo.png");
+        assert_eq!(logo["sha"], patchula_github::blob_sha(LOGO));
+        assert_eq!(logo["mode"], "100644");
+        let script = entry("skills/run.sh");
+        assert_eq!(script["sha"], blob_sha(SCRIPT));
+        assert_eq!(script["mode"], "100755");
+        state.writes().len()
+    };
+
+    let (mut repeat, _) = make_plan("22.0.0");
+    let files = generated(&repeat, &snapshot);
+    repeat.locked(Ok(files));
+    patchula_update::apply_all(
+        &github,
+        std::slice::from_mut(&mut repeat),
+        &snapshot,
+        "main",
+        "patchula[bot]",
+        Rebase::Behind,
+        &patchula_update::Receipted::default(),
+    )
+    .await;
+    assert_eq!(
+        repeat.action().status,
+        BranchStatus::Unchanged,
+        "{:?}",
+        repeat.action()
+    );
+    assert_eq!(server.state().writes().len(), writes);
+    check_transcript();
+}
 #[tokio::test(start_paused = true)]
 async fn the_planner_alone_records_each_files_diff() {
     let (plan, _) = make_plan("22.0.0");

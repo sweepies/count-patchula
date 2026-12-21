@@ -35,6 +35,9 @@ install. The server always installs its own tools.
 ## Isolation
 
 Lockfile jobs use separate temporary trees from a persistent partial clone.
+APM gets a tree of its own in the run: a Git work tree of the base commit
+holding each project's directory, because APM writes files no manager names
+and the commit takes what Git would stage there.
 Checkout operations take turns. Regeneration runs in parallel up to one
 branch per CPU core, capped at four.
 

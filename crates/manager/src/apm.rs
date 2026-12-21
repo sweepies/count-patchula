@@ -67,6 +67,84 @@ pub(super) fn extract(
     Ok(out)
 }
 
+/// The spellings APM reads as a path on the machine, not as a package
+/// reference: `./`, `../`, an absolute path or a home path, with either
+/// slash.
+const LOCAL_PREFIXES: [&str; 7] = ["./", "../", "/", "~/", ".\\", "..\\", "~\\"];
+
+fn local(entry: &str) -> bool {
+    LOCAL_PREFIXES.iter().any(|p| entry.starts_with(p))
+}
+
+/// Every path on the machine `apm.yml` tells `apm install` to read a
+/// package from, as written: the local entries of `dependencies.apm` and
+/// `devDependencies.apm` in either form, the local sources `replace` rules
+/// substitute, and local marketplaces. The first two resolve against the
+/// directory of the manifest that declares them. An unreadable manifest is
+/// an error: its paths cannot be vouched for.
+pub fn local_paths(text: &str) -> Result<Vec<String>, String> {
+    let text = Lines::new(text);
+    let Some(document) = text.yaml_documents()?.first() else {
+        return Ok(Vec::new());
+    };
+    let field =
+        |entry: &Value, key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+    let list = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_sequence)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .to_vec()
+    };
+    let mut paths = Vec::new();
+    for (section, _) in SECTIONS {
+        for entry in list(document.get(section).and_then(|s| s.get("apm"))) {
+            match entry.as_str() {
+                Some(entry) if local(entry) => paths.push(entry.to_owned()),
+                Some(_) => {}
+                None if entry.get("git").is_none() => paths.extend(field(&entry, "path")),
+                None => {}
+            }
+        }
+    }
+    for rule in list(document.get("replace")) {
+        paths.extend(rule.get("with").and_then(|with| field(with, "path")));
+    }
+    for marketplace in list(document.get("marketplaces")) {
+        paths
+            .extend(field(&marketplace, "source").filter(|source| {
+                local(source) || source.to_ascii_lowercase().starts_with("file:")
+            }));
+    }
+    Ok(paths)
+}
+
+/// Every local path `apm.lock.yaml` records a package was read from.
+pub fn locked_local_paths(lock: &str) -> Result<Vec<String>, String> {
+    fn walk(value: &Value, paths: &mut Vec<String>) {
+        match value {
+            Value::Mapping(mapping) => {
+                for (key, value) in mapping {
+                    match (key.as_str(), value.as_str()) {
+                        (Some("local_path" | "anchored_local_path"), Some(path)) => {
+                            paths.push(path.to_owned());
+                        }
+                        _ => walk(value, paths),
+                    }
+                }
+            }
+            Value::Sequence(sequence) => sequence.iter().for_each(|value| walk(value, paths)),
+            Value::Tagged(tagged) => walk(&tagged.value, paths),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+    let mut paths = Vec::new();
+    for document in Lines::new(lock).yaml_documents()? {
+        walk(document, &mut paths);
+    }
+    Ok(paths)
+}
+
 /// Why an object entry is not updated, or `None` for a local path.
 fn object(entry: &Value) -> Option<(&str, &'static str)> {
     let field = |key: &str| entry.get(key).and_then(Value::as_str);
@@ -92,10 +170,7 @@ fn dependency(
     location: &Location,
     kind: DependencyKind,
 ) -> Result<Option<Dependency>, &'static str> {
-    if ["./", "../", "/", "~/", ".\\", "..\\", "~\\"]
-        .iter()
-        .any(|p| entry.starts_with(p))
-    {
+    if local(entry) {
         return Ok(None);
     }
     if entry.contains("://") || entry.starts_with("git@") {

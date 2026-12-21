@@ -2,6 +2,7 @@ use crate::cleanup::{all_ours, recorded_base};
 use crate::error::Error;
 use crate::pr::taint::Taint;
 use crate::{Plan, Snapshot, blob_sha, trailers};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{FutureExt, StreamExt, stream};
 use patchula_config::Rebase;
 use patchula_github::{
@@ -42,6 +43,12 @@ pub const REF_UPDATE: &str = ref_update::ref_update::QUERY;
 /// OpenAPI `git-tree` schema's required `sha`.
 #[derive(Deserialize)]
 struct CreatedTree {
+    sha: String,
+}
+
+/// The field a blob creation returns that the write reads: its `sha`.
+#[derive(Deserialize)]
+struct CreatedBlob {
     sha: String,
 }
 
@@ -92,11 +99,11 @@ pub struct Receipted(pub(crate) BTreeMap<String, Proof>);
 /// The plan's edits as leaves: each path's new blob and mode, or `None`
 /// for a path it deletes.
 fn edits(plan: &Plan, modes: &BTreeMap<String, String>) -> BTreeMap<String, Option<Leaf>> {
-    plan.contents()
-        .iter()
-        .map(|(path, content)| {
-            let leaf = (!plan.deleted().contains(path)).then(|| Leaf {
-                sha: blob_sha(content),
+    plan.writes()
+        .into_iter()
+        .map(|(path, bytes)| {
+            let leaf = bytes.map(|bytes| Leaf {
+                sha: patchula_github::blob_sha(bytes),
                 mode: modes[path].clone(),
             });
             (path.clone(), leaf)
@@ -336,8 +343,8 @@ async fn prepare(
 const PARALLEL_WRITES: usize = 4;
 /// The branch refs one `updateRefs` mutation moves.
 const REFS_PER_UPDATE: usize = 50;
-/// The mode of a file a lockfile run creates.
-const NEW_FILE_MODE: &str = "100644";
+/// The mode of a file a lockfile run creates, unless the run says another.
+pub(crate) const NEW_FILE_MODE: &str = "100644";
 
 /// Shared base validation, bounded independent branch preparation and governed writes.
 /// `actor` is the run's one viewer login, read with the inventory. A branch
@@ -599,29 +606,35 @@ async fn apply_inner(
     if plan.action().branch == *default_branch {
         return Err(Error::Refused("update branch equals default branch".into()));
     }
-    if plan.contents().len() != plan.action().files.len()
+    let writes = plan.writes();
+    if writes.len() != plan.action().files.len()
         || plan
             .action()
             .files
             .iter()
-            .any(|f| !plan.contents().contains_key(&f.path))
+            .any(|f| !writes.contains_key(&f.path))
     {
         return Err(Error::Refused(
             "plan contents and file preconditions differ".into(),
         ));
     }
     let tree_sha = &base.tree_sha;
-    // Each written file's mode, read from where its precondition is checked.
+    // Each written file's mode: the one a lockfile run left it with, else
+    // the one read from where its precondition is checked.
     let mut modes = BTreeMap::new();
     for file in &plan.action().files {
         let entry = base.tree.entries.get(&file.path);
+        let left = plan.mode(&file.path).map(|mode| mode.as_str().to_owned());
         if file.blob_sha.is_empty() {
             if entry.is_some() {
                 return Err(Error::Refused(
                     format!("{}: expected new file is already present", file.path).into(),
                 ));
             }
-            modes.insert(file.path.clone(), NEW_FILE_MODE.to_owned());
+            modes.insert(
+                file.path.clone(),
+                left.unwrap_or_else(|| NEW_FILE_MODE.to_owned()),
+            );
             continue;
         }
         let stale = || {
@@ -652,7 +665,10 @@ async fn apply_inner(
         {
             return Err(stale());
         }
-        modes.insert(file.path.clone(), entry.mode.clone());
+        modes.insert(
+            file.path.clone(),
+            left.unwrap_or_else(|| entry.mode.clone()),
+        );
     }
     let receipted = proof.and_then(|proof| {
         decide_receipted(plan, proof, &base.tree, &modes, rebase).map(|existing| (proof, existing))
@@ -691,17 +707,29 @@ async fn apply_inner(
         Some(Existing::Rewrite { moved_base }) => moved_base,
         None => false,
     };
-    let blobs: Vec<_> = plan
-        .contents()
-        .iter()
-        .map(|(path, content)| {
-            if plan.deleted().contains(path) {
-                json!({"path":path,"mode":modes[path],"type":"blob","sha":null})
-            } else {
-                json!({"path":path,"mode":modes[path],"type":"blob","content":content})
-            }
-        })
-        .collect();
+    // A tree entry carries text inline. A file that is not text is a blob
+    // of its own first, sent as base64.
+    let mut blobs = Vec::new();
+    for (path, bytes) in plan.writes() {
+        let mode = &modes[path];
+        blobs.push(
+            match bytes.map(|bytes| (bytes, std::str::from_utf8(bytes))) {
+                None => json!({"path":path,"mode":mode,"type":"blob","sha":null}),
+                Some((_, Ok(content))) => {
+                    json!({"path":path,"mode":mode,"type":"blob","content":content})
+                }
+                Some((bytes, Err(_))) => {
+                    let blob = client
+                        .post::<CreatedBlob>(
+                            &format!("repos/{repo}/git/blobs"),
+                            json!({"content":STANDARD.encode(bytes),"encoding":"base64"}),
+                        )
+                        .await?;
+                    json!({"path":path,"mode":mode,"type":"blob","sha":blob.sha})
+                }
+            },
+        );
+    }
     let tree = client
         .post::<CreatedTree>(
             &format!("repos/{repo}/git/trees"),

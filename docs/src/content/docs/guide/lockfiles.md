@@ -31,7 +31,7 @@ without a manifest edit.
 | `composer.lock` | Composer | `composer update <packages> --with-all-dependencies --minimal-changes --no-install --no-scripts --no-plugins`, plus `--with <package>:<target>` for a lockfile-only update |
 | `mise.lock`, `mise.<env>.lock` | mise | `mise lock` with the lockfile's recorded platforms, under `MISE_ENV=<env>` for an environment's |
 | `flake.lock` | nix | `nix flake update <input>`, or `nix flake update` for maintenance |
-| `apm.lock.yaml` | APM | `apm lock`, or `apm lock --update` for maintenance |
+| `apm.lock.yaml` | APM | `apm install --no-frozen`, or `apm install --update` for maintenance, then `apm compile` when `apm compile --check` fails. The commit also takes the files APM deployed; see [APM](/ecosystems/apm/#lockfile) |
 | `.github/workflows/actions.lock` | gh-actions-lock | `gh-actions-lock --no-interactive --no-onboard --no-narrow --ignore-local-actions --json=valid,findings <workflows>`, or the same with `--relock` and no workflows for maintenance; then the tool's offline `--verify-local` and online `--no-fix` checks over the same workflows |
 
 ### Ecosystem details
