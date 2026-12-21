@@ -474,8 +474,9 @@ fn the_concurrent_pr_limit_can_be_lifted_with_null() {
 /// The Count keeps his own repository on the schema's policy: the dashboard, 10
 /// open PRs and preserved Cargo ranges all come from the schema. His config only
 /// adds a daily window, auto-merge for patch updates, the lockfile jobs' default
-/// tools to the mise manager's files with a rule for them, and an extractor for
-/// the mise release its workflows install.
+/// tools to the mise manager's files with a rule for them, an extractor for
+/// the mise release its workflows install, and one for the mise image the
+/// server image copies, with a rule that moves it by hand.
 #[test]
 fn the_repositorys_own_config_keeps_the_schema_policy() {
     let (_directory, path) = fixture("");
@@ -489,10 +490,16 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         "{files}"
     );
     defaults["files"].take();
-    // One extractor moves the mise release jdx/mise-action installs.
+    // One extractor moves the mise release jdx/mise-action installs, one the
+    // mise image the server image copies.
     let extractors = own["extractors"].take();
-    assert_eq!(extractors.as_array().map(Vec::len), Some(1), "{extractors}");
+    assert_eq!(extractors.as_array().map(Vec::len), Some(2), "{extractors}");
     assert_eq!(extractors[0]["dependency"], "jdx/mise", "{extractors}");
+    assert_eq!(
+        extractors[1]["paths"],
+        serde_json::json!(["image/mise.melange.yaml"]),
+        "{extractors}"
+    );
     defaults["extractors"].take();
     let rules = own["rules"].take();
     let built_in = defaults["rules"].take();
@@ -502,8 +509,8 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     // Tools installed outside mise's registry are never looked up there.
     // hk's mise tool and Pkl package share the built-in `jdx/hk` group, so
     // no rule groups them.
-    let [patches, unlisted] = &rules[built_in.len()..] else {
-        panic!("two rules after the built-in ones: {rules:?}");
+    let [patches, unlisted, image] = &rules[built_in.len()..] else {
+        panic!("three rules after the built-in ones: {rules:?}");
     };
     // Patch updates merge on their own.
     assert_eq!(patches["select"]["updates"], serde_json::json!(["patch"]));
@@ -525,6 +532,12 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"])
     );
     assert_eq!(unlisted["apply"]["active"].as_bool(), Some(false));
+    // The mise image moves by hand with defaults.toml's mise.
+    assert_eq!(
+        image["select"]["files"],
+        serde_json::json!(["image/mise.melange.yaml"])
+    );
+    assert_eq!(image["apply"]["active"].as_bool(), Some(false));
     assert_eq!(own, defaults);
 }
 

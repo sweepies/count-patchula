@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-#MISE description="Smoke-test the server image image:build loaded: user, annotations, tools, a first start that installs mise, the server and its volume as Docker and Kubernetes run it, an upgrade from the latest release, and lockfile tools from mise"
+#MISE description="Smoke-test the server image image:build loaded: user, annotations, tools, a first start that finds the image's mise, the server and its volume as Docker and Kubernetes run it, an upgrade from the latest release, and lockfile tools from mise"
 #USAGE flag "--arch <arch>" default="amd64" help="Which patchula:smoke-<arch> image to run; arm64 runs under QEMU, so it only gets the quick checks" {
 #USAGE   choices "amd64" "arm64"
 #USAGE }
@@ -29,8 +29,9 @@ def main [--arch: string = "amd64"] {
   let patchula = ^docker run --rm --platform $platform $image --version | complete
   check $"patchula --version is ($version)" ($patchula.exit_code == 0 and ($patchula.stdout | str trim) == $"patchula ($version)")
   check "git --version" ((run-in $image $platform git --version).exit_code == 0)
-  check "packslip version" ((run-in $image $platform packslip version).exit_code == 0)
-  check "no mise in the image" ((run-in $image $platform sh -c "command -v mise").exit_code != 0)
+  let mise = open crates/tools/src/lockfiles/defaults.toml | get tools.mise
+  let mise_version = run-in $image $platform mise --version
+  check $"mise --version is ($mise)" ($mise_version.exit_code == 0 and ($mise_version.stdout | str starts-with $"($mise) "))
   if $arch != "amd64" { return }
 
   let config = ^docker image inspect --format '{{json .Config}}' $image | from json
@@ -75,20 +76,20 @@ def main [--arch: string = "amd64"] {
       ["previous release" $previous $upgrade []]
     ]
 
-    # The first start, against the real GitHub: the server installs mise into
-    # the new volume with packslip, then stops, because GitHub does not know
-    # the throwaway App. A token keeps packslip within GitHub's API limits on
-    # a shared runner. The shapes start at once, so the downloads overlap.
+    # The first start, against the real GitHub: the server finds its mise,
+    # then stops, because GitHub does not know the throwaway App. A release
+    # before the image shipped mise installs it here through GitHub's API,
+    # which a token keeps within its limits on a shared runner. The shapes
+    # start at once.
     let started = date now
     let firsts = $shapes | par-each --keep-order {|shape|
       $shape | insert first (first-start $shape.image $shape.data ...$shape.args ...$credentials)
     }
     for shape in $firsts {
-      readied $shape.first $"($shape.shape): the first start installs mise with packslip in (since $started)"
+      readied $shape.first $"($shape.shape): the first start finds mise in (since $started)"
     }
     let mise = $firsts | first | get first.mise
-    let mise_version = ^docker run --rm --volume $"($volume):/var/lib/patchula" --entrypoint $mise $image --version | complete
-    check $"($mise) runs \(($mise_version.stdout | str trim)\)" ($mise_version.exit_code == 0)
+    check $"the server runs the image's mise \(($mise)\)" ($mise == "/usr/bin/mise")
 
     # The server asks GitHub who its App is before it listens, and the API's
     # address is fixed, so a throwaway App needs a stand-in GitHub: openssl
@@ -107,12 +108,12 @@ def main [--arch: string = "amd64"] {
 
     # The previous release serves from its volume, creating and migrating
     # its cache. This image then starts on the same volume against the real
-    # GitHub, installing its own mise if the previous release's is not it,
-    # and serves: it migrates the cache further and finds its mise.
+    # GitHub, finds its own mise whatever the previous release left in the
+    # volume, and serves: it migrates the cache further.
     serve $name $previous $upgrade [...$github ...$credentials] "previous release"
     ^docker rm --force $name
     let started = date now
-    readied (first-start $image $upgrade ...$credentials) $"upgraded: the first start installs or reuses mise in (since $started)"
+    readied (first-start $image $upgrade ...$credentials) $"upgraded: the first start finds mise in (since $started)"
     serve $name $image $upgrade [...$github ...$credentials] "upgraded"
     ^docker rm --force $name
 
@@ -152,7 +153,7 @@ def readied [first: record, name: string] {
 }
 
 # Run `image` on `data` as the container `name`, and check that /healthz
-# answers 200 within a minute and that it started with the volume's mise.
+# answers 200 within a minute and that it found its mise.
 def serve [name: string, image: string, data: string, args: list<string>, shape: string] {
   let started = date now
   ^docker run --detach --name $name --publish 127.0.0.1:18080:8080 --volume $"($data):/var/lib/patchula" ...$args $image
@@ -163,5 +164,5 @@ def serve [name: string, image: string, data: string, args: list<string>, shape:
     sleep 1sec
   }
   check $"($shape): /healthz answers 200 after (since $started)" ($status == 200)
-  check $"($shape): the server starts with the volume's mise" ((^docker logs $name | complete | get stderr | lines | where $it =~ "lockfile tools run with this mise" | length) == 1)
+  check $"($shape): the server starts with its mise" ((^docker logs $name | complete | get stderr | lines | where $it =~ "lockfile tools run with this mise" | length) == 1)
 }

@@ -24,7 +24,7 @@ so pin the version and upgrade on purpose.
 
 The image is built with [apko](https://github.com/chainguard-dev/apko) from
 [Wolfi](https://wolfi.dev) packages. It holds `patchula`, `git`, `curl` and
-[packslip](https://packslip.dev), on Wolfi's glibc, and starts `patchula serve`
+[mise](#mise-in-the-image), on Wolfi's glibc, and starts `patchula serve`
 as user and group 10001. Lockfile tools are not in the image: mise installs
 each one into the volume the first time a repository needs it (see [what the
 runner needs](/installation/#what-the-runner-needs)). The image sets no
@@ -88,72 +88,33 @@ batch.
 The lockfile runner works in the container's temporary directory, so a
 read-only root filesystem needs a writable `/tmp`.
 
-### mise on first start
+### mise in the image
 
-When there is no `mise` on `PATH`, as in the image, `patchula serve` makes sure
-the tool store has the mise version the Count pins before it signs in to
-GitHub. If it is missing, it runs packslip:
+The image's `/usr/bin/mise` is copied from mise's own image,
+`ghcr.io/jdx/mise`, at the version the Count pins and by its digest, so each
+release carries the mise it runs. The server logs it on start as
+`lockfile tools run with this mise` and runs it for `mise` tool lookups and
+lockfile jobs. Nothing downloads mise itself, so a new volume needs no
+network for it.
 
-```sh
-packslip install github.com/jdx/mise --version <pinned> --pin ps1_nlhmwtfeufglxv5myvwvronk7a
-```
-
-packslip checks the release's signature against mise's GitHub repository and
-that signer fingerprint, then unpacks it into
-`$PATCHULA_TOOLS_DIR/patchula-mise/<version>/`, as user 10001. That takes about
-15 seconds, once per volume; later starts find it there and log the same
-`lockfile tools run with this mise` line. When an upgrade pins a newer mise, the
-next start installs it and removes the old one.
-
-If the install fails, for example without network access, the server logs
-`cannot install mise yet` with packslip's reason and keeps running: webhooks,
-lookups and branches without lockfiles work. The next job that needs mise, a
-lockfile or a `mise` tool lookup, installs it again, so a network failure at
-start heals without a restart; until an install succeeds, those jobs fail
-with packslip's reason. Jobs that need mise at once wait for one install.
-packslip asks GitHub's API for the release; set `GITHUB_TOKEN` (any token, no
-scopes needed) if the host shares an address that runs out of GitHub's
-anonymous API limit.
-
-packslip installs only beneath directories that no one but their owner can
-write, unless they carry the sticky bit. A volume root that user 10001 owns
-but others can write, such as a `0777` directory a provisioner creates, is
-fine: the server removes its group and world write before packslip runs. One
-that another user owns can't be fixed from inside the container. Many
-Kubernetes storage drivers create the volume root for root, and `fsGroup`
-then makes it group-writable (`root:10001`, mode `2775`). There the server
-logs `cannot install mise yet` naming the directory, and mise lookups and
-lockfiles fail. Give the volume to user 10001 once, for example with an init
-container. It runs as root, so it overrides a pod-level `runAsNonRoot: true`,
-and a namespace that enforces the restricted Pod Security Standard rejects it:
-there, chown the volume another way.
-
-```yaml
-initContainers:
-  - name: volume-owner
-    image: busybox
-    command: ["chown", "10001:10001", "/var/lib/patchula"]
-    securityContext:
-      runAsUser: 0
-      runAsNonRoot: false
-    volumeMounts:
-      - name: data
-        mountPath: /var/lib/patchula
-```
+Elsewhere the server runs whichever `mise` is on its `PATH`. Without one it
+logs `no mise on PATH; mise tool lookups and lockfiles will fail` on start,
+and each such job fails with `cannot start mise: No such file or directory`;
+everything else works.
 
 ### Offline hosts
 
-A host that cannot reach GitHub needs a volume that already holds mise. Fill
-one on a connected machine, with the same image version, and copy it over:
+A host that cannot download tools needs a volume whose tool store already
+holds them. Fill one on a connected machine, with the same image version, and
+copy it over:
 
 ```sh
 docker run --rm --volume patchula:/var/lib/patchula \
   --entrypoint patchula ghcr.io/sweepies/count-patchula:X.Y.Z tools install
 ```
 
-`patchula tools install` installs mise the same way, then prewarms every
-pinned lockfile tool into the store, so the offline host needs no downloads
-for the default tool versions either.
+`patchula tools install` prewarms every pinned lockfile tool into the store,
+so the offline host needs no downloads for the default tool versions.
 
 ## Hosting on Railway
 
@@ -185,7 +146,7 @@ seconds, so it would never sleep, and one that did would miss its sweeps.
 
 ## systemd
 
-Install mise or packslip for the service user, on the `PATH` in
+Install mise for the service user, on the `PATH` in
 `/etc/patchula/environment`; the server needs it like any
 [runner](/installation/#what-the-runner-needs).
 

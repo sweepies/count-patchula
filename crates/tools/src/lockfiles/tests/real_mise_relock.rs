@@ -18,7 +18,6 @@
 //!
 //! These cases reach the tools' registries, so `mise run test:tools
 //! --relock` runs them; the default run leaves them out.
-use super::real_mise_download_store::ensure_mise;
 use super::*;
 
 /// One tool's update: the name the manifest declares it under and the
@@ -217,7 +216,7 @@ async fn committed(
             &driver,
             Invocation {
                 descriptor: &mise::DESCRIPTOR,
-                tools: vec![(patchula_mise_run::PACKAGE.into(), default_version("mise"))],
+                tools: Vec::new(),
                 bin: caches::Bin::Mise,
                 cwd: None,
                 env: Vec::new(),
@@ -349,7 +348,6 @@ async fn update(runner: Runner, files: BTreeMap<String, String>, case: &'static 
 /// nor refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn real_mise_relock_moves_one_tool_per_backend() {
-    ensure_mise();
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     let locker = Runner::new(cache.clone(), "x").with_executor(Arc::new(Pinned { git: None }));

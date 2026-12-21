@@ -156,8 +156,9 @@ file. A malformed TOML header can stop mise from loading any tasks.
 
 ## mise lookups
 
-The Count runs `mise ls-remote --json --prerelease <tool>` using his
-[pinned mise](/internals/tools/#the-tool-store). The bundled registry
+The Count runs `mise ls-remote --json --prerelease <tool>` with the mise on
+`PATH`, which the server image ships at his pinned version, and his
+[tool store](/internals/tools/#the-tool-store). The bundled registry
 snapshot maps short names to backends. The running binary supplies versions,
 release dates and links when the backend knows them.
 

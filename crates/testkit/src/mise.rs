@@ -51,12 +51,9 @@ pub struct Call {
     pub timeout: std::time::Duration,
 }
 impl Call {
-    /// The arguments after the pinned `mise`, when this is a lookup command.
+    /// The arguments after `mise --no-config`, when this is a lookup command.
     pub fn lookup(&self) -> Option<&[String]> {
-        match patchula_mise_run::bootstrap(&self.args) {
-            patchula_mise_run::Bootstrap::Exec(args) => Some(args),
-            _ => None,
-        }
+        patchula_mise_run::lookup_args(&self.args)
     }
 }
 
@@ -79,8 +76,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<MiseFixture, Error> {
     Ok(fixture)
 }
 
-/// Answers `mise install` with success and each lookup from the fixture. A
-/// lookup the fixture lacks fails the test: replay never runs mise.
+/// Answers each lookup from the fixture. A lookup the fixture lacks fails the
+/// test: replay never runs mise.
 pub struct MiseReplay {
     runs: Vec<Run>,
     calls: Mutex<Vec<Call>>,
@@ -129,25 +126,22 @@ impl Executor for MiseReplay {
         Box::pin(async move {
             let call = snapshot(&spec);
             self.calls.lock().expect("calls lock").push(call.clone());
-            match patchula_mise_run::bootstrap(&call.args) {
-                patchula_mise_run::Bootstrap::Exec(args) => {
-                    match self.runs.iter().find(|run| run.args == args) {
-                        Some(Run {
-                            result: Outcome::Output(value),
-                            ..
-                        }) => Ok(serde_json::to_vec(value).expect("JSON value serializes")),
-                        Some(Run {
-                            result: Outcome::Failure(failure),
-                            ..
-                        }) => Err(failure.clone()),
-                        None => Err(Failure::Io(format!(
-                            "mise fixture has no run for `mise {}`; replay never runs mise",
-                            args.join(" ")
-                        ))),
-                    }
-                }
-                patchula_mise_run::Bootstrap::Install => Ok(Vec::new()),
-                patchula_mise_run::Bootstrap::Other => Err(Failure::Io(format!(
+            match patchula_mise_run::lookup_args(&call.args) {
+                Some(args) => match self.runs.iter().find(|run| run.args == args) {
+                    Some(Run {
+                        result: Outcome::Output(value),
+                        ..
+                    }) => Ok(serde_json::to_vec(value).expect("JSON value serializes")),
+                    Some(Run {
+                        result: Outcome::Failure(failure),
+                        ..
+                    }) => Err(failure.clone()),
+                    None => Err(Failure::Io(format!(
+                        "mise fixture has no run for `mise {}`; replay never runs mise",
+                        args.join(" ")
+                    ))),
+                },
+                None => Err(Failure::Io(format!(
                     "unexpected mise command {:?}",
                     call.args
                 ))),

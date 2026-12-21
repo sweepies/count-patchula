@@ -18,7 +18,7 @@ manager, and rules can select by it.
 | `github-releases`, `github-tags` | `owner/repo` | GitHub, through mise-versions when it can |
 | `github-runners` | runner family | a catalog of GitHub-hosted runner labels |
 | `forge-tags` | `host/path` | GitLab and Gitea/Forgejo tags, for pre-commit hooks and GitLab CI includes and components |
-| `mise` | tool name, as written in `mise.toml` | `mise ls-remote --json`, run by the Count's pinned mise ([mise lookups](/guide/mise/#mise-lookups)) |
+| `mise` | tool name, as written in `mise.toml` | `mise ls-remote --json`, run by the mise on `PATH` ([mise lookups](/guide/mise/#mise-lookups)) |
 | `maven` | `group:artifact` | `maven-metadata.xml` on Maven Central, Google Maven or the Gradle plugin portal; each candidate's POM `Last-Modified`, read once per version, dates it |
 | `nuget` | package ID | the nuget.org flat container and the registration pages that may hold a candidate, for dates and unlisted and deprecated flags; any other v3 feed's, from its service index |
 | `rubygems` | gem name | the RubyGems versions API; any other gem source's compact index (`info/<gem>`) |

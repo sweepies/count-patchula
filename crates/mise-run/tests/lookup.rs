@@ -1,6 +1,6 @@
 //! Lookups through a replayed mise: the commands the Count runs and what it
 //! makes of the recorded answers. Nothing here starts mise.
-use patchula_mise_run::{Binary, Error, Lookup, Query};
+use patchula_mise_run::{Error, Lookup, Query};
 use patchula_testkit::{MiseReplay, Outcome, Run};
 use std::{path::Path, sync::Arc};
 
@@ -13,7 +13,7 @@ fn replay() -> Arc<MiseReplay> {
 fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
     Lookup::new(
         replay.clone(),
-        Arc::new(Binary::at("/usr/local/bin/mise".into())),
+        "/usr/local/bin/mise".into(),
         "/var/lib/patchula/tools".into(),
         "2026.12.12".into(),
     )
@@ -82,7 +82,7 @@ async fn a_prefix_selects_a_line_and_follows_the_tool() {
 }
 
 #[tokio::test]
-async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
+async fn mise_runs_in_an_empty_sandbox_with_only_the_given_token() {
     let replay = replay();
     let lookup = lookup(&replay);
     lookup
@@ -90,23 +90,13 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
         .await
         .unwrap();
     let calls = replay.calls();
-    // The pinned mise is installed first, then asked.
-    assert_eq!(calls.len(), 2);
-    let install = &calls[0];
-    assert_eq!(
-        install.args,
-        ["--no-config", "install", "aqua:jdx/mise@2026.12.12"]
-    );
-    assert_eq!(install.timeout.as_secs(), 1800);
-    let ask = &calls[1];
+    // The mise on PATH is asked as it is: nothing installs another.
+    assert_eq!(calls.len(), 1);
+    let ask = &calls[0];
     assert_eq!(
         ask.args,
         [
             "--no-config",
-            "exec",
-            "aqua:jdx/mise@2026.12.12",
-            "--",
-            "mise",
             "ls-remote",
             "--json",
             "--prerelease",
@@ -117,7 +107,6 @@ async fn mise_runs_pinned_in_an_empty_sandbox_with_only_the_given_token() {
     assert_eq!(ask.timeout.as_secs(), 180);
     // Only listings need releases younger than mise's default one-day wait.
     assert_eq!(ask.env["MISE_MINIMUM_RELEASE_AGE"], "0");
-    assert!(!install.env.contains_key("MISE_MINIMUM_RELEASE_AGE"));
     for call in &calls {
         assert_eq!(call.program, Path::new("/usr/local/bin/mise"));
         // A fresh directory with nothing in it, apart from the home beside it.
@@ -209,26 +198,10 @@ async fn without_a_token_none_is_set_and_the_versions_host_follows_the_query() {
         })
         .await
         .unwrap();
-    let call = &replay.calls()[1];
+    let call = &replay.calls()[0];
     assert!(!call.env.contains_key("MISE_GITHUB_TOKEN"));
     assert_eq!(call.env["MISE_USE_VERSIONS_HOST"], "0");
     assert!(call.env.contains_key("MISE_GITHUB_GH_CLI_TOKENS"));
-}
-
-#[tokio::test]
-async fn the_pinned_mise_is_installed_once_for_every_lookup() {
-    let replay = replay();
-    let lookup = lookup(&replay);
-    for tool in ["jq", "prettier", "packslip:jdx/hk"] {
-        lookup.ls_remote(&query(tool, None)).await.unwrap();
-    }
-    let installs = replay
-        .calls()
-        .iter()
-        .filter(|call| call.args.iter().any(|a| a == "install"))
-        .count();
-    assert_eq!(installs, 1);
-    assert_eq!(replay.lookups().len(), 3);
 }
 
 #[tokio::test]
@@ -262,7 +235,7 @@ async fn plugin_backends_and_unsafe_arguments_never_reach_mise() {
         lookup.tool("asdf:mise-plugins/asdf-tiny", None, true).await,
         Err(Error::Refused(_))
     ));
-    // Not even the pinned mise was started for any of them.
+    // mise was not even started for any of them.
     assert!(replay.calls().is_empty());
     let message = lookup
         .ls_remote(&query("vfox:version-fox/vfox-cmake", None))
@@ -322,7 +295,7 @@ async fn a_backend_the_count_does_not_know_is_left_to_mise_to_refuse() {
         replay.lookups(),
         [["ls-remote", "--json", "--prerelease", "--", "nosuch:foo"]]
     );
-    let call = &replay.calls()[1];
+    let call = &replay.calls()[0];
     assert_eq!(call.env["MISE_DISABLE_BACKENDS"], "asdf,vfox");
     assert_eq!(call.env["MISE_AUTO_INSTALL"], "0");
 }
@@ -436,52 +409,24 @@ async fn a_deprecated_tool_carries_mises_message() {
 }
 
 #[test]
-fn bootstrap_reads_back_only_the_argv_the_count_builds() {
+fn lookup_args_reads_back_only_the_argv_the_count_builds() {
     let args = |argv: &[&str]| argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    assert!(matches!(
-        patchula_mise_run::bootstrap(&args(&[
-            "--no-config",
-            "install",
-            "aqua:jdx/mise@2026.12.12"
-        ])),
-        patchula_mise_run::Bootstrap::Install
-    ));
-    match patchula_mise_run::bootstrap(&args(&[
-        "--no-config",
-        "exec",
-        "aqua:jdx/mise@2026.12.12",
-        "--",
-        "mise",
-        "ls-remote",
-        "--json",
-    ])) {
-        patchula_mise_run::Bootstrap::Exec(rest) => {
-            assert_eq!(rest, &["ls-remote".to_owned(), "--json".to_owned()]);
-        }
-        _ => panic!("the exec argv is not read back"),
-    }
-    // Anything `Lookup` never builds is Other, so a replay refuses to guess.
-    for argv in [
-        &[][..],
-        &["--no-config"][..],
-        &["--no-config", "install", "aqua:jdx/mise"][..],
-        &["--no-config", "install", "aqua:jdx/mise@"][..],
-        &["--no-config", "install", "other/tool@1"][..],
-        &["--no-config", "exec", "aqua:jdx/mise@1", "--", "other"][..],
-        &["install", "aqua:jdx/mise@1"][..],
-    ] {
-        assert!(
-            matches!(
-                patchula_mise_run::bootstrap(&args(argv)),
-                patchula_mise_run::Bootstrap::Other
-            ),
+    assert_eq!(
+        patchula_mise_run::lookup_args(&args(&["--no-config", "ls-remote", "--json"])),
+        Some(&["ls-remote".to_owned(), "--json".to_owned()][..])
+    );
+    // Anything `Lookup` never builds is refused, so a replay never guesses.
+    for argv in [&[][..], &["--no-config"][..], &["ls-remote", "--json"][..]] {
+        assert_eq!(
+            patchula_mise_run::lookup_args(&args(argv)),
+            None,
             "{argv:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn a_stuck_install_is_reported_and_retried_by_the_next_lookup() {
+async fn a_stuck_lookup_is_reported_and_retried_by_the_next() {
     struct Failing(std::sync::atomic::AtomicUsize);
     impl patchula_process::Executor for Failing {
         fn run(
@@ -505,7 +450,7 @@ async fn a_stuck_install_is_reported_and_retried_by_the_next_lookup() {
     let executor = Arc::new(Failing(std::sync::atomic::AtomicUsize::default()));
     let lookup = Lookup::new(
         executor.clone(),
-        Arc::new(Binary::at("mise".into())),
+        "mise".into(),
         "/var/lib/patchula/tools".into(),
         "1".into(),
     );
@@ -544,7 +489,8 @@ async fn options_reach_mise_in_brackets_on_the_tool() {
     assert_eq!(replay.lookups(), expected);
     // Nothing installs while a lookup applies them.
     assert!(
-        replay.calls()[1..]
+        replay
+            .calls()
             .iter()
             .all(|call| call.env["MISE_AUTO_INSTALL"] == "0"
                 && call.env["MISE_SAFE"] == "1"
@@ -566,39 +512,4 @@ fn a_refusal_says_what_the_count_saw() {
         message("node lts"),
         "tool `node lts` is not looked up: the character ` ` is not allowed in a tool name"
     );
-}
-
-/// A bootstrap mise that could not be installed fails the lookup with the
-/// install's reason, and the next lookup installs it and lists.
-#[tokio::test]
-async fn a_lookup_after_a_failed_mise_install_installs_it_again() {
-    let replay = replay();
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = attempts.clone();
-    let mise = Binary::new(Box::new(move || {
-        let attempt = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async move {
-            if attempt == 0 {
-                Err("packslip could not reach GitHub".to_owned())
-            } else {
-                Ok(Some("/usr/local/bin/mise".into()))
-            }
-        })
-    }));
-    let lookup = Lookup::new(
-        replay.clone(),
-        Arc::new(mise),
-        "/var/lib/patchula/tools".into(),
-        "2026.12.12".into(),
-    );
-    let error = lookup.ls_remote(&query("node", None)).await.unwrap_err();
-    assert!(error.to_string().contains("could not reach"), "{error}");
-    assert!(
-        !lookup
-            .ls_remote(&query("node", None))
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

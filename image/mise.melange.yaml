@@ -1,0 +1,27 @@
+# mise for the server image, copied out of mise's own image at vars.image,
+# pinned by its index digest. Its tag must be the version
+# crates/tools/src/lockfiles/defaults.toml pins: mise run image:build checks
+# that, sets the package version, and puts each architecture's executable in
+# its source directory. The server's lookups and lockfile jobs run it.
+package:
+  name: mise
+  version: 0.0.0
+  epoch: 0
+  description: mise, for lookups and lockfile updates
+  copyright:
+    - license: MIT
+
+vars:
+  image: ghcr.io/jdx/mise:2026.12.12@sha256:3119e488a7f5f3b7eee6d31dda8ce7f78709bdc3c84c17619ee8c9dbcc59cd3e
+
+environment:
+  contents:
+    repositories:
+      - https://packages.wolfi.dev/os
+    keyring:
+      - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+    packages:
+      - busybox
+
+pipeline:
+  - runs: install -Dm755 mise ${{targets.destdir}}/usr/bin/mise
