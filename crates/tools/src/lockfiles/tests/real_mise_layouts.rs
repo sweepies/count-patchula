@@ -298,7 +298,8 @@ fn layouts() -> Vec<Layout> {
     out
 }
 
-/// The mise on `PATH`, which the runner starts.
+/// The mise on `PATH`, which the runner starts: the pinned mise the server
+/// image ships, which `test:tools` puts first on `PATH`.
 fn path_mise() -> PathBuf {
     patchula_mise_run::on_path().expect("mise on PATH")
 }
