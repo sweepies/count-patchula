@@ -276,13 +276,24 @@ pub fn evaluate_local(
 /// An evaluation error that points at no source, such as Pkl's type check of a
 /// property, names the file like the Count's own problems do. Its message names
 /// the property but not its path, so no assignment is highlighted: one of the
-/// same name elsewhere could be the wrong one. An error that already shows its
-/// source, such as a syntax error, stays as it is.
-fn evaluation_problem(path: &Path, source: &str, error: miette::Report) -> miette::Report {
+/// same name elsewhere could be the wrong one. The exception is a property the
+/// module itself sets that its schema lacks: its name is its path, so its
+/// assignment is highlighted when it is the only one. An error that already
+/// shows its source, such as a syntax error, stays as it is.
+pub(crate) fn evaluation_problem(
+    path: &Path,
+    source: &str,
+    error: miette::Report,
+) -> miette::Report {
     if error.source_code().is_some() {
         return error;
     }
-    problem(path, source, "", &error.to_string())
+    let message = error.to_string();
+    let field = message
+        .split_once("Cannot find property `")
+        .and_then(|(_, rest)| rest.split_once("` in module `"))
+        .map_or("", |(name, _)| name);
+    problem(path, source, field, &message)
 }
 
 /// How the key of a map a deserialization error sits under reads in its
