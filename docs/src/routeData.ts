@@ -1,8 +1,13 @@
 import { defineRouteMiddleware } from "@astrojs/starlight/route-data";
 
-/** Describes the software on the home page for search engines' structured data. */
+/**
+ * Marks the home page as a website rather than Starlight's default article, and
+ * describes the software on it for search engines' structured data.
+ */
 export const onRequest = defineRouteMiddleware(({ locals, site }) => {
   if (locals.starlightRoute.id !== "") return;
+  const ogType = locals.starlightRoute.head.find((entry) => entry.attrs?.property === "og:type");
+  if (ogType?.attrs) ogType.attrs.content = "website";
   locals.starlightRoute.head.push({
     tag: "script",
     attrs: { type: "application/ld+json" },
