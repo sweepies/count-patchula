@@ -935,9 +935,11 @@ impl Lifecycle {
             // callout's box for this very head to have him close it anyway.
             // The branch and the commits on it stay either way: cleanup
             // deletes only a branch that is wholly his.
-            let ours =
-                patchula_http::site::scope("obsolete", crate::owned(client, repo, &sha, actor))
-                    .await?;
+            let ours = patchula_http::site::scope(
+                "obsolete",
+                crate::owned(client, repo, &name, &sha, actor),
+            )
+            .await?;
             let tainted =
                 || Some("obsolete PR branch has unowned history; left open and untouched".into());
             let shown = taint::shown(body(&pr.pr));

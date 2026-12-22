@@ -5797,6 +5797,88 @@ async fn a_tainted_branch_is_marked_once_and_unmarked_once_handed_back() {
     check_transcript();
 }
 
+/// A CI job's unsigned fixup on his branch leaves the PR his: no callout,
+/// and once a run has seen the new head the next one merges it on green.
+/// On an update no longer wanted, he closes the PR and deletes the branch.
+#[tokio::test(start_paused = true)]
+async fn a_fixup_keeps_the_pr_his_to_merge_or_close() {
+    let mut keep = Vec::new();
+    for wanted in [true, false] {
+        let fake = sandbox(base_files(), None, vec![]);
+        keep.push(fake.clone());
+        let engine = Engine::with_transport(
+            "offline-installation",
+            Cache::open(":memory:", Default::default()).await.unwrap(),
+            4,
+            fake.clone(),
+        )
+        .unwrap()
+        .with_versions_host(false);
+        let mut config = checkbox_config();
+        config.defaults.merge = true;
+        let now = "2026-10-15T12:00:00Z".parse().unwrap();
+        let first = checkbox_run(&engine, &config, now).await;
+        let branch = first.actions.as_ref().unwrap().branches[0].branch.clone();
+        let tip = first.actions.unwrap().branches[0].commit.clone().unwrap();
+        {
+            let mut state = fake.state();
+            let repo = state.repo_mut();
+            push_foreign(repo, &branch, &tip, "fixup");
+            repo.commits.get_mut("fixup").unwrap()["message"] =
+                json!(format!("Regenerate\n\nPatchula-Fixup: {branch}"));
+        }
+        if !wanted {
+            config.defaults.active = false;
+        }
+        let second = checkbox_run(&engine, &config, now).await;
+        let actions = second.actions.as_ref().unwrap();
+        assert!(
+            !fake.state().repo().prs[&1]["body"]
+                .as_str()
+                .unwrap()
+                .contains("<!-- patchula-tainted:")
+        );
+        if wanted {
+            assert_eq!(
+                actions.branches[0].status,
+                BranchStatus::Unchanged,
+                "{actions:?}"
+            );
+            let third = checkbox_run(&engine, &config, now).await;
+            assert!(
+                third
+                    .actions
+                    .as_ref()
+                    .unwrap()
+                    .pull_requests
+                    .iter()
+                    .any(|pr| pr.status == patchula_report::PullRequestStatus::Merged),
+                "{third:?}"
+            );
+            let merge = fake
+                .log()
+                .into_iter()
+                .find(|(_, path, _)| path.ends_with("/merge"))
+                .unwrap();
+            assert_eq!(merge.2["sha"], "fixup");
+        } else {
+            assert_eq!(
+                actions.pull_requests[0].status,
+                patchula_report::PullRequestStatus::Closed,
+                "{actions:?}"
+            );
+            assert!(
+                !fake
+                    .state()
+                    .repo()
+                    .refs
+                    .contains_key(&format!("refs/heads/{branch}"))
+            );
+        }
+    }
+    check_transcript();
+}
+
 /// Push a commit `sha` of someone else's on top of `parent` onto `branch`.
 fn push_foreign(repo: &mut github::Repository, branch: &str, parent: &str, sha: &str) {
     let tree = repo.commits[parent]["tree"]["sha"].clone();

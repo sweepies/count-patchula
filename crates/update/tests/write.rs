@@ -523,6 +523,172 @@ async fn a_human_below_the_bot_head_and_a_foreign_committer_are_tainted() {
     check_transcript();
 }
 
+/// Push a commit on top of `parent` that changes `generated.txt`, by an
+/// author other than the Count and unsigned, as a CI job does.
+fn push_on(server: &FakeGitHub, branch: &str, parent: &str, sha: &str, message: &str) {
+    let mut state = server.state();
+    let repo = state.repo_mut();
+    let mut tree = repo.trees[repo.commits[parent]["tree"]["sha"].as_str().unwrap()].clone();
+    let entries = tree.as_array_mut().unwrap();
+    entries.retain(|e| e["path"] != "generated.txt");
+    entries.push(
+        json!({"path":"generated.txt","sha":format!("blob-{sha}"),"mode":"100644","type":"blob"}),
+    );
+    repo.trees.insert(format!("tree-{sha}"), tree);
+    repo.commits.insert(
+        sha.into(),
+        json!({"sha":sha,"tree":{"sha":format!("tree-{sha}")},"message":message,
+               "actor":"ci","committer_login":"ci",
+               "parents":[{"sha":parent}],"verification":{"verified":false}}),
+    );
+    repo.refs.insert(format!("refs/heads/{branch}"), sha.into());
+}
+
+async fn write_one(github: &Client, plan: &mut Plan, snapshot: &Snapshot) {
+    patchula_update::apply_all(
+        github,
+        std::slice::from_mut(plan),
+        snapshot,
+        "main",
+        "patchula[bot]",
+        Rebase::Conflicts,
+        &patchula_update::Receipted::default(),
+    )
+    .await;
+}
+
+/// Fixups on top of his commit stay while the update is the same and are
+/// replaced by the next one.
+#[tokio::test(start_paused = true)]
+async fn fixups_stay_until_the_next_update_replaces_them() {
+    let (mut first, snapshot) = make_plan("22.0.0");
+    let server = fake(&snapshot);
+    let github = client(server.clone()).await;
+    write_one(&github, &mut first, &snapshot).await;
+    let branch = first.action().branch.clone();
+    let tip = first.action().commit.clone().unwrap();
+    let message = format!("Regenerate\n\nPatchula-Fixup: {branch}");
+    push_on(&server, &branch, &tip, "fix-1", &message);
+    push_on(&server, &branch, "fix-1", "fix-2", &message);
+    let writes = server.state().writes().len();
+    let (mut same, _) = make_plan("22.0.0");
+    write_one(&github, &mut same, &snapshot).await;
+    assert_eq!(same.action().status, BranchStatus::Unchanged);
+    assert_eq!(same.action().commit.as_deref(), Some("fix-2"));
+    assert_eq!(server.state().writes().len(), writes);
+    let (mut next, _) = make_plan("22.1.0");
+    write_one(&github, &mut next, &snapshot).await;
+    assert_eq!(next.action().status, BranchStatus::Updated);
+    assert_eq!(next.action().previous_commit.as_deref(), Some("fix-2"));
+    let state = server.state();
+    let head = &state.repo().refs[&format!("refs/heads/{branch}")];
+    assert_eq!(state.repo().commits[head]["parents"][0]["sha"], "base");
+    drop(state);
+    check_transcript();
+}
+
+/// A fixup gives up only itself: another branch's trailer, a merge commit
+/// and an unmarked commit on or under a fixup all leave the branch tainted.
+#[tokio::test(start_paused = true)]
+async fn a_fixup_does_not_cover_other_commits() {
+    let mut servers = Vec::new();
+    for case in ["other branch", "merge", "unmarked on top", "unmarked under"] {
+        let (mut first, snapshot) = make_plan("22.0.0");
+        let server = fake(&snapshot);
+        servers.push(server.clone());
+        let github = client(server.clone()).await;
+        write_one(&github, &mut first, &snapshot).await;
+        let branch = first.action().branch.clone();
+        let tip = first.action().commit.clone().unwrap();
+        let message = format!("Regenerate\n\nPatchula-Fixup: {branch}");
+        match case {
+            "other branch" => push_on(
+                &server,
+                &branch,
+                &tip,
+                "fix",
+                "Regenerate\n\nPatchula-Fixup: patchula/other",
+            ),
+            "merge" => {
+                push_on(&server, &branch, &tip, "fix", &message);
+                server.state().repo_mut().commits.get_mut("fix").unwrap()["parents"] =
+                    json!([{"sha":tip},{"sha":"base"}]);
+            }
+            "unmarked on top" => {
+                push_on(&server, &branch, &tip, "fix", &message);
+                push_on(&server, &branch, "fix", "mine", "a human edit");
+            }
+            _ => {
+                push_on(&server, &branch, &tip, "mine", "a human edit");
+                push_on(&server, &branch, "mine", "fix", &message);
+            }
+        }
+        let writes = server.state().writes().len();
+        let (mut next, _) = make_plan("22.1.0");
+        write_one(&github, &mut next, &snapshot).await;
+        assert_eq!(next.action().status, BranchStatus::Tainted, "{case}");
+        assert_eq!(server.state().writes().len(), writes, "{case}");
+    }
+    check_transcript();
+}
+
+/// On a moved base, fixups stay unless the new base changed a file only
+/// they change, which would leave the PR in conflict.
+#[tokio::test(start_paused = true)]
+async fn a_moved_base_replaces_only_fixups_it_conflicts_with() {
+    let mut servers = Vec::new();
+    for (changed, status) in [
+        ("unrelated.txt", BranchStatus::Unchanged),
+        ("generated.txt", BranchStatus::Rebased),
+    ] {
+        let (mut first, snapshot) = make_plan("22.0.0");
+        let server = fake(&snapshot);
+        servers.push(server.clone());
+        let github = client(server.clone()).await;
+        write_one(&github, &mut first, &snapshot).await;
+        let branch = first.action().branch.clone();
+        let tip = first.action().commit.clone().unwrap();
+        let message = format!("Regenerate\n\nPatchula-Fixup: {branch}");
+        push_on(&server, &branch, &tip, "fix", &message);
+        {
+            let mut state = server.state();
+            let repo = state.repo_mut();
+            repo.move_base("base2");
+            repo.refs.insert("refs/heads/main".into(), "base2".into());
+            let mut tree = repo.trees["base-tree"].clone();
+            tree.as_array_mut()
+                .unwrap()
+                .push(json!({"path":changed,"sha":"on-base","mode":"100644","type":"blob"}));
+            repo.trees.insert("base-tree2".into(), tree);
+            repo.commits.insert(
+                "base2".into(),
+                json!({"sha":"base2","tree":{"sha":"base-tree2"}}),
+            );
+        }
+        let (config, mut repo, deps, _) = setup("22.0.0", false);
+        repo.commit = Some("base2".into());
+        let mut next = plan(
+            &repo,
+            &patchula_update::Planning::new(&config, &deps.iter().collect::<Vec<_>>(), &snapshot)
+                .unwrap(),
+            false,
+            None,
+            chrono::Utc::now(),
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        write_one(&github, &mut next, &snapshot).await;
+        assert_eq!(
+            next.action().status,
+            status,
+            "{changed}: {:?}",
+            next.action()
+        );
+    }
+    check_transcript();
+}
+
 #[tokio::test(start_paused = true)]
 async fn conflicts_mode_recreates_when_the_default_changes_a_touched_file() {
     let (mut first, mut snapshot) = make_plan("22.0.0");
@@ -1188,7 +1354,7 @@ async fn migration_deletes_owned_hash_branch_with_a_lease_and_preserves_human_wo
         .requests()
         .iter()
         .filter(|(method, path)| {
-            method == "GET" && path.contains("/commits/") && !path.contains("/git/")
+            method == "GET" && path.contains("/git/commits/") && !path.ends_with("/base")
         })
         .count();
     assert_eq!(probes, 0);
@@ -4701,7 +4867,7 @@ async fn cleanup_as_before(
     for r in candidates {
         let name = &r.name;
         let head = &r.commit.sha;
-        if !patchula_update::owned(github, repo, head, actor).await? {
+        if !patchula_update::owned(github, repo, name, head, actor).await? {
             continue;
         }
         patchula_update::delete_owned(
@@ -4781,15 +4947,13 @@ fn seed_cleanup_branches(server: &FakeGitHub, moved: &str) {
         repo.commits.insert(sha.into(), commit);
     }
 }
-/// `GET /repos/{repo}/commits/{sha}` requests in the fake's log — the tip
+/// `GET /repos/{repo}/git/commits/{sha}` requests in the fake's log — the tip
 /// reads the probes used to pay per candidate.
 fn tip_reads(server: &FakeGitHub) -> usize {
     server
         .requests()
         .iter()
-        .filter(|(method, path)| {
-            method == "GET" && path.contains("/commits/") && !path.contains("/git/")
-        })
+        .filter(|(method, path)| method == "GET" && path.contains("/git/commits/"))
         .count()
 }
 #[tokio::test(start_paused = true)]
@@ -4889,7 +5053,7 @@ async fn a_probe_error_fails_cleanup_before_any_deletion() {
         server
             .on(patchula_testkit::github::Matcher::Route {
                 method: reqwest::Method::GET,
-                path: "/repos/demo/app/commits/m-new".into(),
+                path: "/repos/demo/app/git/commits/m-new".into(),
             })
             .respond(500, json!({"message":"probe boom"}));
         server

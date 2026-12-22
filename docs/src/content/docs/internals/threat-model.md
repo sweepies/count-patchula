@@ -319,6 +319,12 @@ authored by the run's identity, committed by it or GitHub, signed and
 verified, and carries his trailers. A human's commit, an unsigned one, or
 history GitHub cannot compare leaves the branch alone.
 
+[Fixups](/guide/pull-requests/#fixup-commits) on top are looked through: a
+commit whose `Patchula-Fixup` trailer names the branch gives itself up to be
+replaced. Its author and signature are not checked. Whoever can push it could
+already overwrite the branch, and the trailer covers no other commit: the one
+below the fixups still has to be proven his.
+
 - **Before a rewrite** he proves the branch his in one of two ways, and
   either way the ref moves only through `updateRefs` leased on the tip he
   decided about (`beforeOid`), so a push after that read, by anyone, makes

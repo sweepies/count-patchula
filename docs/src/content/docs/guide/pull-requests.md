@@ -51,7 +51,8 @@ read, not leased: a base that moves in between leaves the branch behind, and
 the next run treats it like any other moved base, by your `rebase` setting
 below. A branch carrying commits that are not the Count's own verified
 commits is [tainted](#tainted-branches): he will not rebase it, update it,
-close its PR or delete it.
+close its PR or delete it. Commits marked as [fixups](#fixup-commits) are the
+exception.
 
 `rebase = "conflicts"` (the default) leaves a branch on an older base while it
 still applies cleanly. `"behind"` rebases whenever the base moves. Branches with
@@ -75,12 +76,43 @@ The banner uses a release-pinned image with alt text "🦷 rebasing…".
 It costs one extra [description write](/internals/github-client/#writes)
 if the PR needed a rewrite anyway, otherwise two.
 
+### Fixup commits
+
+Some updates need a follow-up commit, such as regenerated code. A CI job, or
+you, can push it to the Count's branch without tainting it. End the commit
+message with a trailer naming the branch:
+
+```text
+Regenerate the client
+
+Patchula-Fixup: patchula/hono-4.x
+```
+
+In a workflow, `git commit --trailer "Patchula-Fixup: $GITHUB_HEAD_REF"` adds
+it. The trailer lets the Count throw the commit away:
+
+- While his own commit needs no change, he leaves the fixups on the branch.
+- When he rewrites the branch, for a newer version or a rebase, he replaces
+  the fixups along with his commit, and the job has to push them again. He
+  also rebuilds the branch when the base changes a file only a fixup changes.
+- When the update is no longer needed, he closes the PR and deletes the
+  branch, fixups included.
+
+[Auto-merge](/guide/auto-merge/) works as on any other PR, for the head with
+the fixups on it. Push with an App or personal access token: GitHub starts no
+workflows for a push made with a workflow's own `GITHUB_TOKEN`, so checks
+would never report on the new head.
+
+Fixups sit on top of the Count's commit, at most 20 of them, each with one
+parent. A merge commit, a commit without the trailer or a trailer naming
+another branch [taints](#tainted-branches) the branch.
+
 ### Tainted branches
 
 A branch is tainted when someone else has taken it from the Count:
 
-- it carries commits that are not his own verified commits, such as a push
-  from a person or another bot;
+- it carries commits that are neither his own verified commits nor
+  [fixups](#fixup-commits), such as a push from a person or another bot;
 - its tip was replaced, so it no longer records a base he wrote, or records
   one that is not a commit in the repository.
 
