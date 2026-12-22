@@ -430,6 +430,15 @@ fn retarget(
             if at_target.is_none() {
                 out.push_str(&moved(block)?);
             }
+        } else if let Some(mut others) = index
+            .and_then(|index| answered(&entries[index]))
+            .filter(|all| all.contains(&request.to))
+        {
+            // One entry answers a request: the one at the target.
+            others.remove(&request.to);
+            if !others.is_empty() {
+                out.push_str(&edited(block, &|table| answering(table, &others))?);
+            }
         } else {
             out.push_str(block);
         }
@@ -1748,6 +1757,21 @@ checksum = "sha256:22"
             recorded(&moved, "node"),
             [row("22.1.0", &["22.1.0", "latest"])]
         );
+    }
+
+    /// A rewritten request another declaration already makes has one entry.
+    #[test]
+    fn a_request_is_answered_once() {
+        let moved = retarget(
+            NODE_LOCK,
+            "node",
+            &request("20", "22"),
+            "20.10.0",
+            "22.5.0",
+            &requests(&["22"]),
+        )
+        .unwrap();
+        assert_eq!(recorded(&moved, "node"), [row("22.5.0", &["22"])]);
     }
 
     /// A request no entry answers gets one of its own, and takes none from
