@@ -132,8 +132,7 @@ tasks, environment blocks and hooks are never loaded. A run reads and checks
 only the pins of the tools it runs, so a malformed pin for another tool fails
 only the lockfiles that tool regenerates. When the repository leaves a
 tool unpinned, the runner uses the version in
-[`defaults.toml`](https://github.com/sweepies/count-patchula/blob/main/crates/tools/src/lockfiles/defaults.toml),
-which also holds the mise release the server image ships.
+[`defaults.toml`](https://github.com/sweepies/count-patchula/blob/main/crates/tools/src/lockfiles/defaults.toml).
 
 | Tool | Default |
 |---|---|

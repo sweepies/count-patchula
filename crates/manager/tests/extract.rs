@@ -6808,14 +6808,16 @@ fn a_version_input_a_custom_extractor_reads_is_not_skipped() {
     assert_eq!(skipped, ["oven-sh/setup-bun bun-version: 1.3.0"]);
 }
 
-/// The repository holds one mise release, in defaults.toml, and the server
-/// image's line repeats it beside its digest. Its own config tracks both, and
-/// every workflow sets mise up through the shared action, so no other version
-/// is written anywhere.
+/// The repository's own config tracks the mise release wherever it is pinned:
+/// the server image, the published action, and the shared action every
+/// workflow sets mise up through, all at one version.
 #[test]
-fn the_repositorys_mise_release_is_pinned_once() {
-    const DEFAULTS: &str = "crates/tools/src/lockfiles/defaults.toml";
-    const IMAGE: &str = "image/mise.melange.yaml";
+fn the_repositorys_mise_pins_are_all_tracked() {
+    const PINS: [&str; 3] = [
+        ".github/actions/mise/action.yml",
+        "action.yml",
+        "image/mise.melange.yaml",
+    ];
     let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let mut config = patchula_config::load(&root.join("patchula.pkl")).unwrap();
     config.managers = vec![Manager::GithubActions, Manager::Regex];
@@ -6826,15 +6828,7 @@ fn the_repositorys_mise_release_is_pinned_once() {
         .map(|name| format!(".github/workflows/{name}"))
         .collect();
     let workflows = paths.len();
-    paths.extend(
-        [
-            ".github/actions/mise/action.yml",
-            "action.yml",
-            DEFAULTS,
-            IMAGE,
-        ]
-        .map(String::from),
-    );
+    paths.extend(PINS.map(String::from));
     let entries: Vec<(String, String)> = paths
         .into_iter()
         .map(|path| {
@@ -6853,7 +6847,7 @@ fn the_repositorys_mise_release_is_pinned_once() {
         .map(|(path, text)| (path, text.into()))
         .collect();
     let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
-    // A literal `version` input would be listed here.
+    // A `version` input the extractor misses would be listed here.
     assert!(extraction.skipped.is_empty(), "{:?}", extraction.skipped);
     let pins: Vec<_> = extraction
         .dependencies
@@ -6862,8 +6856,9 @@ fn the_repositorys_mise_release_is_pinned_once() {
         .collect();
     let mut pinned: Vec<_> = pins.iter().map(|d| d.file.as_str()).collect();
     pinned.sort_unstable();
-    assert_eq!(pinned, [DEFAULTS, IMAGE], "{pins:?}");
-    assert_eq!(pins[0].current, pins[1].current, "{pins:?}");
+    assert_eq!(pinned, PINS, "{pins:?}");
+    let versions: std::collections::BTreeSet<_> = pins.iter().map(|d| d.current.as_str()).collect();
+    assert_eq!(versions.len(), 1, "{versions:?}");
 }
 
 /// A reusable workflow call's `with:` is the callee's business like a

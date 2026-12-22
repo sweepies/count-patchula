@@ -5152,7 +5152,7 @@ fn test_tools_install_the_runner_specs() {
             .map(|name| name.as_str().unwrap().to_owned())
             .collect()
     };
-    let mut placed: Vec<String> = ["tools", "locked", "unlocked"]
+    let mut placed: Vec<String> = ["tools", "locked"]
         .into_iter()
         .flat_map(names)
         .chain(

@@ -101,7 +101,7 @@ pub(crate) fn variant(name: &str, stem: &str) -> bool {
 /// The directory a mise configuration at `path` configures, with its
 /// trailing slash, or none when mise reads no configuration by that name.
 ///
-/// The names, from mise 2026.12.15 (the version `defaults.toml` pins):
+/// The names, from mise 2026.12.15 (the version the server image ships):
 /// `src/config/mod.rs` builds `DEFAULT_CONFIG_FILENAMES` from
 /// `SHARED_CONFIG_FILENAMES`, `LOCAL_OVERRIDE_CONFIG_FILENAMES` and
 /// `env_config_patterns`, each relative to a directory mise walks up

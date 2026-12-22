@@ -37,7 +37,7 @@ const IGNORED_PREFIXES = [
 ]
 const IGNORED_FILES = [
   README.md AGENTS.md CLAUDE.md LICENSE .gitignore socket.yml communique.toml
-  cliff.toml tak.toml nu-lint.toml hk.pkl action.yml
+  cliff.toml tak.toml nu-lint.toml hk.pkl
 ]
 
 # The crates whose tests read each fixtures directory.
@@ -73,13 +73,17 @@ const DOC_READERS = [
   [docs/src/content/docs/reference/cli.md [patchula-cli]]
 ]
 
+# Where the mise release is pinned: patchula-manager checks that the Count's
+# config tracks each, all at one version.
+const MISE_PINS = [image/mise.melange.yaml .github/actions/mise/action.yml action.yml]
+
 const CORPUS_READERS = [patchula-manager patchula-lookup patchula-lockfiles]
 const EXAMPLE_READERS = [patchula-config patchula-manager patchula-lookup patchula-cli]
 # The crates that compile GitHub's GraphQL schema into queries.
 const GRAPHQL_READERS = [patchula-github patchula-datasource patchula-engine patchula-update]
 # The paths the real relock contract (`test:tools --relock`) runs through,
 # which it checks against the tools' registries: the pinned mise
-# (defaults.toml) and how it is installed and run (tool.rs, tools.rs); the
+# (image/mise.melange.yaml) and how it is installed and run (tool.rs, tools.rs); the
 # runner's shared tool path, which builds every tool's argv, environment,
 # caches and credentials (lockfiles.rs, process.rs, caches.rs,
 # credentials.rs, context.rs) and checks out the files a run reads
@@ -94,7 +98,6 @@ const MISE_RELOCK_FILES = [
   crates/tools/src/lockfiles/checkout.rs
   crates/tools/src/lockfiles/context.rs
   crates/tools/src/lockfiles/credentials.rs
-  crates/tools/src/lockfiles/defaults.toml
   crates/tools/src/lockfiles/mise.rs
   crates/tools/src/lockfiles/process.rs
   crates/tools/src/lockfiles/tool.rs
@@ -103,6 +106,7 @@ const MISE_RELOCK_FILES = [
   crates/lockfiles/Cargo.toml
   crates/lockfiles/src/lib.rs
   crates/manager/src/mise.rs
+  image/mise.melange.yaml
   mise-tasks/test/tools
 ]
 const MISE_RELOCK_PREFIXES = ["crates/mise/" "crates/mise-run/"]
@@ -462,6 +466,8 @@ def classify [path: string, crates: table, toml: record]: nothing -> record {
     {full: true, rust_lint: true, docs: true, corpus: true, reasons: [$"($path) is CI itself"]} | effect
   } else if $path == "skills/patchula/SKILL.md" or (starts-with-any $path "docs/" "mise-tasks/docs/") {
     {docs: true, only: ($DOC_READERS | where path == $path | get --optional 0.readers | default [])} | effect
+  } else if $path in $MISE_PINS {
+    {only: [patchula-manager]} | effect
   } else if $path in $IGNORED_FILES or (starts-with-any $path ...$IGNORED_PREFIXES) {
     {} | effect
   } else if ($path | str starts-with "crates/") {

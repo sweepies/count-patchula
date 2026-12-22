@@ -10,7 +10,7 @@ mod redact;
 pub mod state;
 pub mod transcripts;
 mod versions;
-pub use mise::{Call, MiseFixture, MiseRecorder, MiseReplay, Outcome, Run};
+pub use mise::{Call, MiseFixture, MiseRecorder, MiseReplay, Outcome, Run, mise_version};
 pub use redact::Redactor;
 
 use patchula_http::{Exchange, Response, Transport};

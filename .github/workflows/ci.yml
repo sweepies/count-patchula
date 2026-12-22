@@ -311,9 +311,9 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: *mise-downloads
-          # defaults.toml pins the mise the tests run, whose downloads the
+          # image/mise.melange.yaml pins the mise the tests run, whose downloads the
           # store keeps too.
-          key: &mise-downloads-tools-key mise-downloads-tools-${{ runner.os }}-${{ hashFiles('mise.lock', 'crates/tools/src/lockfiles/mise.lock', 'crates/tools/src/lockfiles/defaults.toml') }}
+          key: &mise-downloads-tools-key mise-downloads-tools-${{ runner.os }}-${{ hashFiles('mise.lock', 'crates/tools/src/lockfiles/mise.lock', 'crates/tools/src/lockfiles/defaults.toml', 'image/mise.melange.yaml') }}
           restore-keys: mise-downloads-tools-${{ runner.os }}-
       - uses: $/.github/actions/mise
       - uses: actions/cache/restore@v6.1.0

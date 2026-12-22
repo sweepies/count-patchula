@@ -24,10 +24,6 @@ tools = [
 # he moves one in defaults.toml, and `test:tools --lock --check` must agree.
 locked = ["node", "rust", "go", "terraform"]
 
-# defaults.toml keys neither installed nor locked here: the runner runs the
-# mise on PATH, which the server image ships at this version.
-unlocked = ["mise"]
-
 # defaults.toml keys the runner installs under another mise spec, the one it
 # builds on linux-x64 (php.rs; a unit test compares them).
 [specs]

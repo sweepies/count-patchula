@@ -26,10 +26,10 @@ rules {
   }
   new Rule {
     note =
-      "mise, php and composer are installed outside mise's registry: mise itself, a static PHP build and Composer's own download. mise cannot look them up by these names. The extractor below moves mise; the others move by hand."
+      "php and composer are installed outside mise's registry: a static PHP build and Composer's own download. mise cannot look them up by these names, so they move by hand."
     select {
       files { "crates/tools/src/lockfiles/defaults.toml" }
-      packages { "mise"; "php"; "composer" }
+      packages { "php"; "composer" }
     }
     apply { active = false }
   }
@@ -40,20 +40,20 @@ rules {
   }
 }
 
-// defaults.toml holds the one mise release the server image ships, the
-// workflows set up (.github/actions/mise) and the published action.yml
-// installs. The server image copies it out of mise's own image, whose tag must
-// be that release (image:build checks) and stands beside its digest. Both are
-// looked up as that image, so one PR moves them to the same release.
+// The server image, the workflows (.github/actions/mise) and the published
+// action.yml run one mise release. The image is pinned by digest, and
+// mise-action takes a literal version. All three are looked up as mise's image,
+// so one PR moves them to the same release.
 extractors {
   new Extractor {
     note = "The mise release the server, the workflows and the action use"
     paths {
-      "crates/tools/src/lockfiles/defaults.toml"
       "image/mise.melange.yaml"
+      ".github/actions/mise/action.yml"
+      "action.yml"
     }
     patterns {
-      #"(?m)^mise = "(?<current>[^"]+)""#
+      #"version: "(?<current>[^"]+)" # jdx/mise"#
       #"image: ghcr\.io/jdx/mise:(?<current>[^@\s]+)@(?<digest>sha256:[0-9a-f]{64})"#
     }
     source = "docker"

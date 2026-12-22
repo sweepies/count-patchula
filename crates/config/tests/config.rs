@@ -472,8 +472,8 @@ fn the_concurrent_pr_limit_can_be_lifted_with_null() {
 /// open PRs and preserved Cargo ranges all come from the schema. His config only
 /// adds a daily window, auto-merge for patch updates, the lockfile jobs' default
 /// tools to the mise manager's files with a rule for them, and an
-/// extractor for the mise release among them and the image the server image
-/// copies it from, whose updates a person merges.
+/// extractor for the mise release the server image, the workflows and the
+/// published action run, whose updates a person merges.
 #[test]
 fn the_repositorys_own_config_keeps_the_schema_policy() {
     let (_directory, path) = fixture("");
@@ -487,15 +487,15 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
         "{files}"
     );
     defaults["files"].take();
-    // One extractor moves defaults.toml's mise release and the mise image the
-    // server image copies, so both reach the same release.
+    // One extractor moves every mise pin, so all reach the same release.
     let extractors = own["extractors"].take();
     assert_eq!(extractors.as_array().map(Vec::len), Some(1), "{extractors}");
     assert_eq!(
         extractors[0]["paths"],
         serde_json::json!([
-            "crates/tools/src/lockfiles/defaults.toml",
-            "image/mise.melange.yaml"
+            "image/mise.melange.yaml",
+            ".github/actions/mise/action.yml",
+            "action.yml"
         ]),
         "{extractors}"
     );
@@ -524,7 +524,7 @@ fn the_repositorys_own_config_keeps_the_schema_policy() {
     defaults["defaults"]["windows"].take();
     assert_eq!(
         unlisted["select"]["packages"],
-        serde_json::json!(["mise", "php", "composer"])
+        serde_json::json!(["php", "composer"])
     );
     assert_eq!(
         unlisted["select"]["files"],

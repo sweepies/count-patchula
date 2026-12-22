@@ -655,8 +655,7 @@ count by kind at debug level.
 What `mise ls-remote --json` printed is stored as `mise-ls-remote` state, since
 it has no validators. The scope holds the tool, its options (the bracketed
 text the tool argument carries, so one set of options never shares another's
-listing), a version prefix such as `lts`, whom the listing serves, whether mise may read the mise-versions mirror
-and the pinned mise version. A listing younger than an hour is reused without
+listing), a version prefix such as `lts`, whom the listing serves and whether mise may read the mise-versions mirror. A listing younger than an hour is reused without
 starting mise. A manual retry replaces it, and only successful lookups are
 stored.
 

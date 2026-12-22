@@ -22,10 +22,8 @@ on:
       - mise-tasks/release/smoke
       - .github/workflows/release.yml
       - .github/actions/mise/**
-      # What the image smoke test's server shapes and upgrade exercise: the
-      # mise the image copies at the pinned version, how the server finds it,
-      # and the cache it migrates.
-      - crates/tools/src/lockfiles/defaults.toml
+      # What the image smoke test's server shapes and upgrade exercise: how
+      # the server finds the image's mise, and the cache it migrates.
       - crates/mise-run/src/lib.rs
       - crates/server/src/runtime.rs
       - crates/cache/src/migrations/**
