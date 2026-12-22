@@ -24,9 +24,9 @@ const UNUSED_FILES = [
   mise-tasks/release/next mise-tasks/release/pr mise-tasks/release/prerelease
   mise-tasks/release/tag
 ]
-# The exceptions under those prefixes: the release workflow, and the templates
-# release:package renders the CLI page with.
-const BUILD_INPUTS = [".github/workflows/release.yml" "docs/.usage/"]
+# The exceptions under those prefixes: the release workflow, the action it sets
+# mise up with, and the templates release:package renders the CLI page with.
+const BUILD_INPUTS = [".github/workflows/release.yml" ".github/actions/mise/" "docs/.usage/"]
 
 def main [--now, --dry-run] {
   let repo = $env.GITHUB_REPOSITORY

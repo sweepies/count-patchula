@@ -25,8 +25,7 @@ tools = [
 locked = ["node", "rust", "go", "terraform"]
 
 # defaults.toml keys neither installed nor locked here: the runner runs the
-# mise on PATH, which the server image ships at this version, and the Count
-# never moves it (patchula.pkl).
+# mise on PATH, which the server image ships at this version.
 unlocked = ["mise"]
 
 # defaults.toml keys the runner installs under another mise spec, the one it

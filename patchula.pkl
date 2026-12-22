@@ -26,7 +26,7 @@ rules {
   }
   new Rule {
     note =
-      "mise, php and composer are installed outside mise's registry: mise itself, a static PHP build and Composer's own download. mise cannot look them up by these names, so they move by hand."
+      "mise, php and composer are installed outside mise's registry: mise itself, a static PHP build and Composer's own download. mise cannot look them up by these names. The extractor below moves mise; the others move by hand."
     select {
       files { "crates/tools/src/lockfiles/defaults.toml" }
       packages { "mise"; "php"; "composer" }
@@ -34,40 +34,31 @@ rules {
     apply { active = false }
   }
   new Rule {
-    note =
-      "The server image copies mise out of this image, whose tag must be defaults.toml's mise (image:build checks), so it moves by hand with it."
-    select { files { "image/mise.melange.yaml" } }
-    apply { active = false }
+    note = "A person merges a new mise, since it changes the mise the server runs."
+    select { packages { "ghcr.io/jdx/mise" } }
+    apply { merge = false }
   }
 }
 
-// jdx/mise-action installs the mise release its `version` input names. The
-// workflows hold that release once each, in PIN_MISE, and the published
-// action.yml holds it on its `version` line; one PR moves them all.
+// defaults.toml holds the one mise release the server image ships, the
+// workflows set up (.github/actions/mise) and the published action.yml
+// installs. The server image copies it out of mise's own image, whose tag must
+// be that release (image:build checks) and stands beside its digest. Both are
+// looked up as that image, so one PR moves them to the same release.
 extractors {
   new Extractor {
-    note = "The mise release jdx/mise-action installs"
+    note = "The mise release the server, the workflows and the action use"
     paths {
-      ".github/workflows/*.yml"
-      "action.yml"
+      "crates/tools/src/lockfiles/defaults.toml"
+      "image/mise.melange.yaml"
     }
     patterns {
-      #"PIN_MISE: "(?<current>[^"]+)""#
-      #"version: "(?<current>[^"]+)" # jdx/mise"#
-    }
-    source = "github-releases"
-    dependency = "jdx/mise"
-    package = "jdx/mise"
-    scheme = "loose"
-    extract = #"^v?(?<version>.*)$"#
-  }
-  new Extractor {
-    note = "The mise image the server image copies mise out of, pinned by digest"
-    paths { "image/mise.melange.yaml" }
-    patterns {
-      #"image: (?<dependency>ghcr\.io/jdx/mise):(?<current>[^@\s]+)@(?<digest>sha256:[0-9a-f]{64})"#
+      #"(?m)^mise = "(?<current>[^"]+)""#
+      #"image: ghcr\.io/jdx/mise:(?<current>[^@\s]+)@(?<digest>sha256:[0-9a-f]{64})"#
     }
     source = "docker"
+    dependency = "ghcr.io/jdx/mise"
+    package = "ghcr.io/jdx/mise"
     scheme = "docker"
   }
 }

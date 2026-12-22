@@ -21,6 +21,7 @@ on:
       - mise-tasks/image/**
       - mise-tasks/release/smoke
       - .github/workflows/release.yml
+      - .github/actions/mise/**
       # What the image smoke test's server shapes and upgrade exercise: the
       # mise the image copies at the pinned version, how the server finds it,
       # and the cache it migrates.
@@ -44,9 +45,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The mise release jdx/mise-action installs, pinned so a new one arrives as
-  # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.15"
   # Install exactly what mise.lock records, never update it: a build fetches
   # only the tools it uses, so a download host for another tool cannot stall it.
   MISE_LOCKED: "1"
@@ -79,11 +77,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: ${{ env.PIN_MISE }}
-          # A release never restores a cache, so nothing cached reaches the artifacts.
-          cache: false
+      - uses: $/.github/actions/mise
       - name: Check the tag matches the crate version
         if: github.event_name == 'push'
         run: mise run release:check-tag "$GITHUB_REF_NAME"
@@ -118,10 +112,7 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: ${{ env.PIN_MISE }}
-          cache: false
+      - uses: $/.github/actions/mise
       - name: Run the binary
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -156,11 +147,8 @@ jobs:
           pattern: dist-linux-*
           merge-multiple: true
           path: target/dist
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: $/.github/actions/mise
         with:
-          version: ${{ env.PIN_MISE }}
-          # A release never restores a cache, so nothing cached reaches the image.
-          cache: false
           install_args: nu
       - uses: docker/setup-qemu-action@v4.4.0
         with:
@@ -212,11 +200,8 @@ jobs:
         with:
           name: image
           path: target/image
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: $/.github/actions/mise
         with:
-          version: ${{ env.PIN_MISE }}
-          # A release never restores a cache, so nothing cached reaches the image.
-          cache: false
           install_args: nu
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -265,13 +250,9 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: $/.github/actions/mise
         env:
           MISE_ENABLE_TOOLS: nu
-        with:
-          version: ${{ env.PIN_MISE }}
-          # A release never restores a cache, so nothing cached reaches the artifacts.
-          cache: false
       - name: Create a draft release
         if: ${{ !contains(github.ref_name, '-rc.') }}
         env:

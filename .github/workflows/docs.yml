@@ -21,6 +21,7 @@ on:
       - "tasks.toml"
       - "mise.lock"
       - ".github/workflows/docs.yml"
+      - ".github/actions/mise/**"
   workflow_dispatch:
 
 permissions: {}
@@ -32,9 +33,6 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The mise release jdx/mise-action installs, pinned so a new one arrives as
-  # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.15"
   MISE_LOCKED: "1"
   MISE_ENABLE_TOOLS: node,aube,nu
   # One task per step, so workflow commands (masks, GITHUB_ENV) reach the runner
@@ -63,10 +61,7 @@ jobs:
           path: ~/.cache/mise/downloads-cas
           key: mise-downloads-docs-${{ runner.os }}-${{ hashFiles('mise.lock') }}
           restore-keys: mise-downloads-docs-${{ runner.os }}-
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: ${{ env.PIN_MISE }}
-          cache: false
+      - uses: $/.github/actions/mise
       - name: Lease the deploy token
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         env:

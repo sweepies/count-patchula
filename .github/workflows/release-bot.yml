@@ -36,9 +36,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The mise release jdx/mise-action installs, pinned so a new one arrives as
-  # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.15"
   MISE_LOCKED: "1"
   # git-cliff and cargo-release are the release tasks' own tools; cargo-release
   # needs the Rust toolchain, which mise.toml routes through mr-boxington.
@@ -68,10 +65,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: ${{ env.PIN_MISE }}
-          cache: false
+      - uses: $/.github/actions/mise
       - name: Lease the App token
         env:
           BAO_ADDR: ${{ vars.BAO_ADDR }}

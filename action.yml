@@ -38,9 +38,13 @@ runs:
   steps:
     # mise runs outside the workspace, so the repository's own mise config is
     # never loaded or exported into later steps.
+    # Its version is the one defaults.toml pins, which the server image ships.
+    - id: mise
+      shell: bash
+      run: grep -E '^mise = "[^"]+"$' "$GITHUB_ACTION_PATH/crates/tools/src/lockfiles/defaults.toml" | sed 's/^mise = "\(.*\)"$/version=\1/' >> "$GITHUB_OUTPUT"
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       with:
-        version: "2026.12.15" # jdx/mise
+        version: ${{ steps.mise.outputs.version }}
         install: false
         cache: false
         env: "false"
