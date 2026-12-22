@@ -39,6 +39,14 @@ pub(super) fn tools_on(php: &str, composer: &str, os: &str, arch: &str) -> Vec<(
     ]
 }
 
+/// Whether `composer.json` sets Composer's own release-age cooldown.
+fn own_cooldown(cwd: &Path) -> bool {
+    std::fs::read_to_string(cwd.join("composer.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|manifest| manifest.pointer("/config/policy/cooldown").is_some())
+}
+
 impl Runner {
     pub(super) async fn composer_lock(
         &self,
@@ -88,6 +96,16 @@ impl Runner {
             ("COMPOSER_NO_AUDIT".into(), "1".into()),
             ("COMPOSER_ALLOW_SUPERUSER".into(), "1".into()),
         ];
+        // Composer 2.11 reads the wait and older ones ignore the variable,
+        // which would override the project's own.
+        if let Some(hours) = context.refresh(jobs).and_then(context::Wait::hours)
+            && !own_cooldown(&cwd)
+        {
+            env.push((
+                "COMPOSER_POLICY_COOLDOWN_PERIOD".into(),
+                format!("{hours} hours"),
+            ));
+        }
         let (auth, entries) = self.composer_auth();
         if let Some(auth) = auth {
             env.push(("COMPOSER_AUTH".into(), auth));

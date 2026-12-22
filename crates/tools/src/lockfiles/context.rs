@@ -22,6 +22,12 @@ impl Context<'_> {
     pub(super) fn cwd(&self) -> PathBuf {
         self.root.join(self.directory)
     }
+    /// The release-age wait a maintenance run holds what it newly locks to,
+    /// or `None` for an update: its own releases were chosen under the wait.
+    pub(super) fn refresh(&self, jobs: &[&Job]) -> Option<Wait> {
+        self.maintenance
+            .then(|| Wait(jobs.iter().map(|job| job.wait_hours).max().unwrap_or(0)))
+    }
     pub(super) fn version(&self, tool: &str) -> Result<String, String> {
         version(self.versions, tool)
     }
@@ -80,6 +86,35 @@ impl Context<'_> {
 }
 
 pub(super) use super::contract::join;
+
+/// A maintenance run's release-age wait, in whole hours; `0` waits for
+/// nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Wait(pub u32);
+
+impl Wait {
+    /// The wait in whole hours, or `None` when there is none.
+    pub(super) fn hours(self) -> Option<u32> {
+        (self.0 > 0).then_some(self.0)
+    }
+    /// The publish date a release must not be newer than, in RFC 3339, or
+    /// `None` when there is no wait.
+    pub(super) fn cutoff(self) -> Option<String> {
+        let hours = self.hours()?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours.into());
+        Some(cutoff.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    }
+}
+
+/// Whether `version` is at least `major.minor`.
+pub(super) fn at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(a)), Some(Ok(b))) => (a, b) >= (major, minor),
+        (Some(Ok(a)), None) => a > major,
+        _ => false,
+    }
+}
 
 /// How a message names `directory`.
 pub(super) fn describe_dir(directory: &str) -> &str {

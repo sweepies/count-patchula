@@ -74,57 +74,57 @@ url = "https://github.com/microsoft/apm/releases/download/v1.0.0/apm-windows-x86
 url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/902690935"
 
 [[tools.aube]]
-version = "2.11.3"
+version = "2.13.0"
 backend = "packslip:github.com/aubepkg/aube"
-specifiers = ["2.11.3"]
+specifiers = ["2.13.0"]
 unsupported_platforms = [
     "macos-x64",
     "macos-x64-baseline",
 ]
 
 [tools.aube."platforms.linux-arm64"]
-checksum = "sha256:493e191bf8b75f94e39ecd215d99a03819692d766b08b528650a3045586d35b1"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:386ed6d08c4975fa5b63f370d4e154eb6ff3f6a68130cbaa96948cc21e0984c4"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-arm64-musl"]
-checksum = "sha256:1eee65979cd7c41a4f42dd52aec0fd64dae62a3055d18e9a9793ea4d86bf1073"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-unknown-linux-musl.tar.gz"
+checksum = "sha256:5374a6700c707c4ef3ea1fd3fc359a55e1148fd4563dcb78878f50161ba44aa1"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-aarch64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64"]
-checksum = "sha256:b80a5bffd0a53805705832b274745b07c5d073a981f29d0c0f3118166afc559e"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:21ecf3d7173ba4b6cd212a1052f964d909c73f3d78046a0cb4219a99db514ea2"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-baseline"]
-checksum = "sha256:b80a5bffd0a53805705832b274745b07c5d073a981f29d0c0f3118166afc559e"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:21ecf3d7173ba4b6cd212a1052f964d909c73f3d78046a0cb4219a99db514ea2"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-musl"]
-checksum = "sha256:eafa5b17f52451b7c0616412ad97227b52b876d1c818e363aa4f2b03c375df29"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:5a5fffa2143276b2b950319da69af64e920aa5cecb78a976f17fc05d319f656b"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:eafa5b17f52451b7c0616412ad97227b52b876d1c818e363aa4f2b03c375df29"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:5a5fffa2143276b2b950319da69af64e920aa5cecb78a976f17fc05d319f656b"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.macos-arm64"]
-checksum = "sha256:bfac496c07ade00cf22aa08276ceaf38d7e02ab6038807fe8516ec7149e4c691"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:12ab006bda53f7f15cebefcd2327771e37ec747c3237fb71c93c8df54babb891"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.windows-x64"]
-checksum = "sha256:f909ddf22c0a182122b8c12a85d85cede9afebb45b47e1763db26f68e42fdf59"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:e533718384b624fe620b1d1af0fc7e44d0d6295d759261aede42ad93bc2ef67f"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [tools.aube."platforms.windows-x64-baseline"]
-checksum = "sha256:f909ddf22c0a182122b8c12a85d85cede9afebb45b47e1763db26f68e42fdf59"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:e533718384b624fe620b1d1af0fc7e44d0d6295d759261aede42ad93bc2ef67f"
+url = "https://github.com/aubepkg/aube/releases/download/v2.13.0/aube-v2.13.0-x86_64-pc-windows-msvc.zip"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 
 [[tools.bun]]
@@ -357,53 +357,53 @@ checksum = "sha256:03af0db72f7ba1108065365a21e2a9e581a6fdf9fd8191156373e17aab75e
 url = "https://get.helm.sh/helm-v4.3.2-windows-amd64.tar.gz"
 
 [[tools."http:composer"]]
-version = "2.10.3"
+version = "2.11.4"
 backend = "http:composer"
-specifiers = ["2.10.3"]
+specifiers = ["2.11.4"]
 
 [tools."http:composer"."platforms.linux-arm64"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.linux-arm64-musl"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.linux-x64"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.linux-x64-baseline"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.linux-x64-musl"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.macos-arm64"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.macos-x64"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.macos-x64-baseline"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.windows-x64"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [tools."http:composer"."platforms.windows-x64-baseline"]
-checksum = "sha256:7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6"
-url = "https://getcomposer.org/download/2.10.3/composer.phar"
+checksum = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+url = "https://getcomposer.org/download/2.11.4/composer.phar"
 
 [[tools."http:nix"]]
 version = "2.35.5"

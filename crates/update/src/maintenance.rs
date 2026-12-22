@@ -41,21 +41,21 @@ pub fn maintenance(
                 .collect();
         }
     }
-    // `waitHours` reaches Cargo for crates a refresh newly locks that no
-    // update names — which is every crate: a maintenance job has no single
-    // dependency, so its directory waits the strictest effective wait the
-    // rules give the repository's Cargo dependencies. A rule error holds
-    // the plan with the error, so Cargo never relocks under a wait of 0.
+    // A maintenance job has no single dependency, so it waits the strictest
+    // effective wait the rules give the repository's dependencies in its
+    // ecosystem. A rule error holds the plan with the error, so no tool
+    // relocks under a wait of 0.
     let mut wait_error = None;
-    if jobs.iter().any(|job| job.ecosystem == Ecosystem::Cargo) {
-        match planning.evaluator.lockfile_wait_hours(dependencies) {
-            Ok(wait) => {
-                for job in &mut jobs {
-                    if job.ecosystem == Ecosystem::Cargo {
-                        job.wait_hours = wait;
-                    }
-                }
-            }
+    for job in &mut jobs {
+        if !patchula_lockfiles::waits(job.ecosystem) {
+            continue;
+        }
+        let deps = dependencies
+            .iter()
+            .copied()
+            .filter(|dep| patchula_lockfiles::ecosystem(dep.manager) == Some(job.ecosystem));
+        match planning.evaluator.lockfile_wait_hours(deps) {
+            Ok(wait) => job.wait_hours = wait,
             Err(error) => wait_error = Some(error),
         }
     }

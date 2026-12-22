@@ -840,9 +840,10 @@ impl Write<'_> {
         let _step = self.steps.start("lockfiles");
         if let Some(runner) = &self.engine.lockfiles {
             self.engine.progress.stage(Stage::Lockfiles, plans.len());
-            let generator = PinnedBundles {
+            let generator = Generator {
                 runner,
                 sources: &self.engine.sources,
+                now: self.now,
             };
             let warnings = patchula_update::lock_all(&generator, plans, snapshot, config, &|| {
                 self.engine.progress.advance(1)
@@ -975,14 +976,17 @@ impl Write<'_> {
     }
 }
 
-/// The lockfile runner, with each regenerated Flux bundle's images pinned to
-/// their multi-arch index digests when the bundle it replaces pinned them.
-struct PinnedBundles<'a> {
+/// The lockfile runner, with what it writes checked and completed from the
+/// registries: a refresh's releases are held to their release-age wait, and
+/// each regenerated Flux bundle's images are pinned to their multi-arch
+/// index digests when the bundle it replaces pinned them.
+struct Generator<'a> {
     runner: &'a patchula_tools::Runner,
     sources: &'a patchula_datasource::Client,
+    now: chrono::DateTime<chrono::Utc>,
 }
 
-impl patchula_lockfiles::Generate for PinnedBundles<'_> {
+impl patchula_lockfiles::Generate for Generator<'_> {
     fn generate<'a>(
         &'a self,
         work: &'a patchula_lockfiles::Work<'a>,
@@ -1002,6 +1006,9 @@ impl patchula_lockfiles::Generate for PinnedBundles<'_> {
         Box::pin(async move {
             let mut generated =
                 patchula_lockfiles::Generate::generate(self.runner, work, config).await?;
+            if work.maintenance {
+                super::release_age::check(self.sources, work, &generated.files, self.now).await?;
+            }
             let bundles = work
                 .jobs
                 .iter()

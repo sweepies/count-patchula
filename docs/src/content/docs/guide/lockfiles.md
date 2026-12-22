@@ -15,7 +15,7 @@ without a manifest edit.
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube | `aube install --lockfile-only --ignore-scripts`, once per lockfile, with aube's `default-lockfile` set to that file's name |
 | `package-lock.json`, `npm-shrinkwrap.json` | aube, or npm | `npm install --package-lock-only --ignore-scripts`; format v1 locks are [refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `yarn.lock` (Classic, v1) | aube | `aube install --lockfile-only --ignore-scripts`, with `default-lockfile` set to `yarn.lock` |
-| `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile` |
+| `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile`, or `yarn up --recursive '**' --mode=update-lockfile` for maintenance from Yarn 3 |
 | `bun.lock` | Bun | `bun install --lockfile-only --ignore-scripts` |
 | `Cargo.lock` | Cargo | `cargo update -p <crate>@<old> --precise <target>` |
 | `go.sum` | Go | `go get <module>@<target>`, then `go mod tidy`; see [Go](/ecosystems/go/#gosum) |

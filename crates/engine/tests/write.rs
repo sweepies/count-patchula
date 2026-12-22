@@ -2189,6 +2189,134 @@ impl patchula_process::Executor for ActionsTools {
     }
 }
 
+/// [`ActionsTools`] with aube, which leaves `lock` as the regenerated
+/// `package-lock.json`.
+struct NodeTools(ActionsTools);
+impl patchula_process::Executor for NodeTools {
+    fn run(
+        &self,
+        spec: patchula_process::CommandSpec,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Vec<u8>, patchula_process::Failure>>
+                + Send
+                + '_,
+        >,
+    > {
+        if let Some(i) = spec.args.iter().position(|s| s == "-C")
+            && spec.args.iter().any(|s| s == "aube")
+        {
+            let root = std::path::Path::new(&spec.args[i + 1]);
+            std::fs::write(root.join("package-lock.json"), &self.0.lock).unwrap();
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        }
+        self.0.run(spec)
+    }
+}
+
+/// The maintenance branch of a run whose refresh moves the lockfile-only
+/// `fixture` from `before` to `after`, at 01:00 UTC on Monday 2026-10-12.
+/// `fixture` 1.0.0 is years old and 2.0.0 was published at `published`;
+/// without one the registry is down.
+async fn refresh_fixture(
+    fakes: &mut Vec<Arc<Sandbox>>,
+    before: &str,
+    after: &str,
+    published: Option<&str>,
+) -> patchula_report::BranchAction {
+    let lock = |version: &str| {
+        json!({"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/fixture":{
+            "version":version,
+            "resolved":format!("https://registry.npmjs.org/fixture/-/fixture-{version}.tgz")}}})
+        .to_string()
+    };
+    let files = BTreeMap::from([
+        (
+            "patchula.pkl".into(),
+            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nmanagers = new Listing { \"npm\" }\n".into(),
+        ),
+        ("package.json".into(), "{\"name\":\"app\"}\n".into()),
+        ("package-lock.json".into(), lock(before)),
+    ]);
+    let fake = sandbox(files.clone(), None, vec![]);
+    fakes.push(fake.clone());
+    fake.github
+        .seed_files("main", &"b".repeat(40), &files, vec![]);
+    match published {
+        Some(at) => {
+            *fake.catalog.lock().unwrap() = json!({
+                "dist-tags":{"latest":"2.0.0"},
+                "versions":{"1.0.0":{},"2.0.0":{}},
+                "time":{"1.0.0":"2020-01-01T00:00:00Z","2.0.0":at}})
+        }
+        None => fake
+            .fail_lookup
+            .store(true, std::sync::atomic::Ordering::Relaxed),
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let runner = patchula_tools::Runner::new(temp.path().join("worktrees"), "offline-installation")
+        .with_executor(Arc::new(NodeTools(ActionsTools {
+            files,
+            lock: lock(after),
+            stdout: String::new(),
+        })));
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+        .unwrap()
+        .with_versions_host(false)
+        .with_lockfile_runner(runner);
+    let report = engine
+        .run_at(
+            Options {
+                repositories: vec!["demo/sandbox".into()],
+                ..Default::default()
+            },
+            false,
+            false,
+            "2026-10-12T01:00:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let branches = report.actions.unwrap().branches;
+    branches
+        .iter()
+        .find(|b| b.branch.contains("lock-file-maintenance"))
+        .unwrap_or_else(|| panic!("no maintenance plan: {branches:?}"))
+        .clone()
+}
+
+/// A lockfile refresh is held while a release it newly locks is inside the
+/// release-age wait, or while the release it went back from is: aube held
+/// that one back because of the wait.
+#[tokio::test(start_paused = true)]
+async fn a_lockfile_refresh_waits_for_the_releases_it_moves() {
+    // Each run's requests are part of the transcript checked at the end.
+    let mut fakes = Vec::new();
+    let held = |branch: &patchula_report::BranchAction, reason: &str| {
+        assert_eq!(branch.status, BranchStatus::Skipped, "{branch:?}");
+        let given = branch.reason.as_deref().unwrap_or_default();
+        assert!(given.contains(reason), "{given}");
+    };
+    let (fresh, old) = (Some("2026-10-11T23:00:00Z"), Some("2026-10-01T00:00:00Z"));
+    held(
+        &refresh_fixture(&mut fakes, "1.0.0", "2.0.0", fresh).await,
+        "fixture 2.0.0 is old enough at 2026-10-12T23:00:00Z",
+    );
+    held(
+        &refresh_fixture(&mut fakes, "2.0.0", "1.0.0", fresh).await,
+        "fixture 2.0.0 would go back to an older release, and is old enough at 2026-10-12T23:00:00Z",
+    );
+    held(
+        &refresh_fixture(&mut fakes, "1.0.0", "2.0.0", None).await,
+        "the date of fixture 2.0.0 could not be read",
+    );
+    for (before, after) in [("1.0.0", "2.0.0"), ("2.0.0", "1.0.0")] {
+        let branch = refresh_fixture(&mut fakes, before, after, old).await;
+        assert_eq!(branch.status, BranchStatus::Created, "{branch:?}");
+    }
+    check_transcript();
+}
+
 /// A `uses:` digest update in a listed workflow commits the workflow and
 /// the regenerated `actions.lock` together.
 #[tokio::test(start_paused = true)]

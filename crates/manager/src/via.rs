@@ -259,7 +259,7 @@ fn snapshot_key(name: &str, version: &str) -> Option<String> {
 }
 
 /// A `name@version(peers)` key as its name and plain version.
-fn split_key(key: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_key(key: &str) -> Option<(&str, &str)> {
     let (n, _) = key.char_indices().skip(1).find(|(_, c)| *c == '@')?;
     let version = &key[n + 1..];
     let version = version.split('(').next().unwrap_or(version);

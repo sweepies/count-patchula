@@ -582,9 +582,9 @@ fn single_job(
         exact_version: targeted && update.new_value.is_none(),
         request: None,
         publish_age_allow: update.cooldown.is_some(),
-        // The wait the update's policy answered to, floor folded in. Only
-        // Cargo reads it, and the planner derives Cargo's from the rules;
-        // the others still carry it into the plan fingerprint.
+        // The wait the update's policy answered to, floor folded in. For an
+        // update only Cargo reads it, and the planner derives Cargo's from
+        // the rules; the others still carry it into the plan fingerprint.
         wait_hours: update.policy.as_ref().map_or(0, |policy| policy.wait_hours),
         redirected: BTreeSet::new(),
         lockfile: None,
@@ -680,6 +680,42 @@ fn refresh(ecosystem: Ecosystem) -> Refresh {
         // `--relock` advances the moved refs of the workflows the lock
         // already lists; only the one committed path counts.
         Ecosystem::Actions => Refresh::Path(ACTIONS_LOCK, &[Manager::GithubActions]),
+    }
+}
+
+/// Whether maintenance holds the releases `ecosystem`'s locks newly record to
+/// a release-age wait. The others record git refs, or releases nothing dates.
+pub fn waits(ecosystem: Ecosystem) -> bool {
+    match ecosystem {
+        Ecosystem::Node
+        | Ecosystem::Cargo
+        | Ecosystem::Mise
+        | Ecosystem::Python
+        | Ecosystem::Ruby
+        | Ecosystem::Php
+        | Ecosystem::Helm => true,
+        Ecosystem::Go
+        | Ecosystem::Terraform
+        | Ecosystem::GradleWrapper
+        | Ecosystem::FluxBundle
+        | Ecosystem::Dotnet
+        | Ecosystem::Nix
+        | Ecosystem::Apm
+        | Ecosystem::Actions
+        | Ecosystem::Pkl => false,
+    }
+}
+
+/// Whether maintenance refreshes a lockfile named `leaf` with `ecosystem`'s
+/// tool.
+pub fn refreshes(ecosystem: Ecosystem, leaf: &str) -> bool {
+    match refresh(ecosystem) {
+        Refresh::Locks(managers) | Refresh::LocksBesideManifest(managers) => managers
+            .iter()
+            .any(|m| roles::files(*m).locks.supported.contains(&leaf)),
+        Refresh::MiseLocks => patchula_mise::paths::lockfile(leaf),
+        Refresh::Path(path, _) => path == leaf,
+        Refresh::Manifests(_) | Refresh::Never => false,
     }
 }
 

@@ -730,7 +730,8 @@ async fn real_cargo_locks_every_release_without_a_cooldown() {
     let runner =
         Runner::new(temp.path().join("worktrees"), "offline-installation").with_executor(executor);
     let mut shot = snapshot(&files);
-    let config = config();
+    let mut config = config();
+    config.defaults.wait_hours = 0;
     let mut p = refresh(&config, &shot).unwrap().unwrap();
     prepare_one(&runner, &mut p, &mut shot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());

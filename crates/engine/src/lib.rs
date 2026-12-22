@@ -11,6 +11,7 @@ mod lookup;
 mod overrides;
 mod poll;
 mod probe;
+mod release_age;
 mod repo_config;
 mod report;
 pub mod repository;
