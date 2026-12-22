@@ -198,8 +198,6 @@ pub enum Advisories {
     BySource,
     /// An action's advisories are GitHub Actions'.
     GithubAction,
-    /// The `go` toolchain's advisories are Go's stdlib's.
-    GoStdlib,
 }
 
 impl Dependency {
@@ -435,15 +433,5 @@ mod tests {
             Source::Terraform,
         );
         assert!(provider.keeps_satisfied && !provider.runtime_toolchain);
-    }
-
-    /// The `go` toolchain's advisories are Go's stdlib's.
-    #[test]
-    fn the_go_toolchain_takes_stdlib_advisories() {
-        let mut go = dep(Manager::Go, DependencyKind::Toolchain, Source::Mise);
-        go.package = "go".into();
-        assert_eq!(go.proposing().advisories, Advisories::GoStdlib);
-        go.package = "toolchain".into();
-        assert_eq!(go.proposing().advisories, Advisories::BySource);
     }
 }

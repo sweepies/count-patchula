@@ -19,10 +19,12 @@ exact version. The table shows where he finds that version.
 | PyPI | packages, at the lockfile version or an `==` pin |
 | Maven, NuGet, RubyGems, Packagist | packages with an exact or locked version |
 | GitHub Actions | actions pinned to a full version, such as `@v4.2.2` or a SHA with a `# v4.2.2` comment |
+| mise | Go, and [tools from a package registry](#mise-tools), at a full declared version such as `3.0.0` |
 
 The lower bound of a range can differ from the installed version.
 Without a lockfile, a range alone gives no advisory result. Floating action
-tags like `@v4`, mise tools and Terraform providers are outside these checks.
+tags like `@v4`, other mise tools and Terraform providers are outside these
+checks.
 The Count checks [container images](#container-image-rebuilds) separately
 using the OS packages listed in their SBOMs.
 
@@ -31,6 +33,25 @@ OSV receives package names and versions in batches. Listings stay fresh for
 on every run. During the interval a newly published advisory can go unseen.
 The Count fetches details again when OSV reports a change. If OSV is
 unavailable the run continues with a warning.
+
+### mise tools
+
+A tool installed with mise's `npm:`, `cargo:`, `pipx:`, `pypi:`, `gem:`,
+`dotnet:` or `go:` backend is checked as the package it installs. So is a
+short name when mise's registry lists one of those backends for it: `pnpm` is
+checked as the npm package, even where mise downloads it from GitHub. Go
+itself is checked as Go's standard library.
+
+These tools have no advisory result:
+
+- tools with none of those backends, such as `node` or `github:org/tool`;
+- `latest`, or a partial version such as `3` or `3.0`, even with a `mise.lock`;
+- a tool with an option that can change which versions mise lists;
+- a tool the [project's settings](/guide/mise/#package-backends-and-the-projects-settings)
+  could install from another registry. OSV never receives its name;
+- a `go:` command outside its module's `cmd` directory, unless its path is the
+  module itself or names the major version, as in
+  `github.com/onsi/ginkgo/v2/ginkgo`.
 
 ## Lockfile-only packages
 

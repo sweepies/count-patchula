@@ -150,6 +150,74 @@ fn public_backend(backend: &str) -> bool {
     }
 }
 
+/// The OSV.dev ecosystem and package that hold `tool`'s advisories, as
+/// `mise audit` names them: the registry package or Go module a backend
+/// installs, or Go's standard library for Go itself. A shorthand is its
+/// first listed backend with such a name, whichever one mise installs from,
+/// since they all ship the same releases. `None` for every other tool, and
+/// for one with an option that can change which versions mise lists.
+pub fn advisory_package(tool: &str) -> Option<(&'static str, String)> {
+    if !crate::policy::install_only(tool) {
+        return None;
+    }
+    if crate::lock_key(tool) == "go" {
+        return Some(("Go", "stdlib".into()));
+    }
+    let name = crate::policy::split(tool).0;
+    if name.contains(':') {
+        return backend_package(name);
+    }
+    backends(name)
+        .iter()
+        .find_map(|backend| backend_package(backend))
+}
+
+/// `advisory_package` for one `backend:name`.
+fn backend_package(backend: &str) -> Option<(&'static str, String)> {
+    let (kind, name) = backend.split_once(':')?;
+    // A `:` is a URL or a nested backend, never a registry name.
+    if name.is_empty() || name.contains(':') {
+        return None;
+    }
+    let ecosystem = match kind {
+        "npm" => "npm",
+        "cargo" => "crates.io",
+        "pipx" | "pypi" => "PyPI",
+        "gem" => "RubyGems",
+        "dotnet" => "NuGet",
+        "go" => return Some(("Go", go_module(name).into())),
+        _ => return None,
+    };
+    // Outside an npm scope, a `/` is a path or a GitHub shorthand.
+    (kind == "npm" || !name.contains('/')).then(|| (ecosystem, name.into()))
+}
+
+/// Commands that are modules of their own below another module's `cmd`, with
+/// their own versions.
+const COMMAND_MODULES: &[&str] = &["google.golang.org/grpc/cmd/protoc-gen-go-grpc"];
+
+/// The module of a Go command's package path, by convention: it ends at its
+/// major version (`/v2`) or before `/cmd/`. A path with neither is taken
+/// whole, so a command elsewhere in its module finds no advisories rather
+/// than another module's.
+fn go_module(path: &str) -> &str {
+    if COMMAND_MODULES.contains(&path) {
+        return path;
+    }
+    let mut end = 0;
+    for segment in path.split('/') {
+        if segment == "cmd" && end > 0 {
+            return &path[..end - 1];
+        }
+        end += segment.len() + 1;
+        let major = segment.strip_prefix('v').unwrap_or_default();
+        if !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()) {
+            return &path[..end - 1];
+        }
+    }
+    path
+}
+
 /// Whether the snapshot lists `owner/repo`, case-insensitively. A lookup
 /// reads the mirror only for a listed repository rather than discovering
 /// an unlisted one by a mirror 404.
@@ -201,6 +269,56 @@ mod tests {
             ("rust[profile=\"minimal\"]", None),
         ] {
             assert_eq!(github_sources(tool), sources, "{tool}");
+        }
+    }
+    #[test]
+    fn advisory_packages_are_the_ones_osv_lists() {
+        for (tool, package) in [
+            ("npm:prettier", Some(("npm", "prettier"))),
+            ("npm:@biomejs/biome", Some(("npm", "@biomejs/biome"))),
+            ("cargo:ripgrep", Some(("crates.io", "ripgrep"))),
+            ("pipx:black", Some(("PyPI", "black"))),
+            ("pypi:black", Some(("PyPI", "black"))),
+            ("gem:rails", Some(("RubyGems", "rails"))),
+            ("dotnet:GitVersion.Tool", Some(("NuGet", "GitVersion.Tool"))),
+            // A shorthand's plugin and GitHub backends are passed over.
+            ("poetry", Some(("PyPI", "poetry"))),
+            ("pnpm", Some(("npm", "pnpm"))),
+            ("go", Some(("Go", "stdlib"))),
+            ("core:go", Some(("Go", "stdlib"))),
+            ("golang", Some(("Go", "stdlib"))),
+            (
+                "go:github.com/rhysd/actionlint/cmd/actionlint",
+                Some(("Go", "github.com/rhysd/actionlint")),
+            ),
+            (
+                "go:github.com/onsi/ginkgo/v2/ginkgo",
+                Some(("Go", "github.com/onsi/ginkgo/v2")),
+            ),
+            (
+                "go:golang.org/x/tools/gopls",
+                Some(("Go", "golang.org/x/tools/gopls")),
+            ),
+            // Its versions are not grpc's.
+            (
+                "go:google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+                Some(("Go", "google.golang.org/grpc/cmd/protoc-gen-go-grpc")),
+            ),
+            ("npm:prettier[os=[\"linux\"]]", Some(("npm", "prettier"))),
+            ("npm:prettier[version_prefix=\"v\"]", None),
+            ("npm:github:org/tool", None),
+            ("cargo:https://github.com/org/tool", None),
+            ("pipx:org/tool", None),
+            ("github:org/tool", None),
+            ("aqua:org/tool", None),
+            ("node", None),
+            ("unknown-shorthand", None),
+        ] {
+            assert_eq!(
+                advisory_package(tool),
+                package.map(|(ecosystem, name)| (ecosystem, name.to_owned())),
+                "{tool}"
+            );
         }
     }
     #[test]
