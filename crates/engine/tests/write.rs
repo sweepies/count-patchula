@@ -2276,6 +2276,18 @@ async fn an_actions_update_commits_the_workflow_and_its_lock() {
         Status::Complete,
         "{report:?}"
     );
+    // The report says which steps of the write the time went to.
+    let phases = report.stats.unwrap().phase_micros;
+    for step in [
+        "write.lockfiles",
+        "write.branches",
+        "write.pull-requests",
+        "write.settle",
+        "lockfiles.checkout",
+        "lockfiles.tool",
+    ] {
+        assert!(phases.contains_key(step), "no {step} in {phases:?}");
+    }
     let branch = &report.actions.unwrap().branches[0];
     assert_eq!(branch.status, BranchStatus::Created, "{branch:?}");
     let written: BTreeSet<&str> = branch.files.iter().map(|f| f.path.as_str()).collect();

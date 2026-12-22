@@ -22,6 +22,8 @@ pub(super) struct Write<'a> {
     dry_run: bool,
     allow_lockfile_pending: bool,
     note_sources: patchula_notes::Client,
+    /// Where the repositories' writes spent their time.
+    pub(super) steps: patchula_http::Steps,
 }
 
 /// The branch and pull-request actions one repository's write produced.
@@ -122,6 +124,7 @@ impl Write<'_> {
             dry_run,
             allow_lockfile_pending,
             note_sources: patchula_notes::Client::new(engine.sources.clone()),
+            steps: Default::default(),
         }
     }
 
@@ -397,6 +400,7 @@ impl Write<'_> {
             {
                 match self.engine.clear_quiet(&repo.repository).await {
                     Ok(()) => {
+                        let _step = self.steps.start("banner");
                         patchula_http::site::scope(
                             "banner",
                             state.announce(&self.engine.github, &plans),
@@ -454,13 +458,16 @@ impl Write<'_> {
             && let Some(state) = lifecycle.as_mut()
         {
             if let Some(notes) = notes {
+                let _step = self.steps.start("notes");
                 let _ = notes.await;
             }
+            let publishing = self.steps.start("pull-requests");
             patchula_http::site::scope(
                 "pr-publish",
                 state.publish_with_sources(&self.engine.github, &note_sources, &mut plans),
             )
             .await;
+            drop(publishing);
             let settlement = self
                 .settle(
                     repo,
@@ -558,6 +565,7 @@ impl Write<'_> {
         reused: &[Reused],
         via: Option<&patchula_datasource::MiseRepository>,
     ) -> std::collections::BTreeSet<super::LookupKey> {
+        let _step = self.steps.start("recheck");
         let mut evaluated = std::collections::BTreeMap::new();
         for plan in plans {
             if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
@@ -717,6 +725,7 @@ impl Write<'_> {
         inventory: &Inventory,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> std::result::Result<(), StepFailure> {
+        let _step = self.steps.start("controls");
         controls.apply(plans, planning.dependencies);
         let batched = patchula_http::site::scope(
             "batch",
@@ -766,6 +775,7 @@ impl Write<'_> {
         inventory: &Inventory,
         evidence: &Evidence,
     ) -> std::result::Result<RestoreOutcome, StepFailure> {
+        let _step = self.steps.start("restore");
         patchula_update::restore_inventory(
             &self.engine.cache,
             repo,
@@ -795,6 +805,7 @@ impl Write<'_> {
         listing: Listing,
         evidence: &Evidence,
     ) -> std::result::Result<Lifecycle, StepFailure> {
+        let _step = self.steps.start("lifecycle");
         let mut state = patchula_http::site::scope(
             "lifecycle",
             Lifecycle::prepare_with_controls(
@@ -826,6 +837,7 @@ impl Write<'_> {
         snapshot: &mut patchula_update::Snapshot,
         config: &Config,
     ) {
+        let _step = self.steps.start("lockfiles");
         if let Some(runner) = &self.engine.lockfiles {
             self.engine.progress.stage(Stage::Lockfiles, plans.len());
             let generator = PinnedBundles {
@@ -860,6 +872,7 @@ impl Write<'_> {
         listing: Listing,
         certain: &(dyn Fn(&str) -> Option<patchula_update::Certain> + Sync),
     ) -> std::result::Result<Vec<BranchAction>, StepFailure> {
+        let _step = self.steps.start("cleanup");
         patchula_http::site::scope(
             "cleanup",
             patchula_update::cleanup(
@@ -890,6 +903,7 @@ impl Write<'_> {
         config: &Config,
         inventory: &Inventory,
     ) {
+        let _step = self.steps.start("branches");
         let receipted = match patchula_update::Receipted::read(
             &self.engine.cache,
             &repo.repository,
@@ -933,6 +947,7 @@ impl Write<'_> {
         lifecycle: Option<&mut Lifecycle>,
         evidence: &Evidence,
     ) -> Settlement {
+        let _step = self.steps.start("settle");
         let mut settlement = patchula_http::site::scope(
             "settle",
             patchula_update::settle(

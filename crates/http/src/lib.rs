@@ -295,7 +295,7 @@ pub use cached::{
 pub use credentials::{Auth, Credential, entry_for, prefix as url_prefix};
 pub mod site;
 mod trace;
-pub use trace::{PhaseTrace, RequestTrace, TOKEN_SHAPES};
+pub use trace::{PhaseTrace, RequestTrace, Steps, TOKEN_SHAPES};
 mod tracked;
 pub use tracked::{Sent, tracked};
 

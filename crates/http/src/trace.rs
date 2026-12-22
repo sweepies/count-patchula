@@ -1,6 +1,8 @@
 //! Explicit allowlist of diagnostic fields. Never format a request or error.
 use crate::{Response, Transport};
 use reqwest::{Request, StatusCode, Url};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::Instrument;
 
@@ -156,6 +158,39 @@ impl PhaseTrace {
 impl Drop for PhaseTrace {
     fn drop(&mut self) {
         tracing::debug!(target: "patchula_http", phase = self.name, total_ms = self.started.elapsed().as_secs_f64() * 1000.0, "phase.end");
+    }
+}
+
+/// The time spent in named steps, summed over the work that ran side by
+/// side, so a step's sum can exceed the wall time it took.
+#[derive(Default)]
+pub struct Steps(Mutex<BTreeMap<&'static str, Duration>>);
+impl Steps {
+    /// Times `name` until the guard drops, so an early return counts too.
+    #[must_use]
+    pub fn start(&self, name: &'static str) -> Step<'_> {
+        Step {
+            steps: self,
+            name,
+            started: Instant::now(),
+        }
+    }
+    /// What was timed since the last call.
+    pub fn take(&self) -> BTreeMap<&'static str, Duration> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// A step being timed; see [`Steps::start`].
+pub struct Step<'a> {
+    steps: &'a Steps,
+    name: &'static str,
+    started: Instant,
+}
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let mut steps = self.steps.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *steps.entry(self.name).or_default() += self.started.elapsed();
     }
 }
 
