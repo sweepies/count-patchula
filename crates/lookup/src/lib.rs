@@ -814,7 +814,8 @@ impl Evaluator {
             .chain(
                 released
                     .iter()
-                    .filter(|r| !r.yanked && !r.deprecated)
+                    // An unchecked release's flags and date are unknown.
+                    .filter(|r| !r.yanked && !r.deprecated && !r.unchecked)
                     .filter_map(|r| {
                         let parsed = scheme.parse(&r.version).ok()?;
                         (!prerelease(&parsed, r)).then(|| (parsed, r.version.clone()))
@@ -945,7 +946,7 @@ impl Evaluator {
         }
         // A lockfile-only package never takes part in routine evaluation
         // (`needs_lookup` is false for it): the catalog its advisories fetch
-        // exists to date `transitive_fix`'s target, nothing else.
+        // exists to choose and date `transitive_fix`'s target, nothing else.
         if dep.kind == DependencyKind::Transitive {
             return Ok(Evaluation::default());
         }
