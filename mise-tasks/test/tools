@@ -78,6 +78,9 @@ def clear-plugin-installs [...tools: string] {
 # drive the mise on PATH, as the server does, so they run the version
 # defaults.toml pins, installed into the developer's store, and not whichever
 # mise runs this task.
+# The body runs `mbx`, not `cargo`: that one is mise's command wrapper, which
+# rebuilds PATH with mise's shims first, and the shims' mise is the one that
+# runs this task.
 def with-shipped-mise [body: closure] {
   let spec = $"aqua:jdx/mise@(open $"($LOCKFILES)/defaults.toml" | get tools.mise)"
   ^mise --no-config install $spec
@@ -105,7 +108,7 @@ def main [--lock, --check, --relock] {
   # the tools it moves.
   if $relock {
     hide-env --ignore-errors MISE_LOCKED
-    with-shipped-mise { ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_mise_relock }
+    with-shipped-mise { ^mbx test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_mise_relock }
     return
   }
   let dir = sandbox
@@ -134,8 +137,8 @@ def main [--lock, --check, --relock] {
     hide-env --ignore-errors MISE_LOCKED
     # The relock contract reaches the network; `--relock` runs it.
     with-shipped-mise {
-      ^cargo test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_ --skip lockfiles::tests::real_mise_relock
-      ^cargo test --locked -p patchula-engine --test pkl_real --no-fail-fast
+      ^mbx test --locked -p patchula-tools --lib --no-fail-fast -- lockfiles::tests::real_ --skip lockfiles::tests::real_mise_relock
+      ^mbx test --locked -p patchula-engine --test pkl_real --no-fail-fast
     }
   }
 }

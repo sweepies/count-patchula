@@ -5662,6 +5662,42 @@ os = "linux"
     );
 }
 
+/// mise's native packages, a project's or a task's, are listed with their
+/// lines and never proposed, and the tools beside them are read as usual.
+#[test]
+fn mise_native_packages_are_listed_and_not_updated() {
+    let files = read_files([
+        (
+            "mise.toml".into(),
+            "[tools]\njq = \"1.7.1\"\n\n[packages]\nzlib = \"*\"\n\"conda:openssl\" = \">=3\"\n\n[tasks.test]\nrun = \"true\"\npackages = { sqlite = \"*\" }\n\n[task_templates.libs]\npackages = { \"nix:libffi\" = \"*\" }\n".into(),
+        ),
+        (
+            "mise-tasks/build".into(),
+            "#!/bin/sh\n#MISE description=\"build\"\n#MISE packages={ libpng = \"*\" }\ntrue\n".into(),
+        ),
+    ]);
+    let extraction = Scanner::new(&config()).unwrap().extract(&files).unwrap();
+    assert_eq!(extraction.warnings, []);
+    let names: Vec<_> = extraction.dependencies.iter().map(|d| &d.name).collect();
+    assert_eq!(names, ["jq"]);
+    let mut listed: Vec<_> = extraction
+        .skipped
+        .iter()
+        .map(|s| (s.file.as_str(), s.line, s.value.as_str()))
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            ("mise-tasks/build", Some(3), "libpng"),
+            ("mise.toml", Some(5), "zlib"),
+            ("mise.toml", Some(6), "conda:openssl"),
+            ("mise.toml", Some(10), "sqlite"),
+            ("mise.toml", Some(13), "nix:libffi"),
+        ]
+    );
+}
+
 /// Settings and variables move only the tools that read them: mise
 /// downloads aqua, GitHub and most core tools itself, out of `[env]`'s
 /// reach, while package managers, python-build, ruby-build and rustup see
@@ -5681,7 +5717,7 @@ fn mise_settings_and_variables_move_only_the_tools_that_read_them() {
     }
     // Nor do the tables and settings that steer mise's own behaviour.
     let behaviour = format!(
-        "monorepo_root = true\n{tools}\n[settings]\nlockfile_mode = \"strict\"\nlocked = true\nprereleases = false\nhttp_timeout = \"60s\"\ncolor_theme = \"base16\"\n\n[settings.task]\nquiet = true\n\n[tool_config]\nlocked = true\n\n[monorepo]\nconfig_roots = [\"apps/*\"]\n\n[shell_alias]\nll = \"ls -la\"\n\n[[watch_files]]\npatterns = [\"src/**/*.rs\"]\nrun = \"cargo fmt\"\n\n[deps.npm]\nauto = true\n\n[doctor]\n\n[task_templates.lint]\nrun = \"cargo clippy\"\n"
+        "monorepo_root = true\n{tools}\n[settings]\nlockfile_mode = \"strict\"\nlocked = true\nprereleases = false\nhttp_timeout = \"60s\"\ncolor_theme = \"base16\"\n\n[settings.task]\nquiet = true\n\n[tool_config]\nlocked = true\n\n[monorepo]\nconfig_roots = [\"apps/*\"]\n\n[shell_alias]\nll = \"ls -la\"\n\n[[watch_files]]\npatterns = [\"src/**/*.rs\"]\nrun = \"cargo fmt\"\n\n[deps.npm]\nauto = true\n\n[doctor]\n\n[task_templates.lint]\nrun = \"cargo clippy\"\n\n[packages]\nzlib = \"*\"\n\n[upgrade_prs]\nbranch_prefix = \"mise/\"\n"
     );
     for name in ["jq", "node", "python", "npm:@acme/cli"] {
         assert_eq!(lookup(&behaviour, name), None, "{name}");

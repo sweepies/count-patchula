@@ -11,7 +11,7 @@
 //! mise keeps when it relocks, and at a new lock's revision; and aube
 //! locked for macOS on Intel too, which it has no build for, so its entry
 //! records that platform as unsupported. Relocking such an entry for the
-//! platforms it has builds on, as the Count does, mise 2026.12.12 keeps the
+//! platforms it has builds on, as the Count does, mise 2026.12.15 keeps the
 //! old version's entry beside the new one. Each case updates one tool to
 //! v2 through the update path the engine takes, with every plan run at once
 //! on runners that share one download store.

@@ -80,6 +80,17 @@ Project registry settings normally don't govern standalone lists. A
 `.miserc.toml` can change discovery. If you override filenames in your shell,
 use a recognized configuration name in the repository so the Count can find it.
 
+### Native packages
+
+The Count doesn't update mise's native packages, the experimental
+`[packages]` table and a task's `packages`. He lists each one under
+**Skipped** on the dashboard. Tools in the same file still update, and the
+packages' pins in `mise.lock` stay as committed.
+
+mise locks these packages only for the platform it runs on. To move them, run
+`mise packages upgrade` on each platform the lockfile covers, adding
+`--task <name>` for a task's own packages.
+
 ### Shared monorepo locks
 
 ```toml
@@ -236,7 +247,7 @@ also see `NPM_CONFIG_*`, `PNPM_CONFIG_*`, `AUBE_*`, `YARN_*`, `COREPACK_*`,
 `BUN_*` and user config locations (`HOME`, `USERPROFILE`, `APPDATA`,
 `XDG_CONFIG_HOME`). Choosing an installer alone doesn't redirect a tool.
 
-**Project files.** In mise 2026.12.12 these installers generally run globally
+**Project files.** In mise 2026.12.15 these installers generally run globally
 or in the tool's own directory. The project's `.npmrc`, `.yarnrc.yml`,
 `bunfig.toml`, `pip.conf`, `uv.toml`, `pyproject.toml` and `.cargo/config.toml`
 therefore don't redirect mise tools. NuGet feeds are the exception above.
@@ -245,7 +256,8 @@ The same files can still affect dependencies handled by other managers.
 **If all tools fail**, check for unreadable configurations, unsupported
 tables (`[plugins]`, `[tool_alias]`, `[secrets]`), `MISE_*` variables,
 `_.file`, `_.source` or settings such as `override_config_filenames`,
-`disable_backends` and `use_versions_host`. Hooks, skills, task settings,
+`disable_backends` and `use_versions_host`. Hooks, skills, native packages,
+`[upgrade_prs]`, task settings,
 lockfile settings and supported [includes and templates](#include-tools-or-tasks)
 can coexist with updates. A fragment's environment applies wherever it is
 included.

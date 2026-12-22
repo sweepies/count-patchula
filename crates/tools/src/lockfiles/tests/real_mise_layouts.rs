@@ -632,7 +632,7 @@ fn real_mise_layouts_local_configurations() {
     });
 }
 
-/// mise 2026.12.12 ignores a file task's tool given as a list of versions,
+/// mise 2026.12.15 ignores a file task's tool given as a list of versions,
 /// with a warning ("invalid type: sequence, expected a task tool definition
 /// as a string or table"), and so does the Count.
 #[test]
@@ -715,7 +715,7 @@ fn real_mise_layouts_match_this_repository() {
 
 /// Whether a tool's `os` entry, an OS or `os/arch`, takes this host, as
 /// mise's `os_selector_matches` reads it (`crates/mise-util/src/platform.rs`
-/// in mise 2026.12.12): aliases normalized, and `unix` for every system but
+/// in mise 2026.12.15): aliases normalized, and `unix` for every system but
 /// Windows.
 fn on_this_host(entry: &str) -> bool {
     let normalize_os = |os: &str| match os {
@@ -2486,4 +2486,58 @@ async fn real_mise_layouts_hand_mise_no_tool_stubs() {
         plan.action()
     );
     assert_eq!(plan.contents().get("mise.lock"), Some(&expected));
+}
+
+/// Maintenance relocks the tools of a revision 7 lock as `mise lock` writes
+/// them, and keeps its native package pins and its revision as committed.
+#[tokio::test]
+async fn real_mise_layouts_keep_native_packages_when_tools_are_relocked() {
+    let server = Artifact::start();
+    let url = format!("http://{}/demo.tar.gz", server.addr);
+    let temp = tempfile::tempdir().unwrap();
+    let manifest = format!("[tools]\n\"http:own\" = {{ version = \"1.0.0\", url = \"{url}\" }}\n");
+    let sandbox = temp.path().join("sandbox/repo");
+    write_layout(&sandbox, &[("mise.toml".to_owned(), manifest.clone())]);
+    let sandbox = sandbox.canonicalize().unwrap();
+    real_mise(
+        &sandbox,
+        &temp.path().join("sandbox/scratch"),
+        &[],
+        true,
+        &["lock", "--platform", "linux-x64"],
+    );
+    let fresh = std::fs::read_to_string(sandbox.join("mise.lock")).unwrap();
+    let expected = with_native_packages(&fresh);
+    let platform = expected
+        .find("[tools.\"http:own\".\"platforms.linux-x64\"]")
+        .unwrap();
+    let tree = BTreeMap::from([
+        (
+            "mise.toml".to_owned(),
+            format!(
+                "{manifest}\n[packages]\nzlib = \"*\"\n\n[tasks.test]\nrun = \"true\"\npackages = {{ zlib = \"*\" }}\n"
+            ),
+        ),
+        (
+            "mise.lock".to_owned(),
+            format!("{}\n", expected[..platform].trim_end()),
+        ),
+    ]);
+    let runner = Runner::new(temp.path().join("cache"), "x").with_executor(Arc::new(Pinned {
+        git: Some(fixture(tree.clone(), false, false)),
+    }));
+    let mut first = snapshot(&tree);
+    let config = config();
+    let mut plan = refresh(&config, &first).unwrap().unwrap();
+    prepare_one(&runner, &mut plan, &mut first, &config).await;
+    assert_eq!(
+        plan.action().status,
+        BranchStatus::Planned,
+        "{:?}",
+        plan.action()
+    );
+    let lock = &plan.contents()["mise.lock"];
+    assert!(lock.contains(NATIVE_PACKAGES), "{lock}");
+    assert!(lock.contains("lockfile_version = 7"), "{lock}");
+    assert!(lock.contains("platforms.linux-x64"), "{lock}");
 }

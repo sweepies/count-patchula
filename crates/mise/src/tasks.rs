@@ -160,7 +160,7 @@ pub fn task_header_entries(text: &str) -> Vec<HeaderEntry> {
 }
 
 /// Why mise refuses `tools`, a task's tool table, or `None` when it takes
-/// it. mise 2026.12.12 reads each task tool as a version string, or a table
+/// it. mise 2026.12.15 reads each task tool as a version string, or a table
 /// with exactly one of `version`, `path`, `prefix` and `ref`, as a string
 /// (`TaskToolValue` and `ParsedToolMap` in
 /// `crates/mise-config/src/task.rs`); a list of versions, which `[tools]`

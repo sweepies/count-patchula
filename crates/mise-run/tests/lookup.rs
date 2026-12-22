@@ -15,7 +15,7 @@ fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
         replay.clone(),
         "/usr/local/bin/mise".into(),
         "/var/lib/patchula/tools".into(),
-        "2026.12.12".into(),
+        "2026.12.15".into(),
     )
 }
 fn query<'a>(tool: &'a str, token: Option<&'a str>) -> Query<'a> {

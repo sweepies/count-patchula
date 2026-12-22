@@ -143,7 +143,7 @@ tool unpinned, the runner uses the version in
 | Rust | 1.100.1 |
 | Go | 1.27.4 |
 | Terraform | 1.17.3 |
-| mise | 2026.12.12 |
+| mise | 2026.12.15 |
 | Python, uv | 3.15.2, 0.13.13 |
 | Helm | 4.3.2 |
 | Pkl | 0.33.1 |
