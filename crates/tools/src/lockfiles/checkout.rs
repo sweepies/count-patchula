@@ -95,6 +95,18 @@ impl Runner {
             "credential.helper=".into(),
             "-c".into(),
             "core.autocrlf=false".into(),
+            // Every object lookup searches all the packs the clone ever
+            // fetched, so a fetch that leaves many merges them. By default
+            // it would do so in the background, which the executor kills once
+            // the fetch exits, and recent versions of Git choose a strategy
+            // that leaves a partial clone's packs alone. Git before 2.47
+            // reads only `gc.autoDetach`.
+            "-c".into(),
+            "maintenance.strategy=gc".into(),
+            "-c".into(),
+            "maintenance.autoDetach=false".into(),
+            "-c".into(),
+            "gc.autoDetach=false".into(),
             format!("--git-dir={}", git_dir.display()),
         ]);
         spec.args.extend(args);
@@ -462,31 +474,42 @@ impl Runner {
         &self,
         driver: &Path,
         clone: &Path,
-        base: &str,
         oids: &BTreeSet<&str>,
     ) -> Result<(), Failure> {
-        // `--missing=print` lists what the clone lacks, each after a `?`,
-        // and fetches none of it.
-        let listed = self
-            .git(
-                driver,
-                clone,
-                vec![
-                    "rev-list".into(),
-                    "--objects".into(),
-                    "--no-object-names".into(),
-                    "--missing=print".into(),
-                    base.to_owned(),
-                ],
-            )
-            .await?;
-        let listed = std::str::from_utf8(&listed).map_err(|_| "invalid Git object list")?;
-        let missing: Vec<_> = listed
-            .lines()
-            .filter_map(|line| line.strip_prefix('?'))
-            .filter(|oid| oids.contains(oid))
-            .collect();
-        for blobs in missing.chunks(BLOBS_PER_FETCH) {
+        for blobs in oids
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+            .chunks(BLOBS_PER_FETCH)
+        {
+            // `--missing=print` lists what the clone lacks, each after a `?`,
+            // and fetches none of it. Only these blobs are asked for: Git
+            // rereads the pack directory for each one it lacks, and a partial
+            // clone lacks most of the tree.
+            let mut args: Vec<String> = [
+                "rev-list",
+                "--objects",
+                "--no-object-names",
+                "--no-walk",
+                "--missing=print",
+            ]
+            .map(String::from)
+            .into();
+            args.extend(blobs.iter().map(|oid| (*oid).to_owned()));
+            let missing: Vec<String> = match self.git(driver, clone, args).await {
+                Ok(listed) => std::str::from_utf8(&listed)
+                    .map_err(|_| "invalid Git object list")?
+                    .lines()
+                    .filter_map(|line| line.strip_prefix('?'))
+                    .map(String::from)
+                    .collect(),
+                // Git before 2.45 fails on a missing object it is given by
+                // name: fetch them all.
+                Err(_) => blobs.iter().map(|oid| (*oid).to_owned()).collect(),
+            };
+            if missing.is_empty() {
+                continue;
+            }
             let mut args: Vec<String> = [
                 // The fetch Git itself makes for a missing object: told of
                 // the commits the clone has, the server would take their
@@ -502,7 +525,7 @@ impl Runner {
             ]
             .map(String::from)
             .into();
-            args.extend(blobs.iter().map(|oid| (*oid).to_owned()));
+            args.extend(missing);
             self.git(driver, clone, args).await?;
         }
         Ok(())
@@ -532,7 +555,7 @@ impl Runner {
         if list.is_empty() {
             return Ok(());
         }
-        self.fetch_blobs(driver, clone, base, &oids).await?;
+        self.fetch_blobs(driver, clone, &oids).await?;
         let pathspecs = tempfile::Builder::new()
             .prefix("pathspecs")
             .tempfile_in(driver)
