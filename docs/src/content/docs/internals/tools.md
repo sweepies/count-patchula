@@ -38,7 +38,8 @@ Lockfile jobs use separate temporary trees from a persistent partial clone.
 APM runs in a tree of its own, since it reads and writes the project's
 harness folders, which no other tool should see; see
 [APM](/ecosystems/apm/#lockfile).
-Checkout operations take turns. Regeneration runs in parallel up to one
+Checkout operations take turns, and each fetches the files the clone lacks
+together. Regeneration runs in parallel up to one
 branch per CPU core, capped at four.
 
 Each process receives an explicit environment with isolated home and

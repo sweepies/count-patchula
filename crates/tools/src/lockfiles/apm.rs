@@ -222,8 +222,16 @@ impl Runner {
                 })
                 .map(|(path, _)| path.clone())
                 .collect();
-            self.checkout_paths(context.driver, &clone, base, root, wanted.iter())
-                .await?;
+            self.checkout_paths(
+                context.driver,
+                &clone,
+                base,
+                root,
+                wanted
+                    .iter()
+                    .map(|path| (path.as_str(), listing[path].oid.as_str())),
+            )
+            .await?;
             checked_out.extend(wanted);
             // The manifest edits are in the run's shared tree.
             if package == directory {

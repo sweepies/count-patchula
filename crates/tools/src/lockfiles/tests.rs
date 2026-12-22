@@ -1963,6 +1963,7 @@ async fn real_git_checks_out_every_path_literally_in_one_run() {
     ])
     .await;
     let base = git(&["rev-parse", "HEAD"]).await;
+    let oids: Vec<_> = wanted.iter().map(|path| blob_sha(path)).collect();
     let executor = Arc::new(LocalCheckout {
         source: source.clone(),
         calls: Mutex::new(Vec::new()),
@@ -1974,7 +1975,10 @@ async fn real_git_checks_out_every_path_literally_in_one_run() {
             &source.join(".git"),
             base.trim(),
             &tree,
-            wanted.iter(),
+            wanted
+                .iter()
+                .zip(&oids)
+                .map(|(path, oid)| (path.as_str(), oid.as_str())),
         )
         .await
         .unwrap();
@@ -1990,6 +1994,122 @@ async fn real_git_checks_out_every_path_literally_in_one_run() {
         .filter(|call| call.iter().any(|arg| arg == "checkout"))
         .collect();
     assert_eq!(checkouts.len(), 1, "{calls:?}");
+}
+
+/// A partial clone holds no blobs: the checkout fetches the ones it needs
+/// together, and only those it lacks. Git writes a pack for each fetch,
+/// those it makes on its own during a checkout included.
+#[tokio::test]
+async fn real_git_fetches_a_checkouts_missing_blobs_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let driver = temp.path().join("driver");
+    let clone = temp.path().join("clone");
+    for dir in [&source, &driver, &clone] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let runner = Runner::new(temp.path().join("cache"), "offline-installation");
+    let git = async |dir: &Path, args: &[&str]| {
+        let mut spec = runner.git_command(&driver);
+        spec.args
+            .extend(["-C".to_owned(), dir.to_string_lossy().into_owned()]);
+        spec.args.extend(args.iter().map(|arg| (*arg).to_owned()));
+        spec.env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
+    };
+    git(&source, &["init", "-q"]).await;
+    for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+        git(&source, &["config", key, "true"]).await;
+    }
+    let url = format!("file://{}", source.display());
+    git(&clone, &["init", "-q", "--bare"]).await;
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("remote.origin.url", url.as_str()),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"),
+        ("extensions.partialClone", "origin"),
+    ] {
+        git(&clone, &["config", key, value]).await;
+    }
+    let packs = || {
+        std::fs::read_dir(clone.join("objects/pack"))
+            .unwrap()
+            .filter(|entry| {
+                let path = entry.as_ref().unwrap().path();
+                path.extension()
+                    .is_some_and(|extension| extension == "pack")
+            })
+            .count()
+    };
+    let checkouts = runner.clone().with_executor(Arc::new(LocalCheckout {
+        source: source.clone(),
+        calls: Mutex::new(Vec::new()),
+    }));
+    write(&source, "unneeded.md", "unneeded").unwrap();
+    let paths: Vec<_> = (0..20).map(|n| format!("{n}/package.json")).collect();
+    // Every file is new to the clone, then two are, then none.
+    for (round, changed) in [20, 2, 0].into_iter().enumerate() {
+        for path in &paths[..changed] {
+            write(&source, path, &format!("{path} {round}")).unwrap();
+        }
+        git(&source, &["add", "--all"]).await;
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "fixture",
+            ],
+        )
+        .await;
+        let base = git(&source, &["rev-parse", "HEAD"]).await;
+        let base = base.trim();
+        let refspec = format!("+{base}:refs/patchula/base");
+        git(
+            &clone,
+            &[
+                "fetch",
+                "-q",
+                "--filter=blob:none",
+                "--depth=1",
+                "origin",
+                &refspec,
+            ],
+        )
+        .await;
+        let contents: Vec<_> = paths
+            .iter()
+            .map(|path| std::fs::read_to_string(source.join(path)).unwrap())
+            .collect();
+        let oids: Vec<_> = contents.iter().map(|content| blob_sha(content)).collect();
+        let tree = temp.path().join(format!("tree-{round}"));
+        std::fs::create_dir_all(&tree).unwrap();
+        let before = packs();
+        checkouts
+            .checkout_paths(
+                &driver,
+                &clone,
+                base,
+                &tree,
+                paths
+                    .iter()
+                    .zip(&oids)
+                    .map(|(path, oid)| (path.as_str(), oid.as_str())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(packs() - before, usize::from(changed > 0), "round {round}");
+        for (path, content) in paths.iter().zip(&contents) {
+            assert_eq!(std::fs::read_to_string(tree.join(path)).unwrap(), *content);
+        }
+    }
 }
 
 #[tokio::test]
