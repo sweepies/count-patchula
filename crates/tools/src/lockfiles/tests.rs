@@ -1670,7 +1670,10 @@ async fn a_refresh_passes_its_wait_to_each_package_manager() {
 
     let bun = [("package.json", "{}\n"), ("bun.lock", "{}\n")];
     let (_, args) = refresh_env(&bun, "bun", "").await;
-    assert!(contains(&args, &["--minimum-release-age=108000"]), "{args:?}");
+    assert!(
+        contains(&args, &["--minimum-release-age=108000"]),
+        "{args:?}"
+    );
 
     let berry = "__metadata:\n  version: 8\n";
     let yarn = |version| format!("{{\"packageManager\":\"yarn@{version}\"}}\n");
@@ -1681,7 +1684,11 @@ async fn a_refresh_passes_its_wait_to_each_package_manager() {
     assert_eq!(wait.as_deref(), Some("1800"));
     assert!(contains(&args, &["up", "--recursive", "**"]), "{args:?}");
     // The project's own gate stays.
-    let own = [files[0], files[1], (".yarnrc.yml", "npmMinimalAgeGate: 3d\n")];
+    let own = [
+        files[0],
+        files[1],
+        (".yarnrc.yml", "npmMinimalAgeGate: 3d\n"),
+    ];
     assert_eq!(refresh_env(&own, "yarn", gate).await.0, None);
     // An older Yarn stops on a setting it does not know, and the oldest has
     // no command that refreshes a lock alone.
@@ -1715,7 +1722,9 @@ async fn a_refresh_passes_its_wait_to_each_package_manager() {
 #[test]
 fn a_refreshed_uv_lock_records_no_cutoff() {
     let lock = |options: &str| {
-        format!("version = 1\nrevision = 5\nrequires-python = \">=3.12\"\n\n{options}[[package]]\nname = \"x\"\nversion = \"1.0\"\n")
+        format!(
+            "version = 1\nrevision = 5\nrequires-python = \">=3.12\"\n\n{options}[[package]]\nname = \"x\"\nversion = \"1.0\"\n"
+        )
     };
     let cutoff = "exclude-newer = \"2026-06-01T00:00:00Z\"\n";
     assert_eq!(
