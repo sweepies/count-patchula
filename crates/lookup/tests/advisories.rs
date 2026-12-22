@@ -957,6 +957,93 @@ fn a_transitive_fix_waits_out_security_applys_wait() {
     assert_eq!(fix.fixes, ["GHSA-test"]);
 }
 
+/// Two advisories on a locked lodash 4.17.20: one fixed by a patch release,
+/// both by a minor one.
+fn partly_fixed_by_a_patch() -> (Dependency, Vec<Arc<Advisory>>) {
+    let mut dep = dependency(Source::Npm, "lodash", "4.17.20", Some("4.17.20"));
+    dep.kind = DependencyKind::Transitive;
+    dep.file = "package-lock.json".into();
+    let found = [("GHSA-old", "4.17.21"), ("GHSA-new", "4.18.0")]
+        .map(|(id, fixed)| {
+            let events = vec![Event::Introduced("0".into()), Event::Fixed(fixed.into())];
+            let mut advisory = advisory("npm", "lodash", vec![events], &[]);
+            advisory.id = id.into();
+            Arc::new(advisory)
+        })
+        .into();
+    (dep, found)
+}
+
+#[test]
+fn a_transitive_fix_falls_back_to_an_update_type_the_rules_allow() {
+    let mut config =
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
+    let (dep, found) = partly_fixed_by_a_patch();
+    let q = advisory_query(&dep).unwrap();
+    let now = chrono::Utc::now();
+    let rule = serde_json::json!({
+        "note": "no minor updates",
+        "select": {
+            "packages": [], "dependencies": [], "managers": [], "files": [],
+            "updates": ["minor"], "sources": [], "kinds": [], "current": null,
+        },
+        "apply": { "active": false },
+    });
+    config.rules.push(serde_json::from_value(rule).unwrap());
+    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    let fix = transitive_fix(&eval, &dep, &q, &found, None, now).unwrap();
+    assert_eq!(fix.new_version.as_deref(), Some("4.17.21"));
+    assert_eq!(fix.fixes, ["GHSA-old"]);
+    // `security.apply` can turn the fuller fix back on.
+    config.security.apply.active = Some(true);
+    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    let fix = transitive_fix(&eval, &dep, &q, &found, None, now).unwrap();
+    assert_eq!(fix.new_version.as_deref(), Some("4.18.0"));
+}
+
+#[test]
+fn a_transitive_fix_falls_back_to_a_release_past_the_wait() {
+    let mut config =
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
+    config.security.apply.wait_hours = Some(48);
+    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    let (dep, found) = partly_fixed_by_a_patch();
+    let q = advisory_query(&dep).unwrap();
+    let now = chrono::Utc::now();
+    let evaluate = |patch: i64, minor: i64| {
+        let version = |v: &str, ago: i64| patchula_datasource::Version {
+            version: v.into(),
+            published_at: patchula_datasource::Published::from_datetime(
+                now - chrono::Duration::hours(ago),
+            ),
+            digest: None,
+            deprecated: false,
+            yanked: false,
+            prerelease: false,
+            unchecked: false,
+            pending: false,
+        };
+        let catalog = patchula_datasource::Catalog {
+            versions: vec![version("4.17.21", patch), version("4.18.0", minor)],
+            ..Default::default()
+        };
+        eval.transitive_fix(&dep, (&q, &found), Some(&catalog), now)
+            .unwrap()
+    };
+    // The fuller fix is still waiting: the partial one goes ahead.
+    let partial = evaluate(400, 24);
+    assert_eq!(partial.updates[0].new_version.as_deref(), Some("4.17.21"));
+    assert_eq!(partial.updates[0].fixes, ["GHSA-old"]);
+    assert_eq!(partial.held_back.len(), 0);
+    let full = evaluate(400, 96);
+    assert_eq!(full.updates[0].new_version.as_deref(), Some("4.18.0"));
+    // With neither ready, the fuller fix is the one reported as held.
+    let held = evaluate(30, 24);
+    assert_eq!(held.updates, []);
+    assert_eq!(held.held_back.len(), 1);
+    assert_eq!(held.held_back[0].version, "4.18.0");
+}
+
 #[test]
 fn a_transitive_fix_inside_a_committed_cooldown_still_waits_for_security_apply() {
     let mut config =
