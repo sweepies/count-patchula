@@ -160,6 +160,7 @@ words!(
     Major => "major",
     Minor => "minor",
     Patch => "patch",
+    Lockfile => "lockfile",
     Pin => "pin",
     Digest => "digest",
 });
@@ -414,12 +415,16 @@ mod tests {
                 Update::Major,
                 Update::Minor,
                 Update::Patch,
+                Update::Lockfile,
                 Update::Pin,
                 Update::Digest
             ]
         );
         assert!(Update::Major < Update::Minor && Update::Pin < Update::Digest);
-        assert_eq!(Update::WORDS, ["major", "minor", "patch", "pin", "digest"]);
+        assert_eq!(
+            Update::WORDS,
+            ["major", "minor", "patch", "lockfile", "pin", "digest"]
+        );
     }
 
     #[test]

@@ -60,7 +60,7 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
     assert!(!actions.claims(&config, "actions.lock", ".forgejo/workflows", &paths));
     let jobs = refresh_jobs(&config, &[ACTIONS_LOCK.to_owned()].into());
     assert_eq!(
-        jobs.into_iter().collect::<Vec<_>>(),
+        jobs.into_keys().collect::<Vec<_>>(),
         [Job {
             ecosystem: Ecosystem::Actions,
             directory: ".github/workflows".into(),
@@ -171,7 +171,7 @@ fn mise_maintenance_claims_environment_lockfiles() {
             "mise.ci.local.lock",
         ]),
     );
-    let mut found: Vec<_> = jobs.iter().map(Job::mise_lock).collect();
+    let mut found: Vec<_> = jobs.keys().map(Job::mise_lock).collect();
     found.sort_unstable();
     assert_eq!(found, [".config/mise.lock", "mise.ci.lock", "mise.lock"]);
 }

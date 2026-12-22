@@ -429,7 +429,7 @@ pub fn apply(
     let mut warnings = BTreeMap::<ToolingRule, ToolingWarning>::new();
     for plan in plans.iter_mut() {
         let mut callouts = Vec::new();
-        if crate::pull_requests::merge_requested(plan, &config.defaults) {
+        if crate::pull_requests::merge_requested(plan) {
             let files: Vec<&str> = plan
                 .action()
                 .files

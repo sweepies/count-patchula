@@ -1838,7 +1838,7 @@ pub async fn restore_inventory(
         .filter(|p| p.action().status == BranchStatus::Planned)
     {
         let result = if plan.retry() {
-            Err("checkbox-recheck")
+            Err("rebuild-requested")
         } else if let Some(receipt) = receipts.closed.get(&plan.action().branch) {
             restore_closed(
                 receipt,
@@ -2108,7 +2108,14 @@ fn restore_write(
     }
     if receipt.base != plan.action().base_commit
         // The new base may have changed a file only a fixup changes.
-        && (config.prs.rebase != Rebase::Conflicts || plan.has_lock_jobs() || fixup)
+        && (config.prs.rebase != Rebase::Conflicts
+            || fixup
+            // A refresh names no release, so running it again would move a PR
+            // whose lockfiles the new base left alone.
+            || plan.has_lock_jobs()
+                && !plan
+                    .upkeep()
+                    .is_some_and(|upkeep| upkeep.at_base(&receipt.files)))
     {
         return Err("base-changed");
     }
@@ -2161,7 +2168,7 @@ pub async fn save_receipts(
     // A plan restored from its closed receipt this run was held before
     // admission, so the lifecycle names no suppressor for it: the receipt
     // the restore just verified carries over.
-    let stored = cache.state::<Receipts>(&scope).await?.unwrap_or_default();
+    let mut stored = cache.state::<Receipts>(&scope).await?.unwrap_or_default();
     let refs = inventory.by_name();
     let mut receipts = Receipts::default();
     for plan in plans {
@@ -2206,6 +2213,15 @@ pub async fn save_receipts(
                     pr: json!({"node_id":pr.pr.node_id,"body":pr.pr.body}),
                 },
             );
+        }
+        // A refused refresh leaves its PR as the last one wrote it.
+        if plan.is_maintenance()
+            && plan.refusal().is_some()
+            && let Some(receipt) = stored.writes.remove(&plan.action().branch)
+        {
+            receipts
+                .writes
+                .insert(plan.action().branch.clone(), receipt);
         }
         // A body with a retryable release-notes failure is not settled:
         // without a receipt the next run renders it, and fetches, again.

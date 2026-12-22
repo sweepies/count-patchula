@@ -2190,8 +2190,8 @@ impl patchula_process::Executor for ActionsTools {
 }
 
 /// [`ActionsTools`] with aube, which leaves `lock` as the regenerated
-/// `package-lock.json`.
-struct NodeTools(ActionsTools);
+/// `package-lock.json`, and counts its runs.
+struct NodeTools(ActionsTools, Arc<std::sync::atomic::AtomicUsize>);
 impl patchula_process::Executor for NodeTools {
     fn run(
         &self,
@@ -2206,6 +2206,7 @@ impl patchula_process::Executor for NodeTools {
         if let Some(i) = spec.args.iter().position(|s| s == "-C")
             && spec.args.iter().any(|s| s == "aube")
         {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let root = std::path::Path::new(&spec.args[i + 1]);
             std::fs::write(root.join("package-lock.json"), &self.0.lock).unwrap();
             return Box::pin(std::future::ready(Ok(Vec::new())));
@@ -2214,75 +2215,129 @@ impl patchula_process::Executor for NodeTools {
     }
 }
 
-/// The maintenance branch of a run whose refresh moves the lockfile-only
-/// `fixture` from `before` to `after`, at 01:00 UTC on Monday 2026-10-12.
-/// `fixture` 1.0.0 is years old and 2.0.0 was published at `published`;
-/// without one the registry is down.
+/// A repository whose lockfile refresh moves the lockfile-only `fixture`.
+struct Refreshed {
+    fake: Arc<Sandbox>,
+    engine: Engine,
+    /// How often aube ran.
+    runs: Arc<std::sync::atomic::AtomicUsize>,
+    _temp: tempfile::TempDir,
+}
+impl Refreshed {
+    /// `fixture` moves from `before` to `after`. 1.0.0 is years old and 2.0.0
+    /// was published at `published`; without one the registry is down.
+    async fn new(before: &str, after: &str, published: Option<&str>) -> Self {
+        let lock = |version: &str| {
+            json!({"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/fixture":{
+                "version":version,
+                "resolved":format!("https://registry.npmjs.org/fixture/-/fixture-{version}.tgz")}}})
+            .to_string()
+        };
+        let files = BTreeMap::from([
+            (
+                "patchula.pkl".into(),
+                "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\n".into(),
+            ),
+            ("package.json".into(), "{\"name\":\"app\"}\n".into()),
+            ("package-lock.json".into(), lock(before)),
+        ]);
+        let fake = sandbox(files.clone(), None, vec![]);
+        fake.github
+            .seed_files("main", &"b".repeat(40), &files, vec![]);
+        match published {
+            Some(at) => {
+                *fake.catalog.lock().unwrap() = json!({
+                    "dist-tags":{"latest":"2.0.0"},
+                    "versions":{"1.0.0":{},"2.0.0":{}},
+                    "time":{"1.0.0":"2020-01-01T00:00:00Z","2.0.0":at}})
+            }
+            None => fake
+                .fail_lookup
+                .store(true, std::sync::atomic::Ordering::Relaxed),
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools = ActionsTools {
+            files,
+            lock: lock(after),
+            stdout: String::new(),
+        };
+        let runner =
+            patchula_tools::Runner::new(temp.path().join("worktrees"), "offline-installation")
+                .with_executor(Arc::new(NodeTools(tools, runs.clone())));
+        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+        let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
+            .unwrap()
+            .with_versions_host(false)
+            .with_lockfile_runner(runner);
+        Self {
+            fake,
+            engine,
+            runs,
+            _temp: temp,
+        }
+    }
+    /// The refresh's branch after a run at `now`.
+    async fn run(&self, now: &str) -> Option<patchula_report::BranchAction> {
+        let options = Options {
+            repositories: vec!["demo/sandbox".into()],
+            ..Default::default()
+        };
+        let now = now.parse().unwrap();
+        let report = self
+            .engine
+            .run_at(options, false, false, now)
+            .await
+            .unwrap();
+        let branches = report.actions.unwrap().branches;
+        branches
+            .into_iter()
+            .find(|b| b.branch.contains("lock-file-maintenance"))
+    }
+    fn runs(&self) -> usize {
+        self.runs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The refresh's branch after one run at 01:00 UTC on 2026-10-12.
 async fn refresh_fixture(
     fakes: &mut Vec<Arc<Sandbox>>,
     before: &str,
     after: &str,
     published: Option<&str>,
 ) -> patchula_report::BranchAction {
-    let lock = |version: &str| {
-        json!({"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/fixture":{
-            "version":version,
-            "resolved":format!("https://registry.npmjs.org/fixture/-/fixture-{version}.tgz")}}})
-        .to_string()
-    };
-    let files = BTreeMap::from([
-        (
-            "patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nmanagers = new Listing { \"npm\" }\n".into(),
-        ),
-        ("package.json".into(), "{\"name\":\"app\"}\n".into()),
-        ("package-lock.json".into(), lock(before)),
-    ]);
-    let fake = sandbox(files.clone(), None, vec![]);
-    fakes.push(fake.clone());
-    fake.github
-        .seed_files("main", &"b".repeat(40), &files, vec![]);
-    match published {
-        Some(at) => {
-            *fake.catalog.lock().unwrap() = json!({
-                "dist-tags":{"latest":"2.0.0"},
-                "versions":{"1.0.0":{},"2.0.0":{}},
-                "time":{"1.0.0":"2020-01-01T00:00:00Z","2.0.0":at}})
-        }
-        None => fake
-            .fail_lookup
-            .store(true, std::sync::atomic::Ordering::Relaxed),
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let runner = patchula_tools::Runner::new(temp.path().join("worktrees"), "offline-installation")
-        .with_executor(Arc::new(NodeTools(ActionsTools {
-            files,
-            lock: lock(after),
-            stdout: String::new(),
-        })));
-    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
-        .unwrap()
-        .with_versions_host(false)
-        .with_lockfile_runner(runner);
-    let report = engine
-        .run_at(
-            Options {
-                repositories: vec!["demo/sandbox".into()],
-                ..Default::default()
-            },
-            false,
-            false,
-            "2026-10-12T01:00:00Z".parse().unwrap(),
-        )
-        .await
-        .unwrap();
-    let branches = report.actions.unwrap().branches;
-    branches
-        .iter()
-        .find(|b| b.branch.contains("lock-file-maintenance"))
-        .unwrap_or_else(|| panic!("no maintenance plan: {branches:?}"))
-        .clone()
+    let refreshed = Refreshed::new(before, after, published).await;
+    fakes.push(refreshed.fake.clone());
+    refreshed.run("2026-10-12T01:00:00Z").await.unwrap()
+}
+
+/// The lockfiles are refreshed once a day. Until the next day, the open PR is
+/// kept from its receipt, even once the base moves, unless its lockfile did.
+#[tokio::test(start_paused = true)]
+async fn an_open_lockfile_refresh_is_kept_until_the_next_day() {
+    let old = Some("2026-10-01T00:00:00Z");
+    let refreshed = Refreshed::new("1.0.0", "2.0.0", old).await;
+    let created = refreshed.run("2026-10-12T01:00:00Z").await.unwrap();
+    assert_eq!(created.status, BranchStatus::Created, "{created:?}");
+    assert_eq!(refreshed.runs(), 1);
+
+    let kept = refreshed.run("2026-10-12T02:00:00Z").await.unwrap();
+    assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
+    refreshed.fake.state().repo_mut().move_base(&"c".repeat(40));
+    let kept = refreshed.run("2026-10-12T03:00:00Z").await.unwrap();
+    assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
+    assert_eq!(kept.commit, created.commit);
+    assert_eq!(refreshed.runs(), 1);
+
+    let next = refreshed.run("2026-10-13T01:00:00Z").await.unwrap();
+    assert_eq!(refreshed.runs(), 2, "{next:?}");
+
+    // A closed PR is not opened again the same day, and its branch goes.
+    refreshed.fake.state().repo_mut().prs.get_mut(&1).unwrap()["state"] = json!("closed");
+    let closed = refreshed.run("2026-10-13T02:00:00Z").await.unwrap();
+    assert_eq!(closed.status, BranchStatus::Deleted, "{closed:?}");
+    assert_eq!(refreshed.runs(), 2);
+    check_transcript();
 }
 
 /// A lockfile refresh is held while a release it newly locks is inside the
@@ -2455,7 +2510,7 @@ async fn actions_lock_maintenance_commits_only_the_lock() {
     let files = BTreeMap::from([
         (
             "patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\nlockfiles { refresh = true }\nmanagers = new Listing { \"github-actions\" }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\nmanagers = new Listing { \"github-actions\" }\n".into(),
         ),
         (
             ".github/workflows/ci.yml".into(),
@@ -2519,7 +2574,6 @@ async fn actions_lock_maintenance_commits_only_the_lock() {
         .unwrap()
         .with_versions_host(false)
         .with_lockfile_runner(runner);
-    // Monday inside the default maintenance window keeps the plan unheld.
     let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
@@ -3289,7 +3343,6 @@ async fn an_unnameable_maintenance_branch_fails_only_its_repository() {
         .unwrap()
         .with_versions_host(false);
     let mut config = checkbox_config();
-    config.lockfiles.refresh = true;
     config.prs.branch = format!("{}/", "a".repeat(224));
     let report = engine
         .run_at(
@@ -3407,7 +3460,7 @@ async fn a_dashboard_write_failure_fails_the_repository() {
     check_transcript();
 }
 
-/// Lockfile maintenance plans its own branch in its window; without a disk
+/// Lockfile maintenance plans its own branch; without a disk
 /// cache or an injected runner the generation failure is a branch error
 /// that stops publication.
 #[tokio::test(start_paused = true)]
@@ -3417,9 +3470,7 @@ async fn lockfile_maintenance_plans_and_a_missing_runner_fails_the_branch() {
     let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
         .unwrap()
         .with_versions_host(false);
-    let mut config = checkbox_config();
-    config.lockfiles.refresh = true;
-    // Monday inside the default maintenance window keeps the plan unheld.
+    let config = checkbox_config();
     let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
@@ -5035,6 +5086,11 @@ impl ThreeRepos {
         });
         let files = |lock: Option<(&str, &str)>| {
             let mut files = base_files();
+            // A refresh takes bun's serial lock after the update's run, and
+            // waiting for a file lock stops the paused clock.
+            files.get_mut("patchula.pkl").unwrap().push_str(
+                "rules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n",
+            );
             if let Some((directory, leaf)) = lock {
                 let manifest = files.remove("package.json").unwrap();
                 files.insert(format!("{directory}/package.json"), manifest);

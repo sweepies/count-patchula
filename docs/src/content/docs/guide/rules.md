@@ -36,7 +36,7 @@ OR. An empty list means "any".
 | `dependencies` | names as written in the file |
 | `managers` | manager names, such as `npm` or `github-actions` |
 | `files` | paths in the repository |
-| `updates` | `major`, `minor`, `patch`, `digest` or `pin` |
+| `updates` | `major`, `minor`, `patch`, `lockfile`, `digest` or `pin` |
 | `sources` | sources, such as `npm` or `docker` |
 | `kinds` | dependency [kinds](/guide/managers/#kinds), such as `production`, `action` or `tool` |
 | `current` | the current version, through `semver:` or `regex:` |
@@ -50,9 +50,9 @@ versioning, so npm and Cargo ranges keep their own meanings, and a versioning
 scheme without ranges, such as loose tags, rejects the filter. Manager, source,
 update and kind values are closed lists, so a typo is an error.
 
-Both adding a version pin and adding a digest count as `pin`. Refreshing a
-lockfile is not an update type; it is configured under
-[`lockfiles`](/guide/lockfile-maintenance/).
+Both adding a version pin and adding a digest count as `pin`. `lockfile` is the
+daily refresh of the lockfiles, which
+[only some selectors match](/guide/lockfile-maintenance/#which-rules-apply).
 
 ## What a rule can change
 
@@ -67,7 +67,7 @@ lockfile is not an update type; it is configured under
 | `labels`, `commitPrefix` | PR labels and commit message prefix |
 | `releaseNotes`, `bodyNotes` | release notes in the PR body, and extra lines of your own |
 | `waitHours` | release-age wait in whole hours; `0` turns it off |
-| `windows` | when proposals may be created |
+| `windows` | when proposals may be created; without any, at any time, and `lockfile` updates once a day |
 | `permitted` | a version filter targets must match, such as `"semver:^24"`. It replaces the [default prerelease policy](/guide/lookup-policy/#prereleases), so matching prereleases qualify too. |
 
 Windows are five-field cron expressions in an IANA timezone; weekdays count

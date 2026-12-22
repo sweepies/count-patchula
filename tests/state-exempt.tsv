@@ -16,9 +16,9 @@ changed-catalogs	which catalogs a pre-write re-read found changed — a fact; a 
 dashboard-age-permits	a granted permit is a fact, not a derivation
 dashboard-receipt	a stored receipt records what a write proved
 inventory-actor	a remembered viewer.login; a wrong entry costs one retry
+last-refresh	when the lockfiles were last refreshed, and whether they were current — a fact
 last-run	when the run last ran — a fact
 lookup-hint	a hint only names what to prefetch; a stale one costs a wasted read
-maintenance-success	when lockfile maintenance last completed — a fact
 mise-ls-remote	refetched inside the one-hour freshness window
 nix-prefetch	refetched inside the one-hour freshness window
 osv-listing	refetched within the advisory freshness window (`http.advisoryFreshnessSecs`, default 3600 s; the window bounds how long a listing derived by an older build is served)

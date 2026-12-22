@@ -5,7 +5,7 @@ description: "How the Count regenerates lockfiles with each ecosystem's real too
 When a manifest changes, the Count regenerates its supported committed
 lockfiles and publishes the changes together. If a required tool fails,
 the branch stays unpublished. See [lockfile failures](/troubleshooting/lockfiles/) for
-tool errors and unsupported formats and [maintenance](/guide/lockfile-maintenance/) for refreshes
+tool errors and unsupported formats and [lockfile updates](/guide/lockfile-maintenance/) for refreshes
 without a manifest edit.
 
 ## Tools by lockfile
@@ -153,6 +153,6 @@ tool unpinned, the runner uses the version in
 
 ## Running the tools
 
-[Registry credentials](/guide/private-registries/#private-registries-in-lockfile-tools) · [Refused updates](/troubleshooting/lockfiles/#what-is-refused) · [Lockfile maintenance](/guide/lockfile-maintenance/)
+[Registry credentials](/guide/private-registries/#private-registries-in-lockfile-tools) · [Refused updates](/troubleshooting/lockfiles/#what-is-refused) · [Lockfile updates](/guide/lockfile-maintenance/)
 
 [Tool store](/internals/tools/#the-tool-store) · [Isolation](/internals/tools/#isolation) · [uv and Bundler](/internals/tools/#uv-and-bundler-run-no-repository-or-package-code) · [Process limits](/internals/tools/#process-lifetime-and-output) · [Tool caches](/internals/tools/#tool-caches)

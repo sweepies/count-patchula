@@ -207,6 +207,14 @@ The Count never bumps `_commit` on its own either, since the next `copier update
 
 See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 
+### Lockfiles are refreshed daily {#lockfile-updates}
+
+- **Renovate:** `lockFileMaintenance` is off by default, weekly when on, and has its own settings
+- **The Count:** a refresh is the `lockfile` update type: on by default, once a day or in your windows, and configured by rules like any other update
+- **Why:** Without it, packages only a lockfile names never move until a security fix or a direct update pulls them along
+
+See [lockfile updates](/guide/lockfile-maintenance/).
+
 ### The wait binds what a lockfile refresh locks {#lockfile-refresh-wait}
 
 - **Renovate:** `minimumReleaseAge` cannot check what `lockFileMaintenance` locks; the package manager enforces its own setting, or nothing does

@@ -2378,8 +2378,8 @@ fn a_rule_error_is_the_wait_error_never_a_wait_of_zero() {
     assert!(eval.lockfile_wait_hours([&dep]).is_err());
     assert!(eval.routine_wait_hours(&dep, Update::Minor).is_err());
     assert!(eval.security_wait_hours(&dep, Update::Minor).is_err());
-    // With no dependency to give one, maintenance waits the default.
-    assert_eq!(eval.lockfile_wait_hours([]), Ok(24));
+    // With no dependency there is none to give.
+    assert_eq!(eval.lockfile_wait_hours([]), Ok(None));
 }
 
 /// The versions `permitted` lets through for `dep` on `releases`, sorted,

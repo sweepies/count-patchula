@@ -150,7 +150,6 @@ prs {
   batchMerge = false     // let the batch PR auto-merge
 }
 lockfiles {
-  refresh = true         // weekly lockfile maintenance PR
   npmEngine = "aube"     // or "npm" for package-lock.json
 }
 ```
@@ -161,7 +160,8 @@ Limits are positive integers or `null`. Zero is rejected, because zero meaning
 :::
 
 See [branches and PRs](/guide/pull-requests/),
-[batching](/guide/batch/) and [lockfiles](/guide/lockfiles/).
+[batching](/guide/batch/), [lockfiles](/guide/lockfiles/) and the daily
+[lockfile update](/guide/lockfile-maintenance/).
 
 ## Choosing files and managers
 

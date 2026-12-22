@@ -737,25 +737,58 @@ impl Evaluator {
     }
     /// The release-age wait lockfile maintenance holds the releases it newly
     /// locks to: the strictest effective wait the rules give `deps`, the
-    /// repository's dependencies in the lock's ecosystem, over every update
-    /// class, or the default wait when they give none. A rule error is the
-    /// error, named for its dependency, never a wait of 0.
+    /// repository's dependencies in the lock's ecosystem, for a `lockfile`
+    /// update, or `None` when none gives one. A rule error is the error,
+    /// named for its dependency, never a wait of 0.
     pub fn lockfile_wait_hours<'d>(
         &self,
         deps: impl IntoIterator<Item = &'d Dependency>,
-    ) -> Result<u32> {
+    ) -> Result<Option<u32>> {
         let mut strictest = None;
         for dep in deps {
-            for kind in Update::ALL.iter().copied() {
-                let effective = self
-                    .effective(dep, kind)
-                    .map_err(|error| format!("{}: {error}", dep.name))?;
-                if effective.policy.active {
-                    strictest = strictest.max(Some(effective.policy.wait_hours));
-                }
+            let effective = self
+                .effective(dep, Update::Lockfile)
+                .map_err(|error| format!("{}: {error}", dep.name))?;
+            if effective.policy.active {
+                strictest = strictest.max(Some(effective.policy.wait_hours));
             }
         }
-        Ok(strictest.unwrap_or(self.config().defaults.wait_hours))
+        Ok(strictest)
+    }
+    /// The policy a lockfile refresh follows: the defaults, then each rule
+    /// that takes `lockfile` updates and whose managers and files `selects`
+    /// the lockfile. A refresh names no package, so a rule that selects
+    /// packages never applies to it.
+    pub fn lockfile_policy(&self, selects: impl Fn(&patchula_config::Selector) -> bool) -> Policy {
+        let mut effective = Effective {
+            policy: self.config.defaults.clone(),
+            digest: false,
+            permitted: None,
+            floor: None,
+        };
+        for rule in &self.config.rules {
+            let patchula_config::Selector {
+                packages,
+                dependencies,
+                managers: _,
+                files: _,
+                updates,
+                sources,
+                kinds,
+                current,
+            } = &rule.select;
+            if packages.is_empty()
+                && dependencies.is_empty()
+                && sources.is_empty()
+                && kinds.is_empty()
+                && current.is_none()
+                && any(updates, Update::Lockfile)
+                && selects(&rule.select)
+            {
+                effective.apply(&rule.apply);
+            }
+        }
+        effective.policy
     }
     /// The wait a rebuilt routine Cargo job holds the crates it newly locks
     /// to: the effective wait the rules give `dep` for the update's own

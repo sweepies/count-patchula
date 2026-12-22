@@ -144,8 +144,5 @@ pub struct Warnings {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Lockfiles {
-    pub refresh: bool,
-    pub wait_hours: u32,
-    pub group: String,
     pub npm_engine: NpmEngine,
 }

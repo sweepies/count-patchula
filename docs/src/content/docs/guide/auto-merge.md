@@ -59,7 +59,7 @@ holds:
   while any file the Count reads failed to read or parse, or any source's
   lookups are all uncertain, since a missing member can't be ruled out. The
   batch PR waits on everything its items depend on, so one holding a group
-  PR's update waits as that group PR would. Lockfile maintenance
+  PR's update waits as that group PR would. A lockfile update
   waits only on files that failed to parse. An unrelated private registry
   failing elsewhere holds nothing.
 - The PR is open, not a draft, and GitHub reports it mergeable with state

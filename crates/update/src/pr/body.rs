@@ -77,8 +77,7 @@ const FOOTER: &str = concat!(
     "/assets/logo/bat.svg\" width=\"52\" alt=\"Count Patchula\"></a>\n<strong><a href=\"https://count-patchula.sweepy.dev\">Count Patchula</a></strong> opened this PR<br>\n<sub>The Count keeps watch over this repo. He works for free, but if you find him helpful, <a href=\"https://github.com/sponsors/sweepies\">consider supporting his development</a>.</sub><br clear=\"left\">\n</p>\n"
 );
 /// What one run's pull request bodies share: the re-check timing, the
-/// server to advertise, the branch age permits and the maintenance group
-/// name the maintenance body prints.
+/// server to advertise and the branch age permits.
 pub(crate) struct Bodies<'a> {
     /// When a ticked re-check box takes effect, as the body words it.
     pub recheck: Recheck,
@@ -86,8 +85,6 @@ pub(crate) struct Bodies<'a> {
     pub server: Option<&'a str>,
     /// The release-age permits each branch carries, by branch.
     pub branch_permits: &'a BTreeMap<String, BTreeSet<String>>,
-    /// The mise group name a maintenance body names.
-    pub maintenance_group: &'a str,
 }
 /// One row of the update table: the changes that move one package from one
 /// version to the same target, whichever files they sit in.
@@ -268,10 +265,9 @@ impl Bodies<'_> {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&format!(
-                "Scheduled {} using the repository's mise tool versions.\n",
-                safe(self.maintenance_group)
-            ));
+            text.push_str(
+                "The Count refreshed these lockfiles within the ranges their manifests declare.\n",
+            );
             // The lists take what `TABLE_CAP` leaves after the text so far.
             let mut lists = crate::body::Body::new(TABLE_CAP, text.len());
             for file in &plan.action().files {

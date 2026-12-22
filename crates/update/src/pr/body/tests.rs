@@ -23,7 +23,6 @@ fn bodies<'a>(permits: &'a BTreeMap<String, BTreeSet<String>>) -> Bodies<'a> {
         recheck: Recheck::NextRun,
         server: None,
         branch_permits: permits,
-        maintenance_group: "maintenance",
     }
 }
 /// A REST pull request carrying `text` as its body.

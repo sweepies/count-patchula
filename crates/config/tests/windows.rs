@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use patchula_config::{Window, due, load};
+use patchula_config::{Window, due};
 
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
@@ -99,42 +99,4 @@ fn a_window_with_an_unknown_zone_is_never_due() {
         Some(at("2026-10-22T02:00:00Z")),
         at("2026-10-22T03:00:30Z")
     ));
-}
-
-fn fixture(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("patchula.pkl");
-    std::fs::write(&path, format!("amends \"PatchulaConfig.pkl\"\n{body}\n")).unwrap();
-    (directory, path)
-}
-
-#[test]
-fn maintenance_defaults_to_monday_overnight_utc() {
-    let (_directory, path) = fixture("");
-    let windows = load(&path).unwrap().maintenance_windows();
-    assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0].cron, ["* 0-3 * * 1"]);
-    assert_eq!(windows[0].zone, "UTC");
-    // 2026-10-19 is a Monday; the window covers 00:00 to 03:59 UTC.
-    assert!(due(
-        &windows,
-        Some(at("2026-10-19T01:00:00Z")),
-        at("2026-10-19T02:00:00Z")
-    ));
-    assert!(!due(
-        &windows,
-        Some(at("2026-10-19T04:00:00Z")),
-        at("2026-10-19T05:00:00Z")
-    ));
-}
-
-#[test]
-fn configured_windows_replace_the_maintenance_default() {
-    let (_directory, path) = fixture(
-        "defaults { windows = new Listing { new { cron = new Listing { \"0 2 * * *\" } zone = \"Europe/London\" } } }",
-    );
-    let windows = load(&path).unwrap().maintenance_windows();
-    assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0].cron, ["0 2 * * *"]);
-    assert_eq!(windows[0].zone, "Europe/London");
 }

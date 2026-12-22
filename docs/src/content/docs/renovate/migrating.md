@@ -58,7 +58,7 @@ differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
 | `branchPrefix` | `prs { branch }` |
 | `rebaseWhen` | `prs { rebase = "conflicts" \| "behind" }` |
 | `dependencyDashboard` | `prs { dashboard = false }` turns off the dashboard, which is on by default |
-| `lockFileMaintenance` | `lockfiles { refresh = true }` |
+| `lockFileMaintenance` | on by default as the [`lockfile` update type](/guide/lockfile-maintenance/) |
 | `postUpdateOptions: ["gomodTidy"]` | nothing: the Count [always tidies](/ecosystems/go/#gosum) |
 | `customManagers` (regex) | `extractors` |
 | `regexManagers` capture `depName` | capture `dependency` |

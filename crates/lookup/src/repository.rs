@@ -103,10 +103,10 @@ const TRACKS: [(bool, &[Update]); 2] = [
     (false, &[Update::Minor, Update::Patch, Update::Digest]),
 ];
 
-/// The kinds on `kind`'s branch. Pins never group.
+/// The kinds on `kind`'s branch. Pins and lockfile refreshes never group.
 fn track(kind: Update) -> Option<&'static [Update]> {
     let major = match kind {
-        Update::Pin => return None,
+        Update::Pin | Update::Lockfile => return None,
         kind => kind == Update::Major,
     };
     TRACKS

@@ -297,7 +297,7 @@ fn plan_badges(plan: &Plan) -> String {
         return "<kbd>batch</kbd>".into();
     }
     if plan.is_maintenance() {
-        return "<kbd>maintenance</kbd>".into();
+        return "<kbd>lockfile</kbd>".into();
     }
     let mut badges: Vec<String> = plan
         .changes()

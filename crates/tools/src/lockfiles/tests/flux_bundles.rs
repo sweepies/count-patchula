@@ -134,7 +134,7 @@ async fn a_bundle_its_release_does_not_reproduce_is_refused() {
     );
     let (p, executor) = regenerate(edited).await;
     assert!(
-        p.held(&Hold::Blocked(format!(
+        p.held(&Hold::Refused(format!(
             "{PATH}: `flux install --export` at v2.9.5 does not reproduce it, so it was \
              generated with options its header does not record or edited since; \
              regenerate it by hand"

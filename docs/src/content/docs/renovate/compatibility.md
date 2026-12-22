@@ -175,7 +175,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | rebase/retry checkbox in the PR body | the re-check box; a [rebasing banner](/guide/pull-requests/#the-rebasing-banner) shows while it runs, and while lockfiles are regenerated, much like Dependabot's "Dependabot is rebasing this PR" |
 | `automerge` | `merge`: native auto-merge, or a checked fallback on a later run, with [tooling warnings](/guide/auto-merge/#tooling-warnings) when CI, required checks or delivery are missing |
 | `dependencyDashboard`, dashboard approval | `dashboard`; a held-back update can be created from it |
-| `lockFileMaintenance` | `lockfiles { refresh }` |
+| `lockFileMaintenance` | the [`lockfile` update type](/guide/lockfile-maintenance/), on by default |
 | `fetchChangeLogs` | `releaseNotes`; Helm charts also show their own `artifacthub.io/changes`, which Renovate does not read |
 | `customManagers` (regex) | `extractors` |
 | `currentDigest` capture | [`digest` capture](/guide/extractors/#digests): an image's content digest, or the commit of a GitHub or forge tag |

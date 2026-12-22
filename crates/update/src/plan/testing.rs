@@ -97,7 +97,7 @@ impl Draft {
     }
     /// A lockfile-maintenance plan.
     pub fn maintenance(mut self) -> Self {
-        self.plan.kind = Kind::Maintenance;
+        self.plan.kind = Kind::Maintenance(Default::default());
         self
     }
     /// The batch PR, carrying `items`.
