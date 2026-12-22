@@ -47,7 +47,10 @@ of its own. The report, dashboard and TUI show these packages as
 
 For [lockfile-only fixes](/guide/lockfiles/#lockfile-only-packages) the
 Count chooses the lowest non-breaking version that fixes the most advisories,
-skipping releases the registry marks yanked or deprecated.
+skipping releases the registry marks yanked or deprecated. It also skips
+update types your rules turn off and releases still inside a wait set in
+`security.apply`, so a PR may fix only some of the advisories until the
+fuller fix is allowed.
 If a dependent's range excludes it or only a breaking release fixes the
 issue, update the dependent first. Other transitive updates arrive through
 a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).

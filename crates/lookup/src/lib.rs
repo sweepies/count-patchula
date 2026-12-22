@@ -773,12 +773,12 @@ impl Evaluator {
     }
     /// A lockfile-only package's one update: the lowest release, neither
     /// yanked nor deprecated, that fixes the most of its advisories without
-    /// a breaking change, under
-    /// `security.apply`. Only locks whose tool moves one package to an exact
-    /// version and re-checks its dependents' ranges propose one: Cargo's
-    /// and npm's `package-lock.json`. A dated target still inside `security.apply`'s wait is
-    /// held back, as the direct path holds its targets, rather than proposed
-    /// so Cargo refuses it every run.
+    /// a breaking change, among those `security.apply` leaves active and past
+    /// its wait. Only locks whose tool moves one package to an exact version
+    /// and re-checks its dependents' ranges propose one: Cargo's and npm's
+    /// `package-lock.json`. When every fix is still inside the wait, the best
+    /// one is held back, as the direct path holds its targets, rather than
+    /// proposed so Cargo refuses it every run.
     pub fn transitive_fix(
         &self,
         dep: &Dependency,
@@ -794,83 +794,72 @@ impl Evaluator {
         let Ok(current) = scheme.parse(&dep.current) else {
             return Ok(Evaluation::default());
         };
+        // The lock can only move within what the dependents already allow, so
+        // a major release is never a candidate.
+        let mut policies = Vec::new();
+        for kind in [Update::Patch, Update::Minor] {
+            let effective = self.secured(self.effective(dep, kind)?);
+            if effective.policy.active {
+                policies.push((kind, effective));
+            }
+        }
         let fix_index = crate::advisories::Fixes::new(dep, query, found);
         let released = catalog
             .map(|catalog| catalog.versions.as_slice())
             .unwrap_or_default();
-        let withdrawn = |v: &str| {
-            released
-                .iter()
-                .any(|r| r.version == v && (r.yanked || r.deprecated))
-        };
-        // The advisories' fixed-in versions, and the catalog's stable
-        // releases above the current one: a fixed-in release the registry
+        let release = |v: &str| released.iter().find(|r| r.version == v);
+        // The catalog's stable releases above the current one, and the
+        // advisories' fixed-in versions: a fixed-in release the registry
         // withdrew gives way to the next release that fixes as much.
-        let fixed = found
+        let mut candidates: Vec<_> = released
             .iter()
-            .filter_map(|a| crate::advisories::fixed_in(a, query, scheme, &current))
-            .filter_map(|v| Some((scheme.parse(&v).ok()?, v)))
-            .filter(|(_, v)| !withdrawn(v))
+            // An unchecked release's flags and date are unknown.
+            .filter(|r| !r.yanked && !r.deprecated && !r.unchecked)
+            .filter_map(|r| {
+                let parsed = scheme.parse(&r.version).ok()?;
+                (!prerelease(&parsed, r)).then(|| (parsed, r.version.clone(), Some(r)))
+            })
+            .filter(|(parsed, ..)| scheme.order(parsed, &current) == Ordering::Greater)
             .chain(
-                released
+                found
                     .iter()
-                    // An unchecked release's flags and date are unknown.
-                    .filter(|r| !r.yanked && !r.deprecated && !r.unchecked)
-                    .filter_map(|r| {
-                        let parsed = scheme.parse(&r.version).ok()?;
-                        (!prerelease(&parsed, r)).then(|| (parsed, r.version.clone()))
+                    .filter_map(|a| crate::advisories::fixed_in(a, query, scheme, &current))
+                    .filter_map(|v| {
+                        let release = release(&v);
+                        Some((scheme.parse(&v).ok()?, v, release))
                     })
-                    .filter(|(parsed, _)| scheme.order(parsed, &current) == Ordering::Greater),
+                    .filter(|(_, _, r)| !r.is_some_and(|r| r.yanked || r.deprecated)),
             )
-            // The lock can only move within what the dependents already allow.
-            .filter(|(parsed, _)| scheme.classify(&current, parsed) != Update::Major)
-            .map(|(parsed, v)| {
+            .filter_map(|(parsed, v, release)| {
+                let kind = scheme.classify(&current, &parsed);
+                let (_, effective) = policies.iter().find(|(update, _)| *update == kind)?;
                 let fixes = fix_index.of(&v);
-                (parsed, v, fixes)
+                (!fixes.is_empty()).then_some((parsed, v, release, kind, effective, fixes))
             })
-            .filter(|(_, _, fixes)| !fixes.is_empty())
-            .max_by(|a, b| {
-                a.2.len()
-                    .cmp(&b.2.len())
-                    .then_with(|| scheme.order(&b.0, &a.0))
-            })
-            .map(|(_, v, fixes)| (v, fixes));
-        let Some((target, fixes)) = fixed else {
-            return Ok(Evaluation::default());
-        };
-        let Ok(target_parsed) = scheme.parse(&target) else {
-            return Ok(Evaluation::default());
-        };
-        let kind = scheme.classify(&current, &target_parsed);
-        let effective = self.secured(self.effective(dep, kind)?);
-        if !effective.policy.active {
-            return Ok(Evaluation::default());
-        }
-        let released = catalog.and_then(|catalog| {
-            catalog
-                .versions
-                .iter()
-                .find(|version| version.version == target)
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.5.len()
+                .cmp(&a.5.len())
+                .then_with(|| scheme.order(&a.0, &b.0))
         });
-        if let Some(version) = released.filter(|version| version.pending) {
-            return Err(EvaluationError::NeedsDates(
-                [version.version.clone()].into(),
-            ));
-        }
-        // The fix answers to `security.apply`'s wait as a direct target does
-        // to its own, so the proposal and Cargo's `deny` agree instead of the
-        // branch failing each run until the fix ages.
-        let wait = effective.policy.wait_hours;
-        if wait > 0
-            && let Some(version) = released
-            && let Some(published) = version.published_at
-        {
-            let published = published.at();
-            let until = eligible_at(published, wait);
-            if until > now {
-                return Ok(Evaluation {
-                    updates: Vec::new(),
-                    held_back: vec![HeldBack {
+        // The best fix the wait holds, reported only when no other is ready.
+        let mut held = None;
+        for (_, target, release, kind, effective, fixes) in candidates {
+            if release.is_some_and(|version| version.pending) {
+                return Err(EvaluationError::NeedsDates([target].into()));
+            }
+            let published_at = release.and_then(|version| version.published_at);
+            // The fix answers to `security.apply`'s wait as a direct target
+            // does to its own, so the proposal and Cargo's `deny` agree
+            // instead of the branch failing each run until the fix ages.
+            let wait = effective.policy.wait_hours;
+            if wait > 0
+                && let Some(published) = published_at
+            {
+                let published = published.at();
+                let until = eligible_at(published, wait);
+                if until > now {
+                    held.get_or_insert_with(|| HeldBack {
                         version: target.clone(),
                         versions: vec![target],
                         update_type: kind,
@@ -878,22 +867,25 @@ impl Evaluator {
                         eligible_at: timestamp(until),
                         target_eligible_at: Some(timestamp(until)),
                         cooldown: None,
-                    }],
-                    ..Default::default()
-                });
+                    });
+                    continue;
+                }
             }
+            let mut update = self.proposal(None, Some(target), None, kind, &effective.policy);
+            update.fixes = fixes;
+            // The runner moves the transitive package by Cargo's own resolve:
+            // `allow` waives the check for every crate the resolve touches, so
+            // the fix is marked only when the catalog dates its target inside
+            // the repository's cooldown, like the direct-fix paths. A target
+            // the catalog cannot date is denied like any other release.
+            update.cooldown = inside_cooldown(dep, published_at, now);
+            return Ok(Evaluation {
+                updates: vec![update],
+                ..Default::default()
+            });
         }
-        let mut update = self.proposal(None, Some(target.clone()), None, kind, &effective.policy);
-        update.fixes = fixes;
-        // The runner moves the transitive package by Cargo's own resolve:
-        // `allow` waives the check for every crate the resolve touches, so
-        // the fix is marked only when the catalog dates its target inside
-        // the repository's cooldown, like the direct-fix paths. A target
-        // the catalog cannot date is denied like any other release.
-        update.cooldown =
-            inside_cooldown(dep, released.and_then(|version| version.published_at), now);
         Ok(Evaluation {
-            updates: vec![update],
+            held_back: held.into_iter().collect(),
             ..Default::default()
         })
     }
