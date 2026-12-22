@@ -2375,12 +2375,11 @@ fn broken_current_rule() -> (Evaluator, Dependency) {
 fn a_rule_error_is_the_wait_error_never_a_wait_of_zero() {
     let (eval, dep) = broken_current_rule();
     assert!(eval.catalog_wait_hours(&dep).is_err());
-    assert!(eval.lockfile_wait_hours(&[&dep]).is_err());
+    assert!(eval.lockfile_wait_hours([&dep]).is_err());
     assert!(eval.routine_wait_hours(&dep, Update::Minor).is_err());
     assert!(eval.security_wait_hours(&dep, Update::Minor).is_err());
-    // Lockfile maintenance's wait has no error from a dependency outside
-    // crates.io.
-    assert_eq!(eval.lockfile_wait_hours(&[&dependency("left-pad")]), Ok(0));
+    // With no dependency to give one, maintenance waits the default.
+    assert_eq!(eval.lockfile_wait_hours([]), Ok(24));
 }
 
 /// The versions `permitted` lets through for `dep` on `releases`, sorted,

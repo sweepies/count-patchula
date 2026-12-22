@@ -2630,7 +2630,7 @@ mod goldens {
         assert!(plan.is_maintenance());
         assert_eq!(
             plan.fingerprint(),
-            "eb29560cfd506ae2a6a4fbb388f8f588df8dfa1880c42dca52c929631f62c8cf"
+            "bc0e3393fd73e009c48b2be873b438fe5ea2faf43d0f46e5172e437ac7ec3ca1"
         );
         assert_eq!(plan.input_fingerprint(), plan.fingerprint());
         assert_eq!(
@@ -2639,7 +2639,7 @@ mod goldens {
         );
         assert_eq!(
             plan.update_key(),
-            "1b29c9397ff9e8b573deece99151aceb98160239f0fb6cf5e9811e1f42a1d3fa"
+            "d3c1c8b303ee1c578114178e5957276d7cb6de35a62cccb5bd34cb6fb97e05a6"
         );
     }
 

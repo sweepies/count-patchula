@@ -207,6 +207,14 @@ The Count never bumps `_commit` on its own either, since the next `copier update
 
 See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 
+### The wait binds what a lockfile refresh locks {#lockfile-refresh-wait}
+
+- **Renovate:** `minimumReleaseAge` cannot check what `lockFileMaintenance` locks; the package manager enforces its own setting, or nothing does
+- **The Count:** gives each package manager the wait, then dates every release the refreshed locks newly record and holds the PR while one is too new
+- **Why:** Most of what a refresh installs is transitive, so without this the wait would cover only the packages a manifest names
+
+See [the release-age wait of a refresh](/guide/lockfile-maintenance/#the-release-age-wait).
+
 ### The wait binds what Cargo locks {#cargo-transitive-wait}
 
 - **Renovate:** `minimumReleaseAge` checks only the dependency it updates; what the lockfile gains in the same run is not age-checked

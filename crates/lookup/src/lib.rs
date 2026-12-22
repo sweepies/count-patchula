@@ -735,29 +735,27 @@ impl Evaluator {
         }
         Ok(best.map(|(_, value)| value))
     }
-    /// The release-age wait a Cargo lockfile job holds crates it newly locks
-    /// to when no update names them — the crates a `--precise` update
-    /// resolves past, and everything lockfile maintenance re-resolves: the
-    /// strictest effective wait the rules give the repository's crates.io
-    /// dependencies, over every update class. A rule error is the error,
-    /// named for its dependency, never a wait of 0.
-    pub fn lockfile_wait_hours(&self, deps: &[&Dependency]) -> Result<u32> {
-        let mut strictest = 0;
-        for dep in deps
-            .iter()
-            .copied()
-            .filter(|dep| dep.source == Source::Crates)
-        {
+    /// The release-age wait lockfile maintenance holds the releases it newly
+    /// locks to: the strictest effective wait the rules give `deps`, the
+    /// repository's dependencies in the lock's ecosystem, over every update
+    /// class, or the default wait when they give none. A rule error is the
+    /// error, named for its dependency, never a wait of 0.
+    pub fn lockfile_wait_hours<'d>(
+        &self,
+        deps: impl IntoIterator<Item = &'d Dependency>,
+    ) -> Result<u32> {
+        let mut strictest = None;
+        for dep in deps {
             for kind in Update::ALL.iter().copied() {
                 let effective = self
                     .effective(dep, kind)
                     .map_err(|error| format!("{}: {error}", dep.name))?;
                 if effective.policy.active {
-                    strictest = strictest.max(effective.policy.wait_hours);
+                    strictest = strictest.max(Some(effective.policy.wait_hours));
                 }
             }
         }
-        Ok(strictest)
+        Ok(strictest.unwrap_or(self.config().defaults.wait_hours))
     }
     /// The wait a rebuilt routine Cargo job holds the crates it newly locks
     /// to: the effective wait the rules give `dep` for the update's own

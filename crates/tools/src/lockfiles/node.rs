@@ -169,9 +169,10 @@ impl Runner {
             directory,
             config,
             versions,
-            maintenance,
             public,
+            ..
         } = context;
+        let refresh = context.refresh(jobs);
         let cwd = root.join(directory);
         for leaf in ["package-lock.json", "npm-shrinkwrap.json"] {
             if cwd.join(leaf).is_file() && legacy_npm_lock(&cwd, leaf)? {
@@ -205,17 +206,13 @@ impl Runner {
             }
             refuse_code_sources(engine, root, baseline, directory, leaf)?;
             match engine {
-                Engine::Bun => {
-                    self.bun(driver, &cwd, versions, maintenance, public)
-                        .await?
-                }
+                Engine::Bun => self.bun(driver, &cwd, versions, refresh, public).await?,
                 Engine::Npm => {
                     self.npm_moves(driver, &cwd, versions, public, &moves)
                         .await?;
                     // With the manifest as planned, npm keeps each moved
                     // entry only where every dependent's range allows it.
-                    self.npm(driver, &cwd, versions, maintenance, public)
-                        .await?;
+                    self.npm(driver, &cwd, versions, refresh, public).await?;
                     moved_exactly(
                         context
                             .baseline
@@ -226,10 +223,13 @@ impl Runner {
                     )?;
                 }
                 Engine::Aube => {
-                    self.aube(driver, &cwd, leaf, versions, maintenance, public)
+                    self.aube(driver, &cwd, leaf, versions, refresh, public)
                         .await?
                 }
-                Engine::Yarn => self.yarn(driver, root, &cwd, versions, public).await?,
+                Engine::Yarn => {
+                    self.yarn(driver, root, &cwd, versions, refresh, public)
+                        .await?
+                }
             }
             if !cwd.join(leaf).is_file() {
                 return Err(format!("tool did not produce {leaf}").into());
@@ -290,7 +290,7 @@ impl Runner {
         driver: &Path,
         cwd: &Path,
         versions: &BTreeMap<String, String>,
-        maintenance: bool,
+        refresh: Option<context::Wait>,
         public: bool,
     ) -> Result<(), Failure> {
         let version = context::version(versions, "bun")?;
@@ -300,7 +300,18 @@ impl Runner {
             )
             .into());
         }
-        if maintenance {
+        let mut args = vec![
+            "install".into(),
+            "--cwd".into(),
+            cwd.to_string_lossy().into_owned(),
+            "--lockfile-only".into(),
+            "--ignore-scripts".into(),
+        ];
+        // Bun before 1.3 ignores the flag.
+        if let Some(hours) = refresh.and_then(context::Wait::hours) {
+            args.push(format!("--minimum-release-age={}", u64::from(hours) * 3600));
+        }
+        if refresh.is_some() {
             std::fs::remove_file(cwd.join("bun.lock")).map_err(|e| e.to_string())?;
         }
         self.node_tool(
@@ -314,13 +325,7 @@ impl Runner {
                 held: credentials::Held::default(),
                 refused: None,
                 public,
-                args: vec![
-                    "install".into(),
-                    "--cwd".into(),
-                    cwd.to_string_lossy().into_owned(),
-                    "--lockfile-only".into(),
-                    "--ignore-scripts".into(),
-                ],
+                args,
             },
         )
         .await
@@ -331,11 +336,16 @@ impl Runner {
         driver: &Path,
         cwd: &Path,
         versions: &BTreeMap<String, String>,
-        maintenance: bool,
+        refresh: Option<context::Wait>,
         public: bool,
     ) -> Result<(), Failure> {
         let args = vec![
-            if maintenance { "update" } else { "install" }.to_string(),
+            if refresh.is_some() {
+                "update"
+            } else {
+                "install"
+            }
+            .to_string(),
             "--prefix".into(),
             cwd.to_string_lossy().into_owned(),
             "--package-lock-only".into(),
@@ -343,8 +353,19 @@ impl Runner {
             "--no-audit".into(),
             "--no-fund".into(),
         ];
+        let mut env = Vec::new();
+        if let Some(cutoff) = refresh.and_then(context::Wait::cutoff) {
+            env.push(("NPM_CONFIG_BEFORE".into(), cutoff));
+        }
         let guard = driver.join("npm-prepare-guard.cjs");
         std::fs::write(&guard, NPM_PREPARE_GUARD).map_err(|e| e.to_string())?;
+        env.extend([
+            ("GIT_ALLOW_PROTOCOL".into(), NO_GIT_TRANSPORT.into()),
+            (
+                "NODE_OPTIONS".into(),
+                format!("--require={}", guard.to_string_lossy()),
+            ),
+        ]);
         // npm rewrites a `yarn.lock` beside its lock in Yarn Classic's
         // format. The directory's own Yarn run keeps that file, from the
         // text it had before npm ran.
@@ -361,13 +382,7 @@ impl Runner {
                     tools: vec![("node".into(), context::version(versions, "node")?)],
                     bin: caches::Bin::Npm,
                     cwd: None,
-                    env: vec![
-                        ("GIT_ALLOW_PROTOCOL".into(), NO_GIT_TRANSPORT.into()),
-                        (
-                            "NODE_OPTIONS".into(),
-                            format!("--require={}", guard.to_string_lossy()),
-                        ),
-                    ],
+                    env,
                     held: credentials::Held::default(),
                     refused: None,
                     public,
@@ -433,7 +448,7 @@ impl Runner {
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
         let mut replaced = context::Replaced::default();
         replaced.replace(&manifest_path, planned, &text)?;
-        let result = self.npm(driver, cwd, versions, false, public).await;
+        let result = self.npm(driver, cwd, versions, None, public).await;
         replaced.restore()?;
         result
     }
@@ -443,7 +458,7 @@ impl Runner {
         cwd: &Path,
         leaf: &str,
         versions: &BTreeMap<String, String>,
-        maintenance: bool,
+        refresh: Option<context::Wait>,
         public: bool,
     ) -> Result<(), Failure> {
         // aube picks the lockfile it writes from the files it finds. Name the
@@ -451,12 +466,19 @@ impl Runner {
         // It may hold registry credentials, which no later tool reads.
         let config = driver.join(format!("aube-{}.npmrc", hash(leaf.as_bytes())));
         let mut written = context::Private::default();
+        // aube counts the wait in minutes and has one of its own, 24 hours.
+        let wait = refresh.map_or_else(String::new, |context::Wait(hours)| {
+            format!("minimum-release-age={}\n", u64::from(hours) * 60)
+        });
         written.write(
             &config,
-            &format!("default-lockfile={leaf}\n{}", npm_auth(&self.registries)),
+            &format!(
+                "default-lockfile={leaf}\n{wait}{}",
+                npm_auth(&self.registries)
+            ),
         )?;
         let mut args = vec!["-C".into(), cwd.to_string_lossy().into_owned()];
-        if maintenance {
+        if refresh.is_some() {
             args.extend([
                 "update".into(),
                 "--lockfile-only".into(),
@@ -496,6 +518,7 @@ impl Runner {
         root: &Path,
         cwd: &Path,
         versions: &BTreeMap<String, String>,
+        refresh: Option<context::Wait>,
         public: bool,
     ) -> Result<(), Failure> {
         let manifest = std::fs::read_to_string(cwd.join("package.json")).ok();
@@ -504,10 +527,20 @@ impl Runner {
             return Err("cannot determine the Yarn lockfile format".into());
         }
         let yarn = yarn_version(manifest.as_deref(), versions, default_version("yarn")?)?;
-        let args = vec!["install".into(), "--mode=update-lockfile".into()];
+        // An install keeps every locked version. `up --recursive`, new in
+        // Yarn 3, resolves each package again within the ranges that ask
+        // for it and leaves the manifests alone. Yarn 2 has no such command.
+        let mut args: Vec<String> = match refresh {
+            Some(_) if context::at_least(&yarn, 3, 0) => {
+                vec!["up".into(), "--recursive".into(), "**".into()]
+            }
+            _ => vec!["install".into()],
+        };
+        args.push("--mode=update-lockfile".into());
         // The manifest as planned, before Yarn may rewrite it in its own layout.
         let planned = manifest;
-        let call = Invocation {
+        let gated = context::at_least(&yarn, 4, 10);
+        let mut call = Invocation {
             descriptor: &DESCRIPTOR,
             tools: vec![
                 ("node".into(), context::version(versions, "node")?),
@@ -538,12 +571,28 @@ impl Runner {
         // the tree root, and restore the committed files afterwards. Above
         // the tree root are the Count's own directories.
         let mut rcs = context::Replaced::default();
+        let mut own_wait = false;
         for dir in cwd.ancestors().take_while(|dir| dir.starts_with(root)) {
             let rc = dir.join(".yarnrc.yml");
             if let Ok(committed) = std::fs::read_to_string(&rc) {
                 let sanitized = yarnrc(&committed)?;
+                own_wait |= sanitized
+                    .lines()
+                    .any(|line| line.starts_with("npmMinimalAgeGate:"));
                 rcs.replace(&rc, committed, &sanitized)?;
             }
+        }
+        // Yarn 4.10 reads the wait, in minutes, and older ones stop on a
+        // setting they do not know. The environment would override the
+        // repository's own setting.
+        if let Some(hours) = refresh.and_then(context::Wait::hours)
+            && gated
+            && !own_wait
+        {
+            call.env.push((
+                "YARN_NPM_MINIMAL_AGE_GATE".into(),
+                (u64::from(hours) * 60).to_string(),
+            ));
         }
         let result = self.node_tool(driver, call).await;
         rcs.restore()?;

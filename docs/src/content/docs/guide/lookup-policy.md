@@ -65,7 +65,8 @@ becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
 - [Reference data](/guide/configuration/#reference-data), such as CA root
   bundles, has no wait by default.
 - Versions you already use, and versions pinned in lockfiles, are never held
-  back by age.
+  back by age. A [lockfile refresh](/guide/lockfile-maintenance/#the-release-age-wait)
+  waits for the releases it moves to.
 - The report lists held-back releases with `publishedAt`, `eligibleAt` and
   `updateType`, even when nothing is eligible yet. The [dashboard](/guide/dashboard/)
   shows them too, with a box to create one early.

@@ -110,6 +110,12 @@ impl Runner {
         let ruby = ruby_version(&cwd, &context.version("ruby")?);
         let (credentials, entries) = self.bundler_env();
         let held = credentials::Held::of(entries.iter().copied());
+        // Bundler counts the wait in whole days. An older one ignores the
+        // setting.
+        let wait = context
+            .refresh(jobs)
+            .and_then(context::Wait::hours)
+            .map(|hours| ("BUNDLE_COOLDOWN".into(), hours.div_ceil(24).to_string()));
         let invocation = |args| Invocation {
             descriptor: &DESCRIPTOR,
             tools: vec![("ruby".into(), ruby.clone())],
@@ -134,6 +140,7 @@ impl Runner {
             ]
             .into_iter()
             .chain(credentials.iter().cloned())
+            .chain(wait.clone())
             .collect(),
             held: held.clone(),
             refused: None,

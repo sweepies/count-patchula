@@ -283,6 +283,42 @@ pub(super) fn uv_export(text: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Whether a `pyproject.toml` or `uv.toml` uv reads for `directory` sets a
+/// publish-date cutoff of its own.
+fn own_cutoff(baseline: &BTreeMap<String, BaseFile>, directory: &str) -> bool {
+    upward(baseline, directory, &["pyproject.toml", "uv.toml"])
+        .into_iter()
+        .any(|path| {
+            let Ok(document) = toml_edit::Document::parse(baseline[path].content.as_ref()) else {
+                return false;
+            };
+            let uv = if path.ends_with("uv.toml") {
+                Some(document.as_item())
+            } else {
+                document.get("tool").and_then(|tool| tool.get("uv"))
+            };
+            uv.is_some_and(|uv| uv.get("exclude-newer").is_some())
+        })
+}
+
+/// `uv.lock` without the publish-date cutoff the run gave uv, which the
+/// repository's own uv would take for a changed setting.
+pub(super) fn without_cutoff(text: &str) -> Result<String, String> {
+    if !text.contains("exclude-newer") {
+        return Ok(text.to_owned());
+    }
+    let mut lock = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("uv.lock: {e}"))?;
+    if let Some(options) = lock.get_mut("options").and_then(|o| o.as_table_mut()) {
+        options.remove("exclude-newer");
+        if options.is_empty() {
+            lock.remove("options");
+        }
+    }
+    Ok(lock.to_string())
+}
+
 impl Runner {
     pub(super) async fn python_locks(
         &self,
@@ -298,6 +334,17 @@ impl Runner {
         // locks are done.
         let (netrc, hosts, netrc_entries) = self.netrc();
         let _netrc = context.write_netrc(&netrc, &hosts)?;
+        // uv records a cutoff it was given in `uv.lock`, so it is taken out
+        // again. The variable would override the repository's own cutoff.
+        let cutoff = context
+            .refresh(jobs)
+            .and_then(context::Wait::cutoff)
+            .filter(|_| !own_cutoff(context.baseline, context.directory));
+        let exclude_newer = || {
+            cutoff
+                .iter()
+                .map(|cutoff| ("UV_EXCLUDE_NEWER".to_owned(), cutoff.clone()))
+        };
         let targeted = jobs.iter().any(|j| j.package().is_some());
         for leaf in ["uv.lock", "pylock.toml"] {
             if !cwd.join(leaf).is_file() {
@@ -342,7 +389,10 @@ impl Runner {
                         ("UV_PYTHON".into(), python.clone()),
                         ("UV_NO_BUILD".into(), "1".into()),
                         ("UV_NO_PROGRESS".into(), "1".into()),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(exclude_newer())
+                    .collect(),
                     held: credentials::Held::of(netrc_entries.iter().copied()),
                     refused: Some(uv_refused),
                     public: context.public,
@@ -389,7 +439,10 @@ impl Runner {
                         ("UV_PYTHON".into(), python.clone()),
                         ("UV_NO_BUILD".into(), "1".into()),
                         ("UV_NO_PROGRESS".into(), "1".into()),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(exclude_newer())
+                    .collect(),
                     held: credentials::Held::of(netrc_entries.iter().copied()),
                     refused: Some(uv_refused),
                     public: context.public,
@@ -407,6 +460,12 @@ impl Runner {
                 .map_err(refuse)?;
             if !cwd.join(leaf).is_file() {
                 return Err(format!("tool did not produce {leaf}").into());
+            }
+            if cutoff.is_some() {
+                for path in python_lock_paths(context.root, context.directory) {
+                    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, without_cutoff(&text)?).map_err(|e| e.to_string())?;
+                }
             }
             // Only the lock moves: a `uv export` with no committed `uv.lock`
             // locks one first, which the repository never had.

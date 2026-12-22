@@ -1239,7 +1239,7 @@ impl Runner {
             args.extend([
                 "--bump".into(),
                 "--minimum-release-age".into(),
-                format!("{}h", config.defaults.wait_hours),
+                format!("{}h", context.refresh(jobs).map_or(0, |wait| wait.0)),
             ]);
         }
         args.extend(selected.iter().map(|key| manifest[key].clone()));

@@ -1625,6 +1625,121 @@ async fn maintenance_refreshes_node_lockfiles_within_the_manifest_ranges() {
     );
 }
 
+/// What `tool` got in the variable `key` when a refresh with a 30-hour wait
+/// ran it over `files`, and its arguments.
+async fn refresh_env(
+    files: &[(&str, &str)],
+    tool: &str,
+    key: &str,
+) -> (Option<String>, Vec<String>) {
+    let files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    let executor = fixture(files.clone(), false, false);
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor.clone());
+    let mut snapshot = snapshot(&files);
+    let mut config = config_with("npmEngine = \"npm\"");
+    config.defaults.wait_hours = 30;
+    let mut p = refresh(&config, &snapshot).unwrap().unwrap();
+    prepare_one(&runner, &mut p, &mut snapshot, &config).await;
+    let calls = executor.calls.lock().unwrap();
+    let envs = executor.envs.lock().unwrap();
+    let (args, env) = calls
+        .iter()
+        .zip(envs.iter())
+        .find(|(args, _)| args.iter().any(|arg| arg == tool))
+        .unwrap_or_else(|| panic!("no {tool} run: {:?}", p.action()));
+    let value = env.get(std::ffi::OsStr::new(key));
+    (
+        value.map(|value| value.to_string_lossy().into_owned()),
+        args.clone(),
+    )
+}
+
+/// A lockfile refresh hands each package manager the release-age wait in
+/// its own unit.
+#[tokio::test]
+async fn a_refresh_passes_its_wait_to_each_package_manager() {
+    let npm = [("package.json", "{}\n"), ("package-lock.json", "{}\n")];
+    let (before, _) = refresh_env(&npm, "npm", "NPM_CONFIG_BEFORE").await;
+    let before: chrono::DateTime<chrono::Utc> = before.unwrap().parse().unwrap();
+    let wait = (chrono::Utc::now() - before).num_hours();
+    assert!((30..32).contains(&wait), "{wait}");
+
+    let bun = [("package.json", "{}\n"), ("bun.lock", "{}\n")];
+    let (_, args) = refresh_env(&bun, "bun", "").await;
+    assert!(
+        contains(&args, &["--minimum-release-age=108000"]),
+        "{args:?}"
+    );
+
+    let berry = "__metadata:\n  version: 8\n";
+    let yarn = |version| format!("{{\"packageManager\":\"yarn@{version}\"}}\n");
+    let gate = "YARN_NPM_MINIMAL_AGE_GATE";
+    let (new, old, oldest) = (yarn("4.19.0"), yarn("4.9.0"), yarn("2.4.3"));
+    let files = [("package.json", new.as_str()), ("yarn.lock", berry)];
+    let (wait, args) = refresh_env(&files, "yarn", gate).await;
+    assert_eq!(wait.as_deref(), Some("1800"));
+    assert!(contains(&args, &["up", "--recursive", "**"]), "{args:?}");
+    // The project's own gate stays.
+    let own = [
+        files[0],
+        files[1],
+        (".yarnrc.yml", "npmMinimalAgeGate: 3d\n"),
+    ];
+    assert_eq!(refresh_env(&own, "yarn", gate).await.0, None);
+    // An older Yarn stops on a setting it does not know, and the oldest has
+    // no command that refreshes a lock alone.
+    let files = [("package.json", old.as_str()), ("yarn.lock", berry)];
+    assert_eq!(refresh_env(&files, "yarn", gate).await.0, None);
+    let files = [("package.json", oldest.as_str()), ("yarn.lock", berry)];
+    let (_, args) = refresh_env(&files, "yarn", gate).await;
+    assert!(contains(&args, &["install"]), "{args:?}");
+
+    let ruby = [
+        ("Gemfile", "source \"https://rubygems.org\"\ngem \"rake\"\n"),
+        (
+            "Gemfile.lock",
+            "GEM\n  remote: https://rubygems.org/\n  specs:\n    rake (13.0.0)\n",
+        ),
+    ];
+    let (days, _) = refresh_env(&ruby, "bundle", "BUNDLE_COOLDOWN").await;
+    assert_eq!(days.as_deref(), Some("2"));
+
+    let period = "COMPOSER_POLICY_COOLDOWN_PERIOD";
+    let php = [("composer.json", "{}\n"), ("composer.lock", "{}\n")];
+    let (wait, _) = refresh_env(&php, "composer", period).await;
+    assert_eq!(wait.as_deref(), Some("30 hours"));
+    let own = r#"{"config":{"policy":{"cooldown":{"period":"3 days"}}}}"#;
+    let php = [("composer.json", own), php[1]];
+    assert_eq!(refresh_env(&php, "composer", period).await.0, None);
+}
+
+/// The cutoff a refresh gave uv is not left in `uv.lock`; the lock's other
+/// options stay.
+#[test]
+fn a_refreshed_uv_lock_records_no_cutoff() {
+    let lock = |options: &str| {
+        format!(
+            "version = 1\nrevision = 5\nrequires-python = \">=3.12\"\n\n{options}[[package]]\nname = \"x\"\nversion = \"1.0\"\n"
+        )
+    };
+    let cutoff = "exclude-newer = \"2026-06-01T00:00:00Z\"\n";
+    assert_eq!(
+        python::without_cutoff(&lock(&format!("[options]\n{cutoff}\n"))).unwrap(),
+        lock("")
+    );
+    assert_eq!(
+        python::without_cutoff(&lock(&format!(
+            "[options]\nprerelease-mode = \"allow\"\n{cutoff}\n"
+        )))
+        .unwrap(),
+        lock("[options]\nprerelease-mode = \"allow\"\n\n")
+    );
+}
+
 /// A Node project with one local `file:` dependency and stub locks.
 const DETERMINISTIC_NODE: &[(&str, &str)] = &[
     (
@@ -5461,7 +5576,7 @@ async fn yarn_stopped_before_it_runs_keeps_the_committed_yarnrc() {
     let runner = Runner::new(temp.path().join("worktrees"), "offline-installation");
     // No node version: the run fails before Yarn starts.
     let error = runner
-        .yarn(temp.path(), &cwd, &cwd, &BTreeMap::new(), true)
+        .yarn(temp.path(), &cwd, &cwd, &BTreeMap::new(), None, true)
         .await
         .unwrap_err();
     assert!(
@@ -5531,7 +5646,9 @@ async fn yarn_sees_every_yarnrc_up_to_the_tree_root_sanitised() {
         let driver = temp.path().join("driver");
         std::fs::create_dir_all(&driver).unwrap();
         let versions = BTreeMap::from([("node".to_string(), default_version("node"))]);
-        let result = runner.yarn(&driver, &root, &cwd, &versions, true).await;
+        let result = runner
+            .yarn(&driver, &root, &cwd, &versions, None, true)
+            .await;
         assert_eq!(result.is_err(), fail, "{result:?}");
         let seen = spy.seen.lock().unwrap().clone();
         let dirs: Vec<_> = seen.iter().map(|(dir, _)| dir.clone()).collect();

@@ -37,6 +37,8 @@ mod origins;
 mod public;
 mod pypi;
 pub use locked::Locked;
+mod releases;
+pub use releases::Releases;
 mod maven;
 mod mise;
 pub use mise::locks as mise_locks;
