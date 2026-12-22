@@ -1,3 +1,4 @@
+use patchula_config::Registry;
 use patchula_datasource::{Advisory, AdvisoryQuery, Affected, Event, Range};
 use patchula_lookup::{advisory_query, affects, fixes, report_advisories};
 use patchula_manager::{Dependency, EditForm, Syntax};
@@ -151,9 +152,63 @@ fn only_exactly_known_versions_are_queried_in_osv_naming() {
         advisory_query(&toolchain),
         Some(query("Go", "stdlib", "1.22.3"))
     );
+    // A `go` directive is a language minimum, not an installed version.
+    toolchain.kind = DependencyKind::GoDirective;
+    assert_eq!(advisory_query(&toolchain), None);
     let mut private = dependency(Source::Npm, "lodash", "4.17.11", None);
     private.package = "https://npm.acme.dev|lodash".into();
     assert_eq!(advisory_query(&private), None);
+}
+
+fn mise_tool(package: &str, version: &str) -> Dependency {
+    Dependency {
+        manager: Manager::Mise,
+        kind: DependencyKind::Tool,
+        ..dependency(Source::Mise, package, version, Some(version))
+    }
+}
+
+#[test]
+fn mise_tools_are_queried_as_the_packages_they_install() {
+    assert_eq!(
+        advisory_query(&mise_tool("npm:prettier", "3.0.0")),
+        Some(query("npm", "prettier", "3.0.0"))
+    );
+    assert_eq!(
+        advisory_query(&mise_tool(
+            "go:github.com/rhysd/actionlint/cmd/actionlint",
+            "v1.7.0"
+        )),
+        Some(query("Go", "github.com/rhysd/actionlint", "1.7.0"))
+    );
+    // `3.0` can be any 3.0 release.
+    assert_eq!(advisory_query(&mise_tool("npm:prettier", "3.0")), None);
+    // A tool the project's settings could fetch from elsewhere may be
+    // private, so its name never leaves for OSV.
+    let mut redirected = mise_tool("npm:prettier", "3.0.0");
+    redirected.registry = Some(Registry::Named("[npm settings]".into()));
+    assert_eq!(advisory_query(&redirected), None);
+}
+
+#[test]
+fn a_mise_tools_advisories_are_read_in_its_registrys_version_order() {
+    let tool = mise_tool("pipx:tool", "1.0.0");
+    let q = advisory_query(&tool).unwrap();
+    // Neither version parses in mise's loose order.
+    let found = vec![Arc::new(advisory(
+        "PyPI",
+        "tool",
+        vec![vec![
+            Event::Introduced("1.0rc1".into()),
+            Event::Fixed("1.0.0.post1".into()),
+        ]],
+        &[],
+    ))];
+    assert_eq!(fixes(&tool, &q, &found, "1.0.1"), ["GHSA-test"]);
+    assert_eq!(
+        report_advisories(&tool, &q, &found)[0].fixed_in.as_deref(),
+        Some("1.0.0.post1")
+    );
 }
 
 #[test]

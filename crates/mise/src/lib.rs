@@ -14,7 +14,9 @@ pub mod tasks;
 
 pub use policy::{PLUGIN_BACKENDS, bracketed, branch_tool, check, options, plugin_backend, split};
 pub use redact::redacted;
-pub use registry::{backends, github_sources, listed_github_repository, public_source};
+pub use registry::{
+    advisory_package, backends, github_sources, listed_github_repository, public_source,
+};
 
 /// The key mise records a tool under in `mise.lock` and compares two
 /// declarations by: its `BackendArg` short name, which drops bracketed

@@ -377,11 +377,6 @@ impl crate::Ecosystem for Descriptor {
                 movable: dep.source == Source::Go,
                 ..Proposing::BASE.lock
             },
-            advisories: if dep.kind == DependencyKind::Toolchain && dep.package == "go" {
-                Advisories::GoStdlib
-            } else {
-                Advisories::BySource
-            },
             ..Proposing::BASE
         }
     }

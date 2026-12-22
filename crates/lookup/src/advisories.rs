@@ -3,7 +3,7 @@ use patchula_config::split_package;
 use patchula_datasource::{Advisory, AdvisoryQuery, Event};
 use patchula_manager::Dependency;
 use patchula_versioning::{Ecosystem, Parsed};
-use patchula_words::Source;
+use patchula_words::{DependencyKind, Source};
 use std::cmp::Ordering;
 
 /// The OSV query for a dependency's current version, when OSV covers its
@@ -29,8 +29,9 @@ pub fn advisory_query(dep: &Dependency) -> Option<AdvisoryQuery> {
         {
             ("GitHub Actions", dep.package.clone())
         }
-        Source::Mise if dep.proposing().advisories == patchula_manager::Advisories::GoStdlib => {
-            ("Go", "stdlib".into())
+        // A `go` directive is a language minimum, not an installed toolchain.
+        Source::Mise if dep.kind != DependencyKind::GoDirective => {
+            patchula_mise::advisory_package(&dep.package)?
         }
         Source::Npm
         | Source::GithubReleases
@@ -66,6 +67,18 @@ pub fn advisory_query(dep: &Dependency) -> Option<AdvisoryQuery> {
     })
 }
 
+/// The version order an advisory's ranges are read in: the dependency's own,
+/// except that a mise tool's is its registry's, whose advisories can name
+/// versions mise's loose order cannot parse, such as PyPI's `1.0rc1`.
+fn advisory_scheme(dep: &Dependency, query: &AdvisoryQuery) -> Ecosystem {
+    match (dep.source, query.ecosystem.as_str()) {
+        (Source::Mise, "PyPI") => Ecosystem::Pep440,
+        (Source::Mise, "RubyGems") => Ecosystem::Rubygems,
+        (Source::Mise, "NuGet") => Ecosystem::Nuget,
+        _ => Ecosystem::of(dep.scheme, dep.source),
+    }
+}
+
 /// The osv.dev page for one advisory.
 pub(crate) fn osv_url(id: &str) -> String {
     format!("https://osv.dev/vulnerability/{id}")
@@ -77,7 +90,7 @@ pub fn report_advisories(
     query: &AdvisoryQuery,
     advisories: &[std::sync::Arc<Advisory>],
 ) -> Vec<patchula_report::Advisory> {
-    let scheme = Ecosystem::of(dep.scheme, dep.source);
+    let scheme = advisory_scheme(dep, query);
     let current = parse(scheme, &query.version);
     let mut entries: Vec<_> = advisories
         .iter()
@@ -119,7 +132,7 @@ impl Fixes {
         query: &AdvisoryQuery,
         advisories: &[std::sync::Arc<Advisory>],
     ) -> Self {
-        let scheme = Ecosystem::of(dep.scheme, dep.source);
+        let scheme = advisory_scheme(dep, query);
         Self {
             scheme,
             advisories: advisories
