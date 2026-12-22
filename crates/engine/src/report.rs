@@ -13,7 +13,7 @@ struct ReportCtx<'a> {
     reads: &'a DigestReads,
     config: Option<&'a Config>,
     lookups: &'a Lookups,
-    sent: &'a Mutex<BTreeSet<Sent>>,
+    sent: &'a Mutex<SentImages>,
     now: DateTime<Utc>,
     /// The repository's `security.quietImages`: each image pattern and the
     /// reason its warnings are silenced.
@@ -26,7 +26,7 @@ impl Engine {
         &self,
         work: &mut [Work],
         lookups: &Lookups,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
         now: DateTime<Utc>,
     ) {
         for repo in work {
@@ -54,7 +54,7 @@ impl Engine {
         &self,
         repo: &mut Work,
         lookups: &Lookups,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
         now: DateTime<Utc>,
     ) {
         let mut files: BTreeMap<String, Vec<ReportDependency>> = BTreeMap::new();
@@ -574,10 +574,8 @@ impl Engine {
                     .catalog_key
                     .as_ref()
                     .is_some_and(|key| lookups.credentialed.contains(key))
-                    || sent
-                        .lock()
-                        .expect("sent packages")
-                        .contains(&Sent::of(&dep.dependency)),
+                    || (matches!(dep.source, Source::Docker | Source::Oci)
+                        && sent.lock().expect("sent packages").contains(&dep.package)),
                 deprecated: catalog.and_then(|c| c.deprecated.clone()),
             }),
         };

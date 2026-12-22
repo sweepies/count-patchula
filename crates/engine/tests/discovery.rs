@@ -54,6 +54,9 @@ fn get(
     }
 }
 fn head(repo: &str, branch: Option<&str>) -> Interaction {
+    head_at(repo, branch, "head", "tree")
+}
+fn head_at(repo: &str, branch: Option<&str>, commit: &str, tree: &str) -> Interaction {
     let (owner, name) = repo.split_once('/').unwrap();
     Interaction {
         request: RecordedRequest {
@@ -72,7 +75,7 @@ fn head(repo: &str, branch: Option<&str>) -> Interaction {
             status: 200,
             headers: BTreeMap::new(),
             body: Body::Json(
-                json!({"data":{"repository": branch.map(|branch| json!({"isPrivate":false,"defaultBranchRef":{"name":branch,"target":{"__typename":"Commit","oid":"head","tree":{"oid":"tree"}}}}))}}),
+                json!({"data":{"repository": branch.map(|branch| json!({"isPrivate":false,"defaultBranchRef":{"name":branch,"target":{"__typename":"Commit","oid":commit,"tree":{"oid":tree}}}}))}}),
             ),
         },
     }
@@ -144,22 +147,7 @@ async fn discovered_config_precedence_skips_errors_and_cached_extraction() {
         false,
     ));
     for repo in ["configured", "skipped"] {
-        interactions.push(get(
-            &format!("repos/demo/{repo}"),
-            json!({"default_branch":"main","node_id":"demo/app-id"}),
-            200,
-            Some("meta"),
-            None,
-            false,
-        ));
-        interactions.push(get(
-            &format!("repos/demo/{repo}/branches/main"),
-            json!({"name":"main","commit":{"sha":"head","commit":{"message":"head","tree":{"sha":"tree"}}}}),
-            200,
-            Some("head"),
-            None,
-            false,
-        ));
+        interactions.push(head(&format!("demo/{repo}"), Some("main")));
     }
     interactions.push(head("demo/error", None));
     interactions.push(get(
@@ -198,7 +186,7 @@ async fn discovered_config_precedence_skips_errors_and_cached_extraction() {
 }
 
 #[tokio::test]
-async fn enterprise_api_url_drives_graphql_and_warm_branch_heads() {
+async fn enterprise_api_url_drives_cold_and_warm_heads() {
     struct Credentials;
     impl patchula_github::Credentials for Credentials {
         fn scope(&self) -> &str {
@@ -228,46 +216,38 @@ async fn enterprise_api_url_drives_graphql_and_warm_branch_heads() {
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("enterprise.json");
+    let head = Interaction {
+        request: RecordedRequest {
+            method: "POST".into(),
+            url: "https://ghe.example.com/api/v3/graphql".into(),
+            headers: BTreeMap::from([
+                ("accept".into(), vec!["application/vnd.github+json".into()]),
+                ("x-github-api-version".into(), vec!["2022-11-28".into()]),
+                ("content-type".into(), vec!["application/json".into()]),
+            ]),
+            body: Body::Json(
+                json!({"query":patchula_engine::REPOSITORY_HEAD_QUERY,"variables":{"owner":"demo","name":"warm"}}),
+            ),
+        },
+        response: RecordedResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Body::Json(
+                json!({"data":{"repository":{"isPrivate":false,"defaultBranchRef":{"name":"main","target":{"__typename":"Commit","oid":"head","tree":{"oid":"tree"}}}}}}),
+            ),
+        },
+    };
     let cassette = Cassette {
         schema_version: 1,
         provenance: "Independently simulated GitHub Enterprise API paths".into(),
         interactions: vec![
-            Interaction {
-                request: RecordedRequest {
-                    method: "POST".into(),
-                    url: "https://ghe.example.com/api/v3/graphql".into(),
-                    headers: BTreeMap::from([
-                        ("accept".into(), vec!["application/vnd.github+json".into()]),
-                        ("x-github-api-version".into(), vec!["2022-11-28".into()]),
-                        ("content-type".into(), vec!["application/json".into()]),
-                    ]),
-                    body: Body::Json(
-                        json!({"query":patchula_engine::REPOSITORY_HEAD_QUERY,"variables":{"owner":"demo","name":"warm"}}),
-                    ),
-                },
-                response: RecordedResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Body::Json(
-                        json!({"data":{"repository":{"isPrivate":false,"defaultBranchRef":{"name":"main","target":{"__typename":"Commit","oid":"head","tree":{"oid":"tree"}}}}}}),
-                    ),
-                },
-            },
+            head.clone(),
             ghe(
                 "repos/demo/warm/git/trees/tree?recursive=1",
                 json!({"truncated":false,"tree":[]}),
                 200,
             ),
-            ghe(
-                "repos/demo/warm",
-                json!({"default_branch":"main","node_id":"demo/app-id"}),
-                200,
-            ),
-            ghe(
-                "repos/demo/warm/branches/main",
-                json!({"name":"main","commit":{"sha":"head","commit":{"message":"head","tree":{"sha":"tree"}}}}),
-                200,
-            ),
+            head,
         ],
     };
     patchula_testkit::save(&path, &cassette, &Default::default()).unwrap();
@@ -461,30 +441,7 @@ async fn cold_snapshot_and_warm_branch_rename_reuse_identical_commit() {
                 None,
                 false,
             ),
-            get(
-                "repos/demo/renamed",
-                json!({"default_branch":"next","node_id":"demo/app-id"}),
-                200,
-                None,
-                None,
-                false,
-            ),
-            get(
-                "repos/demo/renamed/branches/main",
-                json!(null),
-                404,
-                None,
-                None,
-                false,
-            ),
-            get(
-                "repos/demo/renamed/branches/next",
-                json!({"name":"next","commit":{"sha":"head","commit":{"message":"head","tree":{"sha":"tree"}}}}),
-                200,
-                None,
-                None,
-                false,
-            ),
+            head("demo/renamed", Some("next")),
         ],
     };
     patchula_testkit::save(&path, &cassette, &Default::default()).unwrap();
@@ -565,22 +522,7 @@ async fn warm_catalogs_wait_for_current_extraction_and_skip_removed_sources() {
             true,
         ));
     }
-    interactions.push(get(
-        "repos/demo/pipeline",
-        json!({"default_branch":"main","node_id":"demo/app-id"}),
-        200,
-        None,
-        None,
-        false,
-    ));
-    interactions.push(get(
-        "repos/demo/pipeline/branches/main",
-        json!({"name":"main","commit":{"sha":"head2","commit":{"message":"head2","tree":{"sha":"tree2"}}}}),
-        200,
-        None,
-        None,
-        false,
-    ));
+    interactions.push(head_at("demo/pipeline", Some("main"), "head2", "tree2"));
     patchula_testkit::save(
         &path,
         &Cassette {

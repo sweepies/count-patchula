@@ -490,10 +490,7 @@ impl Engine {
         key: &LookupKey,
         vias: &MiseVias,
         candidates: &CatalogCandidates,
-    ) -> (
-        std::result::Result<patchula_datasource::Catalog, Failure>,
-        patchula_http::Sent,
-    ) {
+    ) -> Fetched {
         let (result, sent) =
             // Boxed: lookups are large futures, and the run holds many.
             patchula_http::tracked(Box::pin(
@@ -643,8 +640,10 @@ impl Engine {
         const RELEASES_FAN_OUT: usize = 16;
         /// Concurrent per-package lookups inside a failed batch.
         const FALLBACK_FAN_OUT: usize = 16;
-        /// Independent catalog lookups run this many at once.
-        const LOOKUP_FAN_OUT: usize = 100;
+        /// Independent catalog lookups run this many at once: enough that
+        /// one registry's share, waiting for its host's slots, doesn't keep
+        /// the next registry's from starting.
+        const LOOKUP_FAN_OUT: usize = 512;
         /// Forge tag catalogs run this many at once, beside the others:
         /// enough to keep a forge's request slots busy while chains wait on
         /// their date pages.
@@ -654,6 +653,9 @@ impl Engine {
         let (releases, others): (Vec<_>, Vec<_>) = keys
             .into_iter()
             .partition(|(_, id, _)| id.source == Source::GithubReleases && id.is_public());
+        let (tags, others): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|(_, id, _)| id.source == Source::GithubTags && id.is_public());
         let (chains, others): (Vec<_>, Vec<_>) = others.into_iter().partition(chained);
         let (listings, others): (Vec<_>, Vec<_>) = others.into_iter().partition(listed_by_mise);
         let mut groups = Vec::new();
@@ -675,10 +677,7 @@ impl Engine {
                 let count = packages.len();
                 let (batch, sent) =
                     patchula_http::tracked(Box::pin(client.release_catalogs(&packages))).await;
-                let catalogs: Vec<(
-                    LookupKey,
-                    (std::result::Result<_, Failure>, patchula_http::Sent),
-                )> = match batch {
+                let catalogs: Vec<(LookupKey, Fetched)> = match batch {
                     Ok(results) => results
                         .into_iter()
                         .map(|(package, result)| {
@@ -714,6 +713,7 @@ impl Engine {
             })
             .buffer_unordered(RELEASES_FAN_OUT)
             .collect::<Vec<_>>();
+        let tags = self.fetch_tags(tags, sources, candidates);
         let lookup = |key: LookupKey| async move {
             let result = Self::lookup_key(sources, &key, vias, candidates).await;
             self.progress.advance(1);
@@ -731,11 +731,14 @@ impl Engine {
             .map(lookup)
             .buffer_unordered(LOOKUP_FAN_OUT)
             .collect::<Vec<_>>();
-        let (groups, chains, listings, others) = tokio::join!(batched, chains, listings, others);
+        // Boxed: the batch's futures are large.
+        let (groups, tags, chains, listings, others) =
+            tokio::join!(batched, Box::pin(tags), chains, listings, others);
         let mut results = Catalogs::new();
         let mut sends = Sends::new();
-        for (key, (result, sent)) in chains
+        for (key, (result, sent)) in tags
             .into_iter()
+            .chain(chains)
             .chain(listings)
             .chain(others)
             .chain(groups.into_iter().flatten())
@@ -745,7 +748,79 @@ impl Engine {
         }
         (results, sends)
     }
+
+    /// The GitHub tag catalogs for `keys`: from the mise-versions mirror
+    /// where it answers, the rest from GitHub in one batch.
+    async fn fetch_tags(
+        &self,
+        keys: Vec<LookupKey>,
+        sources: &Sources,
+        candidates: &CatalogCandidates,
+    ) -> Vec<(LookupKey, Fetched)> {
+        /// Mirror documents read at once.
+        const MIRROR_FAN_OUT: usize = 100;
+        let described = |key: &LookupKey| candidates.get(key).cloned().unwrap_or_default();
+        let mirrored = stream::iter(keys)
+            .map(|key| async move {
+                let client = sources
+                    .clone()
+                    .with_versions_host(key.0)
+                    .with_candidates(described(&key));
+                let (answer, sent) =
+                    patchula_http::tracked(Box::pin(client.mirrored_tags(&key.1.name))).await;
+                (key, answer.map_err(Failure::from).transpose(), sent)
+            })
+            .buffer_unordered(MIRROR_FAN_OUT)
+            .collect::<Vec<_>>()
+            .await;
+        let mut fetched = Vec::with_capacity(mirrored.len());
+        // A repository's keys can only differ in their use of the mirror,
+        // and both that it left to GitHub take the one answer.
+        let mut asked: BTreeMap<String, patchula_datasource::Candidates> = BTreeMap::new();
+        let mut missed = Vec::new();
+        for (key, answer, sent) in mirrored {
+            match answer {
+                Some(result) => {
+                    self.progress.advance(1);
+                    fetched.push((key, (result, sent)));
+                }
+                None => {
+                    let wanted = described(&key);
+                    asked
+                        .entry(key.1.name.clone())
+                        .and_modify(|described| described.widen(&wanted))
+                        .or_insert(wanted);
+                    missed.push((key, sent));
+                }
+            }
+        }
+        if missed.is_empty() {
+            return fetched;
+        }
+        let (catalogs, batch) = patchula_http::tracked(sources.tag_catalogs(&asked)).await;
+        let catalogs: BTreeMap<String, std::result::Result<_, Failure>> = catalogs
+            .into_iter()
+            .map(|(package, catalog)| (package, catalog.map_err(Failure::from)))
+            .collect();
+        self.progress.advance(missed.len());
+        fetched.extend(missed.into_iter().map(|(key, mut sent)| {
+            sent.credentials |= batch.credentials;
+            sent.urls.extend(batch.urls.iter().cloned());
+            let catalog = catalogs
+                .get(&key.1.name)
+                .cloned()
+                .unwrap_or_else(|| Err(Failure::from(patchula_datasource::Error::Invalid)));
+            (key, (catalog, sent))
+        }));
+        fetched
+    }
 }
+
+/// A catalog as its source answered, and what its lookup sent.
+type Fetched = (
+    std::result::Result<patchula_datasource::Catalog, Failure>,
+    patchula_http::Sent,
+);
 
 /// What [`Engine::age_catalogs`] found.
 #[derive(Default)]

@@ -38,9 +38,10 @@ inventory for configured repositories. A repository previously missing
 `patchula.pkl` also starts with a head read unless `--config` or `--config-dir`
 supplies an override. Finding a new config triggers an inventory read.
 
-Remote `lookup` and dry runs read the head themselves. A warm scan can
-revalidate metadata and the hinted branch in parallel, but must confirm
-the current default branch. Other inventory fields can change during a
+Remote `lookup` and dry runs read the head themselves, in one query that
+names the default branch and its commit. A repository's first scan also asks
+for the tree at `HEAD` beside it, and keeps the answer only when it is that
+commit's tree. Other inventory fields can change during a
 scan. The writer checks the base and leases the refs at publication, and
 rereads the dashboard before patching it.
 
@@ -84,11 +85,16 @@ registry requests.
    Validated declarations and policy decide which results to keep. A manual
    retry fetches the answer again.
 2. **Plan reads.** When extraction finishes, start catalog reads and OSV
-   queries, with up to four chunks of 1,000 queries in flight. Current refs
-   wait for prefetch so they can reuse its results.
+   queries, with up to sixteen chunks of 250 queries in flight. Current refs
+   wait for prefetch so they can reuse its results. Go modules, images and
+   everything else advance side by side: a Go module's dates follow its
+   listing without waiting for OSV, and an image's digests and SBOMs follow
+   its tag list without waiting for the other registries.
 3. **Revisit vulnerable packages.** Once advisories arrive, promote affected
    lockfile-only packages and read vulnerable dependencies' catalogs live.
-   This lets a new fix appear while a cached listing is still fresh.
+   This lets a new fix appear while a cached listing is still fresh. Dates a
+   Go module settled before its advisories arrived are settled again when it
+   turns out to be vulnerable.
 
 On the server, [confirmed catalog views](/internals/scheduler/#runs-read-the-store)
 can supply versions when the access scope, freshness bound and coverage

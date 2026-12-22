@@ -55,8 +55,8 @@ scope, and re-reads each group:
   with the candidates the stored view's lookup described, so the poller
   describes the same versions a batch would, and stores the view the same
   way. A row with no stored view to describe is left to the runs.
-- **OSV queries** go out in one `querybatch` per group (1,000 queries a
-  request), through `advisory_listing`, and store `osv-listing` rows.
+- **OSV queries** go out together per group (250 queries a
+  `querybatch`), through `advisory_listing`, and store `osv-listing` rows.
 
 Both read through the HTTP cache revalidating, as a manual retry does: the
 poller is what keeps rows fresh now, so a freshness floor never answers it,

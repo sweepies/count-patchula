@@ -12,7 +12,6 @@
 #
 # name	reason
 auto-merge-history	history a run observed, not a derived value
-branch-hint	a stale default-branch hint costs one re-read of the authoritative branch
 changed-catalogs	which catalogs a pre-write re-read found changed — a fact; a key an older build spelled differently only goes unforced, and the run's own re-read still checks it
 dashboard-age-permits	a granted permit is a fact, not a derivation
 dashboard-receipt	a stored receipt records what a write proved
@@ -27,5 +26,6 @@ quiet-run	the run's head, report hash, next-due instant, input fingerprint and o
 receipts-prefix	names the prefix the receipts were saved under — a fact
 receipts-prefix-verified	that a walk of every branch found nothing of the Count's outside the prefix — a fact about GitHub, not derived bytes
 release-dates	a registry's answer about one immutable release (its date, or that it cannot be served) — a fact
+scanned-before	a mark that a repository was scanned; a wrong one costs one tree read
 verified-write-receipts	receipts of what a write proved, not derived bytes
 webhook-delivery-cursor	how far the last redelivery pass read GitHub's delivery listing — a fact; a stale one only rereads deliveries

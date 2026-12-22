@@ -462,23 +462,28 @@ async fn a_tag_the_mirror_leaves_undated_is_dated_through_github() {
                     let body: serde_json::Value =
                         serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
                             .unwrap();
-                    if body["query"].as_str().unwrap().contains("releases(") {
-                        json!({"data":{"r0":{"releases":{"nodes":[
-                            {"tagName":"v2.0.0","publishedAt":"2026-01-01T00:00:00Z","isDraft":false,"isPrerelease":false}
-                        ],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})
-                    } else {
-                        let mut objects = serde_json::Map::new();
-                        for i in 0..2 {
-                            let sha = body["variables"][format!("s{i}")].as_str().unwrap();
-                            let node = if sha == commit {
-                                json!({"oid":sha,"__typename":"Commit"})
-                            } else {
-                                json!({"oid":sha,"__typename":"Tag","tagger":{"date":"2026-03-01T00:00:00Z"},"target":{"__typename":"Commit","oid":"b".repeat(40)}})
-                            };
-                            objects.insert(format!("t{i}"), node);
-                        }
-                        json!({"data":{"repository":objects}})
+                    let mut answers = serde_json::Map::new();
+                    if body["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("releases(first:1,")
+                    {
+                        answers.insert("a0".into(), json!({"nodes":[{"tagName":"v2.0.0","publishedAt":"2026-01-01T00:00:00Z","isDraft":false,"isPrerelease":false}]}));
                     }
+                    for (name, value) in body["variables"].as_object().unwrap() {
+                        let Some(i) = name.strip_prefix("v0_") else {
+                            continue;
+                        };
+                        let answer = match value.as_str().unwrap() {
+                            "v2.1.0" => json!(null),
+                            sha if sha == commit => json!({"oid":sha,"__typename":"Commit"}),
+                            sha => {
+                                json!({"oid":sha,"__typename":"Tag","tagger":{"date":"2026-03-01T00:00:00Z"},"target":{"__typename":"Commit","oid":"b".repeat(40)}})
+                            }
+                        };
+                        answers.insert(format!("a{i}"), answer);
+                    }
+                    json!({"data":{"r0":answers}})
                 } else {
                     assert_eq!(path, "/repos/FiloSottile/age/git/matching-refs/tags/");
                     json!([

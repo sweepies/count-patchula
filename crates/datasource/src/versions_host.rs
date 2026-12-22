@@ -119,6 +119,11 @@ impl Client {
             ..Default::default()
         }))
     }
+    /// `package`'s tag catalog from the mise-versions mirror; `None` when
+    /// GitHub is to answer instead.
+    pub async fn mirrored_tags(&self, package: &str) -> Result<Option<Catalog>> {
+        self.mirror_catalog(Source::GithubTags, package).await
+    }
     pub(super) async fn mirror_release_catalogs(
         &self,
         packages: &[String],

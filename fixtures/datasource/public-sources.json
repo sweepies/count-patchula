@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "provenance": "Recorded by patchula from the request URLs; never imported from other bots; round 4 offline adaptation: tag hydration requests use tagger dates; previously unrecorded tagger dates remain unavailable. New tag release-history interactions are independently simulated empty catalogs, not live recordings. Release date precedence and late publication are tested with an independent synthetic transport.",
+  "provenance": "Recorded by patchula from the request URLs; never imported from other bots",
   "interactions": [
     {
       "request": {
@@ -29,13 +29,13 @@
             "REVALIDATED"
           ],
           "cf-ray": [
-            "a4abd8c0bc7f9bc6-YVR"
+            "a6db693f9c343ba1-BRU"
           ],
           "content-type": [
             "application/json"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:11 GMT"
+            "Tue, 22 Dec 2026 01:39:09 GMT"
           ],
           "etag": [
             "W/\"807f8137a38a30fd39a58c9233b51cc3\""
@@ -143,7 +143,7 @@
             "bytes"
           ],
           "age": [
-            "423"
+            "524"
           ],
           "cache-control": [
             "public,max-age=600"
@@ -155,7 +155,7 @@
             "text/plain"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:11 GMT"
+            "Tue, 22 Dec 2026 01:39:09 GMT"
           ],
           "etag": [
             "\"7e0edc8a30cc76008afc4790e4001589\""
@@ -170,10 +170,10 @@
             "1.1 varnish"
           ],
           "x-amz-id-2": [
-            "K+eO1eomp/H8PG13QgS+0xqL6liYl+eZFym1KGfi7pmm71YwrqWBUL5basZsGKRbIVbzQ6cYfNU="
+            "JKfMCd7rkfxXFYr4Dp9r+aXT7wMfvUiV2OjrhQoIvWq7UO/Bjbe1f4O9TQ8WaN46FDzC3xpMytA4uJUDnq7UUOBa+3Du4yF6"
           ],
           "x-amz-request-id": [
-            "4HET3JSR97XKC4GN"
+            "BD4BKAF83SEDW60R"
           ],
           "x-amz-server-side-encryption": [
             "AES256"
@@ -185,13 +185,13 @@
             "HIT"
           ],
           "x-cache-hits": [
-            "1"
+            "7"
           ],
           "x-served-by": [
-            "cache-yvr-cyvr160051-YVR"
+            "cache-ams-eham8680045-AMS"
           ],
           "x-timer": [
-            "S1792036091.448073,VS0,VE1"
+            "S1797903550.659722,VS0,VE0"
           ]
         },
         "body": {
@@ -248,10 +248,10 @@
             "same-origin"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:11 GMT"
+            "Tue, 22 Dec 2026 01:39:09 GMT"
           ],
           "expires": [
-            "Thu, 15 Oct 2026 03:49:11 GMT"
+            "Tue, 22 Dec 2026 01:40:09 GMT"
           ],
           "x-content-type-options": [
             "nosniff"
@@ -266,903 +266,6 @@
         "body": {
           "format": "text",
           "value": "v0.9.9-pre1\nv1.3.0\nv1.5.1\nv1.0.0\nv1.5.3-pre1\nv1.5.0\nv1.5.2\nv1.2.1\nv1.4.0\nv1.2.0\nv1.1.0\n"
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@latest",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=60"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 03:48:11 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 03:49:11 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T15:44:20Z",
-            "Version": "v1.5.2"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.5.3-pre1.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "55"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-06-28T00:32:53Z",
-            "Version": "v1.5.3-pre1"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.5.2.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "9444"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:10:47 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:10:47 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T15:44:20Z",
-            "Version": "v1.5.2"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.5.1.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:58:40Z",
-            "Version": "v1.5.1"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.5.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:58:15Z",
-            "Version": "v1.5.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.4.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:56:05Z",
-            "Version": "v1.4.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.3.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:54:53Z",
-            "Version": "v1.3.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.2.1.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:54:20Z",
-            "Version": "v1.2.1"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.2.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:47:51Z",
-            "Version": "v1.2.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.1.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:46:44Z",
-            "Version": "v1.1.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v1.0.0.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "50"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:45:20Z",
-            "Version": "v1.0.0"
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://proxy.golang.org/rsc.io/quote/@v/v0.9.9-pre1.info",
-        "headers": {
-          "accept": [
-            "application/json"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {
-          "accept-ranges": [
-            "bytes"
-          ],
-          "access-control-allow-headers": [
-            "Range"
-          ],
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "Content-Range, Content-Length"
-          ],
-          "age": [
-            "7969"
-          ],
-          "alt-svc": [
-            "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
-          ],
-          "cache-control": [
-            "public, max-age=10800"
-          ],
-          "content-length": [
-            "55"
-          ],
-          "content-security-policy-report-only": [
-            "script-src 'none'; form-action 'none'; frame-src 'none'; report-uri https://csp.withgoogle.com/csp/goa-fa2dfb7c_2"
-          ],
-          "content-type": [
-            "application/json"
-          ],
-          "cross-origin-opener-policy": [
-            "same-origin"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 01:35:22 GMT"
-          ],
-          "expires": [
-            "Thu, 15 Oct 2026 04:35:22 GMT"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "SAMEORIGIN"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "json",
-          "value": {
-            "Time": "2018-02-14T00:45:20Z",
-            "Version": "v0.9.9-pre1"
-          }
         }
       }
     },
@@ -1208,7 +311,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:12 GMT"
+            "Tue, 22 Dec 2026 01:39:10 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -1232,34 +335,31 @@
             "deny"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-media-type": [
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F533F:51931C2:6AD04CFC"
-          ],
-          "x-oauth-client-id": [
-            "178c6fc778ccc68e1d6a"
+            "D018:FC388:A0C8CD:F3A9A6:6B29D4BD"
           ],
           "x-oauth-scopes": [
-            "gist, read:org, repo, workflow"
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
           ],
           "x-ratelimit-limit": [
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4854"
+            "4026"
           ],
           "x-ratelimit-reset": [
-            "1792038519"
+            "1797904916"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "146"
+            "974"
           ],
           "x-xss-protection": [
             "0"
@@ -1272,6 +372,120 @@
               "r0": {
                 "releases": {
                   "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-21T01:38:17Z",
+                      "tagName": "v2.5.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-21T01:55:14Z",
+                      "tagName": "v2.5.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-19T16:59:33Z",
+                      "tagName": "v2.4.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-19T00:42:07Z",
+                      "tagName": "v2.3.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-16T04:22:27Z",
+                      "tagName": "v2.2.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-14T12:38:04Z",
+                      "tagName": "v2.1.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-06T20:28:13Z",
+                      "tagName": "v2.0.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-04T15:28:20Z",
+                      "tagName": "v2.0.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-12-01T19:09:04Z",
+                      "tagName": "v1.32.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-11-24T00:44:35Z",
+                      "tagName": "v1.31.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-11-09T20:42:25Z",
+                      "tagName": "v1.30.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-11-03T18:02:27Z",
+                      "tagName": "v1.29.2"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-11-01T10:29:02Z",
+                      "tagName": "v1.29.1"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-29T10:34:55Z",
+                      "tagName": "v1.29.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-26T10:41:25Z",
+                      "tagName": "v1.28.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-23T10:51:22Z",
+                      "tagName": "v1.27.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-20T19:16:25Z",
+                      "tagName": "v1.26.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-19T13:23:24Z",
+                      "tagName": "v1.25.0"
+                    },
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2026-10-16T10:37:18Z",
+                      "tagName": "v1.24.1"
+                    },
                     {
                       "isDraft": false,
                       "isPrerelease": false,
@@ -1608,13 +822,13 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:12 GMT"
+            "Tue, 22 Dec 2026 01:39:10 GMT"
           ],
           "etag": [
-            "W/\"89cbc50baa54ad8423a0f19bd29c9be53c5669990044e1b8b142fea368d097bc\""
+            "W/\"52743cfe4fa74cd2313e99ece1c60bcda3b9234af676cbe42cd55b0f69282e40\""
           ],
           "last-modified": [
-            "Thu, 01 Oct 2026 07:05:36 GMT"
+            "Fri, 11 Dec 2026 11:22:31 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -1641,19 +855,16 @@
             "2022-11-28"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-media-type": [
             "github.v3; format=json"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F54E8:519370C:6AD04CFC"
-          ],
-          "x-oauth-client-id": [
-            "178c6fc778ccc68e1d6a"
+            "D018:FC388:A0CC1F:F3AEFC:6B29D4BE"
           ],
           "x-oauth-scopes": [
-            "gist, read:org, repo, workflow"
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
           ],
           "x-poll-interval": [
             "300"
@@ -1662,16 +873,16 @@
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4807"
+            "3243"
           ],
           "x-ratelimit-reset": [
-            "1792036500"
+            "1797904915"
           ],
           "x-ratelimit-resource": [
             "core"
           ],
           "x-ratelimit-used": [
-            "193"
+            "1757"
           ],
           "x-xss-protection": [
             "0"
@@ -1722,12 +933,10 @@
         "body": {
           "format": "json",
           "value": {
-            "query": "query($owner:String!,$name:String!,$s0:GitObjectID!,$s1:GitObjectID!){repository(owner:$owner,name:$name){t0:object(oid:$s0){oid __typename ... on Tag{tagger{date} target{__typename ... on Commit{oid} ... on Tag{target{__typename ... on Commit{oid}}}}}} t1:object(oid:$s1){oid __typename ... on Tag{tagger{date} target{__typename ... on Commit{oid} ... on Tag{target{__typename ... on Commit{oid}}}}}}}}",
+            "query": "query($o0:String!,$n0:String!){r0:repository(owner:$o0,name:$n0){a0:releases(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName publishedAt isDraft isPrerelease}}}}",
             "variables": {
-              "name": "hello-world-javascript-action",
-              "owner": "actions",
-              "s0": "ad41a6c27317e688719c813b0d6a25685a9bce54",
-              "s1": "ae53f59fd519c0006ceb494ecbfed5f05d4151cf"
+              "n0": "hello-world-javascript-action",
+              "o0": "actions"
             }
           }
         }
@@ -1748,7 +957,7 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:13 GMT"
+            "Tue, 22 Dec 2026 01:39:10 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -1772,34 +981,31 @@
             "deny"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-media-type": [
             "github.v4; format=json"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F5663:5193CF8:6AD04CFC"
-          ],
-          "x-oauth-client-id": [
-            "178c6fc778ccc68e1d6a"
+            "D018:FC388:A0CC1F:F3AEF8:6B29D4BE"
           ],
           "x-oauth-scopes": [
-            "gist, read:org, repo, workflow"
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
           ],
           "x-ratelimit-limit": [
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4853"
+            "4025"
           ],
           "x-ratelimit-reset": [
-            "1792038519"
+            "1797904916"
           ],
           "x-ratelimit-resource": [
             "graphql"
           ],
           "x-ratelimit-used": [
-            "147"
+            "975"
           ],
           "x-xss-protection": [
             "0"
@@ -1809,16 +1015,129 @@
           "format": "json",
           "value": {
             "data": {
-              "repository": {
-                "t0": {
-                  "__typename": "Commit",
-                  "committedDate": "2020-09-11T16:54:57Z",
-                  "oid": "ad41a6c27317e688719c813b0d6a25685a9bce54"
-                },
-                "t1": {
-                  "__typename": "Commit",
-                  "committedDate": "2019-09-06T22:26:14Z",
-                  "oid": "ae53f59fd519c0006ceb494ecbfed5f05d4151cf"
+              "r0": {
+                "a0": {
+                  "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2020-09-11T16:58:02Z",
+                      "tagName": "v1.1"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "headers": {
+          "accept": [
+            "application/vnd.github+json"
+          ],
+          "content-type": [
+            "application/json"
+          ],
+          "x-github-api-version": [
+            "2022-11-28"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "query": "query($o0:String!,$n0:String!,$v0_0:String!){r0:repository(owner:$o0,name:$n0){a0:release(tagName:$v0_0){publishedAt isDraft isPrerelease}}}",
+            "variables": {
+              "n0": "hello-world-javascript-action",
+              "o0": "actions",
+              "v0_0": "v1"
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "content-type": [
+            "application/json; charset=utf-8"
+          ],
+          "date": [
+            "Tue, 22 Dec 2026 01:39:10 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-accepted-oauth-scopes": [
+            "repo"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "fra"
+          ],
+          "x-github-media-type": [
+            "github.v4; format=json"
+          ],
+          "x-github-request-id": [
+            "D018:FC388:A0CF40:F3B3A0:6B29D4BE"
+          ],
+          "x-oauth-scopes": [
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4024"
+          ],
+          "x-ratelimit-reset": [
+            "1797904916"
+          ],
+          "x-ratelimit-resource": [
+            "graphql"
+          ],
+          "x-ratelimit-used": [
+            "976"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
+        "body": {
+          "format": "json",
+          "value": {
+            "data": {
+              "r0": {
+                "a0": {
+                  "isDraft": false,
+                  "isPrerelease": false,
+                  "publishedAt": "2019-09-06T22:33:12Z"
                 }
               }
             }
@@ -1829,7 +1148,7 @@
     {
       "request": {
         "method": "GET",
-        "url": "https://api.github.com/repos/actions/hello-world-javascript-action/commits/main",
+        "url": "https://api.github.com/repos/actions/hello-world-javascript-action/commits/main?per_page=1",
         "headers": {
           "accept": [
             "application/vnd.github+json"
@@ -1862,13 +1181,16 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:13 GMT"
+            "Tue, 22 Dec 2026 01:39:11 GMT"
           ],
           "etag": [
-            "W/\"d0ff74972dee86345b37ec305fc26740b4554d19eaed862511337bb4f0638ad8\""
+            "W/\"9462ce5110f0985d96df937df470bfed38cdde1a1e9147ce15b0f4c0b72fab53\""
           ],
           "last-modified": [
             "Wed, 18 Feb 2026 21:07:59 GMT"
+          ],
+          "link": [
+            "<https://api.github.com/repositories/200423311/commits/main?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/200423311/commits/main?per_page=1&page=3>; rel=\"last\""
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -1895,34 +1217,31 @@
             "2022-11-28"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-media-type": [
             "github.v3; format=json"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F5878:51942F9:6AD04CFD"
-          ],
-          "x-oauth-client-id": [
-            "178c6fc778ccc68e1d6a"
+            "D018:FC388:A0D259:F3B7E0:6B29D4BE"
           ],
           "x-oauth-scopes": [
-            "gist, read:org, repo, workflow"
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
           ],
           "x-ratelimit-limit": [
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4806"
+            "4982"
           ],
           "x-ratelimit-reset": [
-            "1792036500"
+            "1797905540"
           ],
           "x-ratelimit-resource": [
             "core"
           ],
           "x-ratelimit-used": [
-            "194"
+            "18"
           ],
           "x-xss-protection": [
             "0"
@@ -2011,30 +1330,6 @@
                 "raw_url": "https://github.com/actions/hello-world-javascript-action/raw/79ac0da13ee392da3fdd151813d5ce4658cb7e27/dist%2Findex.js",
                 "sha": "a351c372553949321ea6777c618ed9f233d72b05",
                 "status": "modified"
-              },
-              {
-                "additions": 94,
-                "blob_url": "https://github.com/actions/hello-world-javascript-action/blob/79ac0da13ee392da3fdd151813d5ce4658cb7e27/package-lock.json",
-                "changes": 168,
-                "contents_url": "https://api.github.com/repos/actions/hello-world-javascript-action/contents/package-lock.json?ref=79ac0da13ee392da3fdd151813d5ce4658cb7e27",
-                "deletions": 74,
-                "filename": "package-lock.json",
-                "patch": "@@ -9,11 +9,11 @@\n       \"version\": \"1.0.0\",\n       \"license\": \"MIT\",\n       \"dependencies\": {\n-        \"@actions/core\": \"^1.11.1\",\n-        \"@actions/github\": \"^6.0.1\"\n+        \"@actions/core\": \"^2.0.2\",\n+        \"@actions/github\": \"^7.0.0\"\n       },\n       \"devDependencies\": {\n-        \"@eslint/compat\": \"^1.4.0\",\n+        \"@eslint/compat\": \"^2.0.1\",\n         \"@jest/globals\": \"^30.2.0\",\n         \"@rollup/plugin-commonjs\": \"^29.0.0\",\n         \"@rollup/plugin-node-resolve\": \"^16.0.3\",\n@@ -36,29 +36,37 @@\n       }\n     },\n     \"node_modules/@actions/core\": {\n-      \"version\": \"1.11.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/core/-/core-1.11.1.tgz\",\n-      \"integrity\": \"sha512-hXJCSrkwfA46Vd9Z3q4cpEpHB1rL5NG04+/rbqW9d3+CSvtB1tYe8UTpAlixa1vj0m/ULglfEK2UKxMGxCxv5A==\",\n+      \"version\": \"2.0.2\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/core/-/core-2.0.2.tgz\",\n+      \"integrity\": \"sha512-Ast1V7yHbGAhplAsuVlnb/5J8Mtr/Zl6byPPL+Qjq3lmfIgWF1ak1iYfF/079cRERiuTALTXkSuEUdZeDCfGtA==\",\n       \"dependencies\": {\n-        \"@actions/exec\": \"^1.1.1\",\n-        \"@actions/http-client\": \"^2.0.1\"\n+        \"@actions/exec\": \"^2.0.0\",\n+        \"@actions/http-client\": \"^3.0.1\"\n+      }\n+    },\n+    \"node_modules/@actions/core/node_modules/@actions/http-client\": {\n+      \"version\": \"3.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-3.0.1.tgz\",\n+      \"integrity\": \"sha512-SbGS8c/vySbNO3kjFgSW77n83C4MQx/Yoe+b1hAdpuvfHxnkHzDq2pWljUpAA56Si1Gae/7zjeZsV0CYjmLo/w==\",\n+      \"dependencies\": {\n+        \"tunnel\": \"^0.0.6\",\n+        \"undici\": \"^5.28.5\"\n       }\n     },\n     \"node_modules/@actions/exec\": {\n-      \"version\": \"1.1.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/exec/-/exec-1.1.1.tgz\",\n-      \"integrity\": \"sha512-+sCcHHbVdk93a0XT19ECtO/gIXoxvdsgQLzb2fE2/5sIZmWQuluYyjPQtrtTHdU1YzTZ7bAPN4sITq2xi1679w==\",\n+      \"version\": \"2.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/exec/-/exec-2.0.0.tgz\",\n+      \"integrity\": \"sha512-k8ngrX2voJ/RIN6r9xB82NVqKpnMRtxDoiO+g3olkIUpQNqjArXrCQceduQZCQj3P3xm32pChRLqRrtXTlqhIw==\",\n       \"dependencies\": {\n-        \"@actions/io\": \"^1.0.1\"\n+        \"@actions/io\": \"^2.0.0\"\n       }\n     },\n     \"node_modules/@actions/github\": {\n-      \"version\": \"6.0.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/github/-/github-6.0.1.tgz\",\n-      \"integrity\": \"sha512-xbZVcaqD4XnQAe35qSQqskb3SqIAfRyLBrHMd/8TuL7hJSz2QtbDwnNM8zWx4zO5l2fnGtseNE3MbEvD7BxVMw==\",\n-      \"license\": \"MIT\",\n+      \"version\": \"7.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/github/-/github-7.0.0.tgz\",\n+      \"integrity\": \"sha512-PyGODO938aoBTZd/IfN/+e+Pd5hUcVpyf+thm4CPESLeqhdSkq5QwMTGX9v84XHE1ifmHWBQ60KB8kIgm96opw==\",\n       \"dependencies\": {\n-        \"@actions/http-client\": \"^2.2.0\",\n+        \"@actions/http-client\": \"^3.0.1\",\n         \"@octokit/core\": \"^5.0.1\",\n         \"@octokit/plugin-paginate-rest\": \"^9.2.2\",\n         \"@octokit/plugin-rest-endpoint-methods\": \"^10.4.0\",\n@@ -67,19 +75,19 @@\n         \"undici\": \"^5.28.5\"\n       }\n     },\n-    \"node_modules/@actions/http-client\": {\n-      \"version\": \"2.2.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-2.2.0.tgz\",\n-      \"integrity\": \"sha512-q+epW0trjVUUHboliPb4UF9g2msf+w61b32tAkFEwL/IwP0DQWgbCMM0Hbe3e3WXSKz5VcUXbzJQgy8Hkra/Lg==\",\n+    \"node_modules/@actions/github/node_modules/@actions/http-client\": {\n+      \"version\": \"3.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-3.0.1.tgz\",\n+      \"integrity\": \"sha512-SbGS8c/vySbNO3kjFgSW77n83C4MQx/Yoe+b1hAdpuvfHxnkHzDq2pWljUpAA56Si1Gae/7zjeZsV0CYjmLo/w==\",\n       \"dependencies\": {\n         \"tunnel\": \"^0.0.6\",\n-        \"undici\": \"^5.25.4\"\n+        \"undici\": \"^5.28.5\"\n       }\n     },\n     \"node_modules/@actions/io\": {\n-      \"version\": \"1.1.3\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/io/-/io-1.1.3.tgz\",\n-      \"integrity\": \"sha512-wi9JjgKLYS7U/z8PPbco+PvTb/nRWjeoFlJ1Qer83k/3C5PHQi28hiVdeE2kHXmIL99mQFawx8qt/JPjZilJ8Q==\"\n+      \"version\": \"2.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/io/-/io-2.0.0.tgz\",\n+      \"integrity\": \"sha512-Jv33IN09XLO+0HS79aaODsvIRyduiF7NY/F6LYeK5oeUmrsz7aFdRphQjFoESF4jS7lMauDOttKALcpapVDIAg==\"\n     },\n     \"node_modules/@ampproject/remapping\": {\n       \"version\": \"2.3.0\",\n@@ -672,15 +680,15 @@\n       }\n     },\n     \"node_modules/@eslint/compat\": {\n-      \"version\": \"1.4.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@eslint/compat/-/compat-1.4.0.tgz\",\n-      \"integrity\": \"sha512-DEzm5dKeDBPm3r08Ixli/0cmxr8LkRdwxMRUIJBlSCpAwSrvFEJpVBzV+66JhDxiaqKxnRzCXhtiMiczF7Hglg==\",\n+      \"version\": \"2.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@eslint/compat/-/compat-2.0.1.tgz\",\n+      \"integrity\": \"sha512-yl/JsgplclzuvGFNqwNYV4XNPhP3l62ZOP9w/47atNAdmDtIFCx6X7CSk/SlWUuBGkT4Et/5+UD+WyvX2iiIWA==\",\n       \"dev\": true,\n       \"dependencies\": {\n-        \"@eslint/core\": \"^0.16.0\"\n+        \"@eslint/core\": \"^1.0.1\"\n       },\n       \"engines\": {\n-        \"node\": \"^18.18.0 || ^20.9.0 || >=21.1.0\"\n+        \"node\": \"^20.19.0 || ^22.13.0 || >=24\"\n       },\n       \"peerDependencies\": {\n         \"eslint\": \"^8.40 || 9\"\n@@ -730,15 +738,15 @@\n       }\n     },\n     \"node_modules/@eslint/core\": {\n-      \"version\": \"0.16.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@eslint/core/-/core-0.16.0.tgz\",\n-      \"integrity\": \"sha512-nmC8/totwobIiFcGkDza3GIKfAw1+hLiYVrh3I1nIomQ8PEr5cxg34jnkmGawul/ep52wGRAcyeDCNtWKSOj4Q==\",\n+      \"version\": \"1.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@eslint/core/-/core-1.0.1.tgz\",\n+      \"integrity\": \"sha512-r18fEAj9uCk+VjzGt2thsbOmychS+4kxI14spVNibUO2vqKX7obOG+ymZljAwuPZl+S3clPGwCwTDtrdqTiY6Q==\",\n       \"dev\": true,\n       \"dependencies\": {\n         \"@types/json-schema\": \"^7.0.15\"\n       },\n       \"engines\": {\n-        \"node\": \"^18.18.0 || ^20.9.0 || >=21.1.0\"\n+        \"node\": \"^20.19.0 || ^22.13.0 || >=24\"\n       }\n     },\n     \"node_modules/@eslint/eslintrc\": {\n@@ -6801,11 +6809,10 @@\n       }\n     },\n     \"node_modules/lodash\": {\n-      \"version\": \"4.17.21\",\n-      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",\n-      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==\",\n-      \"dev\": true,\n-      \"license\": \"MIT\"\n+      \"version\": \"4.17.23\",\n+      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.23.tgz\",\n+      \"integrity\": \"sha512-LgVTMpQtIopCi79SJeDiP0TfWi5CNEc/L/aRdTh3yIvmZXTnheWpKjSZhnvMl8iXbC1tFg9gdHHDMLoV7CnG+w==\",\n+      \"dev\": true\n     },\n     \"node_modules/lodash.merge\": {\n       \"version\": \"4.6.2\",\n@@ -9444,49 +9451,62 @@\n   },\n   \"dependencies\": {\n     \"@actions/core\": {\n-      \"version\": \"1.11.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/core/-/core-1.11.1.tgz\",\n-      \"integrity\": \"sha512-hXJCSrkwfA46Vd9Z3q4cpEpHB1rL5NG04+/rbqW9d3+CSvtB1tYe8UTpAlixa1vj0m/ULglfEK2UKxMGxCxv5A==\",\n+      \"version\": \"2.0.2\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/core/-/core-2.0.2.tgz\",\n+      \"integrity\": \"sha512-Ast1V7yHbGAhplAsuVlnb/5J8Mtr/Zl6byPPL+Qjq3lmfIgWF1ak1iYfF/079cRERiuTALTXkSuEUdZeDCfGtA==\",\n       \"requires\": {\n-        \"@actions/exec\": \"^1.1.1\",\n-        \"@actions/http-client\": \"^2.0.1\"\n+        \"@actions/exec\": \"^2.0.0\",\n+        \"@actions/http-client\": \"^3.0.1\"\n+      },\n+      \"dependencies\": {\n+        \"@actions/http-client\": {\n+          \"version\": \"3.0.1\",\n+          \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-3.0.1.tgz\",\n+          \"integrity\": \"sha512-SbGS8c/vySbNO3kjFgSW77n83C4MQx/Yoe+b1hAdpuvfHxnkHzDq2pWljUpAA56Si1Gae/7zjeZsV0CYjmLo/w==\",\n+          \"requires\": {\n+            \"tunnel\": \"^0.0.6\",\n+            \"undici\": \"^5.28.5\"\n+          }\n+        }\n       }\n     },\n     \"@actions/exec\": {\n-      \"version\": \"1.1.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/exec/-/exec-1.1.1.tgz\",\n-      \"integrity\": \"sha512-+sCcHHbVdk93a0XT19ECtO/gIXoxvdsgQLzb2fE2/5sIZmWQuluYyjPQtrtTHdU1YzTZ7bAPN4sITq2xi1679w==\",\n+      \"version\": \"2.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/exec/-/exec-2.0.0.tgz\",\n+      \"integrity\": \"sha512-k8ngrX2voJ/RIN6r9xB82NVqKpnMRtxDoiO+g3olkIUpQNqjArXrCQceduQZCQj3P3xm32pChRLqRrtXTlqhIw==\",\n       \"requires\": {\n-        \"@actions/io\": \"^1.0.1\"\n+        \"@actions/io\": \"^2.0.0\"\n       }\n     },\n     \"@actions/github\": {\n-      \"version\": \"6.0.1\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/github/-/github-6.0.1.tgz\",\n-      \"integrity\": \"sha512-xbZVcaqD4XnQAe35qSQqskb3SqIAfRyLBrHMd/8TuL7hJSz2QtbDwnNM8zWx4zO5l2fnGtseNE3MbEvD7BxVMw==\",\n+      \"version\": \"7.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/github/-/github-7.0.0.tgz\",\n+      \"integrity\": \"sha512-PyGODO938aoBTZd/IfN/+e+Pd5hUcVpyf+thm4CPESLeqhdSkq5QwMTGX9v84XHE1ifmHWBQ60KB8kIgm96opw==\",\n       \"requires\": {\n-        \"@actions/http-client\": \"^2.2.0\",\n+        \"@actions/http-client\": \"^3.0.1\",\n         \"@octokit/core\": \"^5.0.1\",\n         \"@octokit/plugin-paginate-rest\": \"^9.2.2\",\n         \"@octokit/plugin-rest-endpoint-methods\": \"^10.4.0\",\n         \"@octokit/request\": \"^8.4.1\",\n         \"@octokit/request-error\": \"^5.1.1\",\n         \"undici\": \"^5.28.5\"\n-      }\n-    },\n-    \"@actions/http-client\": {\n-      \"version\": \"2.2.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-2.2.0.tgz\",\n-      \"integrity\": \"sha512-q+epW0trjVUUHboliPb4UF9g2msf+w61b32tAkFEwL/IwP0DQWgbCMM0Hbe3e3WXSKz5VcUXbzJQgy8Hkra/Lg==\",\n-      \"requires\": {\n-        \"tunnel\": \"^0.0.6\",\n-        \"undici\": \"^5.25.4\"\n+      },\n+      \"dependencies\": {\n+        \"@actions/http-client\": {\n+          \"version\": \"3.0.1\",\n+          \"resolved\": \"https://registry.npmjs.org/@actions/http-client/-/http-client-3.0.1.tgz\",\n+          \"integrity\": \"sha512-SbGS8c/vySbNO3kjFgSW77n83C4MQx/Yoe+b1hAdpuvfHxnkHzDq2pWljUpAA56Si1Gae/7zjeZsV0CYjmLo/w==\",\n+          \"requires\": {\n+            \"tunnel\": \"^0.0.6\",\n+            \"undici\": \"^5.28.5\"\n+          }\n+        }\n       }\n     },\n     \"@actions/io\": {\n-      \"version\": \"1.1.3\",\n-      \"resolved\": \"https://registry.npmjs.org/@actions/io/-/io-1.1.3.tgz\",\n-      \"integrity\": \"sha512-wi9JjgKLYS7U/z8PPbco+PvTb/nRWjeoFlJ1Qer83k/3C5PHQi28hiVdeE2kHXmIL99mQFawx8qt/JPjZilJ8Q==\"\n+      \"version\": \"2.0.0\",\n+      \"resolved\": \"https://registry.npmjs.org/@actions/io/-/io-2.0.0.tgz\",\n+      \"integrity\": \"sha512-Jv33IN09XLO+0HS79aaODsvIRyduiF7NY/F6LYeK5oeUmrsz7aFdRphQjFoESF4jS7lMauDOttKALcpapVDIAg==\"\n     },\n     \"@ampproject/remapping\": {\n       \"version\": \"2.3.0\",\n@@ -9894,12 +9914,12 @@\n       \"dev\": true\n     },\n     \"@eslint/compat\": {\n-      \"version\": \"1.4.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@eslint/compat/-/compat-1.4.0.tgz\",\n-      \"integrity\": \"sha512-DEzm5dKeDBPm3r08Ixli/0cmxr8LkRdwxMRUIJBlSCpAwSrvFEJpVBzV+66JhDxiaqKxnRzCXhtiMiczF7Hglg==\",\n+      \"version\": \"2.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@eslint/compat/-/compat-2.0.1.tgz\",\n+      \"integrity\": \"sha512-yl/JsgplclzuvGFNqwNYV4XNPhP3l62ZOP9w/47atNAdmDtIFCx6X7CSk/SlWUuBGkT4Et/5+UD+WyvX2iiIWA==\",\n       \"dev\": true,\n       \"requires\": {\n-        \"@eslint/core\": \"^0.16.0\"\n+        \"@eslint/core\": \"^1.0.1\"\n       }\n     },\n     \"@eslint/config-array\": {\n@@ -9934,9 +9954,9 @@\n       }\n     },\n     \"@eslint/core\": {\n-      \"version\": \"0.16.0\",\n-      \"resolved\": \"https://registry.npmjs.org/@eslint/core/-/core-0.16.0.tgz\",\n-      \"integrity\": \"sha512-nmC8/totwobIiFcGkDza3GIKfAw1+hLiYVrh3I1nIomQ8PEr5cxg34jnkmGawul/ep52wGRAcyeDCNtWKSOj4Q==\",\n+      \"version\": \"1.0.1\",\n+      \"resolved\": \"https://registry.npmjs.org/@eslint/core/-/core-1.0.1.tgz\",\n+      \"integrity\": \"sha512-r18fEAj9uCk+VjzGt2thsbOmychS+4kxI14spVNibUO2vqKX7obOG+ymZljAwuPZl+S3clPGwCwTDtrdqTiY6Q==\",\n       \"dev\": true,\n       \"requires\": {\n         \"@types/json-schema\": \"^7.0.15\"\n@@ -14113,9 +14133,9 @@\n       }\n     },\n     \"lodash\": {\n-      \"version\": \"4.17.21\",\n-      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",\n-      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==\",\n+      \"version\": \"4.17.23\",\n+      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.23.tgz\",\n+      \"integrity\": \"sha512-LgVTMpQtIopCi79SJeDiP0TfWi5CNEc/L/aRdTh3yIvmZXTnheWpKjSZhnvMl8iXbC1tFg9gdHHDMLoV7CnG+w==\",\n       \"dev\": true\n     },\n     \"lodash.merge\": {",
-                "raw_url": "https://github.com/actions/hello-world-javascript-action/raw/79ac0da13ee392da3fdd151813d5ce4658cb7e27/package-lock.json",
-                "sha": "9a3d7411dc2d09bd8d267eac00e772a72b6d6a25",
-                "status": "modified"
-              },
-              {
-                "additions": 3,
-                "blob_url": "https://github.com/actions/hello-world-javascript-action/blob/79ac0da13ee392da3fdd151813d5ce4658cb7e27/package.json",
-                "changes": 6,
-                "contents_url": "https://api.github.com/repos/actions/hello-world-javascript-action/contents/package.json?ref=79ac0da13ee392da3fdd151813d5ce4658cb7e27",
-                "deletions": 3,
-                "filename": "package.json",
-                "patch": "@@ -38,11 +38,11 @@\n   },\n   \"license\": \"MIT\",\n   \"dependencies\": {\n-    \"@actions/core\": \"^1.11.1\",\n-    \"@actions/github\": \"^6.0.1\"\n+    \"@actions/core\": \"^2.0.2\",\n+    \"@actions/github\": \"^7.0.0\"\n   },\n   \"devDependencies\": {\n-    \"@eslint/compat\": \"^1.4.0\",\n+    \"@eslint/compat\": \"^2.0.1\",\n     \"@jest/globals\": \"^30.2.0\",\n     \"@rollup/plugin-commonjs\": \"^29.0.0\",\n     \"@rollup/plugin-node-resolve\": \"^16.0.3\",",
-                "raw_url": "https://github.com/actions/hello-world-javascript-action/raw/79ac0da13ee392da3fdd151813d5ce4658cb7e27/package.json",
-                "sha": "31ae52761ddb0c9ee93dbe87c5a4adae5954b504",
-                "status": "modified"
               }
             ],
             "html_url": "https://github.com/actions/hello-world-javascript-action/commit/79ac0da13ee392da3fdd151813d5ce4658cb7e27",
@@ -2098,13 +1393,13 @@
             "application/json; charset=utf-8"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:13 GMT"
+            "Tue, 22 Dec 2026 01:39:11 GMT"
           ],
           "etag": [
-            "W/\"d9d35233f9ae26f4e839045b5c41c07377486b775af5c07d87bf159b0b32d5cd\""
+            "W/\"cd271b1f83fffd52b2fcd6aa16e0cb840df3c6eda616cac22ed70787b73b36a8\""
           ],
           "link": [
-            "<https://api.github.com/repositories/1340721957/releases?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1340721957/releases?per_page=1&page=48>; rel=\"last\""
+            "<https://api.github.com/repositories/1340721957/releases?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1340721957/releases?per_page=1&page=67>; rel=\"last\""
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -2131,34 +1426,31 @@
             "2022-11-28"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-media-type": [
             "github.v3; format=json"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F5A1E:5194850:6AD04CFD"
-          ],
-          "x-oauth-client-id": [
-            "178c6fc778ccc68e1d6a"
+            "D018:FC388:A0D5C9:F3BD07:6B29D4BF"
           ],
           "x-oauth-scopes": [
-            "gist, read:org, repo, workflow"
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
           ],
           "x-ratelimit-limit": [
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4805"
+            "4981"
           ],
           "x-ratelimit-reset": [
-            "1792036500"
+            "1797905540"
           ],
           "x-ratelimit-resource": [
             "core"
           ],
           "x-ratelimit-used": [
-            "195"
+            "19"
           ],
           "x-xss-protection": [
             "0"
@@ -2170,18 +1462,18 @@
             {
               "assets": [
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-aarch64-apple-darwin.tar.gz",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-aarch64-apple-darwin.tar.gz",
                   "content_type": "application/x-gtar",
-                  "created_at": "2026-10-13T19:14:59Z",
-                  "digest": "sha256:60c646b7ce5ae9cfdb67b1565a4ec81ec3a07290f1e7000a026a6db7fa247440",
-                  "download_count": 862,
-                  "id": 637997810,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:26b5f4472faa71fa61f31fe9757d246e66361fac634b9caeec91025d76e1a612",
+                  "download_count": 363,
+                  "id": 913435018,
                   "label": "",
                   "name": "mbx-aarch64-apple-darwin.tar.gz",
-                  "node_id": "RA_kwDOT-nLJc4mBxLy",
-                  "size": 5991333,
+                  "node_id": "RA_kwDOT-nLJc42cemK",
+                  "size": 7433142,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:00Z",
+                  "updated_at": "2026-12-21T01:37:55Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2203,21 +1495,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997810"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435018"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-aarch64-pc-windows-msvc.zip",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-aarch64-pc-windows-msvc.zip",
                   "content_type": "application/zip",
-                  "created_at": "2026-10-13T19:15:00Z",
-                  "digest": "sha256:635089d0dfea0fcdb12b5e4318120de01fd481dc0e122dafc89735a345b13205",
-                  "download_count": 141,
-                  "id": 637997814,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:4ea3496947dcb94690f6e78f3a1effab34deaa5d37e19837822f8fc8e959f5f8",
+                  "download_count": 31,
+                  "id": 913435017,
                   "label": "",
                   "name": "mbx-aarch64-pc-windows-msvc.zip",
-                  "node_id": "RA_kwDOT-nLJc4mBxL2",
-                  "size": 5530143,
+                  "node_id": "RA_kwDOT-nLJc42cemJ",
+                  "size": 7254806,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:01Z",
+                  "updated_at": "2026-12-21T01:37:55Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2239,21 +1531,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997814"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435017"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-aarch64-unknown-linux-gnu.tar.gz",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-aarch64-unknown-linux-gnu.tar.gz",
                   "content_type": "application/x-gtar",
-                  "created_at": "2026-10-13T19:14:59Z",
-                  "digest": "sha256:80a2909eff63aaf5b9901f923d68ab8b70056bb11d5fd025535614033e48dfcf",
-                  "download_count": 100,
-                  "id": 637997811,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:3c8bf0ceebbc380778d527afbb5cb2b98d99edad244767577ab191df7e960473",
+                  "download_count": 42,
+                  "id": 913435015,
                   "label": "",
                   "name": "mbx-aarch64-unknown-linux-gnu.tar.gz",
-                  "node_id": "RA_kwDOT-nLJc4mBxLz",
-                  "size": 6217427,
+                  "node_id": "RA_kwDOT-nLJc42cemH",
+                  "size": 7983440,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:00Z",
+                  "updated_at": "2026-12-21T01:37:55Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2275,21 +1567,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997811"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435015"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-aarch64-unknown-linux-musl.tar.gz",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-aarch64-unknown-linux-musl.tar.gz",
                   "content_type": "application/x-gtar",
-                  "created_at": "2026-10-13T19:14:59Z",
-                  "digest": "sha256:9e63b57eea37c97d1b1eb47801a92a73337e4a537d2678d761244fbc8434b123",
-                  "download_count": 36,
-                  "id": 637997809,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:19e6b442fc5764d9c18f5df81c12320b4e9043feef95f23dfc375dfb16819472",
+                  "download_count": 450,
+                  "id": 913435019,
                   "label": "",
                   "name": "mbx-aarch64-unknown-linux-musl.tar.gz",
-                  "node_id": "RA_kwDOT-nLJc4mBxLx",
-                  "size": 6343172,
+                  "node_id": "RA_kwDOT-nLJc42cemL",
+                  "size": 7865189,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:00Z",
+                  "updated_at": "2026-12-21T01:37:55Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2311,21 +1603,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997809"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435019"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-x86_64-pc-windows-msvc.zip",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-x86_64-pc-windows-msvc.zip",
                   "content_type": "application/zip",
-                  "created_at": "2026-10-13T19:15:00Z",
-                  "digest": "sha256:ced45f3dfd66649b2cea0b48ad01e13d1d7f7796c1182cc77d56ef4829af1d5b",
-                  "download_count": 603,
-                  "id": 637997838,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:a8ff53d3d4245ebfac9100ca0dc8baa97a85f75c0fd56d975ea853f3613f905c",
+                  "download_count": 355,
+                  "id": 913435066,
                   "label": "",
                   "name": "mbx-x86_64-pc-windows-msvc.zip",
-                  "node_id": "RA_kwDOT-nLJc4mBxMO",
-                  "size": 5919675,
+                  "node_id": "RA_kwDOT-nLJc42cem6",
+                  "size": 7844298,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:01Z",
+                  "updated_at": "2026-12-21T01:37:55Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2347,21 +1639,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997838"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435066"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-x86_64-unknown-linux-gnu.tar.gz",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-x86_64-unknown-linux-gnu.tar.gz",
                   "content_type": "application/x-gtar",
-                  "created_at": "2026-10-13T19:15:00Z",
-                  "digest": "sha256:3e35b12dd105875fa0505c45224eaf7e2fd7103d86199ffca97c0cd4093e708f",
-                  "download_count": 935,
-                  "id": 637997849,
+                  "created_at": "2026-12-21T01:37:55Z",
+                  "digest": "sha256:c5251eafab3ca19d00d87649a7948b38365a346b7531930b1b47ed9abf416f4b",
+                  "download_count": 520,
+                  "id": 913435107,
                   "label": "",
                   "name": "mbx-x86_64-unknown-linux-gnu.tar.gz",
-                  "node_id": "RA_kwDOT-nLJc4mBxMZ",
-                  "size": 6863021,
+                  "node_id": "RA_kwDOT-nLJc42cenj",
+                  "size": 8459365,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:01Z",
+                  "updated_at": "2026-12-21T01:37:57Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2383,21 +1675,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997849"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435107"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx-x86_64-unknown-linux-musl.tar.gz",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx-x86_64-unknown-linux-musl.tar.gz",
                   "content_type": "application/x-gtar",
-                  "created_at": "2026-10-13T19:15:00Z",
-                  "digest": "sha256:823626ca1246a6df1c20f83cfc49522f062bfa772b266f86614651483cea1c62",
-                  "download_count": 1525,
-                  "id": 637997848,
+                  "created_at": "2026-12-21T01:37:55Z",
+                  "digest": "sha256:a150274516d2e5acc7ae4b5238c728ba669bc2cabe59bc55278cf2c06134ec22",
+                  "download_count": 2932,
+                  "id": 913435108,
                   "label": "",
                   "name": "mbx-x86_64-unknown-linux-musl.tar.gz",
-                  "node_id": "RA_kwDOT-nLJc4mBxMY",
-                  "size": 6950680,
+                  "node_id": "RA_kwDOT-nLJc42cenk",
+                  "size": 8497799,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:01Z",
+                  "updated_at": "2026-12-21T01:37:56Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2419,21 +1711,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997848"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435108"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx.bash",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx.bash",
                   "content_type": "application/octet-stream",
-                  "created_at": "2026-10-13T19:15:13Z",
-                  "digest": "sha256:c60dd13ab68c5d2a06efb9bda4bd727951f43b5fb3935db228889c5cf11a4081",
-                  "download_count": 1054,
-                  "id": 637998306,
+                  "created_at": "2026-12-21T01:38:05Z",
+                  "digest": "sha256:659f1482677613a59c2b02aad119e0e20618182905161bc97f2d6f77cd191072",
+                  "download_count": 482,
+                  "id": 913435734,
                   "label": "",
                   "name": "mbx.bash",
-                  "node_id": "RA_kwDOT-nLJc4mBxTi",
-                  "size": 3985,
+                  "node_id": "RA_kwDOT-nLJc42cexW",
+                  "size": 5585,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:13Z",
+                  "updated_at": "2026-12-21T01:38:05Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2455,21 +1747,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998306"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435734"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx.fish",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx.fish",
                   "content_type": "application/x-fishscript",
-                  "created_at": "2026-10-13T19:15:13Z",
-                  "digest": "sha256:75cf5ef6a5007d3ffa3e60857ace14c267f969e30811a62f150813affd522968",
-                  "download_count": 1054,
-                  "id": 637998308,
+                  "created_at": "2026-12-21T01:38:05Z",
+                  "digest": "sha256:cfc267a9406293a46bc6acb7cce56e0608a1e966e76ef5d3b1f71ecf0879411c",
+                  "download_count": 495,
+                  "id": 913435738,
                   "label": "",
                   "name": "mbx.fish",
-                  "node_id": "RA_kwDOT-nLJc4mBxTk",
-                  "size": 3115,
+                  "node_id": "RA_kwDOT-nLJc42cexa",
+                  "size": 3430,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:13Z",
+                  "updated_at": "2026-12-21T01:38:05Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2491,21 +1783,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998308"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435738"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx.powershell",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx.powershell",
                   "content_type": "application/octet-stream",
-                  "created_at": "2026-10-13T19:15:13Z",
-                  "digest": "sha256:12facc11a070963fbd2bf555830192bcc7ddbe03e7fcd2a123ae7205cb318404",
-                  "download_count": 1054,
-                  "id": 637998307,
+                  "created_at": "2026-12-21T01:38:05Z",
+                  "digest": "sha256:a06436c60ea2ae67bd4c8fc5b52fd3d6500560a30c15fe133fef18db07e6d10c",
+                  "download_count": 495,
+                  "id": 913435735,
                   "label": "",
                   "name": "mbx.powershell",
-                  "node_id": "RA_kwDOT-nLJc4mBxTj",
-                  "size": 4615,
+                  "node_id": "RA_kwDOT-nLJc42cexX",
+                  "size": 4751,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:13Z",
+                  "updated_at": "2026-12-21T01:38:05Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2527,21 +1819,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998307"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435735"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx.usage.kdl",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx.usage.kdl",
                   "content_type": "application/octet-stream",
-                  "created_at": "2026-10-13T19:15:13Z",
-                  "digest": "sha256:2f5ddbbbaaeaf82de6bd90921c1bcdfee86334619cb5833fd54a83d3a79cae35",
-                  "download_count": 1094,
-                  "id": 637998309,
+                  "created_at": "2026-12-21T01:38:05Z",
+                  "digest": "sha256:2361baf7544c7fcd4b75c96084f0e9bffdf372bdb6697e6d1df86ffd4dfd6d14",
+                  "download_count": 481,
+                  "id": 913435740,
                   "label": "",
                   "name": "mbx.usage.kdl",
-                  "node_id": "RA_kwDOT-nLJc4mBxTl",
-                  "size": 51227,
+                  "node_id": "RA_kwDOT-nLJc42cexc",
+                  "size": 75168,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:13Z",
+                  "updated_at": "2026-12-21T01:38:05Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2563,21 +1855,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998309"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435740"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/mbx.zsh",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/mbx.zsh",
                   "content_type": "application/octet-stream",
-                  "created_at": "2026-10-13T19:15:13Z",
-                  "digest": "sha256:349c11069bee64e14b0c8a1f16a4f864df19efc5c975ec4515b321bf7f63ba6a",
-                  "download_count": 1053,
-                  "id": 637998305,
+                  "created_at": "2026-12-21T01:38:05Z",
+                  "digest": "sha256:8d220534d758388c5b113e9f2d932341d879b94124fbb1afb0c62e9f6480e74f",
+                  "download_count": 479,
+                  "id": 913435732,
                   "label": "",
                   "name": "mbx.zsh",
-                  "node_id": "RA_kwDOT-nLJc4mBxTh",
-                  "size": 4230,
+                  "node_id": "RA_kwDOT-nLJc42cexU",
+                  "size": 5828,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:13Z",
+                  "updated_at": "2026-12-21T01:38:05Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2599,21 +1891,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998305"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435732"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/packslip.sigstore.json",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/packslip.sigstore.json",
                   "content_type": "application/json",
-                  "created_at": "2026-10-13T19:15:21Z",
-                  "digest": "sha256:e881a0392a9175f8e6b16b485f84521fc8e2308b2f90d1a5492269cd2b2bb27b",
-                  "download_count": 2133,
-                  "id": 637998535,
+                  "created_at": "2026-12-21T01:38:13Z",
+                  "digest": "sha256:2adddc6baea4ac3191f0cfa7acf0972ea29c439938ea4b1c77c26df135e31c2c",
+                  "download_count": 1652,
+                  "id": 913436207,
                   "label": "",
                   "name": "packslip.sigstore.json",
-                  "node_id": "RA_kwDOT-nLJc4mBxXH",
-                  "size": 20781,
+                  "node_id": "RA_kwDOT-nLJc42ce4v",
+                  "size": 20774,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:21Z",
+                  "updated_at": "2026-12-21T01:38:14Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2635,21 +1927,21 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637998535"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913436207"
                 },
                 {
-                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v1.24.0/SHA256SUMS",
+                  "browser_download_url": "https://github.com/jdx/mr-boxington/releases/download/v2.5.1/SHA256SUMS",
                   "content_type": "application/octet-stream",
-                  "created_at": "2026-10-13T19:14:59Z",
-                  "digest": "sha256:5cabc52a5406e275230d49d7f7af100227783c1ebc39342ad74d3c973f071b10",
-                  "download_count": 70,
-                  "id": 637997807,
+                  "created_at": "2026-12-21T01:37:54Z",
+                  "digest": "sha256:2360ea8252da7a03d1a12a82f75640d57add5b878517516cfd98370b40e0648c",
+                  "download_count": 158,
+                  "id": 913435020,
                   "label": "",
                   "name": "SHA256SUMS",
-                  "node_id": "RA_kwDOT-nLJc4mBxLv",
+                  "node_id": "RA_kwDOT-nLJc42cemM",
                   "size": 705,
                   "state": "uploaded",
-                  "updated_at": "2026-10-13T19:15:00Z",
+                  "updated_at": "2026-12-21T01:37:54Z",
                   "uploader": {
                     "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
                     "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events%7B/privacy%7D",
@@ -2671,10 +1963,10 @@
                     "url": "https://api.github.com/users/github-actions%5Bbot%5D",
                     "user_view_type": "public"
                   },
-                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/637997807"
+                  "url": "https://api.github.com/repos/jdx/mr-boxington/releases/assets/913435020"
                 }
               ],
-              "assets_url": "https://api.github.com/repos/jdx/mr-boxington/releases/412008010/assets",
+              "assets_url": "https://api.github.com/repos/jdx/mr-boxington/releases/490572061/assets",
               "author": {
                 "avatar_url": "https://avatars.githubusercontent.com/u/216188?v=4",
                 "events_url": "https://api.github.com/users/jdx/events%7B/privacy%7D",
@@ -2696,36 +1988,23 @@
                 "url": "https://api.github.com/users/jdx",
                 "user_view_type": "public"
               },
-              "body": "With `scheduler.tests` on, `cargo nextest run` now runs each test under the machine-wide scheduler, and nextest's `-j` no longer caps the build. This release also fixes several causes of cache misses and bypasses: explicit linkers, `-L native` directories, and build scripts that declare `OUT_DIR`. Workspace `staticlib`/`cdylib` libraries now compile incrementally, and `HOST_CC` no longer changes between a symlinked `mbx` and its real path.\n\n## Added\n\n- **`cargo nextest run` tests are scheduled in the shared pool** ([#684](https://github.com/jdx/mr-boxington/pull/684), @jbellis). Before, only compilers and `cargo test` binaries waited for permits. So several agents on one machine could each start a full nextest run at once and run out of memory. With `scheduler.tests = true` (or `MBX_SCHEDULER_TESTS=1`), each nextest test process now waits for permits from the same machine-wide pool as compilers:\n\n  ```sh\n  MBX_SCHEDULER_TESTS=1 mbx nextest run --workspace\n  # or, for every run:\n  mbx settings set scheduler.tests true\n  ```\n\n  - mbx installs its runner through `CARGO_TARGET_<TRIPLE>_RUNNER`. Any runner you configured is still called. Cargo aliases such as `[alias] nt = \"nextest run\"` are scheduled too.\n  - mbx records each test's CPU and peak memory under `<cache>/scheduler/tests/` and uses them to size its permit request. A test with no history asks for 1 core and 2 permits of memory. `mbx gc` removes history that hasn't been used for 30 days.\n  - Listing tests never waits.\n  - **Timeouts:** nextest starts a test's `slow-timeout` clock, including `terminate-after`, when it starts the runner, so time spent waiting for a permit counts as test time. After a one-second wait, mbx writes a note to the test's stderr. If your profiles set `terminate-after`, leave room for queueing.\n  - These are still not scheduled: test binaries run directly, doctests, `--no-run`, commands with `--config`, `+toolchain` or `-C`, and `--archive-file` runs built for a triple that is neither the requested target nor the host.\n\n- **The `mbx doctor` archives check falls back to `llvm-ar` and `llvm-ranlib`** when `ar` or `ranlib` isn't on `PATH`, for example on Windows ([#699](https://github.com/jdx/mr-boxington/pull/699), @Veykril). Each tool falls back separately. If a tool runs but fails, mbx reports that error instead of trying the fallback. This changes only the host probe. It doesn't change which archiver build scripts use.\n\n## Fixed\n\n- **`mbx nextest run -j N` no longer limits the build to N compiler permits** ([#685](https://github.com/jdx/mr-boxington/pull/685), @jbellis). For nextest, `-j`, `--jobs` and `--test-threads` set how many tests run at once, so mbx now ignores them as build limits. It reads `--build-jobs N` instead, and still falls back to `CARGO_BUILD_JOBS`. This also works through Cargo aliases. Alias expansion no longer runs `cargo --list`, which saves one Cargo subprocess per external command.\n- **Setting an explicit linker no longer makes rlib and `cargo check` compilations skip the cache** ([#694](https://github.com/jdx/mr-boxington/pull/694), @jdx). A target `linker = \"clang\"` (for example, with `-C link-arg=-fuse-ld=mold`) made every library and check compilation report `unknown-codegen-option`, even though they never link. These compilations are now cached, and the linker is still part of the cache key. Outputs that actually link keep their existing restrictions.\n- **`-L native=` directories no longer cause misses across checkouts or target dirs** ([#692](https://github.com/jdx/mr-boxington/pull/692), @jdx). Build scripts such as `libz-sys` and `aws-lc-sys` leave files there that the linker never reads but that contain the absolute target path. mbx now skips `pkgconfig/`, `cmake/` and `*.dSYM/` directories, plus `.pc`, `.cmake` and C/C++ header files, when hashing these directories. Libraries are still hashed.\n- **A `-L native=` directory passed more than once now counts once against the 2 GiB native input limit** ([#691](https://github.com/jdx/mr-boxington/pull/691), @jdx). A build script that printed the same `rustc-link-search` line twice could double a 1.2 GiB directory past the limit, so the result wasn't stored (`rustc search path kind is not cacheable yet: native`). A directory nested inside another `-L native=` directory is also counted once now.\n- **Crates whose build script declares `rerun-if-env-changed=OUT_DIR` build again** ([#700](https://github.com/jdx/mr-boxington/pull/700), @jdx). This is what `build-rs` emits for `build_rs::input::out_dir()`. Crates that included generated sources from `OUT_DIR` failed with `compilation result was discarded: build-script inputs changed during compilation`. They now build and are cached, and two checkouts of the same project share the cache entry.\n- **Workspace libraries with a `staticlib`, `cdylib` or `dylib` crate type now compile incrementally** ([#695](https://github.com/jdx/mr-boxington/pull/695), @jdx). mbx doesn't cache these libraries, such as Tauri's `[\"staticlib\", \"cdylib\", \"rlib\"]` template, and until now it also rebuilt them from scratch on every edit. They now get learned incremental state on the first build and reuse it after that. They're still reported as `unsupported-crate-type` bypasses. `learned_incremental = false` (`MBX_LEARNED_INCREMENTAL=0`), `MBX_VERIFY`, or a user-set `-Cincremental` turns this off.\n- **Running `mbx` through a symlink and through its real path now gives the same `HOST_CC`** ([#693](https://github.com/jdx/mr-boxington/pull/693), @jdx). Before, the two paths used different C/C++ shim directories. So switching between `mbx build` and plain `cargo` (through the cargo shim) in the same target dir reran every build script that watches `HOST_CC`. Upgrading in place at the same real path still keeps the same shim directory. If you reach versioned installs through a moving `latest` symlink, each release now gets its own shim directory, so cc-based build scripts rerun once after each upgrade.\n\n## New Contributors\n\n* @Veykril made their first contribution in [#699](https://github.com/jdx/mr-boxington/pull/699)\n\n**Full Changelog**: https://github.com/jdx/mr-boxington/compare/v1.23.0...v1.24.0",
-              "created_at": "2026-10-13T18:57:53Z",
+              "body": "mbx 2.5.1 fixes two problems. Plain-mode progress lines no longer show up in `cargo test` output, and native builds on Windows ARM64 no longer break when a crate compiles ARM64 assembly without a Visual Studio developer prompt.\n\n## Fixed\n\n- **`mbx[progress]` lines stop once tests start running.** In CI, with piped stderr or with `MBX_DISPLAY=plain`, `cargo test` / `cargo t` kept printing progress lines after compilation had finished. These lines landed between `test ... ok` results and showed stale or all-zero cache stats. Progress now runs only while Cargo is building. It stops when Cargo prints `Finished ... target(s) in ...`, `Running ...` or `Doc-tests ...`. Cargo's stderr is still shown as it arrives, and colors are kept when stderr is a terminal. `build`, `check`, `clippy`, `test --no-run` and `run` work as before. [#1296](https://github.com/jdx/mr-boxington/pull/1296)\n- **Windows ARM64 builds with ARM64 assembly work again outside a developer prompt.** Since 2.5.0, on Windows MSVC hosts where `cl.exe` isn't on `PATH`, mbx finds `cl.exe` itself and sets `HOST_CC`. On `aarch64-pc-windows-msvc`, this made crates such as `aws-lc-sys` (used by `rustls`) send ARM64 `.S` files to `cl.exe`, which ignores them. The build then failed with `LNK1181: cannot open input file '...-chacha-armv8.o'`. mbx no longer looks for `cl.exe` automatically on `aarch64` and `arm64ec` MSVC hosts, so `HOST_CC` stays unset and these crates can pick `clang-cl`. x86_64 and i686 MSVC hosts are unchanged. To keep cached C/C++ builds on Windows ARM64, set `CC_aarch64_pc_windows_msvc=clang-cl.exe`; mbx wraps it as a targeted shim. [#1298](https://github.com/jdx/mr-boxington/pull/1298)\n\n**Full Changelog**: https://github.com/jdx/mr-boxington/compare/v2.5.0...v2.5.1",
+              "created_at": "2026-12-21T01:14:48Z",
               "draft": false,
-              "html_url": "https://github.com/jdx/mr-boxington/releases/tag/v1.24.0",
-              "id": 412008010,
+              "html_url": "https://github.com/jdx/mr-boxington/releases/tag/v2.5.1",
+              "id": 490572061,
               "immutable": true,
-              "mentions_count": 3,
-              "name": "v1.24.0: Schedule cargo-nextest tests in the shared pool, plus cache and incremental fixes",
-              "node_id": "RE_kwDOT-nLJc4Yjr5K",
+              "name": "v2.5.1: Stop progress lines during cargo test; fix Windows ARM64 assembly builds",
+              "node_id": "RE_kwDOT-nLJc4dPYkd",
               "prerelease": false,
-              "published_at": "2026-10-13T19:15:26Z",
-              "reactions": {
-                "+1": 1,
-                "-1": 0,
-                "confused": 0,
-                "eyes": 0,
-                "heart": 0,
-                "hooray": 0,
-                "laugh": 0,
-                "rocket": 0,
-                "total_count": 1,
-                "url": "https://api.github.com/repos/jdx/mr-boxington/releases/412008010/reactions"
-              },
-              "tag_name": "v1.24.0",
-              "tarball_url": "https://api.github.com/repos/jdx/mr-boxington/tarball/v1.24.0",
+              "published_at": "2026-12-21T01:38:17Z",
+              "tag_name": "v2.5.1",
+              "tarball_url": "https://api.github.com/repos/jdx/mr-boxington/tarball/v2.5.1",
               "target_commitish": "main",
-              "updated_at": "2026-10-13T19:15:26Z",
-              "upload_url": "https://uploads.github.com/repos/jdx/mr-boxington/releases/412008010/assets%7B?name%2Clabel%7D=",
-              "url": "https://api.github.com/repos/jdx/mr-boxington/releases/412008010",
-              "zipball_url": "https://api.github.com/repos/jdx/mr-boxington/zipball/v1.24.0"
+              "updated_at": "2026-12-21T01:38:17Z",
+              "upload_url": "https://uploads.github.com/repos/jdx/mr-boxington/releases/490572061/assets%7B?name%2Clabel%7D=",
+              "url": "https://api.github.com/repos/jdx/mr-boxington/releases/490572061",
+              "zipball_url": "https://api.github.com/repos/jdx/mr-boxington/zipball/v2.5.1"
             }
           ]
         }
@@ -2740,10 +2019,10 @@
             "application/vnd.github+json"
           ],
           "if-modified-since": [
-            "Thu, 01 Oct 2026 07:05:36 GMT"
+            "Fri, 11 Dec 2026 11:22:31 GMT"
           ],
           "if-none-match": [
-            "W/\"89cbc50baa54ad8423a0f19bd29c9be53c5669990044e1b8b142fea368d097bc\""
+            "W/\"52743cfe4fa74cd2313e99ece1c60bcda3b9234af676cbe42cd55b0f69282e40\""
           ],
           "x-github-api-version": [
             "2022-11-28"
@@ -2770,13 +2049,13 @@
             "default-src 'none'"
           ],
           "date": [
-            "Thu, 15 Oct 2026 03:48:14 GMT"
+            "Tue, 22 Dec 2026 01:39:11 GMT"
           ],
           "etag": [
-            "\"89cbc50baa54ad8423a0f19bd29c9be53c5669990044e1b8b142fea368d097bc\""
+            "\"52743cfe4fa74cd2313e99ece1c60bcda3b9234af676cbe42cd55b0f69282e40\""
           ],
           "last-modified": [
-            "Thu, 01 Oct 2026 07:05:36 GMT"
+            "Fri, 11 Dec 2026 11:22:31 GMT"
           ],
           "referrer-policy": [
             "origin-when-cross-origin, strict-origin-when-cross-origin"
@@ -2800,124 +2079,25 @@
             "2022-11-28"
           ],
           "x-github-edge-region": [
-            "iad"
+            "fra"
           ],
           "x-github-request-id": [
-            "D548:33F3B3:18F5C97:5195073:6AD04CFD"
+            "D018:FC388:A0D8DD:F3C1AB:6B29D4BF"
           ],
           "x-ratelimit-limit": [
             "5000"
           ],
           "x-ratelimit-remaining": [
-            "4805"
+            "3243"
           ],
           "x-ratelimit-reset": [
-            "1792036500"
+            "1797904915"
           ],
           "x-ratelimit-resource": [
             "core"
           ],
           "x-ratelimit-used": [
-            "195"
-          ],
-          "x-xss-protection": [
-            "0"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
-        "url": "https://api.github.com/repos/actions/hello-world-javascript-action/commits/main",
-        "headers": {
-          "accept": [
-            "application/vnd.github+json"
-          ],
-          "if-modified-since": [
-            "Wed, 18 Feb 2026 21:07:59 GMT"
-          ],
-          "if-none-match": [
-            "W/\"d0ff74972dee86345b37ec305fc26740b4554d19eaed862511337bb4f0638ad8\""
-          ],
-          "x-github-api-version": [
-            "2022-11-28"
-          ]
-        },
-        "body": {
-          "format": "text",
-          "value": ""
-        }
-      },
-      "response": {
-        "status": 304,
-        "headers": {
-          "access-control-allow-origin": [
-            "*"
-          ],
-          "access-control-expose-headers": [
-            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
-          ],
-          "cache-control": [
-            "private, max-age=60, s-maxage=60"
-          ],
-          "content-security-policy": [
-            "default-src 'none'"
-          ],
-          "date": [
-            "Thu, 15 Oct 2026 03:48:14 GMT"
-          ],
-          "etag": [
-            "\"d0ff74972dee86345b37ec305fc26740b4554d19eaed862511337bb4f0638ad8\""
-          ],
-          "last-modified": [
-            "Wed, 18 Feb 2026 21:07:59 GMT"
-          ],
-          "referrer-policy": [
-            "origin-when-cross-origin, strict-origin-when-cross-origin"
-          ],
-          "server": [
-            "github.com"
-          ],
-          "strict-transport-security": [
-            "max-age=31536000; includeSubdomains; preload"
-          ],
-          "vary": [
-            "Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With"
-          ],
-          "x-content-type-options": [
-            "nosniff"
-          ],
-          "x-frame-options": [
-            "deny"
-          ],
-          "x-github-api-version-selected": [
-            "2022-11-28"
-          ],
-          "x-github-edge-region": [
-            "iad"
-          ],
-          "x-github-request-id": [
-            "D548:33F3B3:18F5E1C:5195542:6AD04CFE"
-          ],
-          "x-ratelimit-limit": [
-            "5000"
-          ],
-          "x-ratelimit-remaining": [
-            "4805"
-          ],
-          "x-ratelimit-reset": [
-            "1792036500"
-          ],
-          "x-ratelimit-resource": [
-            "core"
-          ],
-          "x-ratelimit-used": [
-            "195"
+            "1757"
           ],
           "x-xss-protection": [
             "0"
@@ -2937,38 +2117,108 @@
           "accept": [
             "application/vnd.github+json"
           ],
-          "x-github-api-version": [
-            "2022-11-28"
-          ],
           "content-type": [
             "application/json"
+          ],
+          "x-github-api-version": [
+            "2022-11-28"
           ]
         },
         "body": {
           "format": "json",
           "value": {
-            "query": "query($o0:String!,$n0:String!){r0:repository(owner:$o0,name:$n0){releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName publishedAt isDraft isPrerelease}pageInfo{hasNextPage endCursor}}}}",
+            "query": "query($o0:String!,$n0:String!){r0:repository(owner:$o0,name:$n0){a0:releases(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName publishedAt isDraft isPrerelease}}}}",
             "variables": {
-              "o0": "actions",
-              "n0": "hello-world-javascript-action"
+              "n0": "hello-world-javascript-action",
+              "o0": "actions"
             }
           }
         }
       },
       "response": {
         "status": 200,
-        "headers": {},
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "content-type": [
+            "application/json; charset=utf-8"
+          ],
+          "date": [
+            "Tue, 22 Dec 2026 01:39:11 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-accepted-oauth-scopes": [
+            "repo"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-edge-region": [
+            "fra"
+          ],
+          "x-github-media-type": [
+            "github.v4; format=json"
+          ],
+          "x-github-request-id": [
+            "D018:FC388:A0D8DA:F3C1A9:6B29D4BF"
+          ],
+          "x-oauth-scopes": [
+            "admin:enterprise, admin:gpg_key, admin:org, admin:org_hook, admin:public_key, admin:repo_hook, admin:ssh_signing_key, audit_log, codespace, copilot, delete:packages, delete_repo, gist, notifications, project, repo, user, workflow, write:discussion, write:network_configurations, write:packages"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4998"
+          ],
+          "x-ratelimit-reset": [
+            "1797906945"
+          ],
+          "x-ratelimit-resource": [
+            "graphql"
+          ],
+          "x-ratelimit-used": [
+            "2"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
         "body": {
           "format": "json",
           "value": {
             "data": {
               "r0": {
-                "releases": {
-                  "nodes": [],
-                  "pageInfo": {
-                    "hasNextPage": false,
-                    "endCursor": null
-                  }
+                "a0": {
+                  "nodes": [
+                    {
+                      "isDraft": false,
+                      "isPrerelease": false,
+                      "publishedAt": "2020-09-11T16:58:02Z",
+                      "tagName": "v1.1"
+                    }
+                  ]
                 }
               }
             }
@@ -2979,10 +2229,16 @@
     {
       "request": {
         "method": "GET",
-        "url": "https://api.github.com/repos/actions/hello-world-javascript-action/releases?per_page=1",
+        "url": "https://api.github.com/repos/actions/hello-world-javascript-action/commits/main?per_page=1",
         "headers": {
           "accept": [
             "application/vnd.github+json"
+          ],
+          "if-modified-since": [
+            "Wed, 18 Feb 2026 21:07:59 GMT"
+          ],
+          "if-none-match": [
+            "W/\"9462ce5110f0985d96df937df470bfed38cdde1a1e9147ce15b0f4c0b72fab53\""
           ],
           "x-github-api-version": [
             "2022-11-28"
@@ -2994,11 +2250,78 @@
         }
       },
       "response": {
-        "status": 200,
-        "headers": {},
+        "status": 304,
+        "headers": {
+          "access-control-allow-origin": [
+            "*"
+          ],
+          "access-control-expose-headers": [
+            "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning"
+          ],
+          "cache-control": [
+            "private, max-age=60, s-maxage=60"
+          ],
+          "content-security-policy": [
+            "default-src 'none'"
+          ],
+          "date": [
+            "Tue, 22 Dec 2026 01:39:12 GMT"
+          ],
+          "etag": [
+            "\"9462ce5110f0985d96df937df470bfed38cdde1a1e9147ce15b0f4c0b72fab53\""
+          ],
+          "last-modified": [
+            "Wed, 18 Feb 2026 21:07:59 GMT"
+          ],
+          "referrer-policy": [
+            "origin-when-cross-origin, strict-origin-when-cross-origin"
+          ],
+          "server": [
+            "github.com"
+          ],
+          "strict-transport-security": [
+            "max-age=31536000; includeSubdomains; preload"
+          ],
+          "vary": [
+            "Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With"
+          ],
+          "x-content-type-options": [
+            "nosniff"
+          ],
+          "x-frame-options": [
+            "deny"
+          ],
+          "x-github-api-version-selected": [
+            "2022-11-28"
+          ],
+          "x-github-edge-region": [
+            "fra"
+          ],
+          "x-github-request-id": [
+            "D018:FC388:A0DBFA:F3C61B:6B29D4BF"
+          ],
+          "x-ratelimit-limit": [
+            "5000"
+          ],
+          "x-ratelimit-remaining": [
+            "4981"
+          ],
+          "x-ratelimit-reset": [
+            "1797905540"
+          ],
+          "x-ratelimit-resource": [
+            "core"
+          ],
+          "x-ratelimit-used": [
+            "19"
+          ],
+          "x-xss-protection": [
+            "0"
+          ]
+        },
         "body": {
-          "format": "json",
-          "value": []
+          "format": "text",
+          "value": ""
         }
       }
     }

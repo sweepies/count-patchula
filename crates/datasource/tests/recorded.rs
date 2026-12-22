@@ -138,7 +138,7 @@ async fn public_sources_cold_and_conditional_warm() {
     assert_eq!(
         after_g.requests - before_g.requests,
         4,
-        "warm GitHub has release and tag-release heads, one tag namespace and one ref read"
+        "warm GitHub has a release head, the tags' newest release, one tag namespace and one ref read"
     );
     if !patchula_testkit::recording() {
         assert_eq!(after_g.not_modified - before_g.not_modified, 2);

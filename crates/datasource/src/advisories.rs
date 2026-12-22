@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Advisory records fetched at once.
-const ADVISORY_FAN_OUT: usize = 16;
+/// Advisory records fetched at once: as many as a host takes by default.
+const ADVISORY_FAN_OUT: usize = 64;
 /// Stored OSV listings read at once: enough to keep every cache reader busy.
 const LISTING_READ_FAN_OUT: usize = 16;
 
@@ -23,10 +23,11 @@ const OSV: &str = "https://api.osv.dev/v1";
 pub fn advisory_urls() -> [String; 2] {
     [format!("{OSV}/querybatch"), format!("{OSV}/vulns")]
 }
-/// OSV accepts at most this many queries in one batch.
-const BATCH: usize = 1000;
+/// Queries one querybatch carries. OSV accepts 1000, but answers so many
+/// several times slower than it answers these side by side.
+const BATCH: usize = 250;
 /// How many of a generation's querybatch chunks are in flight at once.
-const BATCH_FAN_OUT: usize = 4;
+const BATCH_FAN_OUT: usize = 16;
 /// Pages one query may take. OSV pages a package's advisories by the
 /// thousand, so a listing this long is a broken server, not a real package.
 const MAX_PAGES: usize = 100;
@@ -1459,8 +1460,9 @@ mod tests {
                 assert_eq!(ids, [format!("{name}-0")]);
             }
         }
-        // Three chunks, then the second page on its own.
-        assert_eq!(transport.batches.load(SeqCst), 4);
-        assert_eq!(transport.most_in_flight.load(SeqCst), 3);
+        // Every chunk side by side, then the second page on its own.
+        let chunks = queries.len().div_ceil(BATCH);
+        assert_eq!(transport.batches.load(SeqCst), chunks + 1);
+        assert_eq!(transport.most_in_flight.load(SeqCst), chunks);
     }
 }

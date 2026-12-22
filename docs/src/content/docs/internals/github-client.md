@@ -230,12 +230,12 @@ The library's default in-flight cap is **4**, shared by REST and GraphQL;
 callers can set `concurrency=1` for serial requests, which GitHub recommends
 to minimize secondary limits. A token run (the CLI) sizes it from the
 `api.github.com` host limit when one is set, and otherwise from the default
-host limit capped at 16 (see [host limits](/internals/cache/#host-limits)).
+host limit capped at 32 (see [host limits](/internals/cache/#host-limits)).
 No cap guarantees against secondary throttling.
 
 Requests sent under `speculative`, such as the lookup's prefetch of what the
 last run read, hold at most all but a quarter of the in-flight slots between
-them, and above a cap of one always leave at least one: 12 of 16, 3 of 4, 1
+them, and above a cap of one always leave at least one: 24 of 32, 3 of 4, 1
 of 2. The rest stay free for requests a run waits on, such as a scan's head
 check.
 

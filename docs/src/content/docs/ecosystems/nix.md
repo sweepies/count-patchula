@@ -11,13 +11,17 @@ and the reference it was written with as the current value
 have no lock of their own and are not dependencies. Transitive inputs move with
 the input that brings them in.
 
-The Count asks nix what each reference points at now, with
-`nix flake prefetch`, and proposes the new revision as a `digest` update dated
+The Count finds out what each reference points at now and proposes the new revision as a `digest` update dated
 by the commit's `lastModified`, so the release-age wait applies. The branch,
 `patchula/nix-nixpkgs` (`patchula/nix-dev--nixpkgs` for a flake in `dev/`), runs `nix flake update nixpkgs`, and the lock nix
 writes is the whole change; `flake.nix` is never edited. An input pinned to a
 tag or commit in its URL, such as `github:numtide/flake-utils/v1.0.0`, does not
 move, the same as with nix itself.
+
+GitHub names the commit of a `github:` input, and NixOS's channel server that
+of a `https://channels.nixos.org/` tarball. For every other input the Count
+runs `nix flake prefetch`, which downloads and unpacks its source, so such a
+lookup takes longer.
 
 Every input type nix fetches without running anything is followed:
 `github:`, `gitlab:` and `sourcehut:` (on their public hosts or a `host=` of

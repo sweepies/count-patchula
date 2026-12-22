@@ -9,9 +9,15 @@ use crate::{
     model::{Tree, TreeEntry},
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use patchula_http::{Response, conditional};
+use reqwest::{Method, header};
+use serde::Deserialize;
 
 /// Subtree listings read at once while walking a truncated tree.
 const PARALLEL_SUBTREES: usize = 8;
+
+/// The default branch's tree as GitHub listed it, asked for by `HEAD`.
+pub struct HeadTree(Response);
 
 /// One tree's listing: every entry below it, or only its own children.
 enum Listing {
@@ -20,6 +26,57 @@ enum Listing {
 }
 
 impl Client {
+    /// The recursive listing of `repo`'s default branch, wherever its head
+    /// is: a first scan reads it beside the head rather than after it. It
+    /// is worth nothing until [`Client::keep_head_tree`] has matched it to
+    /// a commit.
+    pub async fn head_tree(&self, repo: &str) -> Result<HeadTree> {
+        let url = self.url(&format!("repos/{repo}/git/trees/HEAD?recursive=1"))?;
+        let request = self.request(Method::GET, url);
+        let response = self.exchange(&request, false, false).await?;
+        if !response.status.is_success() {
+            return Err(Error::Status(response.status.as_u16()));
+        }
+        Ok(HeadTree(response))
+    }
+
+    /// Stores `read` as the listing of `tree`, the tree of `commit`, for
+    /// [`Client::tree`] to answer from. A listing that names neither was
+    /// read at another head, and is dropped.
+    pub async fn keep_head_tree(
+        &self,
+        repo: &str,
+        commit: &str,
+        tree: &str,
+        read: HeadTree,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Named {
+            sha: String,
+        }
+        let HeadTree(mut response) = read;
+        // GitHub names the object it was asked for: here, the commit.
+        let named: Named = crate::decode(&response.body, "GET git/trees/HEAD".into())?;
+        if named.sha != commit && named.sha != tree {
+            return Ok(());
+        }
+        // They validate the listing under the URL it was read from.
+        response.headers.remove(header::ETAG);
+        response.headers.remove(header::LAST_MODIFIED);
+        self.derive(&mut response, &crate::compact_tree::GIT_TREE)
+            .await?;
+        let url = self.url(&format!("repos/{repo}/git/trees/{tree}?recursive=1"))?;
+        if conditional::storable(&response, true) {
+            let key = self.key(&url, Some(&crate::compact_tree::GIT_TREE))?;
+            self.0
+                .cache
+                .http_put(&key, conditional::entry(&response, conditional::unix_now()))
+                .await
+                .map_err(|_| Error::Cache)?;
+        }
+        Ok(())
+    }
+
     /// Every entry of the tree `sha` in `repo`, as one complete recursive
     /// listing gives them: paths from the tree's root, subtrees included.
     /// A single directory with more entries than GitHub lists in one

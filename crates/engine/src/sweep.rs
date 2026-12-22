@@ -750,7 +750,7 @@ impl Engine {
                 DigestRead::Image => discovery.hint.images.insert(key),
             };
         }
-        let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
+        let sent = std::sync::Mutex::new(SentImages::new());
         let mut prefetch = self.prefetch(&discovery, &sent);
         if candidates.iter().any(|c| c.digests.is_some()) {
             prefetch.as_mut().await;

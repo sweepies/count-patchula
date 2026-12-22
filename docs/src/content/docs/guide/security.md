@@ -186,8 +186,8 @@ index lists instead, on both digests.
 
 Each platform adds manifest and SBOM requests on first use. The cache
 retains OS package data by digest. Warm runs refresh stale OSV listings
-and check mutable attestation tags. Referrer listings use
-`http.registryFreshnessSecs` (one hour by default). Missing digests,
+and, after `http.registryFreshnessSecs` (one hour by default), referrer
+listings and attestation tags. Missing digests,
 referrer endpoints and attestation tags are retried after a day.
 
 The Count fetches details for up to five prioritized fixes and five

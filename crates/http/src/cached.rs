@@ -21,7 +21,7 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// GitHub's in-flight cap when no `api.github.com` host limit is set.
-pub const GITHUB_DEFAULT_CONCURRENCY: usize = 16;
+pub const GITHUB_DEFAULT_CONCURRENCY: usize = 32;
 
 /// The longest wait the client sleeps through for a host's cooldown or a
 /// retry; a longer one is returned to the caller.
@@ -548,6 +548,26 @@ impl Cached {
         url: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Response, Error> {
+        let response = self.once(method, url, "application/json", body).await?;
+        if !response.status.is_success() {
+            return Err(Error::Status(response.status.as_u16()));
+        }
+        Ok(response)
+    }
+
+    /// The answer to one uncached `HEAD`, a redirect included: for a server
+    /// that says on the redirect itself what the caller asks.
+    pub async fn head_unfollowed(&self, url: &str) -> Result<Response, Error> {
+        self.once(Method::HEAD, url, "*/*", None).await
+    }
+
+    async fn once(
+        &self,
+        method: Method,
+        url: &str,
+        accept: &'static str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, Error> {
         let url = Url::parse(url).map_err(|_| Error::Configuration)?;
         validate_url(&url)?;
         crate::tracked::requested(url.as_str());
@@ -555,7 +575,7 @@ impl Cached {
         let trace = RequestTrace::new(method.as_str(), &url);
         let mut request = Request::new(method, url.clone());
         let headers = request.headers_mut();
-        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        headers.insert(header::ACCEPT, HeaderValue::from_static(accept));
         headers.insert(
             header::USER_AGENT,
             HeaderValue::from_static(crate::USER_AGENT),
@@ -576,18 +596,14 @@ impl Cached {
         let queued = Instant::now();
         let _permit = self.acquire(&url, false).await?;
         self.inner.requests.fetch_add(1, Ordering::Relaxed);
-        let response = trace
+        Ok(trace
             .send(
                 self.inner.transport.as_ref(),
                 request,
                 queued.elapsed(),
                 false,
             )
-            .await?;
-        if !response.status.is_success() {
-            return Err(Error::Status(response.status.as_u16()));
-        }
-        Ok(response)
+            .await?)
     }
 
     /// Public registry content; bearer tokens never enter the persisted key.
@@ -1196,12 +1212,12 @@ mod tests {
     use super::*;
 
     /// GitHub keeps its own cap when the registries' default rises: the
-    /// default capped at 16, unless `api.github.com` is set.
+    /// default capped at [`GITHUB_DEFAULT_CONCURRENCY`], unless `api.github.com` is set.
     #[test]
     fn github_keeps_its_own_cap() {
         let mut options = Options::default();
         assert_eq!(options.default_host_concurrency, 64);
-        assert_eq!(options.github_limit(), 16);
+        assert_eq!(options.github_limit(), GITHUB_DEFAULT_CONCURRENCY);
         options.default_host_concurrency = 8;
         assert_eq!(options.github_limit(), 8);
         options.host_concurrency.insert("api.github.com".into(), 40);

@@ -1,5 +1,5 @@
-//! Flake inputs through a stand-in for `nix flake prefetch`: nothing here starts
-//! nix or reaches the network.
+//! Flake inputs through stand-ins for GitHub, NixOS's channel server and
+//! `nix flake prefetch`: nothing here starts nix or reaches the network.
 use patchula_cache::Cache;
 use patchula_datasource::{Client, Error, Flakes};
 use patchula_http::{Exchange, Transport};
@@ -37,10 +37,12 @@ impl Flakes for Prefetch {
 }
 
 async fn client(flakes: Option<Arc<Prefetch>>) -> Client {
+    client_over(flakes, Arc::new(NoNetwork)).await
+}
+async fn client_over(flakes: Option<Arc<Prefetch>>, transport: Arc<dyn Transport>) -> Client {
     let cache = Cache::open(":memory:", patchula_cache::Options::default())
         .await
         .unwrap();
-    let transport = Arc::new(NoNetwork);
     let github = patchula_github::Client::with_transport(
         "token",
         cache.clone(),
@@ -110,9 +112,79 @@ async fn tarballs_use_their_nar_hash_and_lookups_need_the_store() {
             .await
             .lookup(&patchula_config::PackageId::public(
                 Source::Nix,
-                "github:NixOS/nixpkgs"
+                "gitlab:NixOS/nixpkgs"
             ))
             .await,
         Err(Error::NoNix)
     ));
+}
+
+/// GitHub's commit endpoint and the channel server's redirect, by path.
+struct Upstreams;
+impl Transport for Upstreams {
+    fn send(&self, request: reqwest::Request) -> Exchange<'_> {
+        let (status, link, body) = match (request.url().host_str(), request.url().path()) {
+            (Some("api.github.com"), "/repos/NixOS/nixpkgs/commits/nixos-unstable") => (
+                200,
+                None,
+                r#"{"sha":"3ec636362e1816bc2f0888fa0fa2c69f1bc9e504","commit":{"author":{"date":"2020-01-01T00:00:00Z"},"committer":{"date":"2026-10-23T16:35:39Z"}}}"#,
+            ),
+            (Some("channels.nixos.org"), "/nixos-unstable/nixexprs.tar.xz") => (
+                302,
+                Some(
+                    "<https://releases.nixos.org/a/nixexprs.tar.xz?rev=1e69be93f90631933f1b6cb823bc985c152d2575&lastModified=1792773339>; rel=\"immutable\"",
+                ),
+                "",
+            ),
+            (Some("channels.nixos.org"), _) => (302, None, ""),
+            other => panic!("unexpected request {other:?}"),
+        };
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(link) = link {
+            headers.insert("link", link.parse().unwrap());
+        }
+        Box::pin(async move {
+            Ok(patchula_http::Response {
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                headers,
+                body: body.as_bytes().into(),
+                stale: None,
+            })
+        })
+    }
+}
+
+/// GitHub and the channel server name a revision and its date themselves, so
+/// nix, which would unpack all of nixpkgs for them, runs only for a channel
+/// that names none.
+#[tokio::test]
+async fn nix_runs_only_where_the_upstream_names_no_revision() {
+    let flakes = Arc::new(Prefetch {
+        output: r#"{"hash":"sha256-x","locked":{"type":"tarball","url":"https://example.com"}}"#,
+        calls: Mutex::new(Vec::new()),
+    });
+    let client = client_over(Some(flakes.clone()), Arc::new(Upstreams)).await;
+    let lookup = async |reference: &str| {
+        let catalog = client
+            .lookup(&patchula_config::PackageId::public(Source::Nix, reference))
+            .await
+            .unwrap();
+        (
+            catalog.versions[0].version.clone(),
+            catalog.versions[0].published_at,
+        )
+    };
+    let dated = patchula_datasource::Published::parse("2026-10-23T16:35:39Z");
+    assert_eq!(
+        lookup("github:NixOS/nixpkgs/nixos-unstable").await,
+        ("3ec636362e1816bc2f0888fa0fa2c69f1bc9e504".into(), dated)
+    );
+    assert_eq!(
+        lookup("tarball+https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz").await,
+        ("1e69be93f90631933f1b6cb823bc985c152d2575".into(), dated)
+    );
+    assert!(flakes.calls.lock().unwrap().is_empty());
+    let unnamed = "tarball+https://channels.nixos.org/nixos-24.05/nixexprs.tar.xz";
+    assert_eq!(lookup(unnamed).await, ("sha256-x".into(), None));
+    assert_eq!(flakes.calls.lock().unwrap()[0].0, unnamed);
 }

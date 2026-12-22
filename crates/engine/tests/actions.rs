@@ -154,9 +154,10 @@ async fn an_action_on_a_branch_ref_resolves_its_commit() {
     let repo = lookup(&report);
     assert_eq!(repo.status, patchula_report::Status::Complete, "{repo:?}");
     assert!(
-        fake.log()
-            .iter()
-            .any(|(_, path, _)| path == "/repos/actions/checkout/commits/main"),
+        fake.log().iter().any(|(_, path, body)| path == "/graphql"
+            && body["variables"]
+                .as_object()
+                .is_some_and(|variables| variables.values().any(|v| v == "refs/tags/main"))),
         "{:?}",
         fake.log()
     );

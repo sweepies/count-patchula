@@ -23,7 +23,7 @@ manager, and rules can select by it.
 | `nuget` | package ID | the nuget.org flat container and the registration pages that may hold a candidate, for dates and unlisted and deprecated flags; any other v3 feed's, from its service index |
 | `rubygems` | gem name | the RubyGems versions API; any other gem source's compact index (`info/<gem>`) |
 | `packagist` | `vendor/name` | Packagist's p2 metadata; any other Composer repository's `metadata-url`, or the packages its `packages.json` lists and includes |
-| `nix` | the flake input's root URL, such as `https://github.com/NixOS/nixpkgs` | `nix flake prefetch` on the reference it was written with, run by the Count's pinned nix ([Nix](/ecosystems/nix/)) |
+| `nix` | the flake input's root URL, such as `https://github.com/NixOS/nixpkgs` | GitHub's commits for `github:`, NixOS's channel server for its channels, otherwise `nix flake prefetch` on the reference it was written with, run by the Count's pinned nix ([Nix](/ecosystems/nix/)) |
 | `pkl` | the package URI without `package://` and the version, such as `pkg.pkl-lang.org/pkl-pantry/pkl.toml` | the GitHub releases of the repository that publishes it, only those tagged as this package; each repository is read once per run. A package on any other host, or a URI that pins a checksum, keeps only the newer releases whose metadata the host serves, each with that metadata's checksum ([Pkl](/ecosystems/pkl/)) |
 
 ## Package registries
@@ -60,10 +60,12 @@ GitHub histories are read in pieces:
   so a download counter changing does not trigger a refetch.
 - When the head did change, history is read newest first and merged into the
   cache until a known release turns up.
-- Tags use one conditional read of the matching refs, then hydrate only new or
+- Tags use one conditional read of the matching refs beside one GraphQL read of
+  the newest releases, batched over repositories, then hydrate only new or
   moved annotated tags, for their tagger date and commit. A lightweight tag's
   ref already names its commit and it has no tagger date, so it is never
-  hydrated.
+  hydrated. The releases of the tags a lookup considers are read by tag in the
+  same queries, not from the release history.
 
 A history-head check cannot see a release deleted or edited behind an
 unchanged head. Webhook invalidation or periodic reconciliation covers that.

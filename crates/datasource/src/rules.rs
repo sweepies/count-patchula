@@ -75,12 +75,23 @@ fn referrers_list(url: &Url) -> bool {
 
 /// An OCI 1.1 referrers listing or its `sha256-<hex>` fallback tag.
 fn referrer(url: &Url) -> bool {
-    referrers_list(url)
-        || url
-            .path()
-            .rsplit_once("/manifests/sha256-")
-            .is_some_and(|(_, hex)| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    referrers_list(url) || digest_tag(url, &[""])
 }
+
+/// A tag named after the digest it belongs to: `sha256-<hex>`, then one of
+/// `suffixes`.
+fn digest_tag(url: &Url, suffixes: &[&str]) -> bool {
+    url.path()
+        .rsplit_once("/manifests/sha256-")
+        .is_some_and(|(_, tag)| {
+            tag.split_at_checked(64).is_some_and(|(hex, suffix)| {
+                hex.bytes().all(|b| b.is_ascii_hexdigit()) && suffixes.contains(&suffix)
+            })
+        })
+}
+
+/// The tags cosign keeps an image's attestations and SBOM under.
+const COSIGN: [&str; 2] = [".att", ".sbom"];
 
 impl RegistryRules for Rules {
     fn immutable(&self, url: &Url) -> bool {
@@ -96,10 +107,14 @@ impl RegistryRules for Rules {
         if registry && url.path().ends_with("/tags/list") {
             return Some(self.registry_freshness);
         }
-        // A referrers list grows only when someone attaches an artifact to
-        // the subject later, and registries answer it without validators, so
-        // it would otherwise be a full GET on every run.
-        if registry && referrers_list(url) && (200..300).contains(&entry.status) {
+        // What is attached to a digest changes only when someone attaches
+        // more later. Registries answer a referrers list without validators,
+        // so it would otherwise be a full GET on every run, and the tags that
+        // stand in for one a HEAD each.
+        if registry
+            && (referrer(url) || digest_tag(url, &COSIGN))
+            && (200..300).contains(&entry.status)
+        {
             return Some(self.registry_freshness);
         }
         if url.host_str() == Some(GO_PROXY)
@@ -112,7 +127,7 @@ impl RegistryRules for Rules {
     fn remember_missing(&self, url: &Url) -> Option<Duration> {
         (immutable(url)
             || referrer(url)
-            || [".att", ".sbom"].iter().any(|s| url.path().ends_with(s)))
+            || COSIGN.iter().any(|suffix| url.path().ends_with(suffix)))
         .then_some(MISSING)
     }
     fn absent_on_429(&self, url: &Url) -> bool {
@@ -483,6 +498,40 @@ mod tests {
         .unwrap();
         client.registry_get(tags, "text/plain", None).await.unwrap();
         assert_eq!(transport.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn what_is_attached_to_a_digest_gets_registry_grace_and_other_tags_do_not() {
+        let hex = "b".repeat(64);
+        let entry = HttpEntry {
+            status: 200,
+            body: Vec::new().into(),
+            meta: patchula_cache::HttpMeta {
+                etag: None,
+                last_modified: None,
+                headers: BTreeMap::new(),
+                fetched_at: 0,
+                expires_at: None,
+                cache_control: None,
+            },
+        };
+        for (path, held) in [
+            (format!("referrers/sha256:{hex}"), true),
+            (format!("manifests/sha256-{hex}"), true),
+            (format!("manifests/sha256-{hex}.sbom"), true),
+            (format!("manifests/sha256-{hex}.att"), true),
+            (format!("manifests/sha256-{hex}.sig"), false),
+            ("manifests/latest".into(), false),
+            ("manifests/latest.sbom".into(), false),
+            ("manifests/sha256-short.sbom".into(), false),
+        ] {
+            let url = Url::parse(&format!("https://ghcr.io/v2/example/image/{path}")).unwrap();
+            assert_eq!(
+                rules(3600, 0).freshness_floor(&url, &entry, true),
+                held.then_some(Duration::from_secs(3600)),
+                "{path}"
+            );
+        }
     }
 
     /// A referrers list without validators is served locally inside the

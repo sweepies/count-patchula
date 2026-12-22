@@ -172,7 +172,7 @@ See [package backends](/guide/mise/#package-backends-and-the-projects-settings).
 ### Nix flake inputs {#nix-flake-inputs}
 
 - **Renovate:** The `nix` manager is beta and off by default
-- **The Count:** `nix` is on by default; it reads `flake.lock` beside a `flake.nix` and resolves each input with `nix flake prefetch`
+- **The Count:** `nix` is on by default; it reads `flake.lock` beside a `flake.nix` and resolves each input as nix would
 - **Why:** Locking runs no repository code, so there is no reason to keep it opt-in
 
 See [Nix](/ecosystems/nix/).

@@ -230,14 +230,7 @@ async fn forge_pins_follow_a_moved_tag_with_only_digest_updates_and_a_reused_cat
     ));
     // Warm: the tag list is within its release-age wait, but its commits are
     // the pins, so it is revalidated and the tag has moved again.
-    interactions.push(github(
-        "repos/demo/app",
-        json!({"default_branch":"main","node_id":"demo/app-id"}),
-    ));
-    interactions.push(github(
-        "repos/demo/app/branches/main",
-        json!({"name":"main","commit":{"sha":"head","commit":{"message":"head","tree":{"sha":"tree"}}}}),
-    ));
+    interactions.push(interactions[0].clone());
     interactions.push(tags(
         "code.forgejo.org",
         "actions/setup-forgejo",

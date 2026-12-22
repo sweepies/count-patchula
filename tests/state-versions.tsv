@@ -16,6 +16,7 @@ changelog	33	crates/notes/src/,crates/versioning/src/,crates/words/src/,crates/h
 source-head	28	crates/datasource/src/github.rs,crates/datasource/src/releases.graphql,crates/github/src/,crates/github/graphql/schema.docs.graphql,crates/http/src/derive.rs	graphql_client,serde,serde_json
 tag-catalog	28	crates/datasource/src/github.rs,crates/datasource/src/catalog.rs,crates/github/src/	serde,serde_json,sha2
 tag-object	28	crates/datasource/src/github.rs,crates/datasource/src/catalog.rs,crates/github/src/	serde,serde_json
+tag-releases	1	crates/datasource/src/github.rs,crates/github/src/	serde,serde_json
 osv-advisory	20	crates/datasource/src/advisories.rs,crates/words/src/,crates/http/src/cached.rs,crates/http/src/tracked.rs	cvss,serde,serde_json
 release-notes	17	crates/notes/src/releases.rs,crates/github/src/	serde,serde_json
 ghcr-tag-cursor	8	crates/datasource/src/docker.rs	serde,serde_json

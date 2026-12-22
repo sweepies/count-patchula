@@ -194,6 +194,12 @@ A failed request stores nothing and a later lookup retries it. Date requests
 bypass the HTTP table to avoid storing the answer twice. They still use the
 host permit, cooldown, 429 retry policy and configured registry credentials.
 
+The `tag-releases` state keeps, per repository, the newest release and the
+date of each release a tag lookup asked about by tag, so no tag lookup reads
+the release history. Every lookup reads the newest release live first, which
+also shows that its credential may see the repository. When that release
+changed, a tag stored as having no release is asked about again.
+
 ### Typed state
 
 Each `State` implementation owns a namespace, version, scope type and
@@ -294,7 +300,7 @@ must initialize tracing for the warnings to show.
   single hosts, such as `["api.github.com"] = 8`. Limits must be 1–100.
 - GitHub REST and GraphQL share one governor, sized by the `api.github.com`
   host limit. Without one, a CLI run takes the default host limit capped at
-  16 and the server keeps 4. That is below GitHub's 100 simultaneous requests, but does not
+  32 and the server keeps 4. That is below GitHub's 100 simultaneous requests, but does not
   by itself avoid its point and CPU
   [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits).
 - The shared reqwest pool keeps up to 32 idle connections per host. A burst
@@ -329,8 +335,9 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   `referrers/<digest>` lists from any registry. Registries send those with no
   validators, so each warm run would otherwise fetch them in full; a list only
   grows when an SBOM or signature is attached later, which can go unseen for
-  up to the window. Their `sha256-<hex>` fallback tags, manifest and tag
-  digests keep their upstream policy.
+  up to the window. The tags that stand in for such a list, `sha256-<hex>` and
+  cosign's `sha256-<hex>.att` and `.sbom`, are held the same way. Other
+  manifests and tag digests keep their upstream policy.
 - `http.goFreshnessSecs` (3600) applies to public `proxy.golang.org` `@v/list`
   and `@latest`, even when the upstream max-age is shorter. `.info` documents
   keep the upstream policy.

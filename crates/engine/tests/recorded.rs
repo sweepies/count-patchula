@@ -90,12 +90,11 @@ async fn public_multi_repo_report_cold_and_warm() {
     assert_eq!(cold.repositories, warm.repositories);
     let stats = warm.stats.as_ref().unwrap();
     assert_eq!(stats.extraction_hits, 2);
-    // Cold discovery uses GraphQL. First warm REST metadata/branch/release
-    // reads prime their validators; the tag namespace already revalidates.
+    // GraphQL reads carry no validators; the tag namespace revalidates.
     if !recording {
         assert_eq!(
-            stats.requests, 6,
-            "four conditional repository reads, actions/checkout's release head, one tag namespace; mise lists the repositories' tools"
+            stats.requests, 4,
+            "two repository heads, actions/checkout's newest release, one tag namespace; mise lists the repositories' tools"
         );
         assert_eq!(stats.not_modified, 1);
     }
