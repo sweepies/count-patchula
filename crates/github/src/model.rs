@@ -63,8 +63,17 @@ pub struct GitCommit {
     pub message: String,
     /// `tree` — required; the commit's root tree.
     pub tree: CommitTree,
+    /// `parents` — required on `git-commit`.
+    pub parents: Vec<ParentCommit>,
     /// `verification` — required on `git-commit`.
     pub verification: Verification,
+}
+
+/// `git-commit.parents` — an element of the list.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ParentCommit {
+    /// `sha` — required.
+    pub sha: String,
 }
 
 /// `git-commit.tree` and `commit.commit.tree` — a tree by object ID.

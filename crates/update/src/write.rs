@@ -219,7 +219,10 @@ fn decide_receipted(
     rebase: Rebase,
 ) -> Option<Existing> {
     let message = proof.message.as_str();
-    if trailers::branch(message) != Some(plan.identity()) {
+    // A fixup's message may copy his trailers; the commit below it decides.
+    if trailers::fixup(message) == Some(plan.action().branch.as_str())
+        || trailers::branch(message) != Some(plan.identity())
+    {
         return None;
     }
     let recorded = recorded_base(message)?;
@@ -541,10 +544,8 @@ enum Refusal {
 async fn settle_refused(client: &Client, repo: &str, actor: &str, plans: Vec<&mut Plan>) -> bool {
     let mut found = Vec::new();
     for plan in &plans {
-        let head = match client
-            .get_fresh::<GitRef>(&ref_path(repo, &plan.action().branch))
-            .await
-        {
+        let branch = plan.action().branch.as_str();
+        let head = match client.get_fresh::<GitRef>(&ref_path(repo, branch)).await {
             Ok(reference) => Some(reference.object.sha),
             Err(patchula_github::Error::Status(404)) => None,
             Err(_) => return false,
@@ -552,7 +553,7 @@ async fn settle_refused(client: &Client, repo: &str, actor: &str, plans: Vec<&mu
         let refusal = match &head {
             head if head.as_deref() == plan.action().previous_commit.as_deref() => Refusal::Waited,
             None => Refusal::Gone,
-            Some(head) => match crate::cleanup::owned(client, repo, head, actor).await {
+            Some(head) => match crate::cleanup::owned(client, repo, branch, head, actor).await {
                 Ok(true) => Refusal::Moved,
                 Ok(false) => Refusal::NotHis,
                 Err(_) => return false,
@@ -771,9 +772,36 @@ fn tainted(plan: &mut Plan, old: &str, taint: Taint, reason: &str) -> Option<Exi
     None
 }
 
+/// Whether a branch with fixups still applies to `base` where only they
+/// change it: at each path that differs between the Count's own tree `his`
+/// and the `tip`'s, `base` holds what `his` does. A path the plan writes is
+/// covered by the plan's fingerprint instead.
+fn fixups_apply(
+    base: &BaseTree,
+    his: &[TreeEntry],
+    tip: &[TreeEntry],
+    planned: &BTreeMap<String, Option<Leaf>>,
+) -> bool {
+    fn leaves(tree: &[TreeEntry]) -> HashMap<&str, LeafRef<'_>> {
+        tree.iter()
+            .filter(|e| e.kind != "tree")
+            .map(|e| {
+                let leaf = (e.sha.as_str(), e.mode.as_str(), e.kind.as_str());
+                (e.path.as_str(), leaf)
+            })
+            .collect()
+    }
+    let (his, tip) = (leaves(his), leaves(tip));
+    his.keys()
+        .chain(tip.keys())
+        .filter(|path| his.get(*path) != tip.get(*path) && !planned.contains_key(**path))
+        .all(|path| base.leaf(path) == his.get(path).copied())
+}
+
 /// The full check of an existing branch at `old`: its tip, the history
 /// since its recorded base, and its tree when the plan may already be on
-/// it. `None` when the branch is not provably the Count's and was left
+/// it. Fixups on top of his commit are looked through, and stay while that
+/// commit needs no rewrite. `None` when the branch is not provably the Count's and was left
 /// alone (the plan is tainted).
 async fn inspect(
     client: &Client,
@@ -788,7 +816,11 @@ async fn inspect(
     let existing_tip = client
         .get_fresh::<GitCommit>(&format!("repos/{repo}/git/commits/{old}"))
         .await?;
-    let tip_message = existing_tip.message.as_str();
+    let tip_tree = existing_tip.tree.sha.clone();
+    let his =
+        crate::cleanup::below_fixups(client, repo, &plan.action().branch, existing_tip).await?;
+    let fixups = his.sha != old;
+    let tip_message = his.message.as_str();
     if trailers::base(tip_message).is_none() {
         return Ok(tainted(
             plan,
@@ -805,7 +837,7 @@ async fn inspect(
             "invalid recorded branch base; left untouched",
         ));
     };
-    let Some(compare) = crate::cleanup::compare(client, repo, recorded, old).await? else {
+    let Some(compare) = crate::cleanup::compare(client, repo, recorded, &his.sha).await? else {
         return Ok(tainted(
             plan,
             old,
@@ -825,7 +857,7 @@ async fn inspect(
         ));
     }
     // `all_ours` holds only for a non-empty history.
-    if commits.last().is_none_or(|latest| latest.sha != *old) {
+    if commits.last().is_none_or(|latest| latest.sha != his.sha) {
         return Err(Error::Refused(
             "branch history does not end at the observed head".into(),
         ));
@@ -834,8 +866,7 @@ async fn inspect(
     if !moved_base
         || rebase == Rebase::Conflicts && trailers::plan(tip_message) == Some(plan.fingerprint())
     {
-        let existing_tree = existing_tip.tree.sha;
-        let existing_entries = &client.tree(repo, &existing_tree).await?;
+        let existing_entries = &client.tree(repo, &his.tree.sha).await?;
         let planned = edits(plan, modes);
         // The tip's entries at the plan's paths, in one pass over its tree.
         let mut at_planned = HashMap::with_capacity(planned.len());
@@ -857,15 +888,22 @@ async fn inspect(
             || trailers::batch_green(tip_message) == crate::batch::is_green(plan);
         if contents_match
             && (moved_base || (green_matches && base.tree.matches(existing_entries, &planned)))
+            && (!(fixups && moved_base)
+                || fixups_apply(
+                    &base.tree,
+                    existing_entries,
+                    &client.tree(repo, &tip_tree).await?,
+                    &planned,
+                ))
         {
             // The plan's paths hold its edits; on the same base nothing
             // else differs from the base.
             return Ok(Some(Existing::Unchanged {
                 commit: old.to_owned(),
-                tree: existing_tree,
+                tree: tip_tree,
                 tip: TipTree {
                     leaves: planned,
-                    whole: !moved_base,
+                    whole: !moved_base && !fixups,
                 },
             }));
         }

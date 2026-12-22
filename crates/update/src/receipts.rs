@@ -1783,7 +1783,8 @@ pub async fn restore_inventory(
         Some(name) != repository.default_branch.as_deref()
             && !desired.contains(name)
             && matches!(&r.target, Some(RefTarget::Commit(c))
-                if c.author.as_ref().and_then(|a| a.user.as_ref()).is_some_and(|u| u.login == actor)
+                if crate::trailers::fixup(&c.message) == Some(name)
+                    || c.author.as_ref().and_then(|a| a.user.as_ref()).is_some_and(|u| u.login == actor)
                     && (c.committer.as_ref().and_then(|a| a.user.as_ref())
                         .is_some_and(|u| u.login == actor || u.login == crate::cleanup::WEB_FLOW))
                     && c.signature.as_ref().is_some_and(|s| s.is_valid)
@@ -2083,7 +2084,11 @@ fn restore_write(
     if commit.tree.oid != receipt.tree {
         return Err("tree-oid-changed");
     }
-    if commit.signature.as_ref().is_none_or(|s| !s.is_valid) {
+    // A fixup on top is someone else's commit and need not be signed: the
+    // receipt was saved for this very commit once the one below was proven
+    // his.
+    let fixup = crate::trailers::fixup(&commit.message) == Some(plan.action().branch.as_str());
+    if !fixup && commit.signature.as_ref().is_none_or(|s| !s.is_valid) {
         return Err("signature-invalid");
     }
     let prs = &r.associated_pull_requests;
@@ -2102,7 +2107,8 @@ fn restore_write(
         return Err("pr-state-changed");
     }
     if receipt.base != plan.action().base_commit
-        && (config.prs.rebase != Rebase::Conflicts || plan.has_lock_jobs())
+        // The new base may have changed a file only a fixup changes.
+        && (config.prs.rebase != Rebase::Conflicts || plan.has_lock_jobs() || fixup)
     {
         return Err("base-changed");
     }

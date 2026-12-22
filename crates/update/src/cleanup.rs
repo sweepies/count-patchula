@@ -4,7 +4,7 @@ use futures_util::future::join_all;
 use patchula_cache::{Cache, State};
 use patchula_github::{
     Client,
-    model::{BranchHead, Commit, Comparison, GitRef, Repository},
+    model::{BranchHead, Commit, Comparison, GitCommit, GitRef, Repository},
 };
 use patchula_report::{BranchAction, BranchStatus};
 use serde::{Deserialize, Serialize};
@@ -43,8 +43,8 @@ pub(crate) fn all_ours(commits: &[Commit], actor: &str) -> bool {
         })
 }
 
-/// A head commit whose message records no base, so it cannot be the
-/// Count's. Only that answer is stored: it depends on nothing but the
+/// A head commit whose message records no base and marks no fixup, so it
+/// cannot be the Count's on any branch. Only that answer is stored: it depends on nothing but the
 /// immutable commit and the trailer parsing `tests/state-versions.tsv`
 /// pins (hence code-versioned), so it is keyed by the commit OID and not
 /// read again. A compare GitHub cannot answer, or history by another
@@ -83,9 +83,39 @@ pub(crate) async fn compare(
     }
 }
 
-/// The compare and signature checks of [`owned`], once the tip's recorded
-/// base is known — from a fresh tip read, or from the inventory's copy of
-/// the same commit.
+/// The most fixups one branch can carry on top of the Count's commit; one
+/// more leaves it tainted.
+const FIXUPS: usize = 20;
+
+/// The commit below the fixups on top of `branch`: `tip` itself when it is
+/// not one. A fixup is a commit whose [`trailers::fixup`] names the branch,
+/// which lets the Count replace it, and has a single parent. The trailer only
+/// gives up the commit that carries it, so whoever wrote it needs no check;
+/// the commit returned still has to be proven his.
+pub(crate) async fn below_fixups(
+    client: &Client,
+    repo: &str,
+    branch: &str,
+    tip: GitCommit,
+) -> Result<GitCommit, Error> {
+    let mut commit = tip;
+    for _ in 0..FIXUPS {
+        let [parent] = commit.parents.as_slice() else {
+            break;
+        };
+        if trailers::fixup(&commit.message) != Some(branch) {
+            break;
+        }
+        commit = client
+            .get_immutable::<GitCommit>(&format!("repos/{repo}/git/commits/{}", parent.sha))
+            .await?;
+    }
+    Ok(commit)
+}
+
+/// The compare and signature checks of [`owned`], once the base recorded by
+/// `head`, the commit below any fixups, is known — from a fresh read, or
+/// from the inventory's copy of the same commit.
 async fn proven(
     client: &Client,
     repo: &str,
@@ -103,16 +133,53 @@ async fn proven(
         && all_ours(&history.commits, actor))
 }
 
-/// Validate every commit since the recorded base, including author and signature.
+/// Validate every commit on `branch` since the recorded base, including author
+/// and signature, apart from the fixups on top (see [`below_fixups`]).
 /// A copied marker alone never authorizes deleting or replacing human work.
-pub async fn owned(client: &Client, repo: &str, head: &str, actor: &str) -> Result<bool, Error> {
+pub async fn owned(
+    client: &Client,
+    repo: &str,
+    branch: &str,
+    head: &str,
+    actor: &str,
+) -> Result<bool, Error> {
+    Ok(probe(client, repo, branch, head, actor).await? == Verdict::Ours)
+}
+
+/// What [`probe`] found a branch's head to be.
+#[derive(PartialEq, Eq)]
+enum Verdict {
+    Ours,
+    /// Its history is not the Count's.
+    NotOurs,
+    /// Its message alone rules it out on any branch: it records no base and
+    /// is no fixup.
+    Unmarked,
+}
+
+/// The full probe behind [`owned`].
+async fn probe(
+    client: &Client,
+    repo: &str,
+    branch: &str,
+    head: &str,
+    actor: &str,
+) -> Result<Verdict, Error> {
     let tip = client
-        .get_fresh::<Commit>(&format!("repos/{repo}/commits/{head}"))
+        .get_fresh::<GitCommit>(&format!("repos/{repo}/git/commits/{head}"))
         .await?;
-    let Some(base) = recorded_base(&tip.commit.message) else {
-        return Ok(false);
+    if recorded_base(&tip.message).is_none() && trailers::fixup(&tip.message).is_none() {
+        return Ok(Verdict::Unmarked);
+    }
+    let his = below_fixups(client, repo, branch, tip).await?;
+    let Some(base) = recorded_base(&his.message) else {
+        return Ok(Verdict::NotOurs);
     };
-    proven(client, repo, base, head, actor).await
+    Ok(if proven(client, repo, base, &his.sha, actor).await? {
+        Verdict::Ours
+    } else {
+        Verdict::NotOurs
+    })
 }
 
 /// What answering `owned` for one candidate still costs: the inventory's
@@ -121,8 +188,7 @@ pub async fn owned(client: &Client, repo: &str, head: &str, actor: &str) -> Resu
 enum Probe {
     /// Only the compare and signature checks remain.
     Compare(String),
-    /// The full probe; a tip with no recorded base is kept in `not-ours`
-    /// state.
+    /// The full probe; an unmarked tip is kept in `not-ours` state.
     Full,
 }
 
@@ -196,6 +262,11 @@ pub async fn cleanup(
             continue;
         };
         match tips.get(name.as_str()) {
+            // A fixup may copy his trailers, so only the full probe reads
+            // the commit they belong to.
+            Some(tip) if tip.oid == *head && trailers::fixup(&tip.message) == Some(name) => {
+                work.push((name, head, Probe::Full, proof));
+            }
             Some(tip) if tip.oid == *head => match recorded_base(&tip.message) {
                 // The inventory's copy of this very commit carries no
                 // recorded base: `owned`'s first step answers "not ours"
@@ -220,43 +291,34 @@ pub async fn cleanup(
     // fails cleanup before anything is deleted.
     let mut owned = Vec::new();
     for chunk in work.chunks(8) {
-        // Each result says whether the commit is the Count's, and whether a
-        // negative answer came from the tip's message alone.
-        let results = join_all(chunk.iter().map(|(_, head, probe, _)| {
-            let head = head.as_str();
-            async move {
-                match probe {
-                    Probe::Compare(base) => (proven(client, repo, base, head, actor).await, false),
-                    Probe::Full => {
-                        let tip = match client
-                            .get_fresh::<Commit>(&format!("repos/{repo}/commits/{head}"))
-                            .await
-                        {
-                            Ok(tip) => tip,
-                            Err(error) => return (Err(error.into()), false),
-                        };
-                        match recorded_base(&tip.commit.message) {
-                            None => (Ok(false), true),
-                            Some(base) => (proven(client, repo, base, head, actor).await, false),
-                        }
+        let results = join_all(chunk.iter().map(|(name, head, work, _)| async move {
+            match work {
+                Probe::Compare(base) => proven(client, repo, base, head, actor).await.map(|ours| {
+                    if ours {
+                        Verdict::Ours
+                    } else {
+                        Verdict::NotOurs
                     }
-                }
+                }),
+                Probe::Full => probe(client, repo, name, head, actor).await,
             }
         }))
         .await;
-        for ((name, head, _, proof), (result, unrecorded)) in chunk.iter().zip(results) {
-            if result? {
-                owned.push((*name, *head, proof));
-            } else if unrecorded {
-                cache
-                    .set_state::<NotOurs>(
-                        &NotOursScope {
-                            repository: repo.into(),
-                            oid: (*head).clone(),
-                        },
-                        &NotOurs,
-                    )
-                    .await?;
+        for ((name, head, _, proof), verdict) in chunk.iter().zip(results) {
+            match verdict? {
+                Verdict::Ours => owned.push((*name, *head, proof)),
+                Verdict::NotOurs => {}
+                Verdict::Unmarked => {
+                    cache
+                        .set_state::<NotOurs>(
+                            &NotOursScope {
+                                repository: repo.into(),
+                                oid: (*head).clone(),
+                            },
+                            &NotOurs,
+                        )
+                        .await?
+                }
             }
         }
     }
@@ -298,7 +360,7 @@ pub async fn cleanup(
                 if current == **head {
                     return Err(refused);
                 }
-                if !self::owned(client, repo, &current, actor).await? {
+                if !self::owned(client, repo, name, &current, actor).await? {
                     continue;
                 }
                 return Err(Error::Raced(

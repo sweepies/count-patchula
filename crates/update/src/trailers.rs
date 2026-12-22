@@ -40,6 +40,11 @@ pub(crate) fn base(message: &str) -> Option<&str> {
 pub(crate) fn plan(message: &str) -> Option<&str> {
     trailer(message, "Patchula-Plan: ")
 }
+/// `Patchula-Fixup:`, the branch someone else's commit is a fixup on: its
+/// author lets the Count replace it. He never writes one himself.
+pub(crate) fn fixup(message: &str) -> Option<&str> {
+    trailer(message, "Patchula-Fixup: ")
+}
 /// Whether the message carries `Patchula-Batch-Green: true`, marking a batch
 /// commit whose items all came from source PRs that were already green on its
 /// base commit.
@@ -97,6 +102,17 @@ mod tests {
             "subject\n\nPatchula-Batch-Green: true\n\n{}",
             block("id", "base", "fp")
         )));
+    }
+
+    #[test]
+    fn a_fixup_names_its_branch_in_the_trailer_block() {
+        let named = "Regenerate\n\nPatchula-Fixup: patchula/hono-4.x\nCo-authored-by: A <a@b.c>";
+        assert_eq!(fixup(named), Some("patchula/hono-4.x"));
+        assert_eq!(fixup("Regenerate\n\nPatchula-Fixup: a\n\nprose"), None);
+        assert_eq!(
+            fixup("Regenerate\n\nPatchula-Fixup: a\nPatchula-Fixup: b"),
+            None
+        );
     }
 
     #[test]

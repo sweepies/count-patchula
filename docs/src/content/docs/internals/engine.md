@@ -241,6 +241,12 @@ checks the tree. Each commit outside the base must satisfy three conditions.
 - The bot or GitHub committed it and GitHub verified it.
 - It carries the Count's version and identity trailers.
 
+[Fixups](/guide/pull-requests/#fixup-commits) on top of that history are
+followed down, one parent at a time, to the commit these checks and the plan
+are compared with. The receipt then records the fixup's commit and tree. A
+moved base always takes the full check, which rewrites the branch if the base
+changed a file only the fixups change.
+
 A failed ownership check leaves the branch [tainted](/guide/pull-requests/#tainted-branches).
 The PR offers a take-back action tied to that exact head. Accepting it
 permits a fresh replacement commit with a lease on the observed head.

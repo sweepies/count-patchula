@@ -170,6 +170,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `schedule`, `timezone` | cron `windows` with a zone; no natural-language schedules |
 | `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default) |
 | `rebaseWhen` | `rebase`: `conflicts` or `behind` |
+| `gitIgnoredAuthors` | no author list; a commit opts in with a [`Patchula-Fixup` trailer](/guide/pull-requests/#fixup-commits) |
 | "Edited/Blocked" notification on a PR whose branch someone else changed | a [tainted callout](/guide/pull-requests/#tainted-branches); the Count also leaves an obsolete PR on such a branch open instead of closing it |
 | rebase/retry checkbox in the PR body | the re-check box; a [rebasing banner](/guide/pull-requests/#the-rebasing-banner) shows while it runs, and while lockfiles are regenerated, much like Dependabot's "Dependabot is rebasing this PR" |
 | `automerge` | `merge`: native auto-merge, or a checked fallback on a later run, with [tooling warnings](/guide/auto-merge/#tooling-warnings) when CI, required checks or delivery are missing |
@@ -184,7 +185,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | JSONata managers, custom datasources | none |
 | `hostRules`, private registries | operator [`registries`](/guide/private-registries/) with basic or bearer credentials, and [`mirrorOf`](/guide/private-registries/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |
 | `registryUrls` and project registry settings | [Registry selection by ecosystem](#registry-selection). There is no equivalent to `npmrc` or `npmToken`. |
-| `postUpgradeTasks` | none, on purpose |
+| `postUpgradeTasks` | none, on purpose; a CI job can push a [fixup commit](/guide/pull-requests/#fixup-commits) |
 | `gitAuthor` | none; commits are made through the API and signed by GitHub |
 | Merge confidence, abandonment detection, replacement PRs, draft PRs | none |
 

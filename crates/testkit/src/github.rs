@@ -117,6 +117,7 @@ fn commit_answer(sha: &str, commit: &Value) -> Value {
     object
         .entry("verification")
         .or_insert_with(|| json!({"verified":true}));
+    object.entry("parents").or_insert_with(|| json!([]));
     answer
 }
 
