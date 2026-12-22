@@ -144,7 +144,7 @@ impl Engine {
         hints: &[RepoHint],
         work: &[Work],
         lookups: &Lookups,
-        sent: &BTreeSet<Sent>,
+        sent: &SentImages,
         now: DateTime<Utc>,
     ) -> BTreeMap<String, Vec<Input>> {
         let scope = self.input_scope();
@@ -177,7 +177,7 @@ impl Engine {
                 let content = catalog_contents
                     .entry(key)
                     .or_insert_with(|| match lookups.catalogs.get(key) {
-                        Some(Ok(_)) if lookups.undated.contains(key) => None,
+                        Some(Ok(_)) if lookups.settled.undated.contains(key) => None,
                         Some(Ok(catalog)) => patchula_manager::hash_json(&**catalog).ok(),
                         _ => None,
                     })
@@ -274,9 +274,7 @@ impl Engine {
                 ));
             }
             for key in &repo.digest_reads.images {
-                let scope = sent
-                    .contains(&Sent::Image(key.0.clone()))
-                    .then(|| scope.clone());
+                let scope = sent.contains(&key.0).then(|| scope.clone());
                 rows.push(digest(
                     Kind::Image,
                     scope,

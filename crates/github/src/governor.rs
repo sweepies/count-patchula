@@ -106,6 +106,14 @@ fn speculative_slots(concurrency: usize) -> usize {
     concurrency.saturating_sub((concurrency / 4).max(1)).max(1)
 }
 
+/// The in-flight slots of `concurrency` the current work's requests may
+/// hold: fewer under [`speculative`].
+pub(super) fn slots(concurrency: usize) -> usize {
+    SPECULATIVE
+        .try_with(|()| speculative_slots(concurrency))
+        .unwrap_or(concurrency)
+}
+
 pub(super) struct Governor {
     semaphore: Semaphore,
     /// Bounds the requests sent under [`speculative`]; each takes one of

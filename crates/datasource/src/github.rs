@@ -42,7 +42,7 @@ const TAG_OBJECT_READ_FAN_OUT: usize = 16;
 const GIT_OBJECT_FIELDS: &str = "oid __typename ... on Tag{tagger{date} target{__typename ... on Commit{oid} ... on Tag{target{__typename ... on Commit{oid}}}}}";
 pub type TagDigests = BTreeMap<(String, String), std::result::Result<String, Failure>>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReleaseHead {
     tag_name: String,
     published_at: Option<String>,
@@ -76,6 +76,61 @@ impl State for SourceHead {
     // differently must not compare equal.
     const CODE_VERSIONED: bool = true;
     type Scope = SourceHeadScope;
+}
+/// When the releases of one repository's tags were published, by tag. The
+/// answers stand while the repository's newest release does.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct TagReleases {
+    /// The newest release when the answers were read; `None` when the
+    /// repository had no release.
+    newest: Option<ReleaseHead>,
+    /// The date of the release at each tag asked about, `None` when no
+    /// release that counts is published there.
+    dates: BTreeMap<String, Option<String>>,
+}
+#[derive(Serialize)]
+pub(crate) struct TagReleasesScope {
+    package: String,
+}
+impl State for TagReleases {
+    const NAMESPACE: &'static str = "tag-releases";
+    const VERSION: u32 = 1;
+    // Code-versioned: a stored `None` is this build's reading of which
+    // releases count.
+    const CODE_VERSIONED: bool = true;
+    type Scope = TagReleasesScope;
+}
+/// What a release is read for: when it was published, and whether it counts.
+const RELEASE_FIELDS: &str = "publishedAt isDraft isPrerelease";
+/// One thing a batched query reads of a repository.
+#[derive(Clone)]
+enum RepositoryRead {
+    /// Its newest release.
+    NewestRelease,
+    /// The tag object, or commit, of this SHA.
+    Object(String),
+    /// The release at this tag.
+    Release(String),
+}
+/// What one repository answered to each read, in their order.
+type Answers = Result<Vec<(RepositoryRead, Value)>>;
+/// One repository's tag catalog between its reads.
+struct TagPlan {
+    scope: TagCatalogScope,
+    /// The catalog stored for this tag namespace, dated by the taggers.
+    stored: Option<TagCatalog>,
+    /// Without one: the versions known so far, and the tags at each object
+    /// still to be read.
+    versions: Vec<Version>,
+    objects: BTreeMap<String, Vec<String>>,
+    releases_scope: TagReleasesScope,
+    releases: TagReleases,
+    /// Whether `releases` will hold more than the store does.
+    learned: bool,
+    /// The tags to date by their releases, and those of them `releases` has
+    /// no answer for.
+    dated: Vec<String>,
+    asked: Vec<String>,
 }
 /// The version catalog one tag-namespace fingerprint resolves to.
 #[derive(Serialize, Deserialize)]
@@ -113,10 +168,15 @@ impl State for TagObject {
 impl Client {
     pub(super) async fn github_versions(&self, source: Source, package: &str) -> Result<Catalog> {
         if source == Source::GithubTags {
-            if let Some(catalog) = self.mirror_catalog(source, package).await? {
+            if let Some(catalog) = self.mirrored_tags(package).await? {
                 return Ok(catalog);
             }
-            return self.github_tags(package).await;
+            let packages = BTreeMap::from([(package.to_owned(), self.candidates.clone())]);
+            return self
+                .tag_catalogs(&packages)
+                .await
+                .remove(package)
+                .ok_or(Error::Invalid)?;
         }
         self.release_catalogs(&[package.to_owned()])
             .await?
@@ -148,10 +208,7 @@ impl Client {
         let mut cold = Vec::new();
         let mut warm = Vec::new();
         for package in packages {
-            if !package
-                .split_once('/')
-                .is_some_and(|(o, n)| !o.is_empty() && !n.is_empty() && !n.contains('/'))
-            {
+            if repository(package).is_err() {
                 result.insert(package.clone(), Err(Error::Invalid));
                 continue;
             }
@@ -227,7 +284,7 @@ impl Client {
             declarations.push(format!("$o{i}:String!,$n{i}:String!"));
             variables.insert(format!("o{i}"), json!(owner));
             variables.insert(format!("n{i}"), json!(name));
-            fields.push(format!("r{i}:repository(owner:$o{i},name:$n{i}){{releases(first:100,orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{tagName publishedAt isDraft isPrerelease}}pageInfo{{hasNextPage endCursor}}}}}}"));
+            fields.push(format!("r{i}:repository(owner:$o{i},name:$n{i}){{releases(first:100,orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{tagName {RELEASE_FIELDS}}}pageInfo{{hasNextPage endCursor}}}}}}"));
         }
         let query = format!("query({}){{{}}}", declarations.join(","), fields.join(" "));
         let data = self
@@ -337,185 +394,437 @@ impl Client {
         })
     }
 
-    async fn github_tags(&self, package: &str) -> Result<Catalog> {
-        // Releases can be published after their tags. Revalidate release history
-        // independently of the immutable object/namespace caches on every run.
-        // Release dates are merged only at the end, so the release read goes
-        // out beside the tag namespace read.
-        let releases = async {
-            self.api_release_catalogs(&[package.to_owned()])
-                .await?
-                .remove(package)
-                .ok_or(Error::Invalid)?
-        };
-        let refs = async {
-            // Unlike a cursor connection, matching-refs returns the namespace
-            // in one read. Hydrate new/retargeted refs through bounded
-            // parallel object queries. This also notices changes below the
-            // newest tag.
-            let refs: Vec<Value> = self
-                .github
-                .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
-                    false
-                })
-                .await?;
-            if !refs.is_empty() {
-                return Ok(refs);
+    /// The tag catalog of each of `packages`, dating the tags its candidates
+    /// name. The packages are read together: every tag namespace beside the
+    /// newest releases, then the tag objects and release dates the store
+    /// lacks, many repositories to a query. A run names dozens of action
+    /// repositories, and asked one by one their small requests queue for
+    /// GitHub's request slots longer than every other lookup takes.
+    pub async fn tag_catalogs(
+        &self,
+        packages: &BTreeMap<String, Candidates>,
+    ) -> BTreeMap<String, Result<Catalog>> {
+        /// Repositories one query asks for their newest release.
+        const HEADS_PER_QUERY: usize = 16;
+        /// Tag objects and releases one query asks for, at least and at
+        /// most. Between them, the reads are split over the request slots.
+        const READS_PER_QUERY: (usize, usize) = (20, 100);
+        let concurrency = self.github.concurrency();
+        // Releases can be published after their tags, so the newest release
+        // is read on every lookup, whatever is stored of the tags.
+        let heads = packages
+            .keys()
+            .filter(|package| repository(package).is_ok())
+            .map(|package| (package.clone(), RepositoryRead::NewestRelease))
+            .collect();
+        let refs = stream::iter(packages.keys().cloned())
+            .map(|package| async move {
+                let refs = self.tag_refs(&package).await;
+                (package, refs)
+            })
+            .buffer_unordered(concurrency)
+            .collect::<BTreeMap<_, _>>();
+        let (mut heads, mut refs) =
+            tokio::join!(self.read_repositories(heads, HEADS_PER_QUERY), refs);
+        let plans: BTreeMap<String, Result<TagPlan>> = stream::iter(packages.clone())
+            .map(|(package, candidates)| {
+                let head = heads.remove(&package);
+                let refs = refs.remove(&package).unwrap_or(Err(Error::Invalid));
+                async move {
+                    let plan = async {
+                        repository(&package)?;
+                        // A failed release read is reported ahead of a
+                        // failed tag read.
+                        let head = head.unwrap_or(Err(Error::Invalid))?;
+                        let (_, head) = head.first().ok_or(Error::Invalid)?;
+                        self.plan_tags(&package, &candidates, newest_release(head)?, refs?)
+                            .await
+                    }
+                    .await;
+                    (package, plan)
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
+        let reads: Vec<(String, RepositoryRead)> = plans
+            .iter()
+            .filter_map(|(package, plan)| Some((package, plan.as_ref().ok()?)))
+            .flat_map(|(package, plan)| {
+                let objects = plan.objects.keys().cloned().map(RepositoryRead::Object);
+                let releases = plan.asked.iter().cloned().map(RepositoryRead::Release);
+                objects
+                    .chain(releases)
+                    .map(move |read| (package.clone(), read))
+            })
+            .collect();
+        let per_query = reads
+            .len()
+            .div_ceil(concurrency.max(1))
+            .clamp(READS_PER_QUERY.0, READS_PER_QUERY.1);
+        let mut answers = self.read_repositories(reads, per_query).await;
+        stream::iter(plans)
+            .map(|(package, plan)| {
+                let answers = answers.remove(&package).unwrap_or(Ok(Vec::new()));
+                async move {
+                    let catalog = async { self.finish_tags(&package, plan?, answers?).await }.await;
+                    (package, catalog)
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect()
+            .await
+    }
+    /// The entries of `package`'s tag namespace: each tag's ref, and its
+    /// object's SHA and type.
+    async fn tag_refs(&self, package: &str) -> Result<Vec<Value>> {
+        repository(package)?;
+        // Unlike a cursor connection, matching-refs returns the namespace in
+        // one read. This also notices changes below the newest tag.
+        let refs: Vec<Value> = self
+            .github
+            .rest_pages(&format!("repos/{package}/git/matching-refs/tags/"), |_| {
+                false
+            })
+            .await?;
+        if !refs.is_empty() {
+            return Ok(refs);
+        }
+        // Some repositories return an empty matching-refs namespace even
+        // while the tags API exposes version tags. Do not cache that partial
+        // view as a complete version catalog. Both APIs supply immutable
+        // object SHAs.
+        self.github
+            .rest_pages(&format!("repos/{package}/tags?per_page=100"), |_| false)
+            .await?
+            .into_iter()
+            .map(|tag: Value| {
+                let name = tag["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or(Error::Invalid)?;
+                let sha = tag["commit"]["sha"].as_str().ok_or(Error::Invalid)?;
+                Ok(json!({
+                    "ref": format!("refs/tags/{name}"),
+                    "object": {"sha": sha, "type": "commit"},
+                }))
+            })
+            .collect()
+    }
+    /// What the store holds of `package`'s tag catalog, and what is still to
+    /// be read: annotated tag objects, and the releases at the tags
+    /// `candidates` name. Releases are asked for by tag: walking the release
+    /// history instead reads every older release, one page after another.
+    async fn plan_tags(
+        &self,
+        package: &str,
+        candidates: &Candidates,
+        newest: Option<ReleaseHead>,
+        refs: Vec<Value>,
+    ) -> Result<TagPlan> {
+        let candidates = candidates.wanted();
+        let mut dated = Vec::new();
+        for reference in &refs {
+            let tag = tag_name(reference)?;
+            if newest.is_some() && candidates.contains(tag) {
+                dated.push(tag.to_owned());
             }
-            // Some repositories return an empty matching-refs namespace even
-            // while the tags API exposes version tags. Do not cache that
-            // partial view as a complete version catalog. Both APIs supply
-            // immutable object SHAs.
-            self.github
-                .rest_pages(&format!("repos/{package}/tags?per_page=100"), |_| false)
-                .await?
-                .into_iter()
-                .map(|tag: Value| {
-                    let name = tag["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .ok_or(Error::Invalid)?;
-                    let sha = tag["commit"]["sha"].as_str().ok_or(Error::Invalid)?;
-                    Ok(json!({
-                        "ref": format!("refs/tags/{name}"),
-                        "object": {"sha": sha, "type": "commit"},
-                    }))
-                })
-                .collect::<Result<Vec<Value>>>()
+        }
+        let releases_scope = TagReleasesScope {
+            package: package.into(),
         };
-        // A failed release read is reported ahead of a failed tag read, as
-        // when the two ran in turn.
-        let (releases, refs) = tokio::join!(releases, refs);
-        let releases = releases?;
-        let refs = refs?;
+        let mut releases = match newest {
+            Some(_) => self.cache.state::<TagReleases>(&releases_scope).await?,
+            None => None,
+        }
+        .unwrap_or_default();
+        let moved = releases.newest != newest;
+        if let Some(newest) = newest.filter(|_| moved) {
+            // A release may since have been published at a tag without one.
+            releases.dates.retain(|_, date| date.is_some());
+            let date = newest
+                .published_at
+                .clone()
+                .filter(|_| release_counts(newest.draft, newest.prerelease));
+            releases.dates.insert(newest.tag_name.clone(), date);
+            releases.newest = Some(newest);
+        }
+        let asked: Vec<String> = dated
+            .iter()
+            .filter(|tag| !releases.dates.contains_key(*tag))
+            .cloned()
+            .collect();
         let identity: Vec<_> = refs
             .iter()
             .map(|reference| (&reference["ref"], &reference["object"]["sha"]))
             .collect();
-        let fingerprint = sha256_hex(&serde_json::to_vec(&identity)?);
-        let catalog_scope = TagCatalogScope {
+        let scope = TagCatalogScope {
             package: package.into(),
-            fingerprint,
+            fingerprint: sha256_hex(&serde_json::to_vec(&identity)?),
         };
-        if let Some(saved) = self.cache.state::<TagCatalog>(&catalog_scope).await? {
-            return Ok(with_release_dates(saved.0, &releases));
+        let mut plan = TagPlan {
+            stored: self.cache.state::<TagCatalog>(&scope).await?,
+            scope,
+            versions: Vec::new(),
+            objects: BTreeMap::new(),
+            learned: moved || !asked.is_empty(),
+            releases_scope,
+            releases,
+            dated,
+            asked,
+        };
+        if plan.stored.is_some() {
+            return Ok(plan);
         }
-        let mut versions = Vec::with_capacity(refs.len());
         let mut targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for reference in refs {
-            let name = reference["ref"]
-                .as_str()
-                .and_then(|name| name.strip_prefix("refs/tags/"))
-                .ok_or(Error::Invalid)?;
+        for reference in &refs {
+            let name = tag_name(reference)?.to_owned();
             let sha = reference["object"]["sha"].as_str().ok_or(Error::Invalid)?;
             // A lightweight tag names its commit, and has no tagger date to
             // read: nothing to hydrate.
             if reference["object"]["type"] == "commit" {
-                versions.push(Version {
+                plan.versions.push(Version {
                     digest: Some(sha.into()),
-                    ..Version::new(name.into())
+                    ..Version::new(name)
                 });
                 continue;
             }
-            targets.entry(sha.into()).or_default().push(name.into());
+            targets.entry(sha.into()).or_default().push(name);
         }
         // The stored tag objects are read across the cache's readers at once.
-        let saved: Vec<(String, Vec<String>, TagObjectScope, Option<TagObject>)> =
-            stream::iter(targets)
-                .map(|(sha, names)| async move {
-                    let scope = TagObjectScope {
-                        package: package.into(),
-                        object_sha: sha.clone(),
-                    };
-                    let saved = self.cache.state::<TagObject>(&scope).await?;
-                    Ok::<_, Error>((sha, names, scope, saved))
-                })
-                .buffered(TAG_OBJECT_READ_FAN_OUT)
-                .collect::<Vec<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<_>>()?;
-        let mut missing = Vec::new();
-        for (sha, names, scope, saved) in saved {
+        let saved: Vec<Result<_>> = stream::iter(targets)
+            .map(|(sha, names)| async move {
+                let scope = TagObjectScope {
+                    package: package.into(),
+                    object_sha: sha.clone(),
+                };
+                Ok((sha, names, self.cache.state::<TagObject>(&scope).await?))
+            })
+            .buffered(TAG_OBJECT_READ_FAN_OUT)
+            .collect()
+            .await;
+        for saved in saved {
+            let (sha, names, saved) = saved?;
             match saved {
-                Some(saved) => versions.extend(names.into_iter().map(|version| Version {
-                    version,
-                    ..saved.0.clone()
-                })),
-                None => missing.push((sha, names, scope)),
+                Some(saved) => plan.versions.extend(named(&saved.0, names)),
+                None => {
+                    plan.objects.insert(sha, names);
+                }
             }
         }
-        let (owner, name) = package.split_once('/').ok_or(Error::Invalid)?;
-        let pages = stream::iter(missing.chunks(100).map(<[_]>::to_vec))
-            .map(|chunk| async move {
-                // Resolve immutable Git objects under one repository, rather than
-                // global Ref nodes which repeat repository access/resolution work.
-                let mut variables = serde_json::Map::from_iter([
-                    ("owner".into(), json!(owner)),
-                    ("name".into(), json!(name)),
-                ]);
-                let mut declarations = vec!["$owner:String!,$name:String!".to_owned()];
-                let mut fields = Vec::new();
-                for (i, (sha, _, _)) in chunk.iter().enumerate() {
-                    declarations.push(format!("$s{i}:GitObjectID!"));
-                    variables.insert(format!("s{i}"), json!(sha));
-                    fields.push(format!("t{i}:object(oid:$s{i}){{{GIT_OBJECT_FIELDS}}}"));
-                }
-                let query = format!(
-                    "query({}){{repository(owner:$owner,name:$name){{{}}}}}",
-                    declarations.join(","),
-                    fields.join(" ")
-                );
-                let data = self
-                    .github
-                    .graphql::<Value>(&query, Value::Object(variables))
-                    .await?;
-                let mut result = Vec::new();
-                let mut learned = Vec::with_capacity(chunk.len());
-                for (i, (sha, names, scope)) in chunk.iter().enumerate() {
-                    let node = &data["repository"][format!("t{i}")];
-                    if node["oid"] != *sha {
+        Ok(plan)
+    }
+    /// The catalog `plan` makes with the `answers` to what it asked, each
+    /// tag at its commit, dated by its release or else its tagger.
+    async fn finish_tags(
+        &self,
+        package: &str,
+        mut plan: TagPlan,
+        answers: Vec<(RepositoryRead, Value)>,
+    ) -> Result<Catalog> {
+        let mut learned = Vec::with_capacity(plan.objects.len());
+        for (read, answer) in answers {
+            match read {
+                RepositoryRead::Object(sha) => {
+                    if answer["oid"] != *sha {
                         return Err(Error::Invalid);
                     }
-                    let commit = peel(node).ok_or(Error::Invalid)?;
+                    let commit = peel(&answer).ok_or(Error::Invalid)?;
                     let target = Version::from(Release {
                         version: String::new(),
-                        published_at: node["tagger"]["date"].as_str().map(str::to_owned),
+                        published_at: answer["tagger"]["date"].as_str().map(str::to_owned),
                         digest: commit["oid"].as_str().map(str::to_owned),
                     });
-                    result.extend(names.iter().map(|version| Version {
-                        version: version.clone(),
-                        ..target.clone()
-                    }));
-                    learned.push((scope.clone(), TagObject(target)));
+                    let names = plan.objects.remove(&sha).ok_or(Error::Invalid)?;
+                    plan.versions.extend(named(&target, names));
+                    let scope = TagObjectScope {
+                        package: package.into(),
+                        object_sha: sha,
+                    };
+                    learned.push((scope, TagObject(target)));
                 }
-                // One writer transaction per page of objects.
-                self.cache.set_states(&learned).await?;
-                Ok::<_, Error>(result)
-            })
-            .buffer_unordered(self.github.concurrency())
-            .collect::<Vec<_>>()
-            .await;
-        for page in pages {
-            versions.extend(page?);
+                RepositoryRead::Release(tag) => {
+                    let date = answer["publishedAt"]
+                        .as_str()
+                        .filter(|_| {
+                            release_counts(
+                                answer["isDraft"].as_bool() == Some(true),
+                                answer["isPrerelease"].as_bool() == Some(true),
+                            )
+                        })
+                        .map(str::to_owned);
+                    plan.releases.dates.insert(tag, date);
+                }
+                RepositoryRead::NewestRelease => return Err(Error::Invalid),
+            }
         }
-        versions.sort_by(|a, b| (&b.published_at, &b.version).cmp(&(&a.published_at, &a.version)));
-        let catalog = Catalog {
-            versions,
-            dist_tags: BTreeMap::new(),
-            ..Default::default()
+        // One writer transaction for the package's objects.
+        self.cache.set_states(&learned).await?;
+        if plan.learned {
+            self.cache
+                .set_state(&plan.releases_scope, &plan.releases)
+                .await?;
+        }
+        let mut catalog = match plan.stored {
+            Some(stored) => stored.0,
+            None => {
+                let mut versions = plan.versions;
+                versions.sort_by(|a, b| {
+                    (&b.published_at, &b.version).cmp(&(&a.published_at, &a.version))
+                });
+                let catalog = TagCatalog(Catalog {
+                    versions,
+                    ..Default::default()
+                });
+                self.cache.set_state(&plan.scope, &catalog).await?;
+                catalog.0
+            }
         };
-        let saved = TagCatalog(catalog);
-        self.cache.set_state(&catalog_scope, &saved).await?;
-        Ok(with_release_dates(saved.0, &releases))
+        let dates: BTreeMap<&str, &str> = plan
+            .dated
+            .iter()
+            .filter_map(|tag| Some((tag.as_str(), plan.releases.dates.get(tag)?.as_deref()?)))
+            .collect();
+        for tag in &mut catalog.versions {
+            if let Some(date) = dates.get(&*tag.version) {
+                tag.published_at = None;
+                tag.date(Some(date));
+            }
+        }
+        Ok(catalog)
     }
-    /// Refresh only requested mutable tag targets while version lists are reused.
-    /// One missing/inaccessible object falls back to its ordinary ref lookup.
+    /// The answers to `reads`, by package, `per_query` of them to a query
+    /// and the queries side by side. When a query fails, each package in it
+    /// is asked on its own, so one bad package cannot fail the others.
+    async fn read_repositories(
+        &self,
+        reads: Vec<(String, RepositoryRead)>,
+        per_query: usize,
+    ) -> BTreeMap<String, Answers> {
+        let concurrency = self.github.concurrency();
+        let mut queries = Vec::new();
+        for page in reads.chunks(per_query) {
+            let mut query: BTreeMap<String, Vec<RepositoryRead>> = BTreeMap::new();
+            for (package, read) in page.iter().cloned() {
+                query.entry(package).or_default().push(read);
+            }
+            queries.push(query);
+        }
+        let answered: Vec<_> = stream::iter(queries)
+            .map(|query| async move {
+                match self.read_repository_page(&query).await {
+                    Ok(answers) => answers,
+                    Err(error) if query.len() == 1 => {
+                        let mut packages = query.into_keys();
+                        let package = packages.next().expect("one package");
+                        vec![(package, Err(error))]
+                    }
+                    Err(_) => {
+                        stream::iter(query)
+                            .map(|(package, reads)| async move {
+                                let alone = BTreeMap::from([(package.clone(), reads)]);
+                                match self.read_repository_page(&alone).await {
+                                    Ok(answers) => answers,
+                                    Err(error) => vec![(package, Err(error))],
+                                }
+                            })
+                            .buffer_unordered(concurrency)
+                            .concat()
+                            .await
+                    }
+                }
+            })
+            .buffer_unordered(concurrency)
+            .concat()
+            .await;
+        let mut result: BTreeMap<String, Answers> = BTreeMap::new();
+        for (package, answers) in answered {
+            let entry = result.entry(package).or_insert_with(|| Ok(Vec::new()));
+            match (entry.as_mut(), answers) {
+                (Ok(all), Ok(answers)) => all.extend(answers),
+                (Ok(_), Err(error)) => *entry = Err(error),
+                (Err(_), _) => {}
+            }
+        }
+        result
+    }
+    /// One query for `reads`, by package.
+    async fn read_repository_page(
+        &self,
+        reads: &BTreeMap<String, Vec<RepositoryRead>>,
+    ) -> Result<Vec<(String, Answers)>> {
+        let mut declarations = Vec::new();
+        let mut variables = serde_json::Map::new();
+        let mut fields = Vec::with_capacity(reads.len());
+        for (r, (package, reads)) in reads.iter().enumerate() {
+            let (owner, name) = repository(package)?;
+            declarations.push(format!("$o{r}:String!,$n{r}:String!"));
+            variables.insert(format!("o{r}"), json!(owner));
+            variables.insert(format!("n{r}"), json!(name));
+            let mut selections = Vec::with_capacity(reads.len());
+            for (i, read) in reads.iter().enumerate() {
+                let variable = format!("v{r}_{i}");
+                let (field, argument) = match read {
+                    RepositoryRead::NewestRelease => (
+                        format!(
+                            "releases(first:1,orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{tagName {RELEASE_FIELDS}}}}}"
+                        ),
+                        None,
+                    ),
+                    RepositoryRead::Object(sha) => (
+                        format!("object(oid:${variable}){{{GIT_OBJECT_FIELDS}}}"),
+                        Some(("GitObjectID!", sha)),
+                    ),
+                    RepositoryRead::Release(tag) => (
+                        format!("release(tagName:${variable}){{{RELEASE_FIELDS}}}"),
+                        Some(("String!", tag)),
+                    ),
+                };
+                selections.push(format!("a{i}:{field}"));
+                if let Some((kind, value)) = argument {
+                    declarations.push(format!("${variable}:{kind}"));
+                    variables.insert(variable, json!(value));
+                }
+            }
+            fields.push(format!(
+                "r{r}:repository(owner:$o{r},name:$n{r}){{{}}}",
+                selections.join(" ")
+            ));
+        }
+        let query = format!("query({}){{{}}}", declarations.join(","), fields.join(" "));
+        let mut data = self
+            .github
+            .graphql::<Value>(&query, Value::Object(variables))
+            .await?;
+        Ok(reads
+            .iter()
+            .enumerate()
+            .map(|(r, (package, reads))| {
+                let mut repository = data[format!("r{r}")].take();
+                let answers = reads
+                    .iter()
+                    .enumerate()
+                    .map(|(i, read)| {
+                        let answer = repository
+                            .get_mut(format!("a{i}"))
+                            .ok_or(Error::Invalid)?
+                            .take();
+                        Ok((read.clone(), answer))
+                    })
+                    .collect();
+                (package.clone(), answers)
+            })
+            .collect())
+    }
+    /// The commits the refs `keys` name now, tags and branches alike, by
+    /// `(package, ref)`: refs move, so they are read on every run while
+    /// version lists are reused. One missing or inaccessible object falls
+    /// back to its own [`Self::digest`] lookup.
     /// Chunks and fallbacks run concurrently under the GitHub governor; a
     /// set keeps each key in one chunk, so the result never depends on
     /// which finishes first.
     pub async fn fresh_tag_digests(&self, keys: &BTreeSet<(String, String)>) -> TagDigests {
-        let (tags, repositories) = tag_limits(keys.len(), self.github.concurrency());
+        let (tags, repositories) = tag_limits(keys, self.github.concurrency());
         let groups = tag_groups(keys, tags, repositories);
         let chunks = stream::iter(groups)
             .map(|chunk| async move { self.fresh_tag_chunk(&chunk).await })
@@ -641,6 +950,14 @@ impl Client {
     /// A ref the repository does not have is [`Error::RefNotFound`], as the
     /// GraphQL lookup in [`Self::fresh_tag_digests`] reports it.
     pub async fn digest(&self, package: &str, reference: &str) -> Result<String> {
+        self.commit(package, reference).await.map(|(sha, _)| sha)
+    }
+    /// The commit `reference` names and when it was committed.
+    pub(crate) async fn commit(
+        &self,
+        package: &str,
+        reference: &str,
+    ) -> Result<(String, Option<Published>)> {
         if reference.is_empty() || reference.contains(['?', '#']) {
             return Err(Error::Invalid);
         }
@@ -653,6 +970,8 @@ impl Client {
             .map_err(|_| Error::Invalid)?
             .pop_if_empty()
             .push(reference);
+        // Pages the commit's files, whose patches nothing reads.
+        url.set_query(Some("per_page=1"));
         let response = match self.github.get(url.as_str()).await {
             Err(patchula_github::Error::Status(422)) => {
                 return Err(Error::RefNotFound(reference.to_owned()));
@@ -660,28 +979,54 @@ impl Client {
             response => response?,
         };
         let json: Value = serde_json::from_slice(&response.body)?;
-        json["sha"]
+        let sha = json["sha"]
             .as_str()
             .map(str::to_owned)
             .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or(Error::Invalid)
+            .ok_or(Error::Invalid)?;
+        let committed = json["commit"]["committer"]["date"]
+            .as_str()
+            .and_then(Published::parse);
+        Ok((sha, committed))
     }
 }
-/// `tags` dated by the releases of the same name. A release whose date did
-/// not parse leaves its tag unchecked too.
-fn with_release_dates(mut tags: Catalog, releases: &Catalog) -> Catalog {
-    let dates: BTreeMap<&str, _> = releases
-        .versions
-        .iter()
-        .map(|v| (&*v.version, (v.published_at, v.unchecked)))
-        .collect();
-    for tag in &mut tags.versions {
-        if let Some(&(published_at, unchecked)) = dates.get(&*tag.version) {
-            tag.published_at = published_at;
-            tag.unchecked |= unchecked;
-        }
-    }
-    tags
+/// The owner and name of the GitHub repository `package` names.
+pub(crate) fn repository(package: &str) -> Result<(&str, &str)> {
+    package
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .filter(|_| package_name_safe(package))
+        .ok_or(Error::Invalid)
+}
+/// The tag a `git/matching-refs/tags/` entry names.
+fn tag_name(reference: &Value) -> Result<&str> {
+    reference["ref"]
+        .as_str()
+        .and_then(|name| name.strip_prefix("refs/tags/"))
+        .ok_or(Error::Invalid)
+}
+/// `target`, the version a tag object gives, under each of `names`.
+fn named(target: &Version, names: Vec<String>) -> impl Iterator<Item = Version> {
+    names.into_iter().map(|version| Version {
+        version,
+        ..target.clone()
+    })
+}
+/// The one release of a newest-first `releases` connection, `None` when the
+/// repository has none.
+fn newest_release(connection: &Value) -> Result<Option<ReleaseHead>> {
+    let nodes = connection["nodes"].as_array().ok_or(Error::Invalid)?;
+    nodes
+        .first()
+        .map(|node| {
+            Ok(ReleaseHead {
+                tag_name: node["tagName"].as_str().ok_or(Error::Invalid)?.to_owned(),
+                published_at: node["publishedAt"].as_str().map(str::to_owned),
+                draft: node["isDraft"].as_bool() == Some(true),
+                prerelease: node["isPrerelease"].as_bool() == Some(true),
+            })
+        })
+        .transpose()
 }
 fn peel(value: &Value) -> Option<&Value> {
     let mut value = value;
@@ -704,17 +1049,22 @@ fn peel(value: &Value) -> Option<&Value> {
 const MIN_TAGS_PER_QUERY: usize = 8;
 const MAX_TAGS_PER_QUERY: usize = 32;
 /// Refs per repository a document's limits allow: a document asks about at
-/// most a quarter as many repositories as refs.
+/// most a quarter as many repositories as refs, unless that takes more
+/// documents than the governor sends side by side.
 const TAGS_PER_REPOSITORY: usize = 4;
 
 /// The refs and repositories one document may ask about when `keys` refs are
 /// sent through `concurrency` slots: as many documents as slots, within
 /// [`MIN_TAGS_PER_QUERY`] and [`MAX_TAGS_PER_QUERY`].
-fn tag_limits(keys: usize, concurrency: usize) -> (usize, usize) {
+fn tag_limits(keys: &BTreeSet<(String, String)>, concurrency: usize) -> (usize, usize) {
+    let slots = concurrency.max(1);
     let tags = keys
-        .div_ceil(concurrency.max(1))
+        .len()
+        .div_ceil(slots)
         .clamp(MIN_TAGS_PER_QUERY, MAX_TAGS_PER_QUERY);
-    (tags, tags / TAGS_PER_REPOSITORY)
+    let named: BTreeSet<&str> = keys.iter().map(|(package, _)| package.as_str()).collect();
+    let repositories = named.len().div_ceil(slots).min(tags);
+    (tags, repositories.max(tags / TAGS_PER_REPOSITORY))
 }
 
 /// Tag keys grouped into documents of at most `repositories_per_query`
@@ -762,6 +1112,43 @@ mod tests {
     };
     use std::{collections::BTreeMap, sync::Arc};
 
+    /// The answer to a batched repository query, from what each repository's
+    /// newest release, objects and releases by tag are.
+    fn repositories(
+        body: &Value,
+        newest: impl Fn() -> Value,
+        object: impl Fn(&str) -> Value,
+        release: impl Fn(&str) -> Value,
+    ) -> Value {
+        let query = body["query"].as_str().unwrap();
+        let variables = body["variables"].as_object().unwrap();
+        let mut data = serde_json::Map::new();
+        for r in (0..).take_while(|r| variables.contains_key(&format!("o{r}"))) {
+            let mut answers = serde_json::Map::new();
+            for (name, value) in variables {
+                let Some(i) = name.strip_prefix(&format!("v{r}_")) else {
+                    continue;
+                };
+                let value = value.as_str().unwrap();
+                let answer = if query.contains(&format!("object(oid:${name})")) {
+                    object(value)
+                } else {
+                    assert!(query.contains(&format!("release(tagName:${name})")));
+                    release(value)
+                };
+                answers.insert(format!("a{i}"), answer);
+            }
+            if answers.is_empty() {
+                assert!(query.contains("a0:releases(first:1,"));
+                let newest = Some(newest()).filter(|node| !node.is_null());
+                let nodes: Vec<Value> = newest.into_iter().collect();
+                answers.insert("a0".into(), json!({"nodes":nodes}));
+            }
+            data.insert(format!("r{r}"), Value::Object(answers));
+        }
+        json!({"data":data})
+    }
+
     #[tokio::test]
     async fn tag_age_uses_release_then_tagger_never_commit_and_refreshes_after_publication() {
         use patchula_http::{Exchange, Response, Transport};
@@ -774,37 +1161,44 @@ mod tests {
             fn send(&self, request: reqwest::Request) -> Exchange<'_> {
                 Box::pin(async move {
                     let phase = self.phase.load(Ordering::SeqCst);
-                    let released = if phase == 0 {
-                        vec![]
-                    } else {
-                        vec![
-                            json!({"tag_name":"v1.0.0","published_at":if phase == 1 {"2026-10-14T00:00:00Z"}else{"2026-10-15T00:00:00Z"},"draft":false,"prerelease":false}),
-                        ]
-                    };
-                    let connection = || json!({"nodes":released.iter().map(|r|json!({"tagName":r["tag_name"],"publishedAt":r["published_at"],"isDraft":false,"isPrerelease":false})).collect::<Vec<_>>(),"pageInfo":{"hasNextPage":false,"endCursor":null}});
-                    let body = if request.url().path().ends_with("/releases") {
-                        json!(released)
-                    } else if request.url().path().contains("matching-refs") {
+                    let body = if request.url().path().contains("matching-refs") {
                         json!((0..3).map(|i|json!({"ref":format!("refs/tags/v{}.0.0",i+1),"object":{"sha":format!("{i:040x}")}})).collect::<Vec<_>>())
                     } else {
                         let body: Value =
                             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
                                 .unwrap();
                         let query = body["query"].as_str().unwrap();
-                        if query.contains("r0:repository") {
-                            json!({"data":{"r0":{"releases":connection()}}})
-                        } else if query.contains("releases(") {
-                            json!({"data":{"repository":{"releases":connection()}}})
-                        } else {
-                            assert!(!query.contains("committedDate"));
+                        assert!(!query.contains("committedDate"));
+                        if query.contains("object(oid:") {
                             assert!(query.contains("tagger{date}"));
                             self.hydrations.fetch_add(1, Ordering::SeqCst);
-                            json!({"data":{"repository":{
-                                "t0":{"oid":format!("{:040x}",0),"__typename":"Tag","tagger":{"date":"2026-10-10T00:00:00Z"},"target":{"__typename":"Commit","oid":"a".repeat(40),"committedDate":"2000-01-01T00:00:00Z"}},
-                                "t1":{"oid":format!("{:040x}",1),"__typename":"Tag","tagger":{"date":"2026-10-11T00:00:00Z"},"target":{"__typename":"Tag","target":{"__typename":"Commit","oid":"b".repeat(40)}}},
-                                "t2":{"oid":format!("{:040x}",2),"__typename":"Commit","committedDate":"2000-01-01T00:00:00Z"}
-                            }}})
                         }
+                        repositories(
+                            &body,
+                            || match phase {
+                                0 => Value::Null,
+                                _ => {
+                                    json!({"tagName":"v1.0.0","publishedAt":if phase == 1 {"2026-10-14T00:00:00Z"}else{"2026-10-15T00:00:00Z"},"isDraft":false,"isPrerelease":false})
+                                }
+                            },
+                            |sha| match sha.chars().last() {
+                                Some('0') => {
+                                    json!({"oid":sha,"__typename":"Tag","tagger":{"date":"2026-10-10T00:00:00Z"},"target":{"__typename":"Commit","oid":"a".repeat(40),"committedDate":"2000-01-01T00:00:00Z"}})
+                                }
+                                Some('1') => {
+                                    json!({"oid":sha,"__typename":"Tag","tagger":{"date":"2026-10-11T00:00:00Z"},"target":{"__typename":"Tag","target":{"__typename":"Commit","oid":"b".repeat(40)}}})
+                                }
+                                _ => {
+                                    json!({"oid":sha,"__typename":"Commit","committedDate":"2000-01-01T00:00:00Z"})
+                                }
+                            },
+                            // The newest release answers for its own tag,
+                            // and a changed one has the others asked again.
+                            |tag| {
+                                assert_ne!(tag, "v1.0.0");
+                                Value::Null
+                            },
+                        )
                     };
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
@@ -916,9 +1310,7 @@ mod tests {
             fn send(&self, request: reqwest::Request) -> Exchange<'_> {
                 Box::pin(async move {
                     let sha = |i: u32| format!("{i:040x}");
-                    let body = if request.url().path().ends_with("/releases") {
-                        json!([])
-                    } else if request.url().path().contains("matching-refs") {
+                    let body = if request.url().path().contains("matching-refs") {
                         json!([
                             {"ref":"refs/tags/v1.0.0","object":{"sha":sha(1),"type":"tag"}},
                             {"ref":"refs/tags/v2.0.0","object":{"sha":sha(2),"type":"commit"}},
@@ -928,26 +1320,15 @@ mod tests {
                         let body: Value =
                             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
                                 .unwrap();
-                        let query = body["query"].as_str().unwrap();
-                        if query.contains("releases(") {
-                            let empty = json!({"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}});
-                            if query.contains("r0:repository") {
-                                json!({"data":{"r0":{"releases":empty}}})
-                            } else {
-                                json!({"data":{"repository":{"releases":empty}}})
-                            }
-                        } else {
-                            let mut objects = serde_json::Map::new();
-                            for (name, oid) in body["variables"].as_object().unwrap() {
-                                let Some(i) = name.strip_prefix('s') else {
-                                    continue;
-                                };
-                                let oid = oid.as_str().unwrap().to_owned();
-                                self.hydrated.lock().unwrap().push(oid.clone());
-                                objects.insert(format!("t{i}"), json!({"oid":oid,"__typename":"Tag","tagger":{"date":"2026-10-10T00:00:00Z"},"target":{"__typename":"Commit","oid":format!("c{}", &oid[1..])}}));
-                            }
-                            json!({"data":{"repository":objects}})
-                        }
+                        repositories(
+                            &body,
+                            || Value::Null,
+                            |oid| {
+                                self.hydrated.lock().unwrap().push(oid.to_owned());
+                                json!({"oid":oid,"__typename":"Tag","tagger":{"date":"2026-10-10T00:00:00Z"},"target":{"__typename":"Commit","oid":format!("c{}", &oid[1..])}})
+                            },
+                            |tag| panic!("a repository without releases was asked for {tag}"),
+                        )
                     };
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
@@ -1016,20 +1397,8 @@ mod tests {
                         "/repos/example/empty/tags" => {
                             json!([{"name":"v2.0.0","commit":{"sha":"a".repeat(40)}}])
                         }
-                        "/repos/example/empty/releases" => json!([]),
-                        "/graphql"
-                            if serde_json::from_slice::<Value>(
-                                request.body().unwrap().as_bytes().unwrap(),
-                            )
-                            .unwrap()["query"]
-                                .as_str()
-                                .unwrap()
-                                .contains("releases(") =>
-                        {
-                            json!({"data":{"r0":{"releases":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})
-                        }
                         "/graphql" => {
-                            json!({"data":{"repository":{"t0":{"__typename":"Commit","oid":"a".repeat(40),"committedDate":"2026-10-01T00:00:00Z"}}}})
+                            json!({"data":{"r0":{"a0":{"nodes":[]}}}})
                         }
                         path => panic!("unexpected request {path}"),
                     };
@@ -1217,9 +1586,7 @@ mod tests {
                     let step = self.step.load(Ordering::SeqCst);
                     let sha =
                         |i: usize| format!("{:040x}", if step >= 2 && i == 0 { 9999 } else { i });
-                    let body = if request.url().path().ends_with("/releases") {
-                        json!([])
-                    } else if request.method() == reqwest::Method::GET {
+                    let body = if request.method() == reqwest::Method::GET {
                         assert_eq!(
                             request.url().path(),
                             "/repos/example/tags/git/matching-refs/tags/"
@@ -1230,25 +1597,21 @@ mod tests {
                         let body: Value =
                             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
                                 .unwrap();
-                        if body["query"].as_str().unwrap().contains("releases(") {
-                            return Ok(Response { status: reqwest::StatusCode::OK, headers: Default::default(), body: serde_json::to_vec(&json!({"data":{"r0":{"releases":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})).unwrap().into(), stale: None });
+                        let objects = body["query"].as_str().unwrap().contains("object(oid:");
+                        if objects {
+                            assert!(body["variables"].as_object().unwrap().len() <= 2 + 100);
+                            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                            self.peak.fetch_max(active, Ordering::SeqCst);
+                            self.queries.fetch_add(1, Ordering::SeqCst);
+                            tokio::task::yield_now().await;
+                            self.active.fetch_sub(1, Ordering::SeqCst);
                         }
-                        assert!(body["query"].as_str().unwrap().contains("object(oid:$s0)"));
-                        let targets: Vec<_> = body["variables"]
-                            .as_object()
-                            .unwrap()
-                            .iter()
-                            .filter(|(name, _)| name.starts_with('s'))
-                            .collect();
-                        assert!(targets.len() <= 100);
-                        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-                        self.peak.fetch_max(active, Ordering::SeqCst);
-                        self.queries.fetch_add(1, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                        self.active.fetch_sub(1, Ordering::SeqCst);
-                        json!({"data":{"repository":targets.into_iter().map(|(name, oid)| {
-                            (format!("t{}", name.strip_prefix('s').unwrap()), json!({"__typename":"Commit","oid":oid,"committedDate":"2026-10-01T00:00:00Z"}))
-                        }).collect::<serde_json::Map<_,_>>()}})
+                        repositories(
+                            &body,
+                            || Value::Null,
+                            |oid| json!({"__typename":"Commit","oid":oid,"committedDate":"2026-10-01T00:00:00Z"}),
+                            |tag| panic!("a repository without releases was asked for {tag}"),
+                        )
                     };
                     Ok(Response {
                         status: reqwest::StatusCode::OK,
@@ -1533,7 +1896,7 @@ mod tests {
         let mut keys: BTreeSet<_> = (0..100).map(|t| key(0, t)).collect();
         keys.extend((1..=10).flat_map(|r| (0..2).map(move |t| key(r, t))));
         for concurrency in [1, 4, 16, 64] {
-            let (tags, repositories_per_query) = tag_limits(keys.len(), concurrency);
+            let (tags, repositories_per_query) = tag_limits(&keys, concurrency);
             let groups = tag_groups(&keys, tags, repositories_per_query);
             for group in &groups {
                 let repositories: BTreeSet<_> = group.iter().map(|(r, _)| r).collect();
@@ -1552,11 +1915,19 @@ mod tests {
     /// side by side: a server's four slots get the large documents back.
     #[test]
     fn tag_documents_are_sized_to_the_github_concurrency() {
-        assert_eq!(tag_limits(73, 4), (19, 4));
-        assert_eq!(tag_limits(73, 16), (8, 2));
-        assert_eq!(tag_limits(500, 4), (32, 8));
-        assert_eq!(tag_limits(3, 16), (8, 2));
-        assert_eq!(tag_limits(73, 0), (32, 8));
+        let keys = |tags: usize, repositories: usize| -> BTreeSet<_> {
+            (0..tags)
+                .map(|t| (format!("o/r{}", t % repositories), format!("v{t}")))
+                .collect()
+        };
+        assert_eq!(tag_limits(&keys(73, 10), 4), (19, 4));
+        assert_eq!(tag_limits(&keys(73, 10), 16), (8, 2));
+        assert_eq!(tag_limits(&keys(500, 10), 4), (32, 8));
+        assert_eq!(tag_limits(&keys(3, 1), 16), (8, 2));
+        assert_eq!(tag_limits(&keys(73, 10), 0), (32, 10));
+        // More repositories than a quarter of the refs allows for would
+        // take a second wave.
+        assert_eq!(tag_limits(&keys(73, 45), 12), (8, 4));
     }
 
     #[tokio::test]

@@ -11,6 +11,61 @@ use std::sync::Mutex;
 pub(super) type SharedCatalog = std::result::Result<Arc<patchula_datasource::Catalog>, Failure>;
 pub(super) type SharedCatalogs = BTreeMap<LookupKey, SharedCatalog>;
 
+/// The advisories OSV lists for each query.
+pub(super) type FoundAdvisories =
+    BTreeMap<patchula_datasource::AdvisoryQuery, Vec<Arc<patchula_datasource::Advisory>>>;
+
+/// What the settle stage dated.
+#[derive(Default)]
+pub(super) struct Settled {
+    /// The catalogs with pending versions (`Version::pending`) as they were
+    /// dated for evaluation, or why they could not be. Hashes and stored
+    /// views keep the listed form.
+    dated: SharedCatalogs,
+    /// The keys a release-date request failed for: their input rows carry
+    /// no content, so a later run evaluates them again rather than standing
+    /// on a listing that never saw the failure.
+    pub(super) undated: BTreeSet<LookupKey>,
+    /// The keys every evaluation has the dates it reads for. One whose
+    /// catalog or dependents change since is taken out again.
+    done: BTreeSet<LookupKey>,
+}
+impl Settled {
+    /// The catalog of `catalogs` evaluation reads for `key`: as it was
+    /// dated, else as listed.
+    pub(super) fn evaluated<'a>(
+        &'a self,
+        catalogs: &'a SharedCatalogs,
+        key: &LookupKey,
+    ) -> Option<&'a SharedCatalog> {
+        self.dated.get(key).or_else(|| catalogs.get(key))
+    }
+    /// Forget what was settled for `key`, whose catalog was read again.
+    fn forget(&mut self, key: &LookupKey) {
+        self.dated.remove(key);
+        self.undated.remove(key);
+        self.done.remove(key);
+    }
+}
+
+/// SBOM reads, flagged where a retry reads them again, and what they found.
+type SbomReads = (BTreeMap<(String, String, String), bool>, ImageSboms);
+
+/// What the image lane read beside the other lookups.
+#[derive(Default)]
+struct ImagesAhead {
+    digests: Digests,
+    sboms: SbomReads,
+}
+
+impl ImagesAhead {
+    fn extend(&mut self, other: Self) {
+        self.digests.extend(other.digests);
+        self.sboms.0.extend(other.sboms.0);
+        self.sboms.1.extend(other.sboms.1);
+    }
+}
+
 /// `catalogs` as the batch shares them.
 fn shared(catalogs: Catalogs) -> impl Iterator<Item = (LookupKey, SharedCatalog)> {
     catalogs
@@ -325,7 +380,7 @@ impl Engine {
     pub(super) fn prefetch<'a>(
         &'a self,
         discovery: &'a Discovery,
-        sent: &'a Mutex<BTreeSet<Sent>>,
+        sent: &'a Mutex<SentImages>,
     ) -> Prefetch<'a> {
         Box::pin(futures_util::future::maybe_done(Box::pin(async move {
             let started = Instant::now();
@@ -344,37 +399,17 @@ impl Engine {
     async fn prefetch_digests(
         &self,
         discovery: &Discovery,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
     ) -> (Digests, Digests) {
-        let hint_digests = discovery.hint.digests.clone();
-        // A pinned tag is also a hinted ref; the tracked ref read answers it.
-        let hint_tags: BTreeSet<DigestKey> = discovery
-            .hint
-            .tags
-            .difference(&hint_digests)
-            .cloned()
-            .collect();
-        let hint_images = discovery
-            .hint
-            .images
-            .iter()
-            .map(|key| (key.clone(), false))
-            .collect();
-        // A stale prefetched image hint dropped later still records `Sent::Image`
+        let hint = &discovery.hint;
+        let hint_refs: BTreeSet<DigestKey> = hint.digests.union(&hint.tags).cloned().collect();
+        let hint_images = hint.images.iter().map(|key| (key.clone(), false)).collect();
+        // A stale prefetched image hint dropped later is still recorded as sent
         // conservatively for this run; `save_lookup_hints` narrows the next one.
-        let (digests, tags, images) = tokio::join!(
-            self.digests(
-                hint_digests.into_iter().map(|key| (key, false)).collect(),
-                &self.sources,
-                false,
-                sent,
-            ),
-            self.sources.fresh_tag_digests(&hint_tags),
+        tokio::join!(
+            self.sources.fresh_tag_digests(&hint_refs),
             self.image_digests(hint_images, &self.sources, false, sent),
-        );
-        let mut digests = digests;
-        digests.extend(tags);
-        (digests, images)
+        )
     }
 
     /// Stage: scan — read every repository's config and files; hinted digests
@@ -386,7 +421,7 @@ impl Engine {
         options: &Options,
         read_controls: bool,
         texts: bool,
-        sent: &'a Mutex<BTreeSet<Sent>>,
+        sent: &'a Mutex<SentImages>,
     ) -> Result<Scanned<'a>> {
         self.progress
             .stage(Stage::Extraction, discovery.repos.len());
@@ -567,7 +602,7 @@ impl Engine {
         discovery: &Discovery,
         scanned: Scanned<'_>,
         now: DateTime<Utc>,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
         record: bool,
         plans: bool,
     ) -> Result<LookupTail> {
@@ -584,12 +619,19 @@ impl Engine {
         let current_reads = current_sbom_reads(&work);
         let current_sboms = self.read_sboms(current_reads.clone(), sent);
         let stages = async {
-            let prefetched = self
+            let (prefetched, ahead) = self
                 .fetch_lookups(&plan, prefetch, &mut work, &mut lookups, now, sent)
                 .await?;
             {
                 let _phase = PhaseTrace::new("lookup.dates");
-                self.settle_dates(&work, &mut lookups, now).await?;
+                let Lookups {
+                    catalogs,
+                    advisories,
+                    settled,
+                    ..
+                } = &mut lookups;
+                self.settle_dates(&work, catalogs, advisories, settled, now)
+                    .await?;
             }
             // The prefetch's own time plus the lookup work after both it and
             // the scan ended; the OSV batch may overlap the prefetch.
@@ -611,14 +653,17 @@ impl Engine {
                 .await?;
             let digest = micros(started);
             drop(phase);
-            Ok::<_, Error>((lookup, proposal_cpu_time, wanted, digest))
+            Ok::<_, Error>((lookup, proposal_cpu_time, wanted, digest, ahead))
         };
-        let ((lookup, proposal_cpu_time, wanted, digest), current_sboms) =
+        let ((lookup, proposal_cpu_time, wanted, digest, ahead), current_sboms) =
             tokio::try_join!(stages, async { Ok::<_, Error>(current_sboms.await) })?;
         self.save_lookup_hints(&plan, &wanted).await?;
         let started = Instant::now();
         let phase = PhaseTrace::new("image");
-        self.read_images(&work, &mut lookups, (current_reads, current_sboms), sent)
+        let (mut reads, mut sboms) = ahead;
+        reads.extend(current_reads);
+        sboms.extend(current_sboms);
+        self.read_images(&work, &mut lookups, (reads, sboms), sent)
             .await?;
         let image = micros(started);
         drop(phase);
@@ -937,7 +982,11 @@ impl Engine {
     /// Stage: fetch — OSV advisories and aged catalogs beside the rest of
     /// the prefetch, and current-ref digests once it ends; then the
     /// vulnerable catalog refetch and lockfile promotions a vulnerable
-    /// package earns. Returns what the prefetch read and how long it took.
+    /// package earns. Go modules and images each have a lane of their own
+    /// beside the other catalogs, which goes on to the reads its listings
+    /// ask for next, a module's release dates and an image's digests and
+    /// SBOMs, while slower sources still answer. Returns what the prefetch
+    /// read and how long it took, and the SBOMs the image lane read.
     pub(super) async fn fetch_lookups(
         &self,
         plan: &Plan,
@@ -945,8 +994,8 @@ impl Engine {
         work: &mut [Work],
         lookups: &mut Lookups,
         now: DateTime<Utc>,
-        sent: &Mutex<BTreeSet<Sent>>,
-    ) -> Result<Prefetched> {
+        sent: &Mutex<SentImages>,
+    ) -> Result<(Prefetched, SbomReads)> {
         let mut plain_queries = BTreeSet::new();
         let mut fresh_queries = BTreeSet::new();
         for (query, revalidate) in &plan.advisories {
@@ -986,7 +1035,6 @@ impl Engine {
             observed.extend(revalidated_at);
             Ok::<_, patchula_datasource::Error>((records, listing, observed))
         }));
-        let fresh_sources = &self.sources.revalidating();
         let vias = mise_vias(work);
         // The OSV batch and catalog aging need only the plan, so they go out
         // beside the prefetch; the current-ref reads wait for the prefetch,
@@ -994,6 +1042,39 @@ impl Engine {
         // in the stage's total.
         self.progress
             .stage(Stage::Lookup, plan.keys.len() + plan.current_refs.len());
+        let (modules, others): (BTreeSet<_>, BTreeSet<_>) = plan
+            .keys
+            .iter()
+            .cloned()
+            .partition(|(_, id, _)| id.source == Source::Go);
+        let (images, others): (BTreeSet<_>, BTreeSet<_>) = others
+            .into_iter()
+            .partition(|(_, id, _)| matches!(id.source, Source::Docker | Source::Oci));
+        let age = |keys| {
+            self.age_catalogs(
+                keys,
+                &plan.waits,
+                &plan.forced,
+                &vias,
+                &plan.candidates,
+                now,
+                true,
+            )
+        };
+        let dependents: &[Work] = work;
+        // The image tags the prefetch answered.
+        let hinted = tokio::sync::SetOnce::new();
+        let modules = async {
+            let mut aged = age(modules).await?;
+            let catalogs: SharedCatalogs = shared(std::mem::take(&mut aged.catalogs)).collect();
+            // Without waiting for OSV: few modules are vulnerable, and what
+            // else their fixes read is settled after the join.
+            let (unlisted, mut settled) = (FoundAdvisories::new(), Settled::default());
+            self.settle_dates(dependents, &catalogs, &unlisted, &mut settled, now)
+                .await?;
+            Ok::<_, Error>((aged, catalogs, settled))
+        };
+        let images = self.read_images_ahead(dependents, images, age, &hinted, now, sent);
         let reads = async {
             let refs = async {
                 prefetch.as_mut().await;
@@ -1001,37 +1082,31 @@ impl Engine {
                     .as_mut()
                     .take_output()
                     .expect("the prefetch is awaited once");
+                let _ = hinted.set(prefetched.image_digests.keys().cloned().collect());
                 // Hints may refer to dependencies removed by the new
                 // commit/config. A ref under a manual retry is read again
                 // even when a hint has it.
-                let current_refs: BTreeMap<DigestKey, bool> = plan
+                let current_refs: BTreeSet<DigestKey> = plan
                     .current_refs
                     .iter()
                     .filter(|(key, revalidate)| {
                         **revalidate || !prefetched.digests.contains_key(*key)
                     })
-                    .map(|(key, revalidate)| (key.clone(), *revalidate))
+                    .map(|(key, _)| key.clone())
                     .collect();
-                self.progress
-                    .advance(plan.current_refs.len() - current_refs.len());
-                let refs = self.digests(current_refs, fresh_sources, true, sent).await;
+                let refs = self.ref_digests(&current_refs).await;
+                self.progress.advance(plan.current_refs.len());
                 (prefetched, refs)
             };
-            let (remaining, (prefetched, refs)) = tokio::join!(
-                self.age_catalogs(
-                    plan.keys.clone(),
-                    &plan.waits,
-                    &plan.forced,
-                    &vias,
-                    &plan.candidates,
-                    now,
-                    true,
-                ),
+            // Boxed: each lane's future is large.
+            tokio::join!(
+                Box::pin(age(others)),
+                Box::pin(modules),
+                Box::pin(images),
                 refs,
-            );
-            (prefetched, remaining, refs)
+            )
         };
-        let ((mut prefetched, remaining, refs), (advisories, mut asked)) =
+        let ((others, modules, images, (mut prefetched, refs)), (advisories, mut asked)) =
             tokio::join!(reads, advisories);
         // A listing answered from state was still read from OSV's URLs.
         // The same rule `osv` stored the rows by: a public input's rows are
@@ -1070,13 +1145,19 @@ impl Engine {
             }
             BTreeMap::new()
         });
-        let aged = remaining?;
-        lookups.catalogs.extend(shared(aged.catalogs));
-        lookups.evidence.extend(aged.evidence);
-        lookups.credentialed.extend(aged.credentialed);
-        lookups.public.extend(aged.public);
-        lookups.observed.extend(aged.observed);
+        let (modules, module_catalogs, settled) = modules?;
+        let (images, ahead) = images?;
+        for aged in [others?, modules].into_iter().chain(images) {
+            lookups.catalogs.extend(shared(aged.catalogs));
+            lookups.evidence.extend(aged.evidence);
+            lookups.credentialed.extend(aged.credentialed);
+            lookups.public.extend(aged.public);
+            lookups.observed.extend(aged.observed);
+        }
+        lookups.catalogs.extend(module_catalogs);
+        lookups.settled = settled;
         lookups.digests.extend(refs);
+        lookups.image_digests.extend(ahead.digests);
         // A lockfile-only package joins the dependencies once it is vulnerable.
         for repo in work.iter_mut() {
             if repo.evaluator.is_none() {
@@ -1140,6 +1221,10 @@ impl Engine {
                 let Some(key) = &dep.needs.catalog_key else {
                     continue;
                 };
+                // Its fixes may read dates the module lane did not settle.
+                if advisory_found {
+                    lookups.settled.done.remove(key);
+                }
                 let live = dep.needs.forge || (dep.needs.versions && advisory_found);
                 // Whether this run reused the catalog or not, the next one
                 // may, and then reads it again here.
@@ -1175,11 +1260,150 @@ impl Engine {
             lookups.credentialed.extend(aged.credentialed);
             for key in fresh_keys {
                 lookups.public.remove(&key);
+                lookups.settled.forget(&key);
             }
             lookups.public.extend(aged.public);
             lookups.observed.extend(aged.observed);
         }
-        Ok(prefetched)
+        Ok((prefetched, ahead.sboms))
+    }
+
+    /// The image lane: the catalogs of `keys`, as `age` reads one, and
+    /// beside them the digests of the tags in use. Each catalog goes on by
+    /// itself to the digests of the tags its evaluations propose, and each
+    /// digest that replaces a pin to its SBOMs, so a slow registry holds
+    /// back only its own images. The later stages find these answers and
+    /// read only what they lack: `hinted` names the tags the prefetch
+    /// answered, and a dependency under a manual retry is left to them.
+    async fn read_images_ahead<Fut>(
+        &self,
+        work: &[Work],
+        keys: BTreeSet<LookupKey>,
+        age: impl Fn(BTreeSet<LookupKey>) -> Fut,
+        hinted: &tokio::sync::SetOnce<BTreeSet<DigestKey>>,
+        now: DateTime<Utc>,
+        sent: &Mutex<SentImages>,
+    ) -> Result<(Vec<super::catalogs::Aged>, ImagesAhead)>
+    where
+        Fut: std::future::Future<Output = Result<super::catalogs::Aged>>,
+    {
+        // Dependencies by index: a closure over borrowed ones returning a
+        // future is not general enough for the run's futures to be `Send`.
+        let mut tags = BTreeMap::<DigestKey, Vec<(usize, usize)>>::new();
+        let mut listings: BTreeMap<LookupKey, Vec<(usize, usize)>> =
+            keys.into_iter().map(|key| (key, Vec::new())).collect();
+        for (r, repo) in work.iter().enumerate() {
+            if repo.evaluator.is_none() {
+                continue;
+            }
+            for (d, dep) in repo.dependencies.iter().enumerate() {
+                let needs = &dep.needs;
+                if !needs.image || needs.ignored || needs.revalidate {
+                    continue;
+                }
+                if needs.digest_policy {
+                    let tag = (dep.package.clone(), dep.current.clone());
+                    tags.entry(tag).or_default().push((r, d));
+                }
+                if let Some(users) = needs
+                    .catalog_key
+                    .as_ref()
+                    .and_then(|key| listings.get_mut(key))
+                {
+                    users.push((r, d));
+                }
+            }
+        }
+        let age = &age;
+        let current = stream::iter(tags)
+            .map(|(tag, users)| async move {
+                let users = users.into_iter().map(|at| (at, Evaluation::default()));
+                self.follow_images(work, users.collect(), BTreeSet::from([tag]), hinted, sent)
+                    .await
+            })
+            .buffer_unordered(DIGEST_FAN_OUT)
+            .collect::<Vec<_>>();
+        let proposed = stream::iter(listings)
+            .map(|(key, users)| async move {
+                let aged = age(BTreeSet::from([key.clone()])).await?;
+                let Some(Ok(catalog)) = aged.catalogs.get(&key) else {
+                    return Ok((aged, ImagesAhead::default()));
+                };
+                let mut tags = BTreeSet::new();
+                let mut evaluated = Vec::with_capacity(users.len());
+                for (r, d) in users {
+                    let (repo, dep) = (&work[r], &work[r].dependencies[d]);
+                    let eval = repo.evaluator.as_ref().expect("checked above");
+                    let (first, second) =
+                        evaluate_dependency(eval, dep, catalog, now, &repo.controls, None);
+                    let Ok(evaluation) = second.map_or(first, |(second, _)| second) else {
+                        continue;
+                    };
+                    tags.extend(
+                        proposed_tags(eval, dep, &evaluation)
+                            .map(|tag| (dep.package.clone(), tag.to_owned())),
+                    );
+                    evaluated.push(((r, d), evaluation));
+                }
+                let ahead = self
+                    .follow_images(work, evaluated, tags, hinted, sent)
+                    .await;
+                Ok::<_, Error>((aged, ahead))
+            })
+            .buffer_unordered(DIGEST_FAN_OUT)
+            .collect::<Vec<_>>();
+        // Boxed: both are large futures.
+        let (current, proposed) = tokio::join!(Box::pin(current), Box::pin(proposed));
+        let mut ahead = ImagesAhead::default();
+        let mut listed = Vec::with_capacity(proposed.len());
+        for read in proposed {
+            let (aged, read) = read?;
+            listed.push(aged);
+            ahead.extend(read);
+        }
+        current.into_iter().for_each(|read| ahead.extend(read));
+        Ok((listed, ahead))
+    }
+
+    /// The digests of the image tags `tags` the prefetch did not answer, and
+    /// the SBOMs of those that replace the pin of a dependency in `users`,
+    /// each with its evaluation.
+    async fn follow_images(
+        &self,
+        work: &[Work],
+        users: Vec<((usize, usize), Evaluation)>,
+        tags: BTreeSet<DigestKey>,
+        hinted: &tokio::sync::SetOnce<BTreeSet<DigestKey>>,
+        sent: &Mutex<SentImages>,
+    ) -> ImagesAhead {
+        let hinted = hinted.wait().await;
+        let tags = tags.into_iter().filter(|tag| !hinted.contains(tag));
+        let tags = tags.map(|tag| (tag, false)).collect();
+        let digests = self.image_digests(tags, &self.sources, false, sent).await;
+        let mut reads = BTreeMap::new();
+        for ((r, d), evaluation) in &users {
+            let (repo, dep) = (&work[*r], &work[*r].dependencies[*d]);
+            let (Some(eval), Some(config)) = (&repo.evaluator, &repo.config) else {
+                continue;
+            };
+            if !dep.needs.sboms {
+                continue;
+            }
+            for digest in replacements(eval, dep, evaluation, |tag| {
+                let digest = digests.get(&(dep.package.clone(), tag.to_owned()))?;
+                digest.as_ref().ok()
+            }) {
+                for platform in &config.security.image_platforms {
+                    let key = (dep.package.clone(), digest.clone(), platform.clone());
+                    reads.insert(key, false);
+                }
+            }
+        }
+        let sboms = self.read_sboms(reads.clone(), sent).await;
+        ImagesAhead {
+            digests,
+            sboms: (reads, sboms),
+        }
     }
 
     /// Stage: settle dates — date what evaluation reads of the catalogs
@@ -1189,11 +1413,13 @@ impl Engine {
     /// want are dated; the evaluations are then repeated for the catalogs
     /// that changed, until none wants more. The evaluate stage then reads
     /// only settled dates, so its answer is the one dating every version
-    /// up front would give. The dated copies go to `lookups.dated`.
+    /// up front would give. Catalogs `settled` has already are left alone.
     pub(super) async fn settle_dates(
         &self,
         work: &[Work],
-        lookups: &mut Lookups,
+        catalogs: &SharedCatalogs,
+        advisories: &FoundAdvisories,
+        settled: &mut Settled,
         now: DateTime<Utc>,
     ) -> Result<()> {
         /// Catalogs dated at once; each fans its own requests out.
@@ -1205,12 +1431,12 @@ impl Engine {
         };
         // What each catalog's lookup would have dated up front.
         let candidates = catalog_candidates(work);
-        let mut dirty: BTreeSet<LookupKey> = lookups
-            .catalogs
+        let mut dirty: BTreeSet<LookupKey> = catalogs
             .iter()
-            .filter(|(_, catalog)| pending(catalog))
+            .filter(|(key, catalog)| pending(catalog) && !settled.done.contains(*key))
             .map(|(key, _)| key.clone())
             .collect();
+        settled.done.extend(dirty.iter().cloned());
         while !dirty.is_empty() {
             let mut wanted: BTreeMap<LookupKey, BTreeSet<String>> = BTreeMap::new();
             for repo in work {
@@ -1226,15 +1452,12 @@ impl Engine {
                     else {
                         continue;
                     };
-                    let Some(Ok(catalog)) = lookups.evaluated(key) else {
+                    let Some(Ok(catalog)) = settled.evaluated(catalogs, key) else {
                         continue;
                     };
                     let query = dep.needs.advisory.as_ref();
                     let found = query.and_then(|query| {
-                        lookups
-                            .advisories
-                            .get(query)
-                            .map(|found| (query, found.as_slice()))
+                        advisories.get(query).map(|found| (query, found.as_slice()))
                     });
                     let mut request = |result: patchula_lookup::EvaluationResult| {
                         if let Some(versions) = Evaluation::dates_wanted(result) {
@@ -1263,7 +1486,7 @@ impl Engine {
             }
             let jobs: Vec<_> = wanted
                 .into_iter()
-                .filter_map(|(key, versions)| match lookups.evaluated(&key) {
+                .filter_map(|(key, versions)| match settled.evaluated(catalogs, &key) {
                     Some(Ok(catalog)) => {
                         let described = candidates.get(&key).cloned().unwrap_or_default();
                         Some((key, versions, catalog.clone(), described))
@@ -1271,7 +1494,7 @@ impl Engine {
                     _ => None,
                 })
                 .collect();
-            let settled: Vec<(LookupKey, SharedCatalog, bool, bool)> = stream::iter(jobs)
+            let dated: Vec<(LookupKey, SharedCatalog, bool, bool)> = stream::iter(jobs)
                 .map(|(key, versions, catalog, described)| async move {
                     let mut dated = (*catalog).clone();
                     let sources = self.sources.clone().with_candidates(described);
@@ -1295,14 +1518,14 @@ impl Engine {
                 .collect()
                 .await;
             dirty.clear();
-            for (key, catalog, failed, moved) in settled {
+            for (key, catalog, failed, moved) in dated {
                 if failed {
-                    lookups.undated.insert(key.clone());
+                    settled.undated.insert(key.clone());
                 }
                 if moved {
                     dirty.insert(key.clone());
                 }
-                lookups.dated.insert(key, catalog);
+                settled.dated.insert(key, catalog);
             }
         }
         Ok(())
@@ -1406,15 +1629,10 @@ impl Engine {
                         None => {}
                     }
                     if dep.needs.image {
-                        for proposal in &evaluation.updates {
-                            if eval.needs_digest(&dep.dependency, proposal)
-                                && let Some(tag) =
-                                    patchula_lookup::digest_ref(&dep.dependency, proposal)
-                            {
-                                let key = (dep.package.clone(), tag.to_owned());
-                                reads.images.insert(key.clone());
-                                flagged(&mut keys.images, key, dep.needs.revalidate);
-                            }
+                        for tag in proposed_tags(eval, dep, &evaluation) {
+                            let key = (dep.package.clone(), tag.to_owned());
+                            reads.images.insert(key.clone());
+                            flagged(&mut keys.images, key, dep.needs.revalidate);
                         }
                         if dep.needs.digest_policy {
                             let key = (dep.package.clone(), dep.current.clone());
@@ -1505,7 +1723,7 @@ impl Engine {
         mut keys: EvalKeys,
         lookups: &mut Lookups,
         waits: &BTreeMap<LookupKey, u32>,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
     ) -> Result<Wanted> {
         // The revalidated complete tag namespace already carries peeled target
         // commits, which answer both current and proposed action tags without
@@ -1520,12 +1738,6 @@ impl Engine {
                 .push((key, result));
         }
         let catalogs = |package: &str| by_package.get(package).into_iter().flatten().copied();
-        // A package whose GitHub tag catalog this run reused.
-        let reused_tags = |package: &str| {
-            lookups.evidence.iter().any(|(key, e)| {
-                key.1.source == Source::GithubTags && key.1.name == package && e.reused
-            })
-        };
         // Digests a catalog fetched this run carries: fresh, even on a retry.
         let mut carried = BTreeSet::new();
         for (package, reference) in keys.digests.keys() {
@@ -1601,25 +1813,17 @@ impl Engine {
         });
         self.progress
             .stage(Stage::Digests, keys.digests.len() + keys.images.len());
-        // Mutable tags, other refs and image digests are independent, so they
-        // resolve side by side rather than in three waves.
-        let (mutable, rest): (Vec<_>, Vec<_>) = keys
-            .digests
-            .into_iter()
-            .partition(|((package, _), _)| reused_tags(package));
-        let mutable_tags: BTreeSet<DigestKey> = mutable.into_iter().map(|(key, _)| key).collect();
-        let digest_keys: BTreeMap<DigestKey, bool> = rest.into_iter().collect();
-        crate::inputs::read(|reads| reads.git.extend(mutable_tags.iter().cloned()));
-        let tags = async {
-            let found = self.sources.fresh_tag_digests(&mutable_tags).await;
-            self.progress.advance(mutable_tags.len());
+        // Refs and image digests are independent, so they resolve side by
+        // side rather than in turn.
+        let digest_keys: BTreeSet<DigestKey> = keys.digests.into_keys().collect();
+        let refs = async {
+            let found = self.ref_digests(&digest_keys).await;
+            self.progress.advance(digest_keys.len());
             found
         };
         let fresh_sources = &self.sources.revalidating();
-        let refs = self.digests(digest_keys, fresh_sources, true, sent);
         let images = self.image_digests(keys.images, fresh_sources, true, sent);
-        let (tags, refs, image_digests) = futures_util::future::join3(tags, refs, images).await;
-        lookups.digests.extend(tags);
+        let (refs, image_digests) = tokio::join!(refs, images);
         lookups.digests.extend(refs);
         lookups.image_digests.extend(image_digests);
         Ok(Wanted {
@@ -1633,7 +1837,7 @@ impl Engine {
     async fn read_sboms(
         &self,
         reads: BTreeMap<(String, String, String), bool>,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
     ) -> ImageSboms {
         let fresh_sources = &self.sources.revalidating();
         self.read_each(
@@ -1643,7 +1847,7 @@ impl Engine {
             false,
             sent,
             |sources, (package, digest, platform)| {
-                (Sent::Image(package.clone()), async move {
+                (package.clone(), async move {
                     let result = sources.image_sbom(&package, &digest, &platform).await;
                     (
                         (package, digest, platform),
@@ -1663,7 +1867,7 @@ impl Engine {
         work: &[Work],
         lookups: &mut Lookups,
         current: (BTreeMap<(String, String, String), bool>, ImageSboms),
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
     ) -> Result<()> {
         // Every pinned image's current digest is read, so the dashboard shows a
         // gap before the first rebuild; OSV is asked only about replacements.
@@ -1681,27 +1885,13 @@ impl Engine {
                     continue;
                 };
                 let reads = &repo.digest_reads;
-                let current = lookups
-                    .image_digest(reads, &(dep.package.clone(), dep.current.clone()))
-                    .and_then(|r| r.as_ref().ok())
-                    .filter(|new| {
-                        eval.digest_proposal(&dep.dependency, new)
-                            .is_ok_and(|p| p.is_some())
-                    });
-                let tagged = dep
-                    .evaluation
-                    .updates
-                    .iter()
-                    .filter(|p| eval.needs_digest(&dep.dependency, p))
-                    .filter_map(|p| patchula_lookup::digest_ref(&dep.dependency, p))
-                    .filter_map(|tag| {
-                        lookups.image_digest(reads, &(dep.package.clone(), tag.to_owned()))
-                    })
-                    .filter_map(|r| r.as_ref().ok());
                 let mut digests = vec![old.clone()];
-                for new in current.into_iter().chain(tagged).filter(|new| *new != old) {
-                    digests.push(new.clone());
-                }
+                digests.extend(replacements(eval, dep, &dep.evaluation, |tag| {
+                    lookups
+                        .image_digest(reads, &(dep.package.clone(), tag.to_owned()))?
+                        .as_ref()
+                        .ok()
+                }));
                 for digest in &digests {
                     for platform in &config.security.image_platforms {
                         flagged(
@@ -1924,35 +2114,10 @@ impl Engine {
         Ok(())
     }
 
-    /// The digests for `keys`, the `revalidate` ones through `fresh`; `counted`
-    /// advances the current progress stage per key. Adds to `sent` each
-    /// package whose read carried credentials.
-    async fn digests(
-        &self,
-        keys: BTreeMap<DigestKey, bool>,
-        fresh: &Sources,
-        counted: bool,
-        sent: &Mutex<BTreeSet<Sent>>,
-    ) -> BTreeMap<DigestKey, std::result::Result<String, Failure>> {
-        // An uncounted read is the speculative prefetch, which reads what
-        // the last run's hint named before this run knows what it needs.
-        if counted {
-            crate::inputs::read(|reads| reads.git.extend(keys.keys().cloned()));
-        }
-        self.read_each(
-            keys,
-            fresh,
-            DIGEST_FAN_OUT,
-            counted,
-            sent,
-            |sources, (package, reference)| {
-                (Sent::Git(package.clone()), async move {
-                    let result = sources.digest(&package, &reference).await;
-                    ((package, reference), result.map_err(Failure::from))
-                })
-            },
-        )
-        .await
+    /// The commits of the Git refs `keys`, as the repositories have them now.
+    async fn ref_digests(&self, keys: &BTreeSet<DigestKey>) -> Digests {
+        crate::inputs::read(|reads| reads.git.extend(keys.iter().cloned()));
+        self.sources.fresh_tag_digests(keys).await
     }
 
     /// The registry digest of each image `(package, tag)` in `keys`, the
@@ -1962,7 +2127,7 @@ impl Engine {
         keys: BTreeMap<DigestKey, bool>,
         fresh: &Sources,
         counted: bool,
-        sent: &Mutex<BTreeSet<Sent>>,
+        sent: &Mutex<SentImages>,
     ) -> Digests {
         if counted {
             crate::inputs::read(|reads| reads.images.extend(keys.keys().cloned()));
@@ -1974,7 +2139,7 @@ impl Engine {
             counted,
             sent,
             |sources, (package, tag)| {
-                (Sent::Image(package.clone()), async move {
+                (package.clone(), async move {
                     let result = sources.registry_digest(&package, &tag).await;
                     ((package, tag), result.map_err(Failure::from))
                 })
@@ -1992,8 +2157,8 @@ impl Engine {
         fresh: &'a Sources,
         fan_out: usize,
         counted: bool,
-        sent: &'a Mutex<BTreeSet<Sent>>,
-        read: impl Fn(&'a Sources, K) -> (Sent, Fut),
+        sent: &'a Mutex<SentImages>,
+        read: impl Fn(&'a Sources, K) -> (String, Fut),
     ) -> BTreeMap<K, R>
     where
         K: Ord,
@@ -2017,6 +2182,40 @@ impl Engine {
             .collect()
             .await
     }
+}
+
+/// The image tags whose digests `evaluation`'s proposals for `dep` write.
+fn proposed_tags<'a>(
+    eval: &'a Evaluator,
+    dep: &'a Dep,
+    evaluation: &'a Evaluation,
+) -> impl Iterator<Item = &'a str> {
+    let dep = &dep.dependency;
+    evaluation
+        .updates
+        .iter()
+        .filter(move |proposal| eval.needs_digest(dep, proposal))
+        .filter_map(move |proposal| patchula_lookup::digest_ref(dep, proposal))
+}
+
+/// The digests that could replace the one `dep` pins, `digest` giving each
+/// tag's: its own tag's, when that is an update, and the proposed tags'.
+fn replacements<'a>(
+    eval: &Evaluator,
+    dep: &Dep,
+    evaluation: &Evaluation,
+    digest: impl Fn(&str) -> Option<&'a String>,
+) -> Vec<String> {
+    let current = digest(&dep.current).filter(|new| {
+        eval.digest_proposal(&dep.dependency, new)
+            .is_ok_and(|p| p.is_some())
+    });
+    current
+        .into_iter()
+        .chain(proposed_tags(eval, dep, evaluation).filter_map(&digest))
+        .filter(|new| Some(*new) != dep.digest.as_ref())
+        .cloned()
+        .collect()
 }
 
 /// The SBOM reads of every pinned image's current digest on its
@@ -2046,7 +2245,7 @@ fn current_sbom_reads(work: &[Work]) -> BTreeMap<(String, String, String), bool>
 }
 
 /// Record that a read for `package` carried credentials.
-fn mark_sent(sent: &Mutex<BTreeSet<Sent>>, package: Sent) {
+fn mark_sent(sent: &Mutex<SentImages>, package: String) {
     sent.lock().expect("sent packages").insert(package);
 }
 

@@ -401,14 +401,8 @@ struct Lookups {
     /// The batch's catalogs, keyed by versions-host flag and package; a
     /// write keeps the reused ones it may hash.
     catalogs: lookup::SharedCatalogs,
-    /// The catalogs with pending versions (`Version::pending`) as the
-    /// settle stage dated them for evaluation, or why it could not. Hashes
-    /// and stored views keep the listed form in `catalogs`.
-    dated: lookup::SharedCatalogs,
-    /// The keys a release-date request failed for while settling: their
-    /// input rows carry no content, so a later run evaluates them again
-    /// rather than standing on a listing that never saw the failure.
-    undated: BTreeSet<LookupKey>,
+    /// The dates settled for the catalogs that list versions without them.
+    settled: lookup::Settled,
     /// When each catalog was fetched, and whether it was reused.
     evidence: catalogs::Evidence,
     credentialed: BTreeSet<LookupKey>,
@@ -419,8 +413,7 @@ struct Lookups {
     observed: BTreeMap<LookupKey, i64>,
     /// Git ref digests read so far: hints, current refs, proposals.
     digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,
-    advisories:
-        BTreeMap<patchula_datasource::AdvisoryQuery, Vec<Arc<patchula_datasource::Advisory>>>,
+    advisories: lookup::FoundAdvisories,
     /// The OSV batch failed, so `advisories` says nothing.
     advisories_failed: bool,
     /// The listing `advisories` was read from: each query's advisory IDs
@@ -448,7 +441,7 @@ impl Lookups {
     /// The catalog evaluation reads for `key`: as the settle stage dated
     /// it, else as listed.
     fn evaluated(&self, key: &LookupKey) -> Option<&lookup::SharedCatalog> {
-        self.dated.get(key).or_else(|| self.catalogs.get(key))
+        self.settled.evaluated(&self.catalogs, key)
     }
     /// The commit read for git ref `key`, as a report whose repository asked
     /// for `reads` sees it: nothing for a key it did not ask for, whatever
@@ -531,8 +524,10 @@ fn image_side(
 }
 #[derive(Serialize, Deserialize)]
 struct LastRun(i64);
+/// A mark that a repository was scanned: its next scan likely finds the
+/// head's tree and extraction stored.
 #[derive(Serialize, Deserialize)]
-struct BranchHint(String);
+struct ScannedBefore;
 /// Every repository an installation's token reaches. One unreadable
 /// entry fails the listing: a silently skipped repository would never be
 /// updated and never be reported.
@@ -576,34 +571,18 @@ impl State for LookupHint {
     // release keeps the entries.
     type Scope = LookupHintScope;
 }
-impl State for BranchHint {
-    const NAMESPACE: &'static str = "branch-hint";
+impl State for ScannedBefore {
+    const NAMESPACE: &'static str = "scanned-before";
     const VERSION: u32 = 1;
-    // Not code-versioned for the same reason as `LookupHint`: a stale
-    // default-branch guess costs one re-read of the authoritative branch.
+    // Not code-versioned for the same reason as `LookupHint`: a wrong mark
+    // costs one tree read, at the wrong time or for nothing.
     type Scope = CredentialScope;
 }
 /// An image digest to resolve: the image and its reference.
 type DigestKey = (String, String);
-/// A package whose digest, image or SBOM read carried credentials, so the
-/// report can mark what was found private.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Sent {
-    /// A git ref's commit, read through `Sources::digest`.
-    Git(String),
-    /// A container image's tag digest, manifest config or SBOM.
-    Image(String),
-}
-impl Sent {
-    /// The key `dep`'s credentialed reads are recorded and checked under.
-    fn of(dep: &Dependency) -> Self {
-        if matches!(dep.source, Source::Docker | Source::Oci) {
-            Self::Image(dep.package.clone())
-        } else {
-            Self::Git(dep.package.clone())
-        }
-    }
-}
+/// The container images whose tag digest, manifest config or SBOM read
+/// carried credentials, so the report can mark what was found private.
+type SentImages = BTreeSet<String>;
 #[allow(dead_code)]
 mod repository_head {
     use graphql_client::GraphQLQuery;
@@ -1198,7 +1177,7 @@ impl Engine {
         }
         // Packages any of whose digest, image or SBOM reads carried
         // credentials, as their catalogs' lookups record too.
-        let sent = std::sync::Mutex::new(BTreeSet::<Sent>::new());
+        let sent = std::sync::Mutex::new(SentImages::new());
         let sent = &sent;
         let total = Instant::now();
         let _total_span = PhaseTrace::new("total");
@@ -1300,61 +1279,43 @@ impl Engine {
         override_config: Option<&Config>,
         texts: bool,
     ) -> Result<Work> {
-        let hint_scope = self.credential_scope(repo);
-        let hint = self
-            .cache
-            .state::<BranchHint>(&hint_scope)
-            .await?
-            .map(|hint| hint.0);
-        let (branch, commit, tree_sha, private) = if let Some(hint) = hint.as_deref() {
-            // Conditional REST heads are faster than GraphQL snapshots on the
-            // measured warm path. Revalidate metadata and the hinted branch in
-            // parallel; a rename retries only the newly authoritative branch.
-            let metadata_path = format!("repos/{repo}");
-            let (metadata, head) = tokio::join!(
-                self.github.get_fresh::<model::Repository>(&metadata_path),
-                self.head(repo, hint)
-            );
-            let metadata = metadata?;
-            let private = metadata.private;
-            let branch = metadata.default_branch;
-            let head = if branch == hint {
-                head?
-            } else {
-                self.head(repo, &branch).await?
-            };
-            let commit = head.commit.sha;
-            let tree = head
-                .commit
-                .commit
-                .map(|detail| detail.tree.sha)
-                .ok_or_else(|| Error::Invalid("commit has no tree".into()))?;
-            (branch, commit, tree, private)
-        } else {
-            let (owner, name) = repo.split_once('/').expect("validated repository");
-            let data = self
-                .github
+        let scope = self.credential_scope(repo);
+        let scanned = self.cache.state::<ScannedBefore>(&scope).await?.is_some();
+        let (owner, name) = repo.split_once('/').expect("validated repository");
+        let head = async {
+            self.github
                 .graphql::<RepositoryHead>(
                     REPOSITORY_HEAD_QUERY,
                     serde_json::json!({"owner":owner,"name":name}),
                 )
-                .await?;
-            let repository = data.repository;
-            let private = repository.as_ref().map(|repository| repository.is_private);
-            let head = repository
-                .and_then(|repository| repository.default_branch_ref)
-                .ok_or_else(|| Error::Invalid("repository has no default branch".into()))?;
-            let Some(HeadTarget::Commit(target)) = head.target else {
-                return Err(Error::Invalid("default branch head is not a commit".into()));
-            };
-            (head.name, target.oid, target.tree.oid, private)
+                .await
         };
-        // An unchanged hint is not rewritten: the write would be a writer
-        // round trip on every scan for nothing.
-        if hint.as_deref() != Some(branch.as_str()) {
-            self.cache
-                .set_state(&hint_scope, &BranchHint(branch.clone()))
+        // A first scan reads the tree whatever the head turns out to be, so
+        // it asks for it beside the head. One that fails is read again by
+        // its SHA, which reports why.
+        let listed = async {
+            Ok(match scanned {
+                true => None,
+                false => self.github.head_tree(repo).await.ok(),
+            })
+        };
+        let (data, listed) = tokio::try_join!(head, listed)?;
+        let repository = data.repository;
+        let private = repository.as_ref().map(|repository| repository.is_private);
+        let head = repository
+            .and_then(|repository| repository.default_branch_ref)
+            .ok_or_else(|| Error::Invalid("repository has no default branch".into()))?;
+        let Some(HeadTarget::Commit(target)) = head.target else {
+            return Err(Error::Invalid("default branch head is not a commit".into()));
+        };
+        let (branch, commit, tree_sha) = (head.name, target.oid, target.tree.oid);
+        if let Some(listed) = listed {
+            self.github
+                .keep_head_tree(repo, &commit, &tree_sha, listed)
                 .await?;
+        }
+        if !scanned {
+            self.cache.set_state(&scope, &ScannedBefore).await?;
         }
         self.scan_at(
             repo,
@@ -1458,18 +1419,6 @@ impl Engine {
         )?));
         report.default_branch = Some("local".into());
         Ok(Work::from_extraction(report, config, cached))
-    }
-    async fn head(&self, repo: &str, branch: &str) -> Result<model::BranchHead> {
-        let mut url = self
-            .github
-            .api_url()
-            .join(&format!("repos/{repo}/branches/"))
-            .expect("validated repository");
-        url.path_segments_mut()
-            .expect("https URL")
-            .pop_if_empty()
-            .push(branch);
-        Ok(self.github.get_fresh(url.as_str()).await?)
     }
 }
 /// `Runner::flake_prefetch` as the datasource's `Flakes`: the tool crate

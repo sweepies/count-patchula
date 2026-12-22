@@ -290,8 +290,10 @@ impl Client {
         self.0.governor.stats().await
     }
 
+    /// The requests the current work can have in flight at once: a batch
+    /// split into as many goes out in one wave.
     pub fn concurrency(&self) -> usize {
-        self.0.options.concurrency
+        governor::slots(self.0.options.concurrency)
     }
 
     /// The request cap `graphql_pages` applies to a connection walk, for a
@@ -365,7 +367,7 @@ impl Client {
             self.0.cache.clone(),
             self.0.transport.clone(),
             patchula_http::Options {
-                default_host_concurrency: self.concurrency(),
+                default_host_concurrency: self.0.options.concurrency,
                 rules,
                 ..patchula_http::Options::default()
             },
@@ -568,6 +570,43 @@ impl Client {
             .ok_or(Error::MissingBody)
     }
 
+    /// The cache key of a GET of `url` stored as `derived` keeps it. One key
+    /// per request: the client sends a fixed header set, so any Vary the
+    /// server names selects the same values every time.
+    fn key(
+        &self,
+        url: &Url,
+        derived: Option<&Derived<serde_json::Error>>,
+    ) -> Result<patchula_cache::HttpKey> {
+        conditional::key(
+            "GET",
+            url.as_str(),
+            SENT,
+            derived.map(|derived| derived.representation()).as_deref(),
+            Some(&self.0.credential_scope),
+        )
+        .map_err(|_| Error::Cache)
+    }
+
+    /// Replaces the body of `response` with what `derived` keeps of it.
+    async fn derive(
+        &self,
+        response: &mut Response,
+        derived: &Derived<serde_json::Error>,
+    ) -> Result<()> {
+        let body = std::mem::take(&mut response.body);
+        response.body = conditional::derive(
+            conditional::Body::Buffered(body.into()),
+            derived.derive,
+            &self.0.decoding,
+        )
+        .await
+        .map_err(|_| Error::Json)?
+        .map_err(|_| Error::Json)?
+        .into();
+        Ok(())
+    }
+
     async fn get_representation(
         &self,
         path: &str,
@@ -589,16 +628,7 @@ impl Client {
                     .then_some(&compact_tree::GIT_TREE)
             });
             let mut request = self.request(Method::GET, url.clone());
-            // One key per request: the client sends a fixed header set, so any
-            // Vary the server names selects the same values every time.
-            let key = conditional::key(
-                "GET",
-                url.as_str(),
-                SENT,
-                derived.map(|derived| derived.representation()).as_deref(),
-                Some(&self.0.credential_scope),
-            )
-            .map_err(|_| Error::Cache)?;
+            let key = self.key(&url, derived)?;
             let cached = self
                 .0
                 .cache
@@ -640,15 +670,7 @@ impl Client {
                 return Err(Error::Status(response.status.as_u16()));
             }
             if !not_modified && let Some(derived) = derived {
-                response.body = conditional::derive(
-                    conditional::Body::Buffered(std::mem::take(&mut response.body).into()),
-                    derived.derive,
-                    &self.0.decoding,
-                )
-                .await
-                .map_err(|_| Error::Json)?
-                .map_err(|_| Error::Json)?
-                .into();
+                self.derive(&mut response, derived).await?;
             }
             if conditional::storable(&response, true) {
                 let now = conditional::unix_now();

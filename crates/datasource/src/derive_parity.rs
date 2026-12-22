@@ -79,6 +79,10 @@ fn every_code_versioned_state_registers_its_format_version() {
             crate::github::TagObject::VERSION,
         ),
         (
+            crate::github::TagReleases::NAMESPACE,
+            crate::github::TagReleases::VERSION,
+        ),
+        (
             crate::advisories::Stored::NAMESPACE,
             crate::advisories::Stored::VERSION,
         ),

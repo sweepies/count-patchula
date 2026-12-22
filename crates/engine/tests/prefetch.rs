@@ -210,7 +210,7 @@ fn tick_issue(state: &mut State, action: &str) {
 }
 
 /// The cold run resolves the action tags from the catalog it fetched and
-/// the image tags in its digest stage; both are hinted, so the first warm
+/// the image tags once it listed them; both are hinted, so the first warm
 /// run, which reuses the tag catalog, reads them during the prefetch and its
 /// digest stage has nothing left to read, and still pins the same digests.
 #[tokio::test(start_paused = true)]
@@ -220,11 +220,7 @@ async fn a_cold_run_hints_tags_and_images_so_the_first_warm_run_prefetches_them(
     let (engine, _directory) = engine(fake.clone(), stages.clone()).await;
     let now = chrono::Utc::now();
     let cold = run(&engine, now).await;
-    let cold_digests = stages.take_digests();
-    assert!(
-        cold_digests.iter().any(|total| *total > 0),
-        "the cold run reads image digests in its digest stage: {cold_digests:?}"
-    );
+    stages.take_digests();
     assert!(
         pinned(&cold).contains(&"e".repeat(40)) && pinned(&cold).contains(&NEW.to_owned()),
         "{cold:?}"

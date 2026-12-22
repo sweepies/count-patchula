@@ -1621,6 +1621,14 @@ impl FakeGitHub {
                 "issues" => self.issues_connection(child, repo, body),
                 "refs" => self.refs_connection(child, repo, body, state),
                 "pullRequests" => self.pull_requests(child, repo, body, state),
+                // A tag's date reads the release listed at it.
+                "release" if selects(&child.selections, "publishedAt") => {
+                    let tag = child.arg("tagName", body);
+                    repo.releases
+                        .iter()
+                        .find(|node| node["tagName"].as_str() == tag)
+                        .map_or(Value::Null, |node| with_typename(node, "Release"))
+                }
                 "release" => {
                     let text = repo
                         .release_note_body
@@ -2723,6 +2731,20 @@ impl FakeGitHub {
                     None => json(404, json!({"message":"not found"})),
                 }
             } else if let Some(sha) = rest.strip_prefix("git/trees/") {
+                // GitHub lists a commit's tree under the commit's own SHA.
+                let branch = format!("refs/heads/{}", repo.default_branch);
+                let head = repo.refs.get(&branch).unwrap_or(&repo.base);
+                let (named, sha) = match sha {
+                    "HEAD" => match repo
+                        .commits
+                        .get(head)
+                        .and_then(|commit| commit["tree"]["sha"].as_str())
+                    {
+                        Some(tree) => (head.as_str(), tree),
+                        None => return json(404, json!({"message":"not found"})),
+                    },
+                    sha => (sha, sha),
+                };
                 let recursive = request.url().query() == Some("recursive=1");
                 match tree_listing(&repo.trees, sha, recursive) {
                     Some(mut tree) => {
@@ -2730,7 +2752,7 @@ impl FakeGitHub {
                         if let Some(limit) = truncate_above {
                             tree.truncate(limit);
                         }
-                        json(200, json!({"tree":tree,"truncated":truncated}))
+                        json(200, json!({"sha":named,"tree":tree,"truncated":truncated}))
                     }
                     None => json(404, json!({"message":"not found"})),
                 }

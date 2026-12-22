@@ -679,14 +679,16 @@ impl Client {
                     let url = format!("{prefix}/{version}.{kind}");
                     async move { self.http.uncached(reqwest::Method::GET, &url, accept).await }
                 };
-                let info: Info = match get("info", "application/json").await {
+                let (info, module) =
+                    tokio::join!(get("info", "application/json"), get("mod", "text/plain"));
+                let info: Info = match info {
                     Ok(response) => serde_json::from_slice(&response.body).ok()?,
                     Err(patchula_http::CacheError::Status(404 | 410)) => {
                         return Some(dates::Dated::Missing);
                     }
                     Err(_) => return None,
                 };
-                match get("mod", "text/plain").await {
+                match module {
                     Ok(response) => {
                         let text = std::str::from_utf8(&response.body).ok()?;
                         Some(if patchula_manager::go_module_path(text) == Some(package) {

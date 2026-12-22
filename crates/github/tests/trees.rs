@@ -122,3 +122,22 @@ async fn a_directory_too_large_for_one_answer_fails() {
     assert_eq!(error, Error::TruncatedTree);
     transcripts::check(&snapshot());
 }
+
+/// The listing read at `HEAD` beside the head answers for the tree it turns
+/// out to be; one read at another head answers for nothing.
+#[tokio::test]
+async fn a_head_listing_stands_for_its_commits_tree_and_no_other() {
+    let fakes = [seeded(), seeded()];
+    for (fake, (commit, reads)) in fakes.iter().zip([("base", 1), ("moved", 2)]) {
+        let github = client(fake.clone()).await;
+        let listed = github.head_tree("demo/app").await.unwrap();
+        github
+            .keep_head_tree("demo/app", commit, "base-tree", listed)
+            .await
+            .unwrap();
+        let entries = github.tree("demo/app", "base-tree").await.unwrap();
+        assert_eq!(blobs(&entries).len(), 6);
+        assert_eq!(tree_reads(fake), reads, "{commit}");
+    }
+    transcripts::check(&snapshot());
+}

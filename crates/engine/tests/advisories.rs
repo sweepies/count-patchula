@@ -171,20 +171,7 @@ async fn advisories_mark_fixing_updates_and_warm_runs_reuse_records() {
     // Warm: conditional repository reads; the advisory listing stays inside
     // its freshness window. The catalog would be reused under the release-age
     // wait, but a vulnerable package is read again.
-    interactions.push(github(
-        "repos/demo/app",
-        json!({"default_branch":"main","node_id":"demo/app-id"}),
-        200,
-        "meta",
-        false,
-    ));
-    interactions.push(github(
-        "repos/demo/app/branches/main",
-        json!({"name":"main","commit":{"sha":"head","commit":{"message":"head","tree":{"sha":"tree"}}}}),
-        200,
-        "head",
-        false,
-    ));
+    interactions.push(interactions[0].clone());
     interactions.push(exchange(
         "GET",
         "https://registry.npmjs.org/lodash",
