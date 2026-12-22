@@ -95,14 +95,18 @@ impl Runner {
             "credential.helper=".into(),
             "-c".into(),
             "core.autocrlf=false".into(),
-            // A fetch repacks a clone of many packs in the background, which
-            // the executor kills once the fetch exits: every object lookup
-            // then searches all the packs the clone ever fetched. Git before
-            // 2.47 reads only the first of the two.
+            // Every object lookup searches all the packs the clone ever
+            // fetched, so a fetch that leaves many merges them. By default
+            // it would do so in the background, which the executor kills once
+            // the fetch exits, and recent versions of Git choose a strategy
+            // that leaves a partial clone's packs alone. Git before 2.47
+            // reads only `gc.autoDetach`.
             "-c".into(),
-            "gc.autoDetach=false".into(),
+            "maintenance.strategy=gc".into(),
             "-c".into(),
             "maintenance.autoDetach=false".into(),
+            "-c".into(),
+            "gc.autoDetach=false".into(),
             format!("--git-dir={}", git_dir.display()),
         ]);
         spec.args.extend(args);
