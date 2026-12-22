@@ -195,7 +195,7 @@ impl Evaluator {
     /// error is the error, never a wait of 0.
     pub fn catalog_wait_hours(&self, dep: &Dependency) -> Result<u32> {
         let mut shortest = None;
-        for kind in Update::ALL.iter().copied() {
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             if effective.policy.active {
                 shortest = Some(shortest.map_or(effective.policy.wait_hours, |w: u32| {
@@ -210,7 +210,7 @@ impl Evaluator {
     /// membership is read from it, failed lookups included.
     pub fn groups(&self, dep: &Dependency) -> Result<std::collections::BTreeSet<String>> {
         let mut groups = std::collections::BTreeSet::new();
-        for kind in Update::ALL.iter().copied() {
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             groups.extend(effective.policy.group.clone());
             groups.extend(self.secured(effective).policy.group);
@@ -221,7 +221,7 @@ impl Evaluator {
     /// Effective class exclusions, including digest policy, are report evidence.
     pub fn disabled_updates(&self, dep: &Dependency) -> Result<Vec<Update>> {
         let mut disabled = Vec::new();
-        for kind in Update::ALL.iter().copied() {
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             if self.ignored(dep)
                 || !effective.policy.active
@@ -1181,6 +1181,14 @@ impl Evaluator {
             .max_by(|(a, av), (b, bv)| Ecosystem::Loose.order(a, b).then_with(|| av.cmp(bv)))
             .map(|(_, v)| v.clone()))
     }
+}
+/// The update types a lookup can propose: every one but the refresh of whole
+/// lockfiles, which reads no catalog.
+fn proposed() -> impl Iterator<Item = Update> {
+    Update::ALL
+        .iter()
+        .copied()
+        .filter(|kind| *kind != Update::Lockfile)
 }
 /// The baseline `evaluate_with` reads for `current` when no catalog
 /// resolves it, as a text `scheme` parses back to the same version: the

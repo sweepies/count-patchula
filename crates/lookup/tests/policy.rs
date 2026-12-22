@@ -3129,3 +3129,22 @@ fn sorted_catalogs_stop_at_the_baseline_and_evaluate_as_a_full_read() {
     };
     assert!(newest(&unmarked));
 }
+
+/// The refresh of whole lockfiles reads no catalog, so its wait does not
+/// decide how fresh one is kept.
+#[test]
+fn a_lockfile_wait_leaves_catalog_freshness_alone() {
+    let path = "/repo/patchula.pkl";
+    let config = patchula_config::load_files(
+        path,
+        std::collections::BTreeMap::from([(
+            path.into(),
+            "amends \"PatchulaConfig.pkl\"\nrules = new Listing { new Rule { select { updates { \"lockfile\" } }; apply { waitHours = 0 } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let eval = Evaluator::new(&config, Default::default()).unwrap();
+    let dep = dependency("crate-a");
+    assert_eq!(eval.lockfile_wait_hours([&dep]), Ok(Some(0)));
+    assert_eq!(eval.catalog_wait_hours(&dep), Ok(24));
+}

@@ -53,6 +53,9 @@ Since the lockfiles share a PR, it combines what the rules say about each:
 `group`, `versions`, `digest`, `channel`, `releaseNotes` and `bodyNotes` have
 no effect.
 
+npm, Yarn, pnpm and Bun lockfiles in one directory are refreshed together, so
+a rule that selects one of them applies to all of them.
+
 ## When it runs
 
 The first run of a UTC day, or the first after a window opens, does the
