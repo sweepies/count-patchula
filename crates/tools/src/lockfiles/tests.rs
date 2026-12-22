@@ -2012,8 +2012,15 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
     let runner = Runner::new(temp.path().join("cache"), "offline-installation");
     let git = async |dir: &Path, args: &[&str]| {
         let mut spec = runner.git_command(&driver);
-        spec.args
-            .extend(["-C".to_owned(), dir.to_string_lossy().into_owned()]);
+        // Only the checkout under test may merge packs. A cleanup these
+        // commands started in the background could be killed as they exit,
+        // and Git skips every later one while its lock file remains.
+        spec.args.extend([
+            "-c".to_owned(),
+            "maintenance.auto=false".to_owned(),
+            "-C".to_owned(),
+            dir.to_string_lossy().into_owned(),
+        ]);
         spec.args.extend(args.iter().map(|arg| (*arg).to_owned()));
         spec.env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         String::from_utf8(SystemExecutor.run(spec).await.unwrap()).unwrap()
@@ -2095,6 +2102,7 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
         std::fs::create_dir_all(&tree).unwrap();
         git(&clone, &["config", "gc.autoPackLimit", limit]).await;
         let before = packs();
+        let locked = clone.join("objects/maintenance.lock").exists();
         checkouts
             .checkout_paths(
                 &driver,
@@ -2112,7 +2120,12 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
             3 => 1,
             _ => before + usize::from(changed > 0),
         };
-        assert_eq!(packs(), expected, "round {round}");
+        let left_locked = clone.join("objects/maintenance.lock").exists();
+        assert_eq!(
+            packs(),
+            expected,
+            "round {round}; maintenance.lock before: {locked}, after: {left_locked}"
+        );
         for (path, content) in paths.iter().zip(&contents) {
             assert_eq!(std::fs::read_to_string(tree.join(path)).unwrap(), *content);
         }
