@@ -8482,3 +8482,79 @@ fn mise_file_task_headers_merge_as_mise_merges_them() {
         ]
     );
 }
+
+/// A committed mise.lock says which release a loose request installs; an
+/// exact version, an unrecorded tool and locks that disagree keep what the
+/// configuration alone says.
+#[test]
+fn a_loose_mise_request_resolves_to_the_locked_release() {
+    let entry = |tool: &str, version: &str, request: &str| {
+        format!("[[tools.{tool}]]\nversion = \"{version}\"\nspecifiers = [\"{request}\"]\n")
+    };
+    let lock = [
+        entry("jq", "1.7.1", "latest"),
+        entry("node", "20.11.0", "20"),
+        entry("node", "22.5.0", "22"),
+        entry("bun", "1.4.3", "1.4.3"),
+        // Recorded for a request the configuration no longer makes.
+        entry("deno", "2.0.1", "2.0"),
+    ]
+    .concat();
+    let resolved = |files: &[(&str, &str)]| -> Vec<(String, Option<String>, bool)> {
+        let files: std::collections::BTreeMap<String, String> = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        let extraction = Scanner::new(&patchula_config::defaults().unwrap())
+            .unwrap()
+            .extract(&patchula_manager::all_read(&files))
+            .unwrap();
+        extraction
+            .dependencies
+            .into_iter()
+            .map(|dep| {
+                let movable = dep.proposing().lock.movable;
+                (
+                    format!("{}@{}", dep.name, dep.current),
+                    dep.resolved,
+                    movable,
+                )
+            })
+            .collect()
+    };
+    let config = "[tools]\njq = \"latest\"\nnode = [\"20\", \"22\"]\nbun = \"1.4.3\"\ndeno = \"2\"\nuv = \"latest\"\n";
+    let row = |tool: &str, version: Option<&str>, movable: bool| {
+        (tool.to_owned(), version.map(str::to_owned), movable)
+    };
+    let mut found = resolved(&[("mise.toml", config), ("mise.lock", &lock)]);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            row("bun@1.4.3", Some("1.4.3"), false),
+            row("deno@2", None, true),
+            row("jq@latest", Some("1.7.1"), true),
+            row("node@20", Some("20.11.0"), true),
+            row("node@22", Some("22.5.0"), true),
+            row("uv@latest", None, true),
+        ]
+    );
+    // A lock in a format without requests answers by version.
+    let old = lock
+        .lines()
+        .filter(|line| !line.starts_with("specifiers"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        resolved(&[("mise.toml", config), ("mise.lock", &old)]).contains(&row(
+            "node@22",
+            Some("22.5.0"),
+            true
+        ))
+    );
+    // mise reads no lockfile for `.tool-versions`.
+    assert_eq!(
+        resolved(&[(".tool-versions", "node 20\n"), ("mise.lock", &lock)]),
+        [row("node@20", Some("20"), false)]
+    );
+}

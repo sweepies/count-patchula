@@ -854,7 +854,7 @@ mise	tools/mise/mise.toml	jactionlint	latest	-
 mise	tools/mise/mise.toml	jq	latest	-
 mise	tools/mise/mise.toml	lua-language-server	latest	-
 mise	tools/mise/mise.toml	mr-boxington	latest	-
-mise	tools/mise/mise.toml	node	24	24
+mise	tools/mise/mise.toml	node	24	-
 mise	tools/mise/mise.toml	npm:ajv-cli	latest	-
 mise	tools/mise/mise.toml	npm:markdownlint-cli	latest	-
 mise	tools/mise/mise.toml	oxfmt	0.73.0	0.73.0

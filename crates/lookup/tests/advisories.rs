@@ -181,8 +181,15 @@ fn mise_tools_are_queried_as_the_packages_they_install() {
         )),
         Some(query("Go", "github.com/rhysd/actionlint", "1.7.0"))
     );
-    // `3.0` can be any 3.0 release.
-    assert_eq!(advisory_query(&mise_tool("npm:prettier", "3.0")), None);
+    // `3.0` can be any 3.0 release until a lockfile says which.
+    let mut line = mise_tool("npm:prettier", "3.0");
+    line.resolved = None;
+    assert_eq!(advisory_query(&line), None);
+    line.resolved = Some("3.0.1".into());
+    assert_eq!(
+        advisory_query(&line),
+        Some(query("npm", "prettier", "3.0.1"))
+    );
     // A tool the project's settings could fetch from elsewhere may be
     // private, so its name never leaves for OSV.
     let mut redirected = mise_tool("npm:prettier", "3.0.0");

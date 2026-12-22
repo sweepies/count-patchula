@@ -40,7 +40,7 @@ pub enum Ecosystem {
     Pkl,
 }
 
-pub use patchula_manager::roles::ACTIONS_LOCK;
+pub use patchula_manager::{mise_locks, roles::ACTIONS_LOCK};
 mod base;
 pub use base::BaseFile;
 
@@ -56,6 +56,15 @@ pub enum Scope {
         current: Option<String>,
         target: Option<String>,
     },
+}
+/// The request a mise job's declaration makes of its tool, such as `3.0` or
+/// `latest`, whose release its lockfile entry decides.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Request {
+    /// The one the committed lockfile answers.
+    pub from: String,
+    /// The one the declaration makes after the update, often the same.
+    pub to: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Job {
@@ -84,6 +93,9 @@ pub struct Job {
     /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
     /// other job names one.
     pub lockfile: Option<String>,
+    /// The request whose lockfile entry a mise job moves, when the
+    /// declaration still makes one after the update.
+    pub request: Option<Request>,
 }
 impl Job {
     /// A job that asks `ecosystem`'s tool to move `scope` in `directory`,
@@ -98,6 +110,7 @@ impl Job {
             wait_hours: 0,
             redirected: BTreeSet::new(),
             lockfile: None,
+            request: None,
         }
     }
     /// The path of the lockfile a mise job writes.
@@ -131,7 +144,7 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash. `redirected` and `lockfile` appear only when
+// feeds the Patchula-Plan hash. `redirected`, `lockfile` and `request` appear only when
 // a job has them, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -148,7 +161,7 @@ impl Serialize for Job {
                 target.as_deref(),
             ),
         };
-        let mut state = serializer.serialize_struct("Job", 10)?;
+        let mut state = serializer.serialize_struct("Job", 11)?;
         state.serialize_field("ecosystem", &self.ecosystem)?;
         state.serialize_field("directory", &self.directory)?;
         state.serialize_field("package", &package)?;
@@ -165,6 +178,10 @@ impl Serialize for Job {
         match &self.lockfile {
             Some(lockfile) => state.serialize_field("lockfile", lockfile)?,
             None => state.skip_field("lockfile")?,
+        }
+        match &self.request {
+            Some(request) => state.serialize_field("request", request)?,
+            None => state.skip_field("request")?,
         }
         state.end()
     }
@@ -242,27 +259,6 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
 /// mise's lockfile name for a directory's base configurations.
 const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 
-/// The lockfile that records `dep`, when it is a mise tool a lockfile
-/// records: the one mise writes its configuration's tools to
-/// (`mise_lockfile_of`), such as `mise.lock` beside it or `mise.ci.lock` for
-/// `mise.ci.toml`, a task file's being that of the configuration that
-/// includes it. A tool list the repository gives the manager is recorded by
-/// the `mise.lock` beside it. mise folds no `.tool-versions` into a
-/// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
-/// have none.
-pub fn mise_locks(dep: &Dependency) -> BTreeSet<String> {
-    if dep.manager != Manager::Mise || unlocked(dep) {
-        return BTreeSet::new();
-    }
-    if !dep.lockfiles.is_empty() {
-        return dep.lockfiles.iter().cloned().collect();
-    }
-    [patchula_mise::paths::lockfile_of(&dep.file)
-        .unwrap_or_else(|| join(directory(&dep.file), MISE_LOCK))]
-    .into_iter()
-    .collect()
-}
-
 /// Why a `Pipfile.lock` beside a project holds its updates. `pipenv lock`
 /// builds every path, editable and VCS dependency, the project itself
 /// included, to read its metadata, and a package with only a source
@@ -287,15 +283,25 @@ pub fn job(
         .into_iter()
         .filter(|lock| paths.contains(lock))
     {
+        let locked = dep.proposing().lock.locked(dep.resolved.as_deref());
         let mut job = Job::new(
             Ecosystem::Mise,
             directory(&lock),
             Scope::Package {
                 package: dep.name.clone(),
-                current: Some(dep.current.clone()),
+                current: Some(locked.unwrap_or(&dep.current).to_owned()),
                 target: update.new_version.clone().or(update.new_value.clone()),
             },
         );
+        job.exact_version = locked.is_some() && update.new_value.is_none();
+        let written = update.new_value.as_ref().unwrap_or(&dep.current);
+        job.request = [&dep.current, written]
+            .into_iter()
+            .all(|request| patchula_mise::request::loose(request))
+            .then(|| Request {
+                from: dep.current.clone(),
+                to: written.clone(),
+            });
         job.lockfile = Some(leaf(&lock))
             .filter(|name| *name != MISE_LOCK)
             .map(str::to_owned);
@@ -307,20 +313,12 @@ pub fn job(
     Ok(out)
 }
 
-/// Whether `dep` is declared in a file that pins a runtime or tool, which
-/// no lockfile records.
-fn unlocked(dep: &Dependency) -> bool {
-    roles::files(dep.manager)
-        .unlocked
-        .contains(&leaf(&dep.file))
-}
-
 fn single_job(
     dep: &Dependency,
     update: &Update,
     paths: &BTreeSet<String>,
 ) -> Result<Option<Job>, String> {
-    if unlocked(dep) {
+    if patchula_manager::unlocked(dep) {
         return Ok(None);
     }
     let root = match dep.manager {
@@ -582,6 +580,7 @@ fn single_job(
             Scope::Directory
         },
         exact_version: targeted && update.new_value.is_none(),
+        request: None,
         publish_age_allow: update.cooldown.is_some(),
         // The wait the update's policy answered to, floor folded in. Only
         // Cargo reads it, and the planner derives Cargo's from the rules;

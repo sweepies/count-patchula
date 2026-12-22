@@ -9,6 +9,7 @@ pub mod paths;
 mod policy;
 mod redact;
 mod registry;
+pub mod request;
 pub mod resolve;
 pub mod tasks;
 

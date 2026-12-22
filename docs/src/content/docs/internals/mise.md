@@ -87,6 +87,15 @@ a backend the tool can select and contain no URL with a login. When the
 first backend is a disabled plugin, mise can use the next backend, such
 as `aqua:yarnpkg/berry` for Yarn or `pypi:poetry` for Poetry.
 
+When the declaration still allows the target, such as `3.0` moving to 3.0.2,
+it does not tell mise which release to lock. The runner first sets the version
+in the tool's committed entry and drops everything but its backend, options
+and request, or adds an entry when the lockfile has none for the request. mise
+keeps a version its lockfile records and fills in the rest.
+`mise lock tool@version` is not used because it records the version as the
+request, and `mise install --locked` then finds no entry for `3.0`. When other
+declarations share the entry, they keep it and the updated one gets its own.
+
 ## Verify the result
 
 1. Match entries by mise's lock key. Strip bracket options and `core:`,

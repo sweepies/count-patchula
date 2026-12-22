@@ -95,6 +95,10 @@ pub enum Written {
     /// The normalized version at the declared precision: a setup tool's
     /// selector tag stays a `v4.y` version.
     VersionAtPrecision,
+    /// A loose request a lockfile can resolve (`latest`, `3.0`): kept while
+    /// it allows the release, which the lock moves to, and otherwise the
+    /// version at its precision. An exact policy writes the version whole.
+    Request,
 }
 
 /// How a ref that is not a version is looked up and classified.
@@ -170,7 +174,8 @@ impl Lock {
     /// for a declaration that is not a tool or toolchain.
     pub fn reported(&self, dep: &Dependency) -> bool {
         (self.movable || self.lock_resolved)
-            && !matches!(dep.kind, DependencyKind::Toolchain | DependencyKind::Tool)
+            && dep.kind != DependencyKind::Toolchain
+            && (self.movable || dep.kind != DependencyKind::Tool)
             && dep.resolved.is_some()
     }
 }

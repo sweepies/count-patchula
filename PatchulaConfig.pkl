@@ -130,7 +130,8 @@ class Window {
 class Policy {
   active: Boolean = true
   /// `exact` pins every declaration. The built-in rules below set `preserve`
-  /// for Cargo, pyproject, Bundler and Composer.
+  /// for Cargo, pyproject, Bundler and Composer. A mise tool at a partial
+  /// version or `latest` is preserved too, for `mise.lock` to resolve.
   versions: VersionPolicy = "exact"
   /// `lts` keeps releases on the catalog's `lts` dist-tag line; `stable`,
   /// the default, selects the newest release the other rules allow.

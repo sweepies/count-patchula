@@ -125,7 +125,9 @@ On top of that, each tool keeps the rule like this:
   tool. The copy also holds
   the committed lockfile's entries for the updated tools alone, with its
   metadata, package pins and native packages, which mise carries through when
-  it locks named tools, and without its `tool-stubs`; and those tools'
+  it locks named tools, and without its `tool-stubs`, an entry that a partial
+  version or `latest` leaves to the lockfile naming the target in place of the
+  old version and its downloads; and those tools'
   sidecar directories, which may hold mise's own `package.json`, `aube-lock.yaml`, `pyproject.toml` and
   `uv.lock` and nothing else. Every other entry stays out of mise's reach and
   is grafted back as committed. Only the updated tools are declared, each

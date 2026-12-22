@@ -52,7 +52,11 @@ pub fn advisory_query(dep: &Dependency) -> Option<AdvisoryQuery> {
         None => return None,
     };
     scheme.parse(version).ok()?;
-    if scheme == Ecosystem::Loose && version.trim_start_matches('v').split('.').count() < 3 {
+    // A short version is a release line, unless a lockfile records it.
+    if scheme == Ecosystem::Loose
+        && version.trim_start_matches('v').split('.').count() < 3
+        && dep.proposing().lock.locked(Some(version)).is_none()
+    {
         return None;
     }
     let version = if matches!(ecosystem, "Go" | "GitHub Actions") {

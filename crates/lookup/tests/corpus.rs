@@ -322,6 +322,7 @@ fn proposal_text(
                          wait_hours: _,
                          redirected: _,
                          lockfile,
+                         request: _,
                      }| {
                         let scope = match &scope {
                             Scope::Directory => "directory".into(),

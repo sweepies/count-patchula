@@ -39,6 +39,7 @@ mod pypi;
 pub use locked::Locked;
 mod maven;
 mod mise;
+pub use mise::locks as mise_locks;
 mod nix;
 pub use nix::{
     reference as flake_input_reference, reference_refusal as flake_reference_refusal,
@@ -405,6 +406,14 @@ pub(crate) fn jsonc_ast(text: &str, jsonc: bool) -> Result<jsonc_parser::ast::Va
 /// is what `ParseOptions::default()` turns on.
 pub(crate) fn jsonc_ast_lenient(text: &str) -> Result<jsonc_parser::ast::Value<'_>, String> {
     jsonc_parse(text, &Default::default())
+}
+
+/// Whether `dep` is declared in a file that pins a runtime or tool, which
+/// no lockfile records.
+pub fn unlocked(dep: &Dependency) -> bool {
+    roles::files(dep.manager)
+        .unlocked
+        .contains(&roles::leaf(&dep.file))
 }
 
 impl Dependency {
@@ -1347,8 +1356,8 @@ mod tests {
             ("sub/dir/mise.toml", true, true, Some("sub/dir/mise.toml"), false, false, "mise"),
             (".mise.toml", true, true, Some(".mise.toml"), false, false, "mise"),
             ("sub/dir/.mise.toml", true, true, Some("sub/dir/.mise.toml"), false, false, "mise"),
-            ("mise.lock", false, false, None, false, false, ""),
-            ("sub/dir/mise.lock", false, false, None, false, false, ""),
+            ("mise.lock", true, false, None, false, false, ""),
+            ("sub/dir/mise.lock", true, false, None, false, false, ""),
             (".tool-versions", true, false, None, false, false, ""),
             ("sub/dir/.tool-versions", true, false, None, false, false, ""),
             ("mise.local.toml", true, true, Some("mise.local.toml"), false, false, "mise"),

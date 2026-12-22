@@ -322,7 +322,8 @@ fn action_digest_targets_resolve_the_new_commit_without_expanding_ref_precision(
 
 #[test]
 fn mise_latest_pins_the_newest_listed_version() {
-    let cfg = config("benchmark-public");
+    let mut cfg = config("benchmark-public");
+    cfg.rules.push(pin_mise());
     let dependencies = patchula_manager::Scanner::new(&cfg)
         .unwrap()
         .extract(&patchula_manager::Files::from([(
@@ -344,6 +345,112 @@ fn mise_latest_pins_the_newest_listed_version() {
         assert_eq!(proposals[0].update_type, Update::Pin);
         assert_eq!(proposals[0].new_version.as_deref(), Some(target));
     }
+}
+
+/// With no lockfile to move, only a release past the request is proposed.
+#[test]
+fn an_unlocked_loose_mise_request_keeps_its_precision() {
+    let mut cfg = config("benchmark-public");
+    let proposed = |cfg: &patchula_config::Config, request: &str| -> Vec<_> {
+        let dep = patchula_manager::Scanner::new(cfg)
+            .unwrap()
+            .extract(&patchula_manager::Files::from([(
+                "mise.toml".into(),
+                format!("[tools]\njq = \"{request}\"\n").into(),
+            )]))
+            .unwrap()
+            .dependencies
+            .remove(0);
+        Evaluator::new(cfg, Default::default())
+            .unwrap()
+            .propose(&dep, &catalog(&["3.0.4", "3.0.7", "3.1.2"]))
+            .unwrap()
+            .into_iter()
+            .map(|p| p.new_value.unwrap())
+            .collect()
+    };
+    assert_eq!(proposed(&cfg, "3.0"), ["3.1"]);
+    assert!(proposed(&cfg, "3").is_empty());
+    assert!(proposed(&cfg, "latest").is_empty());
+    cfg.rules.push(pin_mise());
+    assert_eq!(proposed(&cfg, "latest"), ["3.1.2"]);
+}
+
+/// A rule that pins every mise tool.
+fn pin_mise() -> patchula_config::Rule {
+    serde_json::from_value(serde_json::json!({
+        "note": "", "select": {"packages": [], "dependencies": [], "managers": ["mise"], "files": [], "updates": [], "sources": [], "kinds": [], "current": null}, "apply": {"versions": "exact"},
+    }))
+    .unwrap()
+}
+
+/// A loose request a mise.lock resolves stays as written: a release it
+/// allows moves the lock alone, and one past it is written at the same
+/// precision. A rule can still ask for an exact version.
+#[test]
+fn a_loose_mise_request_moves_its_lock() {
+    let mut cfg = config("benchmark-public");
+    let proposed = |cfg: &patchula_config::Config, tool: &str, request: &str, versions: &[&str]| {
+        let dep = patchula_manager::Scanner::new(cfg)
+            .unwrap()
+            .extract(&patchula_manager::Files::from([
+                (
+                    "mise.toml".into(),
+                    format!("[tools]\n{tool} = \"{request}\"\n").into(),
+                ),
+                (
+                    "mise.lock".into(),
+                    format!(
+                        "[[tools.{tool}]]\nversion = \"3.0.4\"\nspecifiers = [\"{request}\"]\n"
+                    )
+                    .into(),
+                ),
+            ]))
+            .unwrap()
+            .dependencies
+            .remove(0);
+        let mut catalog = catalog(versions);
+        catalog.dist_tags.insert("lts".into(), "4.2.0".into());
+        let mut proposals: Vec<_> = Evaluator::new(cfg, Default::default())
+            .unwrap()
+            .propose(&dep, &catalog)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.new_version.unwrap(), p.new_value))
+            .collect();
+        proposals.sort();
+        proposals
+    };
+    let row = |version: &str, value: Option<&str>| (version.to_owned(), value.map(str::to_owned));
+    let versions = ["3.0.4", "3.0.7", "3.1.2", "4.2.0", "5.0.0"];
+    assert_eq!(
+        proposed(&cfg, "jq", "3.0", &versions),
+        [
+            row("3.0.7", None),
+            row("3.1.2", Some("3.1")),
+            row("5.0.0", Some("5.0")),
+        ]
+    );
+    assert_eq!(
+        proposed(&cfg, "jq", "latest", &versions),
+        [row("3.0.7", None), row("3.1.2", None), row("5.0.0", None)]
+    );
+    // `lts` never leaves the LTS line.
+    assert_eq!(
+        proposed(&cfg, "node", "lts", &versions),
+        [row("4.2.0", None)]
+    );
+    assert_eq!(proposed(&cfg, "jq", "3.0", &["3.0.4"]), []);
+
+    cfg.rules.push(pin_mise());
+    assert_eq!(
+        proposed(&cfg, "jq", "3.0", &["3.0.4", "3.0.7"]),
+        [row("3.0.7", Some("3.0.7"))]
+    );
+    assert_eq!(
+        proposed(&cfg, "jq", "latest", &["3.0.4", "3.0.7"]),
+        [row("3.0.7", Some("3.0.7"))]
+    );
 }
 
 #[test]
@@ -550,7 +657,9 @@ fn negated_ignore_exceptions_match_manifest_or_registry_alias() {
 
 #[test]
 fn floating_dist_tags_and_latest_tools_can_be_pinned() {
-    let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
+    let mut cfg = config("renovate-migration");
+    cfg.rules.push(pin_mise());
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     let mut dep = dependency("plain");
     dep.current = "latest".into();
     dep.resolved = None;
@@ -1014,7 +1123,7 @@ fn numeric_mise_selectors_resolve_the_release_line_without_fake_zero_patches() {
     dep.source = Source::Mise;
     dep.scheme = Scheme::Loose;
     dep.current = "24".into();
-    dep.resolved = Some("24".into());
+    dep.resolved = None;
     let versions = catalog(&["24.0.1", "24.6.2", "26.1.0"]);
     let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
     assert_eq!(
@@ -2366,6 +2475,7 @@ fn a_release_the_source_marks_as_a_prerelease_is_held_like_one() {
     assert!(proposals.is_empty(), "{proposals:?}");
     let mut cfg = config("renovate-migration");
     cfg.defaults.permitted = Some("regex:.*".parse().unwrap());
+    cfg.rules.push(pin_mise());
     let filtered = Evaluator::new(&cfg, Default::default()).unwrap();
     for current in ["1.0.0", "latest"] {
         let proposals = filtered

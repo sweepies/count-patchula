@@ -58,8 +58,8 @@ const CASES: &[Case] = &[
         tool: "pipx:cowsay",
         key: "pipx:cowsay",
         backend: "pipx:cowsay",
-        v1: "5.0",
-        v2: "6.0",
+        v1: "6.0",
+        v2: "6.1",
     },
     Case {
         tool: "npm:cowsay",
@@ -299,6 +299,57 @@ fn sidecar_dirs(section: &str) -> Vec<String> {
         .collect()
 }
 
+/// The loose request of `version`'s major line.
+fn line(version: &str) -> &str {
+    version.split('.').next().unwrap()
+}
+
+/// `files` with every tool requested by its major line and still locked at
+/// v1, as a project that has not relocked since v1 holds it.
+fn loosened(files: &BTreeMap<String, String>, cases: &[&Case]) -> BTreeMap<String, String> {
+    let mut files = files.clone();
+    for case in cases {
+        let request = line(case.v1);
+        let manifest = files["mise.toml"].replace(
+            &format!("\"{}\" = \"{}\"\n", case.tool, case.v1),
+            &format!("\"{}\" = \"{request}\"\n", case.tool),
+        );
+        files.insert("mise.toml".into(), manifest);
+        let old = sections(&files["mise.lock"])[case.key].concat();
+        let new = old.replace(
+            &format!("specifiers = [\"{}\"]", case.v1),
+            &format!("specifiers = [\"{request}\"]"),
+        );
+        let lock = files["mise.lock"].replace(&old, &new);
+        files.insert("mise.lock".into(), lock);
+    }
+    files
+}
+
+/// The lock-only update of one loosely requested case, on `runner`.
+async fn move_lock(runner: Runner, files: BTreeMap<String, String>, case: &'static Case) -> Plan {
+    let config = config();
+    let mut snapshot = snapshot(&files);
+    let dep = patchula_manager::Scanner::new(&config)
+        .unwrap()
+        .extract(&patchula_manager::all_read(&files))
+        .unwrap()
+        .dependencies
+        .into_iter()
+        .find(|dep| dep.name == case.tool)
+        .unwrap();
+    assert_eq!(dep.resolved.as_deref(), Some(case.v1), "{}", case.tool);
+    let update = Update {
+        new_version: Some(case.v2.into()),
+        ..serde_json::from_value(serde_json::json!({"updateType":"minor"})).unwrap()
+    };
+    let job = job(&dep, &update, &snapshot).unwrap().unwrap();
+    let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
+    plan = Draft::from(plan).update().lock_jobs(vec![job]).build();
+    prepare_one(&runner, &mut plan, &mut snapshot, &config).await;
+    plan
+}
+
 /// The update of one case through the engine's lockfile path: the lock job
 /// the dependency's update makes, beside the manifest edit, on `runner`.
 async fn update(runner: Runner, files: BTreeMap<String, String>, case: &'static Case) -> Plan {
@@ -384,14 +435,27 @@ async fn real_mise_relock_moves_one_tool_per_backend() {
         committed_locks[2].0["mise.lock"]
     );
     let mut runs = tokio::task::JoinSet::new();
+    let mut loose_locks = Vec::new();
     for (at, (repository, (files, _))) in REPOSITORIES.iter().zip(&committed_locks).enumerate() {
+        let loose = loosened(files, &repository.cases());
+        let loose_runner = Runner::new(cache.clone(), "x").with_executor(Arc::new(Pinned {
+            git: Some(fixture(loose.clone(), false, false)),
+        }));
+        for case in repository.cases() {
+            let (runner, files) = (loose_runner.clone(), loose.clone());
+            runs.spawn(
+                async move { ((at, case.tool, true), move_lock(runner, files, case).await) },
+            );
+        }
+        let recorded = sections(&loose["mise.lock"]);
+        loose_locks.push((loose, recorded));
         let runner = Runner::new(cache.clone(), "x").with_executor(Arc::new(Pinned {
             git: Some(fixture(files.clone(), false, false)),
         }));
         for case in repository.cases() {
             let runner = runner.clone();
             let files = files.clone();
-            runs.spawn(async move { ((at, case.tool), update(runner, files, case).await) });
+            runs.spawn(async move { ((at, case.tool, false), update(runner, files, case).await) });
         }
     }
     let mut plans = BTreeMap::new();
@@ -404,17 +468,28 @@ async fn real_mise_relock_moves_one_tool_per_backend() {
         REPOSITORIES.iter().zip(&committed_locks).enumerate()
     {
         for case in repository.cases() {
-            if let Err(why) = check(case, files, sections, &plans[&(at, case.tool)]) {
+            let exact = &plans[&(at, case.tool, false)];
+            if let Err(why) = check(case, case.v2, files, sections, exact) {
                 failures.push(format!("{} ({}): {why}", case.tool, repository.label));
+            }
+            let (files, sections) = &loose_locks[at];
+            let moved = &plans[&(at, case.tool, true)];
+            if let Err(why) = check(case, line(case.v1), files, sections, moved) {
+                failures.push(format!(
+                    "{} ({}, loose): {why}",
+                    case.tool, repository.label
+                ));
             }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// What one case's plan must show; the first thing it lacks.
+/// What one case's plan must show, with `request` what the manifest then
+/// asks of the tool; the first thing it lacks.
 fn check(
     case: &Case,
+    request: &str,
     files: &BTreeMap<String, String>,
     committed: &BTreeMap<String, Vec<String>>,
     plan: &Plan,
@@ -430,7 +505,7 @@ fn check(
     let entries = fresh.get(key).cloned().unwrap_or_default();
     if entries.len() != 1
         || !entries[0].contains(&format!("version = \"{}\"\n", case.v2))
-        || !entries[0].contains(&format!("specifiers = [\"{}\"]\n", case.v2))
+        || !entries[0].contains(&format!("specifiers = [\"{request}\"]\n"))
         || entries[0].contains(&format!("\"{}\"", case.v1))
     {
         return Err(format!("not exactly the v2 entry for {key}:\n{lock}"));

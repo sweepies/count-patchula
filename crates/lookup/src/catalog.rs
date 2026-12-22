@@ -95,7 +95,10 @@ impl<'a> Scan<'a> {
     fn channel_admits(&self, selected: &str, effective: &Effective<'_>) -> Result<bool> {
         let scheme = self.scheme;
         let catalog = self.catalog;
-        if effective.policy.channel == ReleaseChannel::Lts {
+        // A lock-only update of `lts` stays on what it selects.
+        let selects_lts =
+            self.dep.proposing().written == Written::Request && self.dep.current == "lts";
+        if effective.policy.channel == ReleaseChannel::Lts || selects_lts {
             let lts = catalog
                 .dist_tags
                 .get("lts")
@@ -216,7 +219,12 @@ impl<'a> Scan<'a> {
             .get(&dep.current)
             .and_then(|v| normalize(v))
             .or(latest);
-        if let Some(target) = tag_target {
+        // A lockfile already says which release `latest` is: only an exact
+        // policy writes it into the manifest.
+        let locked = proposing.written == Written::Request
+            && dep.resolved.is_some()
+            && self.evaluator.effective(dep, Update::Pin)?.policy.versions != VersionPolicy::Exact;
+        if let Some(target) = tag_target.filter(|_| !locked) {
             return self.tag(target, resolved, normalize);
         }
         let baseline = scheme
@@ -846,7 +854,14 @@ impl<'a> Scan<'a> {
             Written::TagAtPrecision => return Ok(Some(action_value(current, &version.version))),
             Written::VersionAtPrecision => return Ok(Some(action_value(current, target))),
             Written::Tag => return Ok(Some(version.version.clone())),
-            Written::Range => {}
+            Written::Request if policy != VersionPolicy::Exact => {
+                return Ok(Some(if patchula_mise::request::allows(current, target) {
+                    current.clone()
+                } else {
+                    action_value(current, target)
+                }));
+            }
+            Written::Range | Written::Request => {}
         }
         let widen = proposing.range == Range::Peer && policy == VersionPolicy::Widen;
         if widen || proposing.keeps_satisfied {

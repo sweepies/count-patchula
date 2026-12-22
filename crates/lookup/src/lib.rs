@@ -531,6 +531,11 @@ impl Evaluator {
         if dep.proposing().range == Range::Support {
             effective.policy.versions = VersionPolicy::Preserve;
         }
+        // The release a loose request means is its lockfile's to pin, so the
+        // request stays as written; a rule can still pin it.
+        if dep.proposing().written == Written::Request {
+            effective.policy.versions = VersionPolicy::Preserve;
+        }
         let scheme = Ecosystem::of(dep.scheme, dep.source);
         let current = dep.resolved.as_deref().unwrap_or(&dep.current);
         for rule in &self.config.rules {
@@ -1054,11 +1059,17 @@ impl Evaluator {
         dep: &Dependency,
         catalog: &Catalog,
     ) -> Result<Option<String>> {
-        if !dep.proposing().selector_resolved {
+        let proposing = dep.proposing();
+        if !proposing.selector_resolved {
             return Ok(None);
         }
+        if let Some(locked) = proposing.lock.locked(dep.resolved.as_deref()) {
+            return Ok(Some(locked.to_owned()));
+        }
         let scheme = Ecosystem::of(dep.scheme, dep.source);
-        let Some(current_text) = dep.resolved.as_deref() else {
+        // An unlocked request means the newest release of its line.
+        let request = (proposing.written == Written::Request).then_some(dep.current.as_str());
+        let Some(current_text) = dep.resolved.as_deref().or(request) else {
             return Ok(None);
         };
         let Ok(current) = scheme.parse(current_text) else {
