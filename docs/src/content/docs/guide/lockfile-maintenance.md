@@ -50,7 +50,7 @@ releases:
 | Yarn | `npmMinimalAgeGate` | Yarn 4.10 |
 | Bun | `--minimum-release-age` | Bun 1.3 |
 | uv | `exclude-newer`, which is not left in `uv.lock` | |
-| Bundler | `cooldown`, rounded up to whole days | Bundler 4 |
+| Bundler | `cooldown`, rounded up to whole days | Bundler 4.0.13 |
 | Composer | `policy.cooldown.period` | Composer 2.11 |
 | mise | `--minimum-release-age` | |
 
