@@ -1295,7 +1295,15 @@ fn build(
             .iter()
             .all(|item| item.update.update_type == UpdateKind::Pin) =>
         {
-            format!("{prefix} pin dependencies")
+            // A pin on a branch of its own is named, since several can be open.
+            if identity == BranchIdentity::Pins.key() {
+                format!("{prefix} pin dependencies")
+            } else {
+                format!(
+                    "{prefix} pin {}",
+                    titles.into_iter().collect::<Vec<_>>().join(", ")
+                )
+            }
         }
         _ => format!(
             "{prefix} update {}",
@@ -1717,24 +1725,24 @@ fn branch_identity<'a>(
     package_names: &PackageNames,
     snapshot: Option<&Snapshot>,
 ) -> (BranchIdentity<'a>, String) {
-    // Pins share one branch, except reference data: a pin branch of
-    // its own lets it merge without waiting on unrelated pins, and
-    // keeps it apart from that package's version upgrade. Like
+    // Pins share one branch, except reference data and security fixes: a pin
+    // branch of its own lets one merge without waiting on unrelated pins,
+    // and keeps it apart from that package's version upgrade. Like
     // other pins it never joins a group, where it would share a
     // line with the grouped upgrade.
-    let reference_data = dep
-        .kinds()
-        .contains(&patchula_words::DependencyKind::ReferenceData);
-    if update.update_type == UpdateKind::Pin
-        && !reference_data
-        && snapshot.is_none_or(|snapshot| contract::job(dep, update, &snapshot.paths).is_ok())
-    {
-        (BranchIdentity::Pins, "pin-dependencies".into())
-    } else if update.update_type == UpdateKind::Pin && reference_data {
+    let alone = !update.fixes.is_empty()
+        || dep
+            .kinds()
+            .contains(&patchula_words::DependencyKind::ReferenceData);
+    if update.update_type == UpdateKind::Pin && alone {
         (
             BranchIdentity::Pin(dep.source, &dep.package),
             format!("pin-{}", package_slug(dep.bare_package())),
         )
+    } else if update.update_type == UpdateKind::Pin
+        && snapshot.is_none_or(|snapshot| contract::job(dep, update, &snapshot.paths).is_ok())
+    {
+        (BranchIdentity::Pins, "pin-dependencies".into())
     } else if let Some(group) = &update.group {
         let major = update.update_type == UpdateKind::Major;
         (
