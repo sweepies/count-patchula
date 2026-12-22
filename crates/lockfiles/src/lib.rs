@@ -57,6 +57,15 @@ pub enum Scope {
         target: Option<String>,
     },
 }
+/// The request a mise job's declaration makes of its tool, such as `3.0` or
+/// `latest`, whose release its lockfile entry decides.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Request {
+    /// The one the committed lockfile answers.
+    pub from: String,
+    /// The one the declaration makes after the update, often the same.
+    pub to: String,
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Job {
     pub ecosystem: Ecosystem,
@@ -84,6 +93,9 @@ pub struct Job {
     /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
     /// other job names one.
     pub lockfile: Option<String>,
+    /// The request whose lockfile entry a mise job moves, when the
+    /// declaration still makes one after the update.
+    pub request: Option<Request>,
 }
 impl Job {
     /// A job that asks `ecosystem`'s tool to move `scope` in `directory`,
@@ -98,6 +110,7 @@ impl Job {
             wait_hours: 0,
             redirected: BTreeSet::new(),
             lockfile: None,
+            request: None,
         }
     }
     /// The path of the lockfile a mise job writes.
@@ -131,7 +144,7 @@ impl Job {
 }
 // The wire shape is frozen: `package`, `current` and `target` sit at the
 // top level, and `exact_version` is `lock_only`, because the serialized job
-// feeds the Patchula-Plan hash. `redirected` and `lockfile` appear only when
+// feeds the Patchula-Plan hash. `redirected`, `lockfile` and `request` appear only when
 // a job has them, so a job without leaves the hash as it was.
 impl Serialize for Job {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -148,7 +161,7 @@ impl Serialize for Job {
                 target.as_deref(),
             ),
         };
-        let mut state = serializer.serialize_struct("Job", 10)?;
+        let mut state = serializer.serialize_struct("Job", 11)?;
         state.serialize_field("ecosystem", &self.ecosystem)?;
         state.serialize_field("directory", &self.directory)?;
         state.serialize_field("package", &package)?;
@@ -165,6 +178,10 @@ impl Serialize for Job {
         match &self.lockfile {
             Some(lockfile) => state.serialize_field("lockfile", lockfile)?,
             None => state.skip_field("lockfile")?,
+        }
+        match &self.request {
+            Some(request) => state.serialize_field("request", request)?,
+            None => state.skip_field("request")?,
         }
         state.end()
     }
@@ -277,6 +294,14 @@ pub fn job(
             },
         );
         job.exact_version = locked.is_some() && update.new_value.is_none();
+        let written = update.new_value.as_ref().unwrap_or(&dep.current);
+        job.request = [&dep.current, written]
+            .into_iter()
+            .all(|request| patchula_mise::request::loose(request))
+            .then(|| Request {
+                from: dep.current.clone(),
+                to: written.clone(),
+            });
         job.lockfile = Some(leaf(&lock))
             .filter(|name| *name != MISE_LOCK)
             .map(str::to_owned);
@@ -555,6 +580,7 @@ fn single_job(
             Scope::Directory
         },
         exact_version: targeted && update.new_value.is_none(),
+        request: None,
         publish_age_allow: update.cooldown.is_some(),
         // The wait the update's policy answered to, floor folded in. Only
         // Cargo reads it, and the planner derives Cargo's from the rules;

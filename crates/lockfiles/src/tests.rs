@@ -66,6 +66,7 @@ fn refresh_claims_locks_and_manifests_only_when_the_manager_is_enabled() {
             directory: ".github/workflows".into(),
             scope: Scope::Directory,
             exact_version: false,
+            request: None,
             publish_age_allow: false,
             wait_hours: 0,
             redirected: Default::default(),

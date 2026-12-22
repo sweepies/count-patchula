@@ -90,10 +90,11 @@ as `aqua:yarnpkg/berry` for Yarn or `pypi:poetry` for Poetry.
 When the declaration still allows the target, such as `3.0` moving to 3.0.2,
 it does not tell mise which release to lock. The runner first sets the version
 in the tool's committed entry and drops everything but its backend, options
-and requests, or adds an entry when the lockfile has none for the tool. mise keeps a version its lockfile records and fills in the rest.
+and request, or adds an entry when the lockfile has none for the request. mise
+keeps a version its lockfile records and fills in the rest.
 `mise lock tool@version` is not used because it records the version as the
-request, and `mise install --locked` then finds no entry for `3.0`. The update
-fails if another declaration shares the entry and does not allow the target.
+request, and `mise install --locked` then finds no entry for `3.0`. When other
+declarations share the entry, they keep it and the updated one gets its own.
 
 ## Verify the result
 
