@@ -7,7 +7,7 @@ zig = "0.17.1"
 # File tasks with real logic are nu scripts.
 nu = "0.117.0"
 node = "26.14.0"
-go = "1.27.4"
+go = "1.27.5"
 # hk runs the linters in hk.pkl from the git hooks and from CI.
 hk = "2.15.0"
 pkl = "0.33.1"
