@@ -71,7 +71,7 @@ platform and idiomatic version file settings separately. It omits project
 | Configuration | Selected `[tools]`, monorepo root and lock settings, `config_roots` and task includes |
 | Top-level `include` | Merged tools in the including configuration, in precedence order. Safe mode ignores the directive itself. |
 | Task or template | Selected tools and the task's `extends` relationship. File tasks retain only the necessary headers. |
-| Lockfile | Selected tool entries, metadata and package pins. The runner keeps `tool-stubs` aside. |
+| Lockfile | Selected tool entries, metadata, package pins and native packages. The runner keeps `tool-stubs` aside. |
 | Sidecar | Only `package.json`, `aube-lock.yaml`, `pyproject.toml` and `uv.lock` |
 
 The runner rebuilds declarations from decoded TOML to catch templates even

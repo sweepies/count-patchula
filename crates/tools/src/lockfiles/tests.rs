@@ -3695,6 +3695,65 @@ async fn mise_lock_keeps_the_committed_bytes_of_entries_it_did_not_change() {
     assert_eq!(p.contents()["mise.lock"], lock.replace("22.0.0", "24.0.0"));
 }
 
+/// The groups of a `[packages]` table, as mise 2026.12.15 locks them: at
+/// lockfile revision 7, per platform, before the tools.
+pub(super) const NATIVE_PACKAGES: &str = r#"[native-packages.linux-x64."task:test".roots]
+zlib = "*"
+
+[native-packages.linux-x64."task:test".group]
+provider = "conda"
+channel = "sha256:c50c1964a0798a03df8002c6bd1197d7b19509d4d74fb836d7afae095929019f"
+
+[native-packages.linux-x64."task:test".group.lock]
+platform = "linux-64"
+virtual_packages = [
+    "__glibc=2.41=0",
+    "__unix=0=0",
+]
+
+[[native-packages.linux-x64."task:test".group.lock.packages]]
+name = "zlib"
+version = "1.3.2"
+build = "hc0fcb76_4"
+subdir = "linux-64"
+filename = "zlib-1.3.2-hc0fcb76_4.conda"
+sha256 = "0b0ff174da9faea7d76cbb844cc6bc566a1bb2ab7a03d1d4d2959ea984d247c3"
+dependencies_sha256 = "d2e2a98ee58f9ac9b240b4f5c1a9bb9644381d873dd7e8c341961d133c6cc6e4"
+
+"#;
+
+/// `lock` at revision 7, holding `NATIVE_PACKAGES` before its tools.
+pub(super) fn with_native_packages(lock: &str) -> String {
+    let tools = lock.find("[[tools").unwrap();
+    let preamble: String = lock[..tools]
+        .lines()
+        .filter(|line| !line.starts_with("lockfile_version"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    format!(
+        "{}\n\nlockfile_version = 7\n\n{NATIVE_PACKAGES}{}",
+        preamble.trim_end(),
+        &lock[tools..]
+    )
+    .trim_start()
+    .to_owned()
+}
+
+/// A tool's update leaves the native package pins beside it as committed.
+#[tokio::test]
+async fn mise_lock_keeps_native_packages_as_committed() {
+    let lock = with_native_packages(include_str!("fixtures/mise.lock"));
+    let (p, _) = mise_update(
+        "[tools]\nnode = '22.0.0'\nbun = '1.4.3'\n\n[tasks.test]\nrun = 'true'\npackages = { zlib = '*' }\n",
+        &lock,
+        "node",
+        "",
+    )
+    .await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert_eq!(p.contents()["mise.lock"], lock.replace("22.0.0", "24.0.0"));
+}
+
 /// A change mise makes beyond the selected tool holds the update: another
 /// tool's entry added, or the lockfile's own metadata. Another tool's
 /// committed entry never reaches mise, so mise cannot change or remove it.

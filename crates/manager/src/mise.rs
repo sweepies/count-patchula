@@ -30,6 +30,10 @@ const UNLISTED: &[Unlisted] = &[
     },
 ];
 
+/// Why a native package (`[packages]`, or a task's `packages`) is listed but
+/// not updated.
+const NATIVE_PACKAGE: &str = "the Count does not update mise's native packages yet; run `mise packages upgrade` on each platform the lockfile covers";
+
 /// Whether `options`, as mise reads them, set `key`: at the top level, or
 /// per platform when the backend reads it so.
 fn sets(options: &toml_edit::InlineTable, key: &str, per_platform: bool) -> bool {
@@ -350,8 +354,12 @@ fn extract(
                     }
                 }
             }
-            reader.header = None;
         }
+        for (header, entry) in &entries {
+            reader.header = Some(entry.clone());
+            reader.native_packages(header.get("packages"));
+        }
+        reader.header = None;
     } else {
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         if matches!(role, Role::TaskFile) {
@@ -383,6 +391,7 @@ fn extract(
             if let Some(tools) = doc.get("tools").and_then(|v| v.as_table_like()) {
                 reader.tools_in(tools, Declaration::Tool);
             }
+            reader.native_packages(doc.get("packages"));
             if let Some(tasks) = doc.get("tasks").and_then(|v| v.as_table_like()) {
                 for (task, item) in tasks.iter() {
                     reader.task_tools(
@@ -404,6 +413,31 @@ impl Reader<'_, '_, '_> {
     fn task_tools(&mut self, task: &toml_edit::Item, declaration: Declaration<'_>) {
         if let Some(tools) = task.get("tools").and_then(|v| v.as_table_like()) {
             self.tools_in(tools, declaration);
+        }
+        self.native_packages(task.get("packages"));
+    }
+    /// Lists each package of `packages`, a `[packages]` table or a task's, as
+    /// a declaration the Count does not update.
+    fn native_packages(&mut self, packages: Option<&toml_edit::Item>) {
+        for (name, item) in packages
+            .and_then(|packages| packages.as_table_like())
+            .into_iter()
+            .flat_map(|packages| packages.iter())
+        {
+            let line = item.span().map(|span| {
+                let start = match &self.header {
+                    Some(header) => header.offset(span.start),
+                    None => span.start,
+                };
+                self.text.line_column(start).0
+            });
+            self.skipped.push(Skipped {
+                manager: Manager::Mise,
+                file: self.path.into(),
+                line,
+                value: name.into(),
+                reason: NATIVE_PACKAGE.into(),
+            });
         }
     }
     fn tools_in(&mut self, tools: &dyn toml_edit::TableLike, declaration: Declaration<'_>) {
@@ -643,7 +677,7 @@ impl Env {
     }
 }
 
-/// npm `package_manager` values mise 2026.12.12 knows. None of them reads
+/// npm `package_manager` values mise 2026.12.15 knows. None of them reads
 /// the project's `.npmrc`, `.yarnrc.yml` or `bunfig.toml` when mise installs
 /// a tool: the embedded aube and `aube_cli` install into the tool's own
 /// folder as their project, Bun runs there, and npm and pnpm install
@@ -676,7 +710,7 @@ const BACKENDS: &[Backend] = &[
         // mise's npm installers read no project file (`NPM_CLIENTS`).
         project: None,
     },
-    // mise 2026.12.12 runs uv, pipx and `cargo install` in the tool's
+    // mise 2026.12.15 runs uv, pipx and `cargo install` in the tool's
     // install folder, outside the project, so no project file reaches them:
     // uv's tool commands read only user and system configuration, pip has no
     // project configuration, and Cargo reads `.cargo/config.toml` from the
@@ -775,7 +809,7 @@ const CORE_TOOLS: [&str; 12] = [
 /// The core tools whose version lists or installs read the configuration's
 /// `[env]`, and the variables among it that move where they come from.
 ///
-/// mise 2026.12.12 lists Python and Ruby versions with `python-build
+/// mise 2026.12.15 lists Python and Ruby versions with `python-build
 /// --definitions` and `ruby-build --definitions` (or the versions host's copy
 /// of that list), run with mise's own environment, which holds `[env]` where
 /// mise is activated in the shell. Both scripts list every definition in
@@ -964,7 +998,7 @@ const PYPI_SOURCES: &[&str] = &[
 /// `CARGO_SOURCE_*`), and `CARGO_HOME` or `HOME`, where its configuration is.
 const CARGO_SOURCES: &[&str] = &["CARGO_*", "HOME", "USERPROFILE"];
 /// RubyGems: its variables, and the `gemrc` its sources come from
-/// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.12
+/// (`GEMRC`, the homes and `XDG_CONFIG_HOME/gem/gemrc`). mise 2026.12.15
 /// lists a gem tool from its `source` option, else from the first of `gem
 /// sources`, and installs it with `gem install`, never Bundler, so
 /// `BUNDLE_*` moves nothing.

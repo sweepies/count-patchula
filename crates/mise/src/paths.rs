@@ -101,7 +101,7 @@ pub(crate) fn variant(name: &str, stem: &str) -> bool {
 /// The directory a mise configuration at `path` configures, with its
 /// trailing slash, or none when mise reads no configuration by that name.
 ///
-/// The names, from mise 2026.12.12 (the version `defaults.toml` pins):
+/// The names, from mise 2026.12.15 (the version `defaults.toml` pins):
 /// `src/config/mod.rs` builds `DEFAULT_CONFIG_FILENAMES` from
 /// `SHARED_CONFIG_FILENAMES`, `LOCAL_OVERRIDE_CONFIG_FILENAMES` and
 /// `env_config_patterns`, each relative to a directory mise walks up
@@ -219,7 +219,7 @@ pub fn tools_file(path: &str) -> bool {
 }
 
 /// The lockfile mise writes the tools of the configuration at `path` to
-/// (`lockfile_path_for_config` in mise 2026.12.12's `src/lockfile.rs`):
+/// (`lockfile_path_for_config` in mise 2026.12.15's `src/lockfile.rs`):
 /// `mise.lock` beside it, `mise.<env>.lock` for an environment
 /// configuration, and `.local` in either name for a local one. A `conf.d`
 /// file, and a `conf.d` folder's `mise.toml`, share the lockfile of the
@@ -255,7 +255,7 @@ pub fn lockfile_of(path: &str) -> Option<String> {
 }
 
 /// The directory mise roots the configuration at `path` in
-/// (`spelled_config_root` in mise 2026.12.12's
+/// (`spelled_config_root` in mise 2026.12.15's
 /// `src/config/config_file/config_root.rs`): the project for most names,
 /// but its own folder for a `conf.d` folder's `mise.toml`, for
 /// `.config/mise/mise.toml` and for a configuration in `.config/.mise`,
@@ -389,7 +389,7 @@ pub fn in_task_directory(path: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Every name mise 2026.12.12 reads configuration by, root and nested,
+    /// Every name mise 2026.12.15 reads configuration by, root and nested,
     /// with the directory it configures.
     #[test]
     fn mise_config_names_are_the_ones_mise_reads() {
