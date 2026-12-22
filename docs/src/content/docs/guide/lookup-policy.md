@@ -54,11 +54,12 @@ pretends the range's floor is what you have installed.
 With the default `waitHours = 24`, a release published at 10:00 UTC today
 becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
 
-- Releases the registry gives no date have no wait. `waitHours = 0` turns
-  the wait off.
+- Releases with no date, every Docker image tag among them, have
+  [no wait](#releases-without-a-date). `waitHours = 0` turns the wait off.
 - A release whose date the Count could not read, because the request for it
   failed or the registry has not described it yet, waits until a later
-  lookup reads one; the report lists it as a notice. Go, Maven and NuGet
+  lookup reads one; the report lists it as a notice. This includes a security
+  fix under a wait set in `security.apply`. Go, Maven and NuGet
   date releases one by one, not just the newest, so a new patch release on
   an older line waits like any other.
 - [Reference data](/guide/configuration/#reference-data), such as CA root
@@ -88,6 +89,27 @@ duration wins, rounded up to hours. A month is 2,629,746 seconds.
 - The Count passes the longer wait to Cargo for direct and transitive
   updates and maintenance. Rust before 1.100 ignores those variables.
   The Count still checks direct targets and warns about transitive crates.
+
+### Releases without a date
+
+The wait needs a publication date, and some sources give none. The Count
+proposes these releases as soon as he sees them, whatever `waitHours` says,
+and [auto-merge](/guide/auto-merge/) does not wait for them either.
+
+| Source | Releases without a date |
+|---|---|
+| Docker and OCI registries, Helm charts in them included | All |
+| Terraform and OpenTofu providers and modules | All |
+| Gitea and Forgejo tags | All |
+| GitHub-hosted runner labels | All |
+| GitHub tags | Lightweight tags with no stable GitHub release, common among pre-commit hooks |
+| GitLab tags | Lightweight tags |
+| mise tools | Versions the backend does not date |
+| Private package indexes | Versions the index does not date, such as those of an HTML-only Python index |
+
+Some dates come from the publisher rather than the host, who could set them
+in the past: an annotated tag's tagger date, and Packagist's release time.
+For all of these, review the update itself rather than rely on the wait.
 
 ### GitHub release dates
 

@@ -12,6 +12,8 @@ In Compose the Count reads each service's `image`. He skips services with a `bui
 ## Workloads and digests
 
 Image updates preserve the tag's [variant](/guide/versioning/#docker-tags).
+Registries give tags no date, so image updates have
+[no release-age wait](/guide/lookup-policy/#releases-without-a-date).
 
 - **Kubernetes** reads workload images. ConfigMaps, Secrets and annotations are ignored.
 - **Kustomize** reads `images` and `helmCharts` transforms. Pinning adds a missing `digest` field beside the tag.

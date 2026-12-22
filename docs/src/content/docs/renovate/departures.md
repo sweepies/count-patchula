@@ -197,7 +197,7 @@ The Count never bumps `_commit` on its own either, since the next `copier update
 
 - **Renovate:** `minimumReleaseAge` is off by default
 - **The Count:** `waitHours` is 24 by default for dated releases; the newest eligible release is proposed and newer ones are reported as held back
-- **Why:** It follows mise's default `minimum_release_age`; undated releases have no wait
+- **Why:** It follows mise's default `minimum_release_age`; [releases without a date](/guide/lookup-policy/#releases-without-a-date), such as Docker image tags, have no wait
 
 See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 

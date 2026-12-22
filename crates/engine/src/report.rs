@@ -327,6 +327,7 @@ impl Engine {
                 Ok(mut fix) => {
                     proposals.append(&mut fix.updates);
                     dep.evaluation.held_back.append(&mut fix.held_back);
+                    dep.evaluation.not_proposed.append(&mut fix.not_proposed);
                 }
                 Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
             }
