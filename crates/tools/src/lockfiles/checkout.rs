@@ -13,6 +13,9 @@ use std::{
 /// The output a git run may write, such as an `ls-tree` of a whole
 /// repository.
 const GIT_OUTPUT_LIMIT: usize = 16 << 20;
+/// The blobs one fetch names, 41 bytes each, so the arguments stay well
+/// inside what a command line may hold.
+const BLOBS_PER_FETCH: usize = 10_000;
 /// The Git tree mode of a symlink.
 const SYMLINK_MODE: &str = "120000";
 
@@ -342,8 +345,16 @@ impl Runner {
             }
             entries.insert(path.to_owned(), (oid.to_owned(), mode.to_owned()));
         }
-        self.checkout_paths(driver, &clone, base, root, entries.keys())
-            .await?;
+        self.checkout_paths(
+            driver,
+            &clone,
+            base,
+            root,
+            entries
+                .iter()
+                .map(|(path, (oid, _))| (path.as_str(), oid.as_str())),
+        )
+        .await?;
         // A mise run reads the task files its configurations include from
         // anywhere, which only their `task_config.includes` name, and the
         // files they name in `include`: those the first checkout left out
@@ -382,8 +393,16 @@ impl Runner {
                     linked.insert(path.clone(), mode.to_owned());
                 }
             }
-            self.checkout_paths(driver, &clone, base, root, included.keys())
-                .await?;
+            self.checkout_paths(
+                driver,
+                &clone,
+                base,
+                root,
+                included
+                    .iter()
+                    .map(|(path, (oid, _))| (path.as_str(), oid.as_str())),
+            )
+            .await?;
             entries.extend(included);
         }
         let files = collect_off_thread(root).await?;
@@ -436,28 +455,84 @@ impl Runner {
         })
     }
 
-    /// Check `paths` out of `clone` at `base` into `tree` in one `git`
-    /// call, so the partial clone fetches every missing blob in one batch
-    /// rather than one round trip per group of paths.
-    pub(super) async fn checkout_paths(
+    /// Fetch the blobs in `oids` that the partial clone does not hold yet.
+    /// `git checkout` of named paths fetches each missing blob on its own,
+    /// a connection a file, so the checkouts ask for theirs together first.
+    async fn fetch_blobs(
+        &self,
+        driver: &Path,
+        clone: &Path,
+        base: &str,
+        oids: &BTreeSet<&str>,
+    ) -> Result<(), Failure> {
+        // `--missing=print` lists what the clone lacks, each after a `?`,
+        // and fetches none of it.
+        let listed = self
+            .git(
+                driver,
+                clone,
+                vec![
+                    "rev-list".into(),
+                    "--objects".into(),
+                    "--no-object-names".into(),
+                    "--missing=print".into(),
+                    base.to_owned(),
+                ],
+            )
+            .await?;
+        let listed = std::str::from_utf8(&listed).map_err(|_| "invalid Git object list")?;
+        let missing: Vec<_> = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix('?'))
+            .filter(|oid| oids.contains(oid))
+            .collect();
+        for blobs in missing.chunks(BLOBS_PER_FETCH) {
+            let mut args: Vec<String> = [
+                // The fetch Git itself makes for a missing object: told of
+                // the commits the clone has, the server would take their
+                // blobs for present too and send none.
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                "--filter=blob:none",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--recurse-submodules=no",
+                "origin",
+            ]
+            .map(String::from)
+            .into();
+            args.extend(blobs.iter().map(|oid| (*oid).to_owned()));
+            self.git(driver, clone, args).await?;
+        }
+        Ok(())
+    }
+
+    /// Check `files`, each a path and its blob OID, out of `clone` at `base`
+    /// into `tree` in one `git` call, once the blobs the partial clone lacks
+    /// are fetched together.
+    pub(super) async fn checkout_paths<'a>(
         &self,
         driver: &Path,
         clone: &Path,
         base: &str,
         tree: &Path,
-        paths: impl Iterator<Item = &String>,
+        files: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), Failure> {
         // The paths go to git in a file, each ended by a NUL, so none is
         // ever read as an option or unquoted, and no count of them can
         // outgrow the command line.
         let mut list = Vec::new();
-        for path in paths {
+        let mut oids = BTreeSet::new();
+        for (path, oid) in files {
             list.extend_from_slice(path.as_bytes());
             list.push(0);
+            oids.insert(oid);
         }
         if list.is_empty() {
             return Ok(());
         }
+        self.fetch_blobs(driver, clone, base, &oids).await?;
         let pathspecs = tempfile::Builder::new()
             .prefix("pathspecs")
             .tempfile_in(driver)
@@ -558,7 +633,10 @@ impl Runner {
         }
         let work = driver.join("cargo-config");
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        let sources: BTreeSet<&String> = files.values().map(|(file, _)| file).collect();
+        let sources: BTreeMap<&str, &str> = files
+            .values()
+            .map(|(file, oid)| (file.as_str(), oid.as_str()))
+            .collect();
         self.checkout_paths(driver, clone, base, &work, sources.into_iter())
             .await?;
         for (config, (file, oid)) in files {
