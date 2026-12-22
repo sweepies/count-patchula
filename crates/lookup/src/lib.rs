@@ -842,6 +842,8 @@ impl Evaluator {
                 .cmp(&a.5.len())
                 .then_with(|| scheme.order(&a.0, &b.0))
         });
+        // Advisories often share a fixed version, which the catalog lists too.
+        candidates.dedup_by(|a, b| a.1 == b.1);
         // The best fix the wait holds, reported only when no other is ready.
         let mut held = None;
         let mut not_proposed = Vec::new();

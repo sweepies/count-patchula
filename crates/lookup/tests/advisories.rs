@@ -1050,7 +1050,11 @@ fn a_transitive_fix_falls_back_to_a_release_past_the_wait() {
 fn a_transitive_fix_with_an_unread_date_does_not_skip_the_wait() {
     let mut config =
         patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
-    let (dep, found) = partly_fixed_by_a_patch();
+    let (dep, mut found) = partly_fixed_by_a_patch();
+    // A second advisory with the same fixed version adds no second notice.
+    let mut twin = (*found[0]).clone();
+    twin.id = "GHSA-twin".into();
+    found.push(Arc::new(twin));
     let q = advisory_query(&dep).unwrap();
     let now = chrono::Utc::now();
     let dated = |v: &str, ago: i64| patchula_datasource::Version {

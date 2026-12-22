@@ -3,7 +3,7 @@ title: "Terraform"
 description: "How the Count handles provider locks, module subdirectories, private hosts and Terraform version pins."
 ---
 
-The `terraform` manager reads providers and registry modules in `*.tf`, provider versions in `.terraform.lock.hcl` and Terraform itself in `.terraform-version`. A module's `//subdirectory` selects code within the module. The Count looks up the version of the whole module.
+The `terraform` manager reads providers and registry modules in `*.tf`, provider versions in `.terraform.lock.hcl` and Terraform itself in `.terraform-version`. A module's `//subdirectory` selects code within the module. The Count looks up the version of the whole module. Provider and module versions have no dates, so they have [no release-age wait](/guide/lookup-policy/#releases-without-a-date).
 
 ## Registry selection {#registry}
 
