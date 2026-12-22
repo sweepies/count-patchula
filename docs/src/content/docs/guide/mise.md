@@ -62,6 +62,39 @@ lockfile nor its settings to the lookup for the overridden version.
 The Count scans base and environment configurations together. If a project
 has no committed lockfile for the declaration, he updates the manifest alone.
 
+### Partial versions and `latest`
+
+A partial version such as `3` or `3.0`, `latest` and `lts` leave the release to
+mise, and `mise.lock` records the one it picked. The Count updates from that
+version:
+
+| Declared | Locked | New release | What changes |
+|---|---|---|---|
+| `3.0` | 3.0.1 | 3.0.2 | `mise.lock` |
+| `3.0` | 3.0.1 | 3.1.0 | `3.0` becomes `3.1`, and `mise.lock` |
+| `latest` | 3.0.1 | 4.0.0 | `mise.lock` |
+| `3.0` | no entry | 3.0.2 | nothing |
+| `3.0` | no entry | 3.1.0 | `3.0` becomes `3.1`, and `mise.lock` if there is one |
+
+`lts` stays on the newest LTS release line. If the lockfiles that record a
+declaration hold different versions for it, the Count updates from the lowest.
+Without an entry he does not know which release is installed, so commit a
+`mise.lock` to get updates and [advisories](/guide/security/#mise-tools) for
+releases the declaration allows. `.tool-versions` has no lockfile, so partial
+versions there become exact ones.
+
+To pin these tools instead, set `exact` in a rule:
+
+```pkl
+rules {
+  new Rule {
+    note = "Pin mise tools."
+    select { managers { "mise" } }
+    apply { versions = "exact" }
+  }
+}
+```
+
 ### File discovery
 
 The `mise` manager reads strings, arrays and version tables. In addition to

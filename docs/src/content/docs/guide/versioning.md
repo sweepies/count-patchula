@@ -60,6 +60,7 @@ Exact specifiers such as `==2.28` take the full target version.
 | Maven, NuGet | a single interval takes the target as its inclusive upper bound, `[1.0,2.0)` to `[1.0,3.1]`; several intervals are not rewritten |
 | Bundler | as `preserve`: `,` only means "and", so a requirement cannot be extended |
 | Docker, Go, mise tools and single-version toolchain pins | as `preserve`: a declaration is one version, so every policy writes the target |
+| mise tools at a [partial version or `latest`](/guide/mise/#partial-versions-and-latest) | as `preserve`: the declaration stays while it allows the target, and otherwise takes it at the same precision |
 | Ranged toolchain constraints (`engines.node`, Terraform `required_version`) | `preserve` leaves them alone, since widening a supported runtime range needs compatibility evidence the Count does not have |
 
 ### The default depends on the ecosystem
@@ -86,6 +87,12 @@ or `.terraform-version` pins the installed version and is updated like any
 other pin, and a partial version updates to an exact pin: `.nvmrc` holding
 `20` is written as an exact version such as `20.19.0`.
 
+A mise tool declared as `latest`, `lts` or a partial version such as `3.0`
+defaults to `preserve`, because `mise.lock` can record its version. See
+[partial versions and `latest`](/guide/mise/#partial-versions-and-latest). mise
+records no lock entry for `.tool-versions`, so a partial version there updates
+to an exact pin.
+
 Under `preserve` a release the declaration already allows does not edit the
 manifest. When the manifest has a committed lockfile, the update moves that
 lock to the new version and nothing else, so `tokio = "1"` locked at 1.39.0
@@ -97,6 +104,7 @@ still gets 1.40.0:
 | `uv.lock` | `uv lock --upgrade-package tokio==1.40.0` |
 | `Gemfile.lock` | Bundler cannot be told a version, so the requirement is pinned for one `bundle lock --update` and restored for a second `bundle lock` |
 | `composer.lock` | `composer update <package> --with <package>:1.40.0` |
+| `mise.lock` | The tool's entry is set to the new version, and `mise lock <tool>` fills in the rest |
 
 The PR, branch and commit read like any other update (`update tokio to 1.40.0`),
 and the [release-age wait](/guide/lookup-policy/#the-release-age-wait),

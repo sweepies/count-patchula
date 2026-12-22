@@ -1,5 +1,5 @@
 use crate::*;
-use patchula_mise::{keys, paths, resolve, tasks};
+use patchula_mise::{keys, paths, request, resolve, tasks};
 use std::collections::BTreeSet;
 use toml_edit::{Document, Value};
 
@@ -117,18 +117,84 @@ impl resolve::Tree for ProbeTree<'_> {
     }
 }
 
+/// The `mise.lock` in `file`'s folder.
+fn beside(file: &str) -> String {
+    let name = paths::LockName::BASE;
+    file.rsplit_once('/')
+        .map_or_else(|| name.to_owned(), |(dir, _)| format!("{dir}/{name}"))
+}
+
+/// The lockfile that records `dep`, when it is a mise tool a lockfile
+/// records: the one mise writes its configuration's tools to
+/// (`mise_lockfile_of`), such as `mise.lock` beside it or `mise.ci.lock` for
+/// `mise.ci.toml`, a task file's being that of the configuration that
+/// includes it. A tool list the repository gives the manager is recorded by
+/// the `mise.lock` beside it. mise folds no `.tool-versions` into a
+/// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
+/// have none.
+pub fn locks(dep: &Dependency) -> BTreeSet<String> {
+    if dep.manager != Manager::Mise || crate::unlocked(dep) {
+        return BTreeSet::new();
+    }
+    if !dep.lockfiles.is_empty() {
+        return dep.lockfiles.iter().cloned().collect();
+    }
+    [patchula_mise::paths::lockfile_of(&dep.file).unwrap_or_else(|| beside(&dep.file))]
+        .into_iter()
+        .collect()
+}
+
+/// Whether `dep` leaves its release to mise, in a file whose tools a
+/// lockfile can record.
+fn requested(dep: &Dependency) -> bool {
+    request::loose(&dep.current) && !crate::unlocked(dep)
+}
+
+/// Each tool a mise lockfile records, by its key, with its entries.
+type Recorded = BTreeMap<String, Vec<LockedEntry>>;
+struct LockedEntry {
+    version: String,
+    /// The requests it answers; `None` in a format that records none.
+    requests: Option<Vec<String>>,
+}
+
+/// The tools the lockfile `text` records; none when it does not parse.
+fn recorded(text: &str) -> Recorded {
+    let Ok(doc) = Document::parse(text) else {
+        return Recorded::new();
+    };
+    let entry = |table: &toml_edit::Table| {
+        Some(LockedEntry {
+            version: table.get("version")?.as_str()?.to_owned(),
+            requests: table.get("specifiers").and_then(|v| v.as_array()).map(|v| {
+                v.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            }),
+        })
+    };
+    doc.get("tools")
+        .and_then(|tools| tools.as_table_like())
+        .into_iter()
+        .flat_map(|tools| tools.iter())
+        .map(|(key, entries)| {
+            let entries = entries
+                .as_array_of_tables()
+                .into_iter()
+                .flatten()
+                .filter_map(entry)
+                .collect();
+            (key.to_owned(), entries)
+        })
+        .collect()
+}
+
 /// `locks` as a dependency records them: empty when the dependency's own
 /// file already implies the only one.
 fn recorded_lockfiles(file: &str, locks: BTreeSet<String>) -> Vec<String> {
-    let own = patchula_mise::paths::lockfile_of(file).or_else(|| {
-        let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-        Some(if dir.is_empty() {
-            "mise.lock".to_owned()
-        } else {
-            format!("{dir}/mise.lock")
-        })
-    });
-    if locks.len() == 1 && own.as_deref() == locks.iter().next().map(String::as_str) {
+    let own = patchula_mise::paths::lockfile_of(file).unwrap_or_else(|| beside(file));
+    if locks.len() == 1 && locks.contains(&own) {
         Vec::new()
     } else {
         locks.into_iter().collect()
@@ -634,6 +700,9 @@ impl Reader<'_, '_, '_> {
         };
         if let Some(reason) = redirected(&dep, &key, &contexts, around).or(refusal) {
             dep.registry = origins::Named::Unusable(reason).registry();
+        }
+        if requested(&dep) {
+            dep.resolved = around.locked_version(&dep, &key);
         }
         self.out.push(dep);
     }
@@ -1146,6 +1215,8 @@ pub(crate) struct Around<'f> {
     /// Each mise configuration and each file one includes, parsed when
     /// first asked for.
     configs: BTreeMap<&'f str, std::cell::OnceCell<Option<Document<&'f str>>>>,
+    /// Each mise lockfile, parsed when first asked for.
+    locks: BTreeMap<&'f str, std::cell::OnceCell<Recorded>>,
     layout: resolve::Layout,
     config_paths: Vec<&'f str>,
     templates: resolve::Templates,
@@ -1163,6 +1234,11 @@ impl<'f> Around<'f> {
             files,
             feeds,
             configs: BTreeMap::new(),
+            locks: files
+                .keys()
+                .filter(|path| paths::lockfile(path))
+                .map(|path| (path.as_str(), std::cell::OnceCell::new()))
+                .collect(),
             config_paths: files
                 .keys()
                 .map(String::as_str)
@@ -1184,6 +1260,43 @@ impl<'f> Around<'f> {
             .map(|path| (path, std::cell::OnceCell::new()))
             .collect();
         around
+    }
+    /// The version the committed lockfiles record for `dep`'s loose request,
+    /// the lowest when they disagree, so an update moves each of them.
+    /// `None` when none records one the Count can order.
+    fn locked_version(&self, dep: &Dependency, key: &str) -> Option<String> {
+        let scheme = patchula_versioning::Ecosystem::Loose;
+        let mut versions = BTreeSet::new();
+        for path in locks(dep) {
+            let Some(cell) = self.locks.get(path.as_str()) else {
+                continue;
+            };
+            let recorded = cell.get_or_init(|| {
+                self.files
+                    .get(&path)
+                    .and_then(|text| text.read().ok())
+                    .map(self::recorded)
+                    .unwrap_or_default()
+            });
+            let entries = recorded.get(key).map(Vec::as_slice).unwrap_or_default();
+            versions.extend(
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        request::allows(&dep.current, &entry.version)
+                            && entry
+                                .requests
+                                .as_ref()
+                                .is_none_or(|requests| requests.contains(&dep.current))
+                    })
+                    .map(|entry| entry.version.clone()),
+            );
+        }
+        versions
+            .into_iter()
+            .filter_map(|version| Some((scheme.parse(&version).ok()?, version)))
+            .min_by(|(a, _), (b, _)| scheme.order(a, b))
+            .map(|(_, version)| version)
     }
     /// The files `config` includes that the Count follows, in the order
     /// written. A `.miserc.toml` includes nothing.
@@ -1456,16 +1569,27 @@ pub(crate) static DESCRIPTOR: Descriptor = Descriptor;
 pub(crate) struct Descriptor;
 
 impl crate::Ecosystem for Descriptor {
-    fn proposing(&self, _dep: &Dependency) -> Proposing {
+    fn proposing(&self, dep: &Dependency) -> Proposing {
+        let requested = requested(dep);
         Proposing {
             selector_resolved: true,
+            written: if requested {
+                Written::Request
+            } else {
+                Written::Range
+            },
+            lock: Lock {
+                keeps_ranges: requested,
+                movable: requested,
+                ..Proposing::BASE.lock
+            },
             ..Proposing::BASE
         }
     }
-    /// Every file mise reads tools from by its name (`tools_file`), and
-    /// the files in its default task directories.
+    /// Every file mise reads tools from by its name (`tools_file`), the
+    /// lockfiles beside them, and the files in its default task directories.
     fn selected(&self, _config: &Config, path: &str) -> bool {
-        paths::tools_file(path) || paths::in_task_directory(path)
+        paths::tools_file(path) || paths::lockfile(path) || paths::in_task_directory(path)
     }
     /// The task files the configurations read so far include from outside
     /// the default task directories, which the default selection does not
@@ -1558,6 +1682,10 @@ impl crate::Ecosystem for Descriptor {
         Ok(Prepared {
             also: Some(Box::new(move |path: &str| included.contains(path))),
             extract: Some(Box::new(move |path, text, out| {
+                // Read for the versions it records (`locked_version`).
+                if paths::lockfile(path) {
+                    return Ok(());
+                }
                 let role = match (fragments.get(path), task_files.get(path)) {
                     (Some(shadowed), _) => Role::Fragment(shadowed),
                     (None, Some(_)) => Role::TaskFile,

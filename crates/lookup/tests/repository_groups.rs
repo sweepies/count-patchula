@@ -433,7 +433,12 @@ fn pins_never_group() {
     latest.current = "latest".into();
     latest.resolved = None;
     let deps = [latest.clone(), hk_package()];
-    let eval = evaluator(&config(), &deps);
+    let mut pinned = config();
+    pinned.rules.push(rule(
+        serde_json::json!({"managers": ["mise"]}),
+        serde_json::json!({"versions": "exact"}),
+    ));
+    let eval = evaluator(&pinned, &deps);
     let mut versions = catalog(&["2.10.0", "2.11.0"]);
     versions.dist_tags.insert("latest".into(), "2.11.0".into());
     let pins = eval.propose(&latest, &versions).unwrap();

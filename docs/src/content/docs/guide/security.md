@@ -19,7 +19,7 @@ exact version. The table shows where he finds that version.
 | PyPI | packages, at the lockfile version or an `==` pin |
 | Maven, NuGet, RubyGems, Packagist | packages with an exact or locked version |
 | GitHub Actions | actions pinned to a full version, such as `@v4.2.2` or a SHA with a `# v4.2.2` comment |
-| mise | Go, and [tools from a package registry](#mise-tools), at a full declared version such as `3.0.0` |
+| mise | Go, and [tools from a package registry](#mise-tools), at the `mise.lock` version or a full declared version such as `3.0.0` |
 
 The lower bound of a range can differ from the installed version.
 Without a lockfile, a range alone gives no advisory result. Floating action
@@ -45,7 +45,8 @@ itself is checked as Go's standard library.
 These tools have no advisory result:
 
 - tools with none of those backends, such as `node` or `github:org/tool`;
-- `latest`, or a partial version such as `3` or `3.0`, even with a `mise.lock`;
+- `latest`, or a partial version such as `3` or `3.0`, unless `mise.lock`
+  [records its version](/guide/mise/#partial-versions-and-latest);
 - a tool with an option that can change which versions mise lists;
 - a tool the [project's settings](/guide/mise/#package-backends-and-the-projects-settings)
   could install from another registry. OSV never receives its name;

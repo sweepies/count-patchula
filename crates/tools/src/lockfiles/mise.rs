@@ -309,6 +309,119 @@ fn without_unrequested(
     Ok(out)
 }
 
+/// `text`, the committed entries mise relocks, with `key`'s entry for
+/// `current` moved to `target`, or one added when none answers it, for a job
+/// whose declaration leaves the release to mise (`3.0`, `latest`). `current`
+/// is the version locked, or the declaration's old request when none is. mise keeps a release its lockfile
+/// records for a request, and fills in the rest of an entry that names only
+/// that. `mise lock tool@version` would instead record the version as the
+/// request, which the declaration then no longer finds. `requests` are the
+/// ones the tool's declarations make now.
+fn retarget(
+    text: &str,
+    key: &str,
+    current: &str,
+    target: &str,
+    requests: &BTreeSet<String>,
+) -> Result<String, String> {
+    let lock = parsed(text)?;
+    let entries = lock["tools"][key]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let answered = |entry: &Value| -> BTreeSet<String> {
+        entry["specifiers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    // Another lockfile can record another release for the same request. A
+    // release line names its entry better than `latest`, which allows any.
+    let answers = |entry: &Value, lines: bool| {
+        answered(entry).iter().any(|request| {
+            patchula_mise::request::allows(request, current)
+                && (!lines || request.starts_with(|c: char| c == 'v' || c.is_ascii_digit()))
+        })
+    };
+    let index = entries
+        .iter()
+        .position(|entry| entry["version"].as_str() == Some(current))
+        .or_else(|| entries.iter().position(|entry| answers(entry, true)))
+        .or_else(|| entries.iter().position(|entry| answers(entry, false)));
+    let elsewhere: BTreeSet<String> = entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != index)
+        .flat_map(|(_, entry)| answered(entry))
+        .collect();
+    let (moved, left): (BTreeSet<&String>, BTreeSet<&String>) = requests
+        .iter()
+        .filter(|request| !elsewhere.contains(*request))
+        .partition(|request| patchula_mise::request::allows(request, target));
+    let moved: toml_edit::Array = moved.into_iter().collect();
+    let Some(index) = index else {
+        let mut entry = toml_edit::Table::new();
+        entry["version"] = toml_edit::value(target);
+        entry["specifiers"] = toml_edit::value(moved);
+        let mut entries = toml_edit::ArrayOfTables::new();
+        entries.push(entry);
+        let mut tools = toml_edit::Table::new();
+        tools.set_implicit(true);
+        tools.insert(key, toml_edit::Item::ArrayOfTables(entries));
+        let mut added = toml_edit::DocumentMut::new();
+        added.insert("tools", toml_edit::Item::Table(tools));
+        return Ok(format!("{}\n\n{added}", text.trim_end()));
+    };
+    let old = answered(&entries[index]);
+    if let Some(request) = left.into_iter().find(|request| old.contains(*request)) {
+        return Err(format!(
+            "mise.lock records one entry of {key} for the request {request} too, which does not allow {target}"
+        ));
+    }
+    let (preamble, sections) = sections(text)?;
+    let mut out = String::from(preamble);
+    let mut entry = String::new();
+    let mut seen = 0;
+    let mut inside = false;
+    let mut at = None;
+    for section in &sections {
+        if section.text.starts_with("[[") || section.tool.as_deref() != Some(key) {
+            inside = false;
+        }
+        if section.tool.as_deref() == Some(key) && section.text.starts_with("[[") {
+            inside = seen == index;
+            seen += 1;
+            if inside {
+                at = Some(out.len());
+            }
+        }
+        if inside {
+            entry.push_str(section.text);
+        } else {
+            out.push_str(section.text);
+        }
+    }
+    let at = at.ok_or("mise.lock: an entry is not where it was read")?;
+    let mut doc = entry
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("invalid mise.lock: {e}"))?;
+    let table = doc["tools"][key]
+        .as_array_of_tables_mut()
+        .and_then(|entries| entries.get_mut(0))
+        .ok_or("mise.lock: an entry is not a table")?;
+    // What is left describes the old release.
+    table.retain(|field, _| matches!(field, "version" | "backend" | "options" | "specifiers"));
+    table["version"] = toml_edit::value(target);
+    if table.contains_key("specifiers") {
+        table["specifiers"] = toml_edit::value(moved);
+    }
+    out.insert_str(at, &format!("{}\n", doc.to_string().trim_end()));
+    Ok(out)
+}
+
 /// The committed lockfile with each `take` tool's sections replaced by the
 /// generated lockfile's and the `package-pins` rows of `unpin` removed, every
 /// other byte kept. A taken tool the committed lock lacks is inserted before
@@ -1026,7 +1139,31 @@ impl Runner {
         let committed = only(original, &selected)?;
         let reduced = parsed(&committed)?;
         entries_admitted(&lock_path, &reduced["tools"])?;
-        write(&scratch, &lock_path, &committed)?;
+        // A declaration that names no exact version leaves the release to
+        // mise, so the lockfile it reads names the one the job moves to.
+        let mut asked = committed;
+        for job in jobs.iter().filter(|_| !maintenance) {
+            let (Some(package), Some(current), Some(target)) =
+                (job.package(), job.current(), job.target())
+            else {
+                continue;
+            };
+            let key = patchula_mise::lock_key(package);
+            let exact = |request: &String| {
+                !patchula_mise::request::loose(request)
+                    && request.trim_start_matches('v') == target.trim_start_matches('v')
+            };
+            let loose = requests.get(&key).is_some_and(|requests| {
+                !requests.iter().any(exact)
+                    && requests
+                        .iter()
+                        .any(|request| patchula_mise::request::allows(request, target))
+            });
+            if loose {
+                asked = retarget(&asked, &key, current, target, &requests[&key])?;
+            }
+        }
+        write(&scratch, &lock_path, &asked)?;
         // The sidecars of the tools still selected, which maintenance may
         // have narrowed.
         let mut selected_dirs = BTreeSet::new();
@@ -1442,5 +1579,107 @@ mod tests {
         assert!(versions("{ version = [1] }").is_none());
         assert!(versions("{ version = 1 }").is_none());
         assert!(versions("{ os = 'linux' }").is_none());
+    }
+
+    const NODE_LOCK: &str = r#"lockfile_version = 5
+
+[[tools.bun]]
+version = "1.4.3"
+backend = "core:bun"
+specifiers = ["1.4.3"]
+
+[[tools.node]]
+version = "20.10.0"
+backend = "core:node"
+specifiers = ["20"]
+
+[tools.node."platforms.linux-x64"]
+checksum = "sha256:20"
+
+[[tools.node]]
+version = "22.1.0"
+backend = "core:node"
+specifiers = ["22"]
+
+[tools.node."platforms.linux-x64"]
+checksum = "sha256:22"
+"#;
+
+    fn requests(requests: &[&str]) -> BTreeSet<String> {
+        requests.iter().map(|r| (*r).to_owned()).collect()
+    }
+
+    /// The moved entry keeps its request and nothing of the old release;
+    /// every other entry stays as committed.
+    #[test]
+    fn a_loose_requests_entry_moves_to_the_release_chosen() {
+        let moved = retarget(
+            NODE_LOCK,
+            "node",
+            "22.1.0",
+            "22.5.0",
+            &requests(&["20", "22"]),
+        )
+        .unwrap();
+        let before = parsed(NODE_LOCK).unwrap();
+        let after = parsed(&moved).unwrap();
+        assert_eq!(after["tools"]["bun"], before["tools"]["bun"]);
+        assert_eq!(after["tools"]["node"][0], before["tools"]["node"][0]);
+        assert_eq!(
+            after["tools"]["node"][1],
+            json!({"version": "22.5.0", "backend": "core:node", "specifiers": ["22"]})
+        );
+        assert_eq!(after["tools"]["node"].as_array().unwrap().len(), 2);
+    }
+
+    /// A release outside the old request is recorded for the new one the
+    /// edited declaration makes.
+    #[test]
+    fn a_rewritten_loose_request_takes_the_entry() {
+        let moved = retarget(
+            NODE_LOCK,
+            "node",
+            "22.1.0",
+            "24.2.0",
+            &requests(&["20", "24"]),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed(&moved).unwrap()["tools"]["node"][1],
+            json!({"version": "24.2.0", "backend": "core:node", "specifiers": ["24"]})
+        );
+    }
+
+    #[test]
+    fn an_entry_another_request_holds_does_not_move() {
+        let lock = NODE_LOCK.replace("[\"22\"]", "[\"22\", \"22.1\"]");
+        let error = retarget(
+            &lock,
+            "node",
+            "22.1.0",
+            "22.5.0",
+            &requests(&["20", "22", "22.1"]),
+        )
+        .unwrap_err();
+        assert!(error.contains("22.1 too"), "{error}");
+    }
+
+    /// A lockfile that records another release for the request moves too, and
+    /// one that records none gains an entry.
+    #[test]
+    fn a_request_locked_elsewhere_or_nowhere_takes_the_release() {
+        let node = requests(&["20", "22"]);
+        let moved = retarget(NODE_LOCK, "node", "22.0.0", "22.5.0", &node).unwrap();
+        assert_eq!(
+            parsed(&moved).unwrap()["tools"]["node"][1]["version"],
+            "22.5.0"
+        );
+        let added = retarget(NODE_LOCK, "jq", "1.7", "1.8.2", &requests(&["1.8"])).unwrap();
+        assert!(added.starts_with(NODE_LOCK.trim_end()));
+        assert_eq!(
+            parsed(&added).unwrap()["tools"]["jq"],
+            json!([{"version": "1.8.2", "specifiers": ["1.8"]}])
+        );
+        retarget("", "jq", "1.7", "1.8.2", &requests(&["1.8"])).unwrap();
     }
 }

@@ -40,7 +40,7 @@ pub enum Ecosystem {
     Pkl,
 }
 
-pub use patchula_manager::roles::ACTIONS_LOCK;
+pub use patchula_manager::{mise_locks, roles::ACTIONS_LOCK};
 mod base;
 pub use base::BaseFile;
 
@@ -242,27 +242,6 @@ pub fn nearest_dir<'a>(paths: &'a impl Paths, directory: &str, names: &[&str]) -
 /// mise's lockfile name for a directory's base configurations.
 const MISE_LOCK: &str = patchula_mise::paths::LockName::BASE;
 
-/// The lockfile that records `dep`, when it is a mise tool a lockfile
-/// records: the one mise writes its configuration's tools to
-/// (`mise_lockfile_of`), such as `mise.lock` beside it or `mise.ci.lock` for
-/// `mise.ci.toml`, a task file's being that of the configuration that
-/// includes it. A tool list the repository gives the manager is recorded by
-/// the `mise.lock` beside it. mise folds no `.tool-versions` into a
-/// lockfile (`get_tools_to_lock` in mise's `src/cli/lock.rs`), so its tools
-/// have none.
-pub fn mise_locks(dep: &Dependency) -> BTreeSet<String> {
-    if dep.manager != Manager::Mise || unlocked(dep) {
-        return BTreeSet::new();
-    }
-    if !dep.lockfiles.is_empty() {
-        return dep.lockfiles.iter().cloned().collect();
-    }
-    [patchula_mise::paths::lockfile_of(&dep.file)
-        .unwrap_or_else(|| join(directory(&dep.file), MISE_LOCK))]
-    .into_iter()
-    .collect()
-}
-
 /// Why a `Pipfile.lock` beside a project holds its updates. `pipenv lock`
 /// builds every path, editable and VCS dependency, the project itself
 /// included, to read its metadata, and a package with only a source
@@ -287,15 +266,17 @@ pub fn job(
         .into_iter()
         .filter(|lock| paths.contains(lock))
     {
+        let locked = dep.proposing().lock.locked(dep.resolved.as_deref());
         let mut job = Job::new(
             Ecosystem::Mise,
             directory(&lock),
             Scope::Package {
                 package: dep.name.clone(),
-                current: Some(dep.current.clone()),
+                current: Some(locked.unwrap_or(&dep.current).to_owned()),
                 target: update.new_version.clone().or(update.new_value.clone()),
             },
         );
+        job.exact_version = locked.is_some() && update.new_value.is_none();
         job.lockfile = Some(leaf(&lock))
             .filter(|name| *name != MISE_LOCK)
             .map(str::to_owned);
@@ -307,20 +288,12 @@ pub fn job(
     Ok(out)
 }
 
-/// Whether `dep` is declared in a file that pins a runtime or tool, which
-/// no lockfile records.
-fn unlocked(dep: &Dependency) -> bool {
-    roles::files(dep.manager)
-        .unlocked
-        .contains(&leaf(&dep.file))
-}
-
 fn single_job(
     dep: &Dependency,
     update: &Update,
     paths: &BTreeSet<String>,
 ) -> Result<Option<Job>, String> {
-    if unlocked(dep) {
+    if patchula_manager::unlocked(dep) {
         return Ok(None);
     }
     let root = match dep.manager {

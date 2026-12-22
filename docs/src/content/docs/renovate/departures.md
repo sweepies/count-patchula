@@ -155,6 +155,12 @@ Rules and branch names use the tool's name: `jq`, not `jqlang/jq`, and `patchula
 
 As a GitHub App, the Count hands mise a read-only token scoped to the repository being read, not the installation's token. A tool released from another private repository the App can read, such as `github:your-org/internal-cli`, is not found from a different repository, where Renovate's installation token would list it.
 
+### mise releases outside a partial version {#mise-partial-versions}
+
+- **Renovate:** Updates a tool declared as `3.0` only within 3.0, by moving `mise.lock`
+- **The Count:** Moves the lockfile within 3.0 too, and also proposes later releases by changing `3.0` to `3.1`
+- **Why:** A partial version would otherwise go stale with nothing on the dashboard to say so. See [partial versions and `latest`](/guide/mise/#partial-versions-and-latest)
+
 ### mise tools sent to another registry fail {#mise-redirected-tools}
 
 - **Renovate:** Looks a mise tool up through its backend's datasource, which reads no mise `[env]` or `[settings]`
