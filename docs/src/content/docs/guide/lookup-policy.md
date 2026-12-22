@@ -58,7 +58,8 @@ becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
   the wait off.
 - A release whose date the Count could not read, because the request for it
   failed or the registry has not described it yet, waits until a later
-  lookup reads one; the report lists it as a notice. Go, Maven and NuGet
+  lookup reads one; the report lists it as a notice. This includes a security
+  fix under a wait set in `security.apply`. Go, Maven and NuGet
   date releases one by one, not just the newest, so a new patch release on
   an older line waits like any other.
 - [Reference data](/guide/configuration/#reference-data), such as CA root

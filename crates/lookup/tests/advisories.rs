@@ -1044,6 +1044,57 @@ fn a_transitive_fix_falls_back_to_a_release_past_the_wait() {
     assert_eq!(held.held_back[0].version, "4.18.0");
 }
 
+/// A fix whose date is unknown waits instead of counting as undated: its
+/// date could not be read, or the catalog does not list it yet.
+#[test]
+fn a_transitive_fix_with_an_unread_date_does_not_skip_the_wait() {
+    let mut config =
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
+    let (dep, found) = partly_fixed_by_a_patch();
+    let q = advisory_query(&dep).unwrap();
+    let now = chrono::Utc::now();
+    let dated = |v: &str, ago: i64| patchula_datasource::Version {
+        published_at: patchula_datasource::Published::from_datetime(
+            now - chrono::Duration::hours(ago),
+        ),
+        ..patchula_datasource::Version::new(v.into())
+    };
+    let unread = patchula_datasource::Version::new("4.17.21".into()).dated(Some("not a date"));
+    let catalog = |versions| patchula_datasource::Catalog {
+        versions,
+        ..Default::default()
+    };
+    let unreadable = catalog(vec![unread, dated("4.18.0", 24)]);
+    let unlisted = catalog(vec![dated("4.17.20", 4000), dated("4.18.0", 24)]);
+    config.security.apply.wait_hours = Some(48);
+    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    for catalog in [&unreadable, &unlisted] {
+        let evaluation = eval
+            .transitive_fix(&dep, (&q, &found), Some(catalog), now)
+            .unwrap();
+        assert_eq!(evaluation.updates, []);
+        assert_eq!(evaluation.held_back[0].version, "4.18.0");
+        assert_eq!(evaluation.not_proposed.len(), 1);
+        assert_eq!(evaluation.not_proposed[0].version, "4.17.21");
+    }
+    // No catalog dates anything.
+    let evaluation = eval.transitive_fix(&dep, (&q, &found), None, now).unwrap();
+    assert_eq!(evaluation.updates, []);
+    // With no wait to skip, an unknown date holds nothing.
+    config.security.apply.wait_hours = Some(0);
+    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    let only = std::slice::from_ref(&found[0]);
+    for catalog in [Some(&unreadable), Some(&unlisted), None] {
+        assert!(
+            eval.transitive_fix(&dep, (&q, only), catalog, now)
+                .unwrap()
+                .updates
+                .len()
+                == 1
+        );
+    }
+}
+
 #[test]
 fn a_transitive_fix_inside_a_committed_cooldown_still_waits_for_security_apply() {
     let mut config =

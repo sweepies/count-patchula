@@ -844,6 +844,7 @@ impl Evaluator {
         });
         // The best fix the wait holds, reported only when no other is ready.
         let mut held = None;
+        let mut not_proposed = Vec::new();
         for (_, target, release, kind, effective, fixes) in candidates {
             if release.is_some_and(|version| version.pending) {
                 return Err(EvaluationError::NeedsDates([target].into()));
@@ -853,6 +854,13 @@ impl Evaluator {
             // does to its own, so the proposal and Cargo's `deny` agree
             // instead of the branch failing each run until the fix ages.
             let wait = effective.policy.wait_hours;
+            // A date the lookup could not read, or a release an advisory
+            // names before the catalog lists it, is unknown rather than
+            // absent: it waits as a direct target does.
+            if wait > 0 && release.is_none_or(|version| version.unchecked) {
+                not_proposed.push(unread_date(target));
+                continue;
+            }
             if wait > 0
                 && let Some(published) = published_at
             {
@@ -881,11 +889,13 @@ impl Evaluator {
             update.cooldown = inside_cooldown(dep, published_at, now);
             return Ok(Evaluation {
                 updates: vec![update],
+                not_proposed,
                 ..Default::default()
             });
         }
         Ok(Evaluation {
             held_back: held.into_iter().collect(),
+            not_proposed,
             ..Default::default()
         })
     }
@@ -1197,6 +1207,13 @@ fn summarize(mut releases: Vec<HeldBack>, scheme: Ecosystem) -> Vec<HeldBack> {
         }
     }
     groups.into_values().collect()
+}
+/// A release the wait holds because its date could not be read.
+fn unread_date(version: String) -> NotProposed {
+    NotProposed {
+        version,
+        reason: "the registry did not answer for its release date, so it waits until a later lookup reads one".into(),
+    }
 }
 /// A yanked or deprecated release `lookup_evidence` reports, as `value`.
 fn rejected_version(version: &Version, value: &str) -> patchula_report::RejectedVersion {

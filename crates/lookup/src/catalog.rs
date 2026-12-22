@@ -1070,10 +1070,7 @@ impl<'a> Scan<'a> {
             unread
                 .into_iter()
                 .filter(|(version, kind)| !superseded(scheme, &result, version, *kind))
-                .map(|(version, _)| NotProposed {
-                    version,
-                    reason: "the registry did not answer for its release date, so it waits until a later lookup reads one".into(),
-                }),
+                .map(|(version, _)| crate::unread_date(version)),
         );
         not_proposed.sort();
         not_proposed.dedup();
