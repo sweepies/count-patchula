@@ -46,7 +46,8 @@ of its own. The report, dashboard and TUI show these packages as
 | `aube-lock.yaml` | Report the vulnerability and available fix. The lock lacks the ranges needed to verify the move. |
 
 For [lockfile-only fixes](/guide/lockfiles/#lockfile-only-packages) the
-Count chooses the lowest non-breaking version that fixes the most advisories.
+Count chooses the lowest non-breaking version that fixes the most advisories,
+skipping releases the registry marks yanked or deprecated.
 If a dependent's range excludes it or only a breaking release fixes the
 issue, update the dependent first. Other transitive updates arrive through
 a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).

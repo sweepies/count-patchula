@@ -771,8 +771,9 @@ impl Evaluator {
         self.effective(dep, kind)
             .map(|effective| self.secured(effective).policy.wait_hours)
     }
-    /// A lockfile-only package's one update: the lowest fixed release that
-    /// fixes the most of its advisories without a breaking change, under
+    /// A lockfile-only package's one update: the lowest release, neither
+    /// yanked nor deprecated, that fixes the most of its advisories without
+    /// a breaking change, under
     /// `security.apply`. Only locks whose tool moves one package to an exact
     /// version and re-checks its dependents' ranges propose one: Cargo's
     /// and npm's `package-lock.json`. A dated target still inside `security.apply`'s wait is
@@ -794,10 +795,32 @@ impl Evaluator {
             return Ok(Evaluation::default());
         };
         let fix_index = crate::advisories::Fixes::new(dep, query, found);
+        let released = catalog
+            .map(|catalog| catalog.versions.as_slice())
+            .unwrap_or_default();
+        let withdrawn = |v: &str| {
+            released
+                .iter()
+                .any(|r| r.version == v && (r.yanked || r.deprecated))
+        };
+        // The advisories' fixed-in versions, and the catalog's stable
+        // releases above the current one: a fixed-in release the registry
+        // withdrew gives way to the next release that fixes as much.
         let fixed = found
             .iter()
             .filter_map(|a| crate::advisories::fixed_in(a, query, scheme, &current))
             .filter_map(|v| Some((scheme.parse(&v).ok()?, v)))
+            .filter(|(_, v)| !withdrawn(v))
+            .chain(
+                released
+                    .iter()
+                    .filter(|r| !r.yanked && !r.deprecated)
+                    .filter_map(|r| {
+                        let parsed = scheme.parse(&r.version).ok()?;
+                        (!prerelease(&parsed, r)).then(|| (parsed, r.version.clone()))
+                    })
+                    .filter(|(parsed, _)| scheme.order(parsed, &current) == Ordering::Greater),
+            )
             // The lock can only move within what the dependents already allow.
             .filter(|(parsed, _)| scheme.classify(&current, parsed) != Update::Major)
             .map(|(parsed, v)| {

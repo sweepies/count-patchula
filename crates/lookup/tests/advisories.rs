@@ -487,6 +487,104 @@ fn lockfile_only_packages_get_the_lowest_compatible_fix() {
 }
 
 #[test]
+fn a_lockfile_only_fix_skips_a_withdrawn_release() {
+    let eval = patchula_lookup::Evaluator::new(
+        &patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut dep = dependency(Source::Npm, "lodash", "4.17.20", Some("4.17.20"));
+    dep.kind = DependencyKind::Transitive;
+    dep.file = "package-lock.json".into();
+    let q = advisory_query(&dep).unwrap();
+    let fixed_at = |id: &str, fixed: &str| {
+        let mut a = advisory(
+            "npm",
+            "lodash",
+            vec![vec![
+                Event::Introduced("0".into()),
+                Event::Fixed(fixed.into()),
+            ]],
+            &[],
+        );
+        a.id = id.into();
+        Arc::new(a)
+    };
+    let found = vec![
+        fixed_at("GHSA-old", "4.17.21"),
+        fixed_at("GHSA-new", "4.18.0"),
+    ];
+    let release = |version: &str, deprecated: bool, yanked: bool| patchula_datasource::Version {
+        version: version.into(),
+        published_at: None,
+        digest: None,
+        deprecated,
+        yanked,
+        prerelease: false,
+        unchecked: false,
+        pending: false,
+    };
+    let catalog = |versions| patchula_datasource::Catalog {
+        versions,
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    let target = |catalog: Option<&patchula_datasource::Catalog>| {
+        let fix = transitive_fix(&eval, &dep, &q, &found, catalog, now).unwrap();
+        (fix.new_version.unwrap(), fix.fixes)
+    };
+    let both = vec!["GHSA-new".to_owned(), "GHSA-old".to_owned()];
+    let sorted = |(v, mut fixes): (String, Vec<String>)| {
+        fixes.sort();
+        (v, fixes)
+    };
+    // npm marks 4.18.0 deprecated: the next release fixing both wins, not
+    // a prerelease between them.
+    let withdrawn = catalog(vec![
+        release("4.17.20", false, false),
+        release("4.17.21", false, false),
+        release("4.18.0", true, false),
+        release("4.18.1-rc.1", false, false),
+        release("4.18.1", false, false),
+        release("4.18.2", false, false),
+    ]);
+    assert_eq!(
+        sorted(target(Some(&withdrawn))),
+        ("4.18.1".into(), both.clone())
+    );
+    // A yanked fix gives way the same way.
+    let yanked = catalog(vec![
+        release("4.17.21", false, false),
+        release("4.18.0", false, true),
+        release("4.18.1", false, false),
+    ]);
+    assert_eq!(
+        sorted(target(Some(&yanked))),
+        ("4.18.1".into(), both.clone())
+    );
+    // With no clean release fixing both, the most it can fix still moves.
+    let stranded = catalog(vec![
+        release("4.17.21", false, false),
+        release("4.18.0", true, false),
+    ]);
+    assert_eq!(
+        sorted(target(Some(&stranded))),
+        ("4.17.21".into(), vec!["GHSA-old".to_owned()])
+    );
+    // A clean fixed-in release is still the lowest fix.
+    let clean = catalog(vec![
+        release("4.17.21", false, false),
+        release("4.18.0", false, false),
+        release("4.18.1", false, false),
+    ]);
+    assert_eq!(
+        sorted(target(Some(&clean))),
+        ("4.18.0".into(), both.clone())
+    );
+    assert_eq!(sorted(target(None)), ("4.18.0".into(), both));
+}
+
+#[test]
 fn a_package_from_its_own_registry_gets_no_public_advisories() {
     let public = dependency(Source::Npm, "@acme/core", "1.0.0", Some("1.0.0"));
     assert!(advisory_query(&public).is_some());
