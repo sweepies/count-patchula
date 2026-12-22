@@ -58,6 +58,8 @@ The Count checks the requested version in npm, aube, Bun, Cargo, uv,
 `pylock.toml`, Bundler, Composer, Terraform provider, Helm chart and Pkl
 locks. [Pkl](/ecosystems/pkl/#lockfile) allows a newer release in the same major line.
 `pnpm-lock.yaml` and `yarn.lock` have no version read-back check.
+A manifest that no lockfile covers has nothing to check, so it can share a branch
+with one that has a lockfile.
 [Isolation](/internals/tools/#isolation) explains how tools run without install scripts.
 
 ## Lockfile-only packages {#lockfile-only-packages}

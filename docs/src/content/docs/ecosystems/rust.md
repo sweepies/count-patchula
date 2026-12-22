@@ -44,4 +44,7 @@ may still require it. The Count runs `cargo update --workspace` for it, which
 locks what the edited manifests need and moves no other package, then pins the
 entry to the target with `--precise` if Cargo locked a newer release.
 
+A crate with no committed `Cargo.lock`, as many libraries leave it, gets only its
+manifest changed: the Count doesn't run Cargo or add a lockfile.
+
 See also [Cargo's cooldown](/guide/lookup-policy/#cargos-cooldown) and [lockfile-only packages](/guide/lockfiles/#lockfile-only-packages).

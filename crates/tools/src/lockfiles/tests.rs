@@ -4953,6 +4953,43 @@ fn readable_locks_must_resolve_the_requested_version() {
     );
 }
 
+/// A manifest with no lockfile shares a branch with one that has: only the
+/// second must be proven, and it still is when the run dropped its lock.
+#[test]
+fn a_manifest_no_lockfile_covers_needs_no_proof() {
+    let config = config();
+    let seed = BTreeMap::from([("locked/package-lock.json".to_string(), "{}\n".to_string())]);
+    let change = |file: &str| {
+        let mut change = npm_change("2.0.0");
+        change.file = file.into();
+        change
+    };
+    let p = Draft::from(refresh(&config, &snapshot(&seed)).unwrap().unwrap())
+        .changes(vec![
+            change("locked/package.json"),
+            change("unlocked/package.json"),
+        ])
+        .build();
+    let manifest = "{\"dependencies\":{\"fixture\":\"2.0.0\"}}\n";
+    let lock = |version: &str| {
+        format!(
+            "{{\"name\":\"t\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{{\"\":{{\"dependencies\":{{\"fixture\":\"2.0.0\"}}}},\"node_modules/fixture\":{{\"version\":\"{version}\"}}}}}}\n"
+        )
+    };
+    let mut files = BTreeMap::from([
+        ("locked/package.json".to_string(), manifest.to_string()),
+        ("unlocked/package.json".to_string(), manifest.to_string()),
+        ("locked/package-lock.json".to_string(), lock("2.0.0")),
+    ]);
+    validate_targets(&p, &config, &files).unwrap();
+    files.insert("locked/package-lock.json".into(), lock("1.0.0"));
+    let error = validate_targets(&p, &config, &files).unwrap_err();
+    assert!(error.contains("locked/package.json"), "{error}");
+    files.remove("locked/package-lock.json");
+    let error = validate_targets(&p, &config, &files).unwrap_err();
+    assert!(error.contains("locked/package.json"), "{error}");
+}
+
 /// Format v1 is any npm lock whose `lockfileVersion` is below 2.
 #[test]
 fn npm_locks_below_lockfile_version_2_are_legacy() {

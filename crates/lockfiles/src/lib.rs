@@ -455,19 +455,17 @@ fn single_job(
             }
             return Ok(None);
         }
+        // With no committed lock there is nothing to move, and Cargo would
+        // publish one it generated.
         Manager::Cargo => {
-            let lock = nearest_dir(
+            let Some(root) = nearest_dir(
                 paths,
                 directory(&dep.file),
                 roles::files(Manager::Cargo).locks.supported,
-            );
-            // A release the declaration already allows changes the lock and
-            // nothing else; with no committed lock there is nothing to change,
-            // and cargo would publish one it generated.
-            if lock.is_none() && update.new_value.is_none() {
+            ) else {
                 return Ok(None);
-            }
-            lock.unwrap_or_else(|| directory(&dep.file))
+            };
+            root
         }
         Manager::Go => directory(&dep.file),
         Manager::Pyproject => {

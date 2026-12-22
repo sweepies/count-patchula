@@ -1219,10 +1219,10 @@ fn cargo_lock(version: &str) -> String {
     )
 }
 
-/// With no Cargo.lock committed, a release the range already allows changes
-/// nothing; cargo would otherwise generate a lock and publish it.
+/// With no Cargo.lock committed, no update has a lockfile to move; cargo would
+/// otherwise generate a lock and publish it.
 #[test]
-fn a_lock_only_cargo_update_without_a_committed_lock_has_no_job() {
+fn a_cargo_update_without_a_committed_lock_has_no_job() {
     let files = BTreeMap::from([(
         "Cargo.toml".to_string(),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ntokio = \"1\"\n"
@@ -1246,27 +1246,19 @@ fn a_lock_only_cargo_update_without_a_committed_lock_has_no_job() {
         fixes: Vec::new(),
         image: None,
     };
-    assert_eq!(
-        job(&dependencies[0], &update(None), &snapshot(&files)),
-        Ok(None)
-    );
-    // A manifest edit still regenerates the lock beside it.
-    assert!(
-        job(
-            &dependencies[0],
-            &update(Some("=1.40.0")),
-            &snapshot(&files)
-        )
-        .unwrap()
-        .is_some()
-    );
     let mut with_lock = files.clone();
     with_lock.insert("Cargo.lock".into(), cargo_lock("1.39.0"));
-    assert!(
-        job(&dependencies[0], &update(None), &snapshot(&with_lock))
-            .unwrap()
-            .is_some()
-    );
+    for value in [None, Some("=1.40.0")] {
+        assert_eq!(
+            job(&dependencies[0], &update(value), &snapshot(&files)),
+            Ok(None)
+        );
+        assert!(
+            job(&dependencies[0], &update(value), &snapshot(&with_lock))
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 /// A PR records each file once, but a workflow can use the same action in
