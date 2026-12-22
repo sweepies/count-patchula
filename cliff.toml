@@ -5,6 +5,8 @@ conventional_commits = true
 filter_unconventional = true
 # Only features, fixes, performance changes and breaking changes make a release.
 commit_parsers = [
+  # #684 only adds timings to the report: it ships in a patch release.
+  { sha = "531bdbb00c6bfae7e14c997f14da9055b815efdc", skip = true },
   { message = "^(feat|fix|perf)", group = "release" },
   { message = ".*", skip = true },
 ]
