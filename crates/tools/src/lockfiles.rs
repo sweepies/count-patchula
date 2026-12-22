@@ -118,6 +118,7 @@ pub struct Runner {
     /// repository a run writes: one per core, up to four, as the tools are
     /// CPU-bound and each batch of another installation runs its own.
     runs: Arc<tokio::sync::Semaphore>,
+    steps: Arc<patchula_http::Steps>,
 }
 
 /// How the token a lockfile tool authenticates to GitHub with was
@@ -192,7 +193,14 @@ impl Runner {
             cache_gib: DEFAULT_CACHE_GIB,
             installation: "local".into(),
             runs: Arc::new(tokio::sync::Semaphore::new(lockfile_concurrency())),
+            steps: Arc::default(),
         }
+    }
+    /// Where the generations' time went: waiting for a `slot`, the
+    /// `checkout`, tool `install`s, waiting for a tool `cache` and running
+    /// the `tool`s.
+    pub fn steps(&self) -> &patchula_http::Steps {
+        &self.steps
     }
     /// Borrow tool versions from this mise data directory, usually the user's
     /// own, instead of downloading them. Local runs only: the server keeps a
@@ -281,12 +289,14 @@ impl Runner {
     async fn generate(&self, work: &Work<'_>, config: &Config) -> Result<Generated, Failure> {
         // Repositories write side by side, and their plans too: the permit
         // is the batch-wide cap on concurrent tool runs.
+        let waiting = self.steps.start("slot");
         let _run = self
             .runs
             .clone()
             .acquire_owned()
             .await
             .expect("the run semaphore is never closed");
+        drop(waiting);
         std::fs::create_dir_all(&self.cache).map_err(|e| e.to_string())?;
         self.prune_caches();
         let run = tempfile::Builder::new()
@@ -297,12 +307,14 @@ impl Runner {
         let driver = run.path().join("driver");
         std::fs::create_dir_all(&driver).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let checking_out = self.steps.start("checkout");
         let checkout::Checkout {
             baseline,
             cargo_configs,
             unread,
             linked,
         } = self.checkout(work, config, &root, &driver).await?;
+        drop(checking_out);
         let groups: BTreeSet<_> = work
             .jobs
             .iter()
@@ -633,6 +645,7 @@ impl Runner {
             return Ok(store);
         }
         drop(store);
+        let _step = self.steps.start("install");
         let _installing = tools::lock_installs(&self.mise_data, &call.tools).await?;
         if !self.installed(&call.tools) {
             let _store = tools::lock_store(&self.mise_data, true).await?;
@@ -660,7 +673,9 @@ impl Runner {
         for (key, value) in &call.env {
             spec.env.insert(key.into(), value.into());
         }
+        let waiting = self.steps.start("cache");
         let (cache_env, mut caches) = self.use_caches(&call).await?;
+        drop(waiting);
         if let Some(hold) = &mut caches {
             hold.link(&driver.join("home"))?;
         }
@@ -711,11 +726,13 @@ impl Runner {
         spec.args.extend(call.args);
         spec.secrets = call.held.secrets().to_vec();
         let context = call.bin.name().to_owned();
+        let running = self.steps.start("tool");
         let output = self
             .executor
             .run(spec)
             .await
             .map_err(|failure| Failure::Tool { context, failure })?;
+        drop(running);
         // A successful run refreshes when its tools were last used.
         let tools = call.tools;
         self.off_runtime(move |runner| runner.record_use(&tools))

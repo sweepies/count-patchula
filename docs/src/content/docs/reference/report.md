@@ -51,6 +51,20 @@ branch status and limited an image `state` to the ones in
 `registry`; version 4 added the `reason` of a notice that is not a template
 update; version 3 added an image rebuild's `image` check.
 
+## Phase timings
+
+`stats.phaseMicros` maps each phase of the batch to its time in microseconds:
+`discovery`, `extraction`, `lookup`, `policy`, `digest`, `image`, and for a run
+`write`. `total` is the whole batch. Two groups say where a run's `write` went:
+
+| Phase | Steps |
+|---|---|
+| `write.…` | `controls` (dashboard ticks and the batch PR), `restore` (unchanged PRs settled from receipts), `lifecycle` (existing PRs), `recheck` (catalogs read again before a write), `banner`, `lockfiles`, `cleanup` (obsolete branches), `branches`, `notes` (waiting for release notes), `pull-requests` and `settle` (merges and the dashboard) |
+| `lockfiles.…` | `slot` (waiting for a free job), `checkout`, `install` (tools), `cache` (waiting for a tool's cache) and `tool` (running it) |
+
+Only steps that ran are listed. Repositories and lockfile jobs run side by
+side and their times are added up, so a step can exceed `write` or `total`.
+
 ## Repositories
 
 | Field | |

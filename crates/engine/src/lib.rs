@@ -1017,6 +1017,10 @@ impl Engine {
         // identity: no positional zip, and the report is rebuilt from the
         // rows the pipeline actually wrote.
         let write = write::Write::new(self, now, dry_run, allow_lockfile_pending);
+        if let Some(runner) = &self.lockfiles {
+            // What a cancelled run left is not this run's.
+            runner.steps().take();
+        }
         // Repositories write side by side — their reads and lockfile tools
         // overlap each other's governor-paced writes — and the actions they
         // return join the report in the same sorted order they would in a
@@ -1120,6 +1124,18 @@ impl Engine {
                 .phase_micros
                 .insert("write".into(), micros(write_started));
             stats.phase_micros.insert("total".into(), micros(started));
+            let lockfiles = self.lockfiles.as_ref().map(|runner| runner.steps().take());
+            for (phase, steps) in [
+                ("write", write.steps.take()),
+                ("lockfiles", lockfiles.unwrap_or_default()),
+            ] {
+                stats
+                    .phase_micros
+                    .extend(steps.into_iter().map(|(step, time)| {
+                        let micros = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+                        (format!("{phase}.{step}"), micros)
+                    }));
+            }
         }
         report.validate()?;
         Ok(Ran {
