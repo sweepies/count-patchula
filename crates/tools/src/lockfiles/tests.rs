@@ -1998,7 +1998,8 @@ async fn real_git_checks_out_every_path_literally_in_one_run() {
 
 /// A partial clone holds no blobs: the checkout fetches the ones it needs
 /// together, and only those it lacks. Git writes a pack for each fetch,
-/// those it makes on its own during a checkout included.
+/// those it makes on its own during a checkout included, and merges them
+/// before the fetch returns once there are more than `gc.autoPackLimit`.
 #[tokio::test]
 async fn real_git_fetches_a_checkouts_missing_blobs_together() {
     let temp = tempfile::tempdir().unwrap();
@@ -2048,8 +2049,9 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
     }));
     write(&source, "unneeded.md", "unneeded").unwrap();
     let paths: Vec<_> = (0..20).map(|n| format!("{n}/package.json")).collect();
-    // Every file is new to the clone, then two are, then none.
-    for (round, changed) in [20, 2, 0].into_iter().enumerate() {
+    // Every file is new to the clone, then two are, then none; the last
+    // round's fetch leaves more packs than Git keeps.
+    for (round, changed, limit) in [(0, 20, "50"), (1, 2, "50"), (2, 0, "50"), (3, 1, "2")] {
         for path in &paths[..changed] {
             write(&source, path, &format!("{path} {round}")).unwrap();
         }
@@ -2091,6 +2093,7 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
         let oids: Vec<_> = contents.iter().map(|content| blob_sha(content)).collect();
         let tree = temp.path().join(format!("tree-{round}"));
         std::fs::create_dir_all(&tree).unwrap();
+        git(&clone, &["config", "gc.autoPackLimit", limit]).await;
         let before = packs();
         checkouts
             .checkout_paths(
@@ -2105,7 +2108,11 @@ async fn real_git_fetches_a_checkouts_missing_blobs_together() {
             )
             .await
             .unwrap();
-        assert_eq!(packs() - before, usize::from(changed > 0), "round {round}");
+        let expected = match round {
+            3 => 1,
+            _ => before + usize::from(changed > 0),
+        };
+        assert_eq!(packs(), expected, "round {round}");
         for (path, content) in paths.iter().zip(&contents) {
             assert_eq!(std::fs::read_to_string(tree.join(path)).unwrap(), *content);
         }
