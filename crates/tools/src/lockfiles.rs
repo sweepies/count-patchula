@@ -803,6 +803,14 @@ struct Invocation {
     args: Vec<String>,
 }
 
+/// Why a run's lockfile does not prove `target`, naming the file it changed.
+fn unresolved(target: &contract::Target<'_>, version: &str) -> String {
+    format!(
+        "lockfile did not resolve {} to requested version {version} for {}",
+        target.package, target.file
+    )
+}
+
 fn validate_targets(
     work: &Work<'_>,
     config: &Config,
@@ -828,11 +836,7 @@ fn validate_targets(
                             .any(|(locked, _)| same_release(locked, requested))
                     });
             if !moved {
-                return Err(format!(
-                    "lockfile did not resolve {} to requested version {}",
-                    target.package,
-                    target.version.unwrap_or("?")
-                ));
+                return Err(unresolved(target, target.version.unwrap_or("?")));
             }
             continue;
         }
@@ -850,11 +854,7 @@ fn validate_targets(
                     && !versions.contains(target.current)
             });
             if !moved {
-                return Err(format!(
-                    "lockfile did not resolve {} to requested version {}",
-                    target.package,
-                    target.version.unwrap_or("?")
-                ));
+                return Err(unresolved(target, target.version.unwrap_or("?")));
             }
             continue;
         }
@@ -885,10 +885,7 @@ fn validate_targets(
                             || requested.strip_prefix('v') == Some(version.as_str()))
                 })
             {
-                return Err(format!(
-                    "lockfile did not resolve {} to requested version {requested}",
-                    target.package
-                ));
+                return Err(unresolved(target, requested));
             }
         }
         // A project's lock must resolve the version the update asked for,
@@ -902,10 +899,7 @@ fn validate_targets(
             && let Some(requested) = target.version.or(target.value)
             && !pkl::locked(lock, target.package, requested)
         {
-            return Err(format!(
-                "lockfile did not resolve {} to requested version {requested}",
-                target.package
-            ));
+            return Err(unresolved(target, requested));
         }
         // A manifest proves its declared target only for managers whose
         // ecosystem's descriptor says `validate_targets` reads declarations
@@ -947,9 +941,17 @@ fn validate_targets(
                     .flat_map(|manager| roles::files(*manager).locks.readable.iter().copied())
                     .any(|leaf| paths.contains(&context::join(dir, leaf)))
             });
+        // A manifest no lockfile covers has no job and nothing to prove: it
+        // shares the branch with one that has.
+        let locked = ecosystem(dep.manager).is_some_and(|e| {
+            descriptor(e).proof == Proof::DeclaredAndResolved
+                && work
+                    .jobs
+                    .iter()
+                    .any(|job| job.ecosystem == e && within(directory(target.file), &job.directory))
+        });
         if !unread
-            && (ecosystem(dep.manager)
-                .is_some_and(|e| descriptor(e).proof == Proof::DeclaredAndResolved)
+            && (locked
                 || (dep.source == Source::Terraform
                     && dep.kind == patchula_words::DependencyKind::Provider))
             && let Some(version) = target.version
@@ -958,10 +960,7 @@ fn validate_targets(
                 .as_deref()
                 .is_some_and(|resolved| same_release(resolved, version))
         {
-            return Err(format!(
-                "lockfile did not resolve {} to requested version {version}",
-                target.package
-            ));
+            return Err(unresolved(target, version));
         }
     }
     Ok(())
