@@ -219,7 +219,10 @@ fn decide_receipted(
     rebase: Rebase,
 ) -> Option<Existing> {
     let message = proof.message.as_str();
-    if trailers::branch(message) != Some(plan.identity()) {
+    // A fixup's message may copy his trailers; the commit below it decides.
+    if trailers::fixup(message) == Some(plan.action().branch.as_str())
+        || trailers::branch(message) != Some(plan.identity())
+    {
         return None;
     }
     let recorded = recorded_base(message)?;

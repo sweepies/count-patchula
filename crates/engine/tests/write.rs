@@ -5797,6 +5797,76 @@ async fn a_tainted_branch_is_marked_once_and_unmarked_once_handed_back() {
     check_transcript();
 }
 
+/// Give `sha` the message of his commit `tip` with a fixup trailer for
+/// `branch` added, as `git commit -C HEAD --trailer` does: his own trailers
+/// come along and must not be read as the fixup's.
+fn mark_fixup(repo: &mut github::Repository, branch: &str, tip: &str, sha: &str) {
+    let message = repo.commits[tip]["message"].as_str().unwrap().to_owned();
+    repo.commits.get_mut(sha).unwrap()["message"] =
+        json!(format!("{message}\nPatchula-Fixup: {branch}"));
+}
+
+/// A receipt for a head with a fixup does not settle it on a moved base: when
+/// the base changed the file only the fixup changes, the branch is rebuilt.
+#[tokio::test(start_paused = true)]
+async fn a_receipted_fixup_the_moved_base_conflicts_with_is_replaced() {
+    let fake = sandbox(base_files(), None, vec![]);
+    let engine = Engine::with_transport(
+        "offline-installation",
+        Cache::open(":memory:", Default::default()).await.unwrap(),
+        4,
+        fake.clone(),
+    )
+    .unwrap()
+    .with_versions_host(false);
+    let config = checkbox_config();
+    let now = "2026-10-15T12:00:00Z".parse().unwrap();
+    let with_generated = |repo: &mut github::Repository, tree: &str, new: &str, blob: &str| {
+        let mut entries = repo.trees[tree].clone();
+        entries
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"generated.txt","sha":blob,"mode":"100644","type":"blob"}));
+        repo.trees.insert(new.into(), entries);
+    };
+    let first = checkbox_run(&engine, &config, now).await;
+    let branch = first.actions.as_ref().unwrap().branches[0].branch.clone();
+    let tip = first.actions.unwrap().branches[0].commit.clone().unwrap();
+    {
+        let mut state = fake.state();
+        let repo = state.repo_mut();
+        push_foreign(repo, &branch, &tip, "fixup");
+        mark_fixup(repo, &branch, &tip, "fixup");
+        let tree = repo.commits[&tip]["tree"]["sha"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        with_generated(repo, &tree, "fixup-tree", "by-ci");
+        repo.commits.get_mut("fixup").unwrap()["tree"]["sha"] = json!("fixup-tree");
+    }
+    let second = checkbox_run(&engine, &config, now).await;
+    assert_eq!(
+        second.actions.unwrap().branches[0].status,
+        BranchStatus::Unchanged
+    );
+    {
+        let mut state = fake.state();
+        let repo = state.repo_mut();
+        let tree = repo.commits["base"]["tree"]["sha"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        with_generated(repo, &tree, "moved-tree", "on-main");
+        repo.move_base("moved");
+        repo.commits.get_mut("moved").unwrap()["tree"]["sha"] = json!("moved-tree");
+    }
+    let third = checkbox_run(&engine, &config, now).await;
+    let action = &third.actions.as_ref().unwrap().branches[0];
+    assert_eq!(action.status, BranchStatus::Rebased, "{action:?}");
+    assert_eq!(action.previous_commit.as_deref(), Some("fixup"));
+    check_transcript();
+}
+
 /// A CI job's unsigned fixup on his branch leaves the PR his: no callout,
 /// and once a run has seen the new head the next one merges it on green.
 /// On an update no longer wanted, he closes the PR and deletes the branch.
@@ -5824,8 +5894,7 @@ async fn a_fixup_keeps_the_pr_his_to_merge_or_close() {
             let mut state = fake.state();
             let repo = state.repo_mut();
             push_foreign(repo, &branch, &tip, "fixup");
-            repo.commits.get_mut("fixup").unwrap()["message"] =
-                json!(format!("Regenerate\n\nPatchula-Fixup: {branch}"));
+            mark_fixup(repo, &branch, &tip, "fixup");
         }
         if !wanted {
             config.defaults.active = false;

@@ -262,10 +262,12 @@ pub async fn cleanup(
             continue;
         };
         match tips.get(name.as_str()) {
+            // A fixup may copy his trailers, so only the full probe reads
+            // the commit they belong to.
+            Some(tip) if tip.oid == *head && trailers::fixup(&tip.message) == Some(name) => {
+                work.push((name, head, Probe::Full, proof));
+            }
             Some(tip) if tip.oid == *head => match recorded_base(&tip.message) {
-                None if trailers::fixup(&tip.message) == Some(name) => {
-                    work.push((name, head, Probe::Full, proof));
-                }
                 // The inventory's copy of this very commit carries no
                 // recorded base: `owned`'s first step answers "not ours"
                 // with no request.
