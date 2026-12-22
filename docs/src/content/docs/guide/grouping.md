@@ -31,4 +31,4 @@ The exception comes last because a later rule replaces an earlier value. With th
 - [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) can share a group with other dependencies from the same repository. Set `group = ""` to opt out.
 - Sharing a lockfile alone does not group packages. Each proposed branch regenerates the lock it needs.
 
-New pins stay on the [pin branch](/guide/pull-requests/#branch-names). Renaming a group changes the branch identity. A [previously closed target](/guide/pull-requests/#closing-a-pr) can appear again under the new name.
+New pins never join a group; they stay on their [pin branches](/guide/pull-requests/#branch-names). Renaming a group changes the branch identity. A [previously closed target](/guide/pull-requests/#closing-a-pr) can appear again under the new name.

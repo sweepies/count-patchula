@@ -5152,15 +5152,16 @@ async fn titles_name_versions_and_branches_skip_registry_urls() {
     assert_eq!(plans[0].action().branch, "patchula/node-22.x");
 }
 
-/// Pins share one branch, but a reference data pin gets its own, so it can
-/// merge without waiting on unrelated pins.
+/// Pins share one branch, but a reference data pin and a pin that fixes an
+/// advisory get their own, so each can merge without waiting on unrelated pins.
 #[test]
-fn reference_data_pins_get_their_own_branch() {
+fn reference_data_and_security_pins_get_their_own_branch() {
     let (mut config, mut repo, ..) = setup("22.0.0", false);
     config.managers = vec![Manager::Npm];
     let files = BTreeMap::<String, String>::from([(
         "package.json".to_string(),
-        "{\"dependencies\":{\"prettier\":\"^3.3.0\",\"psl\":\"^1.9.0\"}}\n".to_string(),
+        "{\"dependencies\":{\"lodash\":\"^4.17.20\",\"prettier\":\"^3.3.0\",\"psl\":\"^1.9.0\"}}\n"
+            .to_string(),
     )]);
     let deps = Scanner::new(&config)
         .unwrap()
@@ -5192,6 +5193,8 @@ fn reference_data_pins_get_their_own_branch() {
         // psl also has a minor upgrade, which keeps its own branch.
         let targets: &[(&str, &str)] = if dep.package == "psl" {
             &[("pin", "1.9.0"), ("minor", "1.15.0")]
+        } else if dep.package == "lodash" {
+            &[("pin", "4.18.1")]
         } else {
             &[("pin", "3.9.10")]
         };
@@ -5218,7 +5221,11 @@ fn reference_data_pins_get_their_own_branch() {
                     group: None,
                     policy: None,
                     release_age: None,
-                    fixes: Vec::new(),
+                    fixes: if dep.package == "lodash" {
+                        vec!["GHSA-test".into()]
+                    } else {
+                        Vec::new()
+                    },
                     image: None,
                 })
                 .collect(),
@@ -5255,6 +5262,7 @@ fn reference_data_pins_get_their_own_branch() {
         "only prettier shares the pins branch"
     );
     assert!(branches.contains("patchula/pin-psl"), "{branches:?}");
+    assert!(branches.contains("patchula/pin-lodash"), "{branches:?}");
     assert!(
         branches.iter().any(|b| b.starts_with("patchula/psl-")),
         "{branches:?}"

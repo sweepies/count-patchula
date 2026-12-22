@@ -203,6 +203,9 @@ and uses `fix(deps):` in the commit and PR title. The prefix also applies
 to transitive fixes, image rebuilds and branches where only some occurrences
 of a package need the fix.
 
+A new pin that fixes an advisory gets [a branch of its own](/guide/pull-requests/#branch-names),
+so no other pin can hold it back.
+
 Security PRs bypass `prs.concurrent` and `prs.perHour`. The Count refreshes
 the vulnerable package's release list so a new fix can appear immediately.
 

@@ -18,6 +18,7 @@ dependency and the line it moves along:
 | a group | `patchula/eslint`, and `patchula/major-eslint` for its majors |
 | a [Pkl package's repository](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) | `patchula/jdx-hk`, and `patchula/major-jdx-hk` for its majors |
 | new pins and digests | `patchula/pin-dependencies` |
+| a pin that fixes an advisory, or pins [reference data](/guide/configuration/#reference-data) | `patchula/pin-lodash` |
 | lockfile maintenance | `patchula/lock-file-maintenance` |
 | the batch | `patchula/batch` |
 
