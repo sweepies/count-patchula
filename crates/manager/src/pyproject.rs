@@ -1,5 +1,6 @@
 //! `pyproject.toml` (PEP 621, PEP 735 groups, uv and Poetry tables) and
 //! `.python-version`. `uv.lock` and `poetry.lock` resolve direct declarations.
+use crate::pypi::settings::Locks;
 use crate::*;
 use toml_edit::{Document, Item, Value};
 
@@ -37,44 +38,11 @@ fn pep508(requirement: &str) -> Option<(&str, usize, usize)> {
     (end > start).then_some((name, start, end))
 }
 
-/// A lockfile's `[[package]]` versions by PEP 503 name: the first package
-/// of each name, and its version when that package states one.
-type LockIndex = std::collections::HashMap<String, Option<String>>;
-
-/// The index of the lockfile `text`, parsed once however many projects
-/// share it.
-fn lock_index(text: &str) -> Result<LockIndex, String> {
-    let lock = Document::parse(text).map_err(|e| toml_error(text, &e))?;
-    let mut index = LockIndex::new();
-    // uv and Poetry list `[[package]]`; a PEP 751 `pylock.toml` lists
-    // `[[packages]]`.
-    for package in ["package", "packages"]
-        .into_iter()
-        .filter_map(|key| lock.get(key).and_then(Item::as_array_of_tables))
-        .flat_map(|packages| packages.iter())
-    {
-        if let Some(name) = package.get("name").and_then(Item::as_str) {
-            index
-                .entry(patchula_words::pep503(name))
-                .or_insert_with(|| {
-                    package
-                        .get("version")
-                        .and_then(Item::as_str)
-                        .map(str::to_owned)
-                });
-        }
-    }
-    Ok(index)
-}
-
-fn resolved(lock: Option<&LockIndex>, package: &str) -> Option<String> {
-    lock?.get(package)?.clone()
-}
-
 struct Scan<'a, 'b> {
     path: &'a str,
     text: &'a Lines<'b>,
-    lock: Option<&'a LockIndex>,
+    /// The lockfile's versions by PEP 503 name.
+    lock: Option<&'a BTreeMap<String, Option<String>>>,
     out: Vec<Dependency>,
     skipped: Vec<Skipped>,
 }
@@ -83,6 +51,9 @@ struct Scan<'a, 'b> {
 const NOT_FROM_AN_INDEX: &str = "comes from git, a path, a URL or a workspace member, not a package index, so it is not looked up on PyPI";
 
 impl Scan<'_, '_> {
+    fn resolved(&self, package: &str) -> Option<String> {
+        self.lock?.get(package)?.clone()
+    }
     /// Report a package that does not come from an index, at `at`.
     fn skip(&mut self, at: usize, name: &str) {
         self.skipped.push(Skipped {
@@ -135,7 +106,7 @@ impl Scan<'_, '_> {
                 ),
                 form: EditForm::Scalar(Syntax::InnerToken),
                 name: name.into(),
-                resolved: resolved(self.lock, &package),
+                resolved: self.resolved(&package),
                 package,
                 kind,
                 current: current.into(),
@@ -194,7 +165,7 @@ impl Scan<'_, '_> {
                 ),
                 form: EditForm::Scalar(Syntax::Toml),
                 name: name.into(),
-                resolved: resolved(self.lock, &package),
+                resolved: self.resolved(&package),
                 package,
                 kind,
                 current: current.into(),
@@ -214,7 +185,7 @@ pub(super) fn extract(
     path: &str,
     text: &Lines<'_>,
     files: &Files,
-    locks: &mut BTreeMap<String, Result<LockIndex, String>>,
+    locks: &mut Locks,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<Dependency>, String> {
     if path.ends_with(".python-version") {
@@ -224,25 +195,15 @@ pub(super) fn extract(
         return Ok(Vec::new());
     }
     let doc = Document::parse(text).map_err(|e| toml_error(text, &e))?;
-    let discovery = crate::pypi::settings::discover(path, files);
+    let discovery = crate::pypi::settings::discover(path, files, locks);
     // The lockfile whose versions are the project's: its own, or its uv
     // workspace root's; a lock above belongs to another project.
-    let lock = match discovery
+    let lock = discovery
         .resolved_lock
         .as_ref()
-        .and_then(|lock| Some((lock, files.get(lock)?)))
-    {
-        Some((path, text)) => {
-            let index = locks.entry(path.clone()).or_insert_with(|| {
-                let text = text
-                    .read()
-                    .map_err(|_| "its lockfile, which the Count could not read".to_owned())?;
-                lock_index(text)
-            });
-            Some(index.as_ref().map_err(Clone::clone)?)
-        }
-        None => None,
-    };
+        .and_then(|lock| locks.get(lock))
+        .map(|lock| lock.versions.as_ref().map_err(Clone::clone))
+        .transpose()?;
     let mut scan = Scan {
         path,
         text,
@@ -358,7 +319,7 @@ fn python_version(path: &str, text: &Lines<'_>) -> Vec<Dependency> {
 
 /// A TOML parse error without the source line toml_edit quotes, which may
 /// hold an index URL's credentials.
-fn toml_error(text: &str, error: &toml_edit::TomlError) -> String {
+pub(crate) fn toml_error(text: &str, error: &toml_edit::TomlError) -> String {
     let line = error
         .span()
         .and_then(|span| text.get(..span.start))
@@ -396,7 +357,7 @@ impl crate::Ecosystem for Descriptor {
         _shared: &'a Shared<'a>,
     ) -> Result<Prepared<'a>, String> {
         // Each lockfile parsed once, for every project it resolves.
-        let mut locks = BTreeMap::new();
+        let mut locks = Locks::new();
         Ok(Prepared::each(move |path, text, skipped| {
             extract(path, text, files, &mut locks, skipped)
         }))

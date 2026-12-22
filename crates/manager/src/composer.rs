@@ -104,7 +104,7 @@ pub(super) fn extract(
                     }
                 }
             }
-            origins.locks.push(recorded);
+            origins.locks.push(recorded.into());
         }
         Some(None) => origins.uncertain.push(Named::Unusable(format!(
             "{lock_path}, which the Count cannot read"
