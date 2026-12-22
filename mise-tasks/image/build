@@ -42,11 +42,8 @@ def main [] {
   let config = open image/apko.yaml
   $config | update contents.packages { where $it !~ "@local$" } | to yaml | save $"($out)/wolfi.apko.yaml"
   open image/patchula.melange.yaml | update package.version $version | to yaml | save $"($out)/patchula.melange.yaml"
-  let mise = open crates/tools/src/lockfiles/defaults.toml | get tools.mise
   let mise_image = open image/mise.melange.yaml | get vars.image
-  if ($mise_image | parse "{repository}:{tag}@{digest}" | get --optional 0.tag) != $mise {
-    error make --unspanned {msg: $"image/mise.melange.yaml copies ($mise_image), but defaults.toml pins mise ($mise)"}
-  }
+  let mise = $mise_image | parse "{repository}:{tag}@{digest}" | first | get tag
   open image/mise.melange.yaml | update package.version $mise | to yaml | save $"($out)/mise.melange.yaml"
   with-env {SOURCE_DATE_EPOCH: (^git log -1 --format=%ct | str trim)} {
     # One melange run builds its architectures at once, and each writes a probe

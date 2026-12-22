@@ -220,12 +220,10 @@ impl Runner {
     /// Version lookups through the mise on `PATH`, with this runner's tool store and
     /// through its executor.
     pub fn mise_lookup(&self) -> Arc<patchula_mise_run::Lookup> {
-        let version = default_version("mise").expect("embedded defaults pin mise");
         Arc::new(patchula_mise_run::Lookup::new(
             self.executor.clone(),
             self.mise.clone(),
             self.mise_data.clone(),
-            version.into(),
         ))
     }
     pub fn with_credentials(mut self, credentials: Arc<dyn patchula_github::Credentials>) -> Self {

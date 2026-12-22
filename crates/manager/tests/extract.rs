@@ -6808,50 +6808,55 @@ fn a_version_input_a_custom_extractor_reads_is_not_skipped() {
     assert_eq!(skipped, ["oven-sh/setup-bun bun-version: 1.3.0"]);
 }
 
-/// The repository's own config tracks the mise release in every workflow
-/// and in the published action, all at one version, and leaves no version
-/// input of its own workflows skipped.
+/// The repository's own config tracks the mise release wherever it is pinned:
+/// the server image, the published action, and the shared action every
+/// workflow sets mise up through, all at one version.
 #[test]
 fn the_repositorys_mise_pins_are_all_tracked() {
+    const PINS: [&str; 3] = [
+        ".github/actions/mise/action.yml",
+        "action.yml",
+        "image/mise.melange.yaml",
+    ];
     let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let mut config = patchula_config::load(&root.join("patchula.pkl")).unwrap();
     config.managers = vec![Manager::GithubActions, Manager::Regex];
-    let mut entries: Vec<(String, String)> = std::fs::read_dir(root.join(".github/workflows"))
+    let mut paths: Vec<String> = std::fs::read_dir(root.join(".github/workflows"))
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "yml"))
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".yml"))
+        .map(|name| format!(".github/workflows/{name}"))
+        .collect();
+    let workflows = paths.len();
+    paths.extend(PINS.map(String::from));
+    let entries: Vec<(String, String)> = paths
+        .into_iter()
         .map(|path| {
-            (
-                format!(
-                    ".github/workflows/{}",
-                    path.file_name().unwrap().to_str().unwrap()
-                ),
-                std::fs::read_to_string(&path).unwrap(),
-            )
+            let text = std::fs::read_to_string(root.join(&path)).unwrap();
+            (path, text)
         })
         .collect();
-    entries.push((
-        "action.yml".into(),
-        std::fs::read_to_string(root.join("action.yml")).unwrap(),
-    ));
-    let users: Vec<String> = entries
-        .iter()
-        .filter(|(_, text)| text.contains("uses: jdx/mise-action@"))
-        .map(|(path, _)| path.clone())
-        .collect();
+    for (path, text) in &entries[..workflows] {
+        assert!(
+            !text.contains("uses: jdx/mise-action@"),
+            "{path}: set mise up with $/.github/actions/mise"
+        );
+    }
     let files: Files = entries
         .into_iter()
         .map(|(path, text)| (path, text.into()))
         .collect();
     let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    // A `version` input the extractor misses would be listed here.
     assert!(extraction.skipped.is_empty(), "{:?}", extraction.skipped);
     let pins: Vec<_> = extraction
         .dependencies
         .iter()
-        .filter(|d| d.name == "jdx/mise")
+        .filter(|d| d.package == "ghcr.io/jdx/mise")
         .collect();
-    let pinned: std::collections::BTreeSet<_> = pins.iter().map(|d| d.file.clone()).collect();
-    assert_eq!(pinned, users.into_iter().collect(), "{pins:?}");
+    let mut pinned: Vec<_> = pins.iter().map(|d| d.file.as_str()).collect();
+    pinned.sort_unstable();
+    assert_eq!(pinned, PINS, "{pins:?}");
     let versions: std::collections::BTreeSet<_> = pins.iter().map(|d| d.current.as_str()).collect();
     assert_eq!(versions.len(), 1, "{versions:?}");
 }

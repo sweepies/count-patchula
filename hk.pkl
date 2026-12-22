@@ -21,7 +21,7 @@ local linters = new Mapping<String, Step> {
   // hk 2.15.0's builtin runs jactionlint, which v3 renamed to arbitre with the
   // same flags and output.
   ["arbitre"] = (Builtins.jactionlint) {
-    glob = List(".github/workflows/*.y*ml", "action.yml")
+    glob = List(".github/workflows/*.y*ml", ".github/actions/*/action.yml", "action.yml")
     check { command { argv = List("arbitre", "--format", "gcc", "{{files}}") } }
     check_diff {
       command {
@@ -30,11 +30,11 @@ local linters = new Mapping<String, Step> {
     }
     fix { command { argv = List("arbitre", "--fix", "{{files}}") } }
   }
-  // The workflows' pins live in actions.lock, so .github/zizmor.yml lets their
-  // steps name tags. action.yml goes to other repositories without the
+  // The pins of the workflows, and of the actions they call through `$/`, live
+  // in actions.lock, so .github/zizmor.yml lets their steps name tags. action.yml goes to other repositories without the
   // lockfile, so it keeps zizmor's default rule: every action pinned by SHA.
   ["zizmor"] = (Builtins.zizmor) {
-    glob = List(".github/workflows/*.y*ml")
+    glob = List(".github/workflows/*.y*ml", ".github/actions/*/action.yml")
   }
   ["zizmor-action"] = (Builtins.zizmor) {
     glob = List("action.yml")

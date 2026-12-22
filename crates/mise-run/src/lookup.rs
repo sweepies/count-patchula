@@ -48,8 +48,6 @@ pub struct Lookup {
     /// The mise on `PATH`, or the plain name, whose spawn then fails.
     mise: PathBuf,
     data: PathBuf,
-    /// The mise version the Count pins, which the server image ships.
-    version: String,
     slots: tokio::sync::Semaphore,
 }
 
@@ -74,19 +72,13 @@ pub fn lookup_args(args: &[String]) -> Option<&[String]> {
 }
 
 impl Lookup {
-    pub fn new(executor: Arc<dyn Executor>, mise: PathBuf, data: PathBuf, version: String) -> Self {
+    pub fn new(executor: Arc<dyn Executor>, mise: PathBuf, data: PathBuf) -> Self {
         Self {
             executor,
             mise,
             data,
-            version,
             slots: tokio::sync::Semaphore::new(PARALLEL),
         }
-    }
-    /// The mise version the Count pins and the server image ships, under
-    /// which listings are kept.
-    pub fn version(&self) -> &str {
-        &self.version
     }
     fn spec(
         &self,

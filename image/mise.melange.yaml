@@ -1,8 +1,8 @@
 # mise for the server image, copied out of mise's own image at vars.image,
-# pinned by its index digest. Its tag must be the version
-# crates/tools/src/lockfiles/defaults.toml pins: mise run image:build checks
-# that, sets the package version, and puts each architecture's executable in
-# its source directory. The server's lookups and lockfile jobs run it.
+# pinned by its index digest. Its tag is the mise release the server ships and
+# the GitHub Actions install. mise run image:build sets the package version from
+# it and puts each architecture's executable in its source directory. The
+# server's lookups and lockfile jobs run it.
 package:
   name: mise
   version: 0.0.0

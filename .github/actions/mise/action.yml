@@ -1,0 +1,18 @@
+name: Set up mise
+description: Install the mise release the server image ships, then the tools the job enables.
+
+inputs:
+  install_args:
+    description: Arguments for `mise install`, such as the only tools to install.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: "2026.12.15" # jdx/mise
+        # Never cached: a release must build from nothing a cache restored, and
+        # CI caches mise's downloads itself, which mise checks against mise.lock.
+        cache: false
+        install_args: ${{ inputs.install_args }}

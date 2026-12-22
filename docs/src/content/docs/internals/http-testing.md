@@ -395,8 +395,8 @@ or the error it failed with. The replay keeps every command with its
 environment and working directory, so tests can assert the sandbox. A lookup
 missing from the fixture fails the test; replay never runs mise.
 
-`mise run fixtures:record-mise` runs the pinned mise through `MiseRecorder` and
-rewrites the file. It needs the network, a `mise` on `PATH` and `GH_TOKEN`,
+`mise run fixtures:record-mise` runs the mise on `PATH` through `MiseRecorder` and
+rewrites the file. It needs the network and `GH_TOKEN`,
 which mise gets as it would in production and which is never written down.
 `mise run fixtures:check` scans these files with the cassettes.
 

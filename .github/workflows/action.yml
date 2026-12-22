@@ -7,6 +7,7 @@ on:
     paths: &paths
       - "action.yml"
       - ".github/workflows/action.yml"
+      - ".github/actions/mise/**"
       - "mise-tasks/action/**"
       - "tests/action/**"
   pull_request:
@@ -21,10 +22,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  # The mise release jdx/mise-action installs, pinned so a new one arrives as
-  # a PR; patchula.pkl's extractor moves it in every workflow at once.
-  PIN_MISE: "2026.12.15"
 
 jobs:
   dry-run:
@@ -37,10 +34,7 @@ jobs:
           persist-credentials: false
       # Only the task's tools, enabled per step: the action's own mise exec
       # must not inherit the list.
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: ${{ env.PIN_MISE }}
-          cache: false
+      - uses: $/.github/actions/mise
         env:
           MISE_ENABLE_TOOLS: nu,gh
       # The action runs the latest release, which can predate this checkout's

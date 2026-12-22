@@ -56,7 +56,6 @@ fn client(replay: Option<&Arc<MiseReplay>>, cache: Cache, token: &str) -> Client
             replay.clone(),
             "mise".into(),
             "/var/lib/patchula/tools".into(),
-            "2026.12.15".into(),
         ))),
         None => client,
     }
@@ -453,7 +452,6 @@ fn installation(replay: &Arc<MiseReplay>, cache: Cache, credentials: Arc<Install
         replay.clone(),
         "mise".into(),
         "/var/lib/patchula/tools".into(),
-        "2026.12.15".into(),
     )))
 }
 fn token(replay: &MiseReplay) -> String {

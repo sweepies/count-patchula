@@ -1,4 +1,4 @@
-//! Records what the pinned `mise ls-remote --json` and `mise tool --json`
+//! Records what the `mise ls-remote --json` and `mise tool --json`
 //! print for a representative set of tools. Replay tests elsewhere read
 //! `fixtures/mise/listings.json`.
 //! Recording needs the network and a `mise` on PATH:
@@ -36,13 +36,13 @@ async fn main() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mise/listings.json");
     let cache = tempfile::tempdir().unwrap();
     let runner = Runner::new(cache.path().join("cache"), "");
-    let version = runner.mise_lookup().version().to_owned();
+    let version = patchula_testkit::mise_version();
     let recorder = Arc::new(MiseRecorder::new(
         &path,
         Arc::new(SystemExecutor),
         &version,
         &format!(
-            "Recorded from the pinned mise {version} with `mise run fixtures:record-mise`; \
+            "Recorded from mise {version} with `mise run fixtures:record-mise`; \
              each run is what `mise ls-remote --json` or `mise tool --json` printed in the Count's sandbox"
         ),
     ));

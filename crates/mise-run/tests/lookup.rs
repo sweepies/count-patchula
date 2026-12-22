@@ -15,7 +15,6 @@ fn lookup(replay: &Arc<MiseReplay>) -> Lookup {
         replay.clone(),
         "/usr/local/bin/mise".into(),
         "/var/lib/patchula/tools".into(),
-        "2026.12.15".into(),
     )
 }
 fn query<'a>(tool: &'a str, token: Option<&'a str>) -> Query<'a> {
@@ -452,7 +451,6 @@ async fn a_stuck_lookup_is_reported_and_retried_by_the_next() {
         executor.clone(),
         "mise".into(),
         "/var/lib/patchula/tools".into(),
-        "1".into(),
     );
     for attempt in 1..=2 {
         let error = lookup.ls_remote(&query("jq", None)).await.unwrap_err();

@@ -75,14 +75,15 @@ def clear-plugin-installs [...tools: string] {
 }
 
 # Run `body` with the mise the server image ships first on PATH: the tests
-# drive the mise on PATH, as the server does, so they run the version
-# defaults.toml pins, installed into the developer's store, and not whichever
+# drive the mise on PATH, as the server does, so they run the version the
+# image pins, installed into the developer's store, and not whichever
 # mise runs this task.
 # The body runs `mbx`, not `cargo`: that one is mise's command wrapper, which
 # rebuilds PATH with mise's shims first, and the shims' mise is the one that
 # runs this task.
 def with-shipped-mise [body: closure] {
-  let spec = $"aqua:jdx/mise@(open $"($LOCKFILES)/defaults.toml" | get tools.mise)"
+  let version = open image/mise.melange.yaml | get vars.image | parse "{repository}:{tag}@{digest}" | first | get tag
+  let spec = $"aqua:jdx/mise@($version)"
   ^mise --no-config install $spec
   let mise = ^mise --no-config exec $spec -- sh -c "command -v mise" | str trim
   with-env {PATH: ($env.PATH | prepend ($mise | path dirname))} { do $body }

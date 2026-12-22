@@ -150,6 +150,21 @@ impl Executor for MiseReplay {
     }
 }
 
+/// The version of the mise on `PATH`, which a recording runs.
+pub fn mise_version() -> String {
+    let mise = patchula_mise_run::on_path().expect("mise on PATH");
+    let output = std::process::Command::new(mise)
+        .arg("--version")
+        .output()
+        .expect("mise --version runs");
+    // `2026.12.15 linux-x64 (2026-12-21)`
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()
+        .expect("mise --version prints one")
+        .to_owned()
+}
+
 /// Runs the real mise and writes what each lookup printed, redacted and
 /// checked for secrets, to `path`.
 pub struct MiseRecorder {

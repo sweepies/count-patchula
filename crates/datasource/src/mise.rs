@@ -59,7 +59,6 @@ struct ListingScope {
     /// `public`, the run's credential scope, or the run's credential scope
     /// and the repository a scoped token was minted for.
     credential_scope: String,
-    mise_version: String,
     versions_host: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -204,7 +203,6 @@ impl Client {
     }
     async fn mise_scope(
         &self,
-        lookup: &Lookup,
         tool: &str,
         prefix: Option<&str>,
         access: &MiseAccess,
@@ -215,7 +213,6 @@ impl Client {
             options: options.unwrap_or_default().into(),
             prefix: prefix.unwrap_or_default().into(),
             credential_scope: self.listing_credential_scope(access).await?,
-            mise_version: lookup.version().into(),
             versions_host: self.use_versions_host,
         })
     }
@@ -235,7 +232,7 @@ impl Client {
         patchula_mise::check(tool).map_err(patchula_mise_run::Error::from)?;
         let lookup = self.mise_lookup()?;
         let access = self.tool_access(tool)?;
-        let scope = self.mise_scope(lookup, tool, prefix, &access).await?;
+        let scope = self.mise_scope(tool, prefix, &access).await?;
         let now = patchula_cache::clock::unix_ms();
         if let Some(saved) = self.fresh_state::<Listing>(&scope).await? {
             return Ok(saved);
