@@ -113,7 +113,9 @@ pub(super) fn extract(
     let Gemfile {
         mut origins, gems, ..
     } = gemfile(path, text);
-    origins.locks.extend(lock_text.map(lock_origins));
+    origins
+        .locks
+        .extend(lock_text.map(|lock| lock_origins(lock).into()));
     if unread {
         origins.uncertain.push(Named::Unusable(format!(
             "(a {lock_name} the Count could not read)"

@@ -133,8 +133,9 @@ pub(crate) struct Origins {
     /// The registries and other sources the project configures besides the
     /// public one; empty when it configures none.
     pub configured: Vec<Named>,
-    /// What each lockfile that applies records, by package.
-    pub locks: Vec<BTreeMap<String, Origin>>,
+    /// What each lockfile that applies records, by package; shared by the
+    /// projects it locks.
+    pub locks: Vec<std::sync::Arc<BTreeMap<String, Origin>>>,
     /// Settings that could move any package, recorded or not.
     pub uncertain: Vec<Named>,
     /// Packages the declarations take from git, a path, a URL or a

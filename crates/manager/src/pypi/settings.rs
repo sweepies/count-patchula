@@ -16,6 +16,7 @@ use crate::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// A section read strictly: `None` when present but not understood.
 #[derive(Debug)]
@@ -498,10 +499,21 @@ pub(crate) struct Discovery {
     pub resolved_lock: Option<String>,
 }
 
+/// What one lockfile records, by PEP 503 name.
+pub(crate) struct Recorded {
+    /// The version of the first package of each name, when it states one.
+    pub versions: Result<BTreeMap<String, Option<String>>, String>,
+    /// Where each package came from; `None` when the Count cannot read it.
+    origins: Option<Arc<BTreeMap<String, Origin>>>,
+}
+/// The lockfiles read so far, by path. A uv workspace's lock is every
+/// member's, and parsing a large one takes a good part of a second.
+pub(crate) type Locks = BTreeMap<String, Recorded>;
+
 /// What applies to the `pyproject.toml` at `path`: the indexes configured at
 /// or above it, the lockfiles uv and Poetry would read for it, and anything
 /// the Count cannot read.
-pub(crate) fn discover(path: &str, files: &Files) -> Discovery {
+pub(crate) fn discover(path: &str, files: &Files, locks: &mut Locks) -> Discovery {
     let dirs = ancestors(path);
     let mut origins = Origins::default();
     let mut pyprojects: Vec<(&str, Loaded<PyprojectFile>)> = Vec::new();
@@ -570,8 +582,17 @@ pub(crate) fn discover(path: &str, files: &Files) -> Discovery {
         (&pylock, LockFormat::Pylock),
     ] {
         if let Some(text) = files.get(lock) {
-            match text.read().ok().and_then(|text| locked(text, format)) {
-                Some(recorded) => origins.locks.push(recorded),
+            let recorded = locks
+                .entry(lock.clone())
+                .or_insert_with(|| match text.read() {
+                    Ok(text) => locked(text, format),
+                    Err(_) => Recorded {
+                        versions: Err("its lockfile, which the Count could not read".into()),
+                        origins: None,
+                    },
+                });
+            match &recorded.origins {
+                Some(recorded) => origins.locks.push(recorded.clone()),
                 None => origins.uncertain.push(unreadable(lock)),
             }
         }
@@ -735,10 +756,19 @@ enum LockFormat {
     Pylock,
 }
 
-/// What a lockfile records of each package, by normalised name; none when
-/// it does not parse, in which case it could record anything.
-fn locked(text: &str, format: LockFormat) -> Option<BTreeMap<String, Origin>> {
-    let doc = text.parse::<toml_edit::Document<String>>().ok()?;
+/// Reads the lockfile `text`, which could record anything when it does not
+/// parse.
+fn locked(text: &str, format: LockFormat) -> Recorded {
+    let doc = match toml_edit::Document::parse(text) {
+        Ok(doc) => doc,
+        Err(error) => {
+            return Recorded {
+                versions: Err(crate::pyproject::toml_error(text, &error)),
+                origins: None,
+            };
+        }
+    };
+    let mut versions = BTreeMap::new();
     let mut origins = BTreeMap::<String, Vec<Origin>>::new();
     let table = if format == LockFormat::Pylock {
         "packages"
@@ -754,21 +784,27 @@ fn locked(text: &str, format: LockFormat) -> Option<BTreeMap<String, Origin>> {
         let Some(name) = entry.get("name").and_then(toml_edit::Item::as_str) else {
             continue;
         };
+        let name = patchula_words::pep503(name);
+        versions.entry(name.clone()).or_insert_with(|| {
+            entry
+                .get("version")
+                .and_then(toml_edit::Item::as_str)
+                .map(str::to_owned)
+        });
         let origin = match format {
             LockFormat::Pylock => pylock_entry(entry),
             _ => lock_entry(entry, format == LockFormat::Poetry),
         };
-        origins
-            .entry(patchula_words::pep503(name))
-            .or_default()
-            .push(origin);
+        origins.entry(name).or_default().push(origin);
     }
-    Some(
-        origins
-            .into_iter()
-            .filter_map(|(name, entries)| Some((name, Origin::of(entries)?)))
-            .collect(),
-    )
+    let origins = origins
+        .into_iter()
+        .filter_map(|(name, entries)| Some((name, Origin::of(entries)?)))
+        .collect();
+    Recorded {
+        versions: Ok(versions),
+        origins: Some(Arc::new(origins)),
+    }
 }
 
 /// Where one lockfile entry says its package came from. Entries for one
