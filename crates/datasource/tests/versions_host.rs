@@ -541,14 +541,16 @@ async fn a_tag_the_mirror_leaves_undated_is_dated_through_github() {
 /// Undated floating tags no candidate names — `v1` and `v2` below a `v2.0.0`
 /// baseline — no longer send the whole tag catalog to GitHub: the mirror
 /// answers, and those tags are listed unchecked. An undated tag a candidate
-/// names still goes to GitHub.
+/// names still goes to GitHub. A prerelease leaves its tag undated, as it does
+/// on GitHub.
 #[tokio::test]
 async fn undated_tags_below_the_candidates_keep_the_mirror() {
     use patchula_datasource::Candidates;
     use patchula_words::Scheme;
     struct Floating {
         requests: Mutex<Vec<String>>,
-        newer_floating: bool,
+        /// One more tag, and whether a prerelease is at it.
+        extra: Option<(&'static str, bool)>,
     }
     impl Transport for Floating {
         fn send(&self, request: reqwest::Request) -> Exchange<'_> {
@@ -571,15 +573,21 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
                         json!({"tag":"v2.0.0","sha":"2".repeat(40)}),
                         json!({"tag":"v2.1.0","sha":"3".repeat(40)}),
                     ];
-                    if self.newer_floating {
-                        tags.push(json!({"tag":"v3","sha":"4".repeat(40)}));
+                    if let Some((tag, _)) = self.extra {
+                        tags.push(json!({"tag":tag,"sha":"4".repeat(40)}));
                     }
                     json!({"tags":tags,"truncated":false})
                 } else {
-                    json!({"releases":[
-                        {"tag":"v2.0.0","date":"2026-01-01T00:00:00Z","prerelease":false},
-                        {"tag":"v2.1.0","date":"2026-02-01T00:00:00Z","prerelease":false}
-                    ],"truncated":false})
+                    let mut releases = vec![
+                        json!({"tag":"v2.0.0","date":"2026-01-01T00:00:00Z","prerelease":false}),
+                        json!({"tag":"v2.1.0","date":"2026-02-01T00:00:00Z","prerelease":false}),
+                    ];
+                    if let Some((tag, true)) = self.extra {
+                        releases.push(
+                            json!({"tag":tag,"date":"2026-03-01T00:00:00Z","prerelease":true}),
+                        );
+                    }
+                    json!({"releases":releases,"truncated":false})
                 };
                 Ok(Response {
                     status: reqwest::StatusCode::OK,
@@ -590,11 +598,16 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
             })
         }
     }
-    for newer_floating in [false, true] {
+    for (extra, from_github) in [
+        (None, false),
+        (Some(("v3", false)), true),
+        (Some(("v3.0.0", true)), true),
+        (Some(("v1.5.0", true)), false),
+    ] {
         let cache = memory().await;
         let transport = Arc::new(Floating {
             requests: Mutex::new(Vec::new()),
-            newer_floating,
+            extra,
         });
         let github = patchula_github::Client::with_transport(
             "offline",
@@ -625,8 +638,8 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
             .unwrap()
             .iter()
             .any(|path| !path.starts_with("/data/"));
-        assert_eq!(asked_github, newer_floating);
-        if newer_floating {
+        assert_eq!(asked_github, from_github, "{extra:?}");
+        if from_github {
             continue;
         }
         let catalog = result.unwrap();
@@ -636,8 +649,8 @@ async fn undated_tags_below_the_candidates_keep_the_mirror() {
             patchula_datasource::Published::parse("2026-02-01T00:00:00Z")
         );
         assert!(!at("v2.1.0").unchecked);
-        for floating in ["v1", "v2"] {
-            assert!(at(floating).unchecked && at(floating).published_at.is_none());
+        for undated in ["v1", "v2"].into_iter().chain(extra.map(|(tag, _)| tag)) {
+            assert!(at(undated).unchecked && at(undated).published_at.is_none());
         }
     }
 }

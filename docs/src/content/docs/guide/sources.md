@@ -79,7 +79,8 @@ mise's registry are read from the public
 [mise-versions](https://mise-versions.jdx.dev) mirror instead of the GitHub API:
 `releases.json` and `tags.json`, validated by ETag. A `pkl` package's
 repository is read the same way. The mirror dates a tag only
-by its release, so when a `github-tags` lookup finds a
+by its release, and a release marked as a prerelease dates no tag, so when a
+`github-tags` lookup finds a
 [candidate](#dates-and-release-age) tag without one, which may be an
 annotated tag with a tagger date, that repository's tags are read from GitHub
 instead. An undated tag that is no candidate, such as a floating `v3` below

@@ -57,11 +57,10 @@ impl Client {
                 "mise-versions release catalog is truncated; full range unavailable".into(),
             ));
         }
-        let dates: BTreeMap<_, _> = releases
+        let counted = releases
             .releases
             .iter()
-            .map(|r| (r.tag.clone(), r.date.clone()))
-            .collect();
+            .filter(|entry| super::github::release_counts(false, entry.prerelease));
         let versions = if source == Source::GithubTags {
             let Some(tags) = self.mirror_list(package, "tags").await? else {
                 return Ok(None);
@@ -72,12 +71,14 @@ impl Client {
                 ));
             }
             // Tags carry no reliable dates of their own; the releases
-            // document dates them. A tag it leaves undated may be an
+            // document dates them, except by a prerelease, which dates no
+            // tag on GitHub either. A tag it leaves undated may be an
             // annotated tag, which GitHub dates by its tagger: the mirror
             // cannot tell, so when the lookup's candidates name such a tag,
             // GitHub's own tag catalog answers instead. An undated tag no
             // candidate names — a floating `v1` below the baseline — is
             // listed unchecked, and the mirror still answers.
+            let dates: BTreeMap<_, _> = counted.map(|r| (r.tag.clone(), r.date.clone())).collect();
             let wanted = self.candidates.wanted();
             let date = |tag: &MirrorEntry| dates.get(&tag.tag).cloned().flatten();
             if tags
@@ -101,10 +102,7 @@ impl Client {
                 })
                 .collect()
         } else {
-            releases
-                .releases
-                .iter()
-                .filter(|entry| super::github::release_counts(false, entry.prerelease))
+            counted
                 .map(|entry| {
                     Version::from(Release {
                         digest: None,
