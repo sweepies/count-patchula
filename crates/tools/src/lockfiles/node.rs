@@ -216,9 +216,15 @@ impl Runner {
             .creates
             .then(|| jobs.iter().find_map(|job| job.lockfile.as_deref()))
             .flatten();
-        if creates == Some("yarn.lock") && yarn_family(root, directory)? == Family::Classic {
-            // aube keeps the Classic format of the lock it finds.
-            std::fs::write(cwd.join("yarn.lock"), CLASSIC_HEADER).map_err(|e| e.to_string())?;
+        if creates == Some("yarn.lock") {
+            let start = match yarn_family(root, directory)? {
+                // aube keeps the Classic format of the lock it finds.
+                Family::Classic => CLASSIC_HEADER,
+                // An empty lock tells Yarn the project starts here, not at a
+                // manifest above.
+                Family::Berry => "",
+            };
+            std::fs::write(cwd.join("yarn.lock"), start).map_err(|e| e.to_string())?;
         }
         let leaves: Vec<&str> = node_locks()
             .into_iter()
@@ -597,10 +603,8 @@ impl Runner {
         public: bool,
     ) -> Result<(), Failure> {
         let manifest = std::fs::read_to_string(cwd.join("package.json")).ok();
-        let lock = std::fs::read_to_string(cwd.join("yarn.lock")).ok();
-        if let Some(lock) = &lock
-            && family(lock) != Some(Family::Berry)
-        {
+        let lock = std::fs::read_to_string(cwd.join("yarn.lock")).unwrap_or_default();
+        if !lock.is_empty() && family(&lock) != Some(Family::Berry) {
             return Err("cannot determine the Yarn lockfile format".into());
         }
         let yarn = yarn_version(manifest.as_deref(), versions, default_version("yarn")?)?;
@@ -608,7 +612,7 @@ impl Runner {
         // Yarn 3, resolves each package again within the ranges that ask
         // for it and leaves the manifests alone. Yarn 2 has no such command.
         let mut args: Vec<String> = match refresh {
-            Some(_) if lock.is_some() && context::at_least(&yarn, 3, 0) => {
+            Some(_) if !lock.is_empty() && context::at_least(&yarn, 3, 0) => {
                 vec!["up".into(), "--recursive".into(), "**".into()]
             }
             _ => vec!["install".into()],
@@ -777,9 +781,13 @@ fn refuse_code_sources(
         }
     }
     let lock = context::join(directory, leaf);
-    let sources = std::fs::read_to_string(root.join(&lock)).map_or(sources::Lock::Clean, |text| {
+    let text = std::fs::read_to_string(root.join(&lock)).unwrap_or_default();
+    // A lock the run creates names no source yet.
+    let sources = if text.is_empty() {
+        sources::Lock::Clean
+    } else {
         lock_sources(engine, &lock, &text)
-    });
+    };
     match sources {
         sources::Lock::Clean => {}
         sources::Lock::Refused(reason) => return Err(Failure::Refused(reason)),

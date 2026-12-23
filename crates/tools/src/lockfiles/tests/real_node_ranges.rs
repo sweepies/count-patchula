@@ -361,3 +361,57 @@ async fn real_node_tools_create_a_missing_lock() {
         assert!(text.contains("1.0.2"), "{label}: {text}");
     }
 }
+
+/// A project below a workspace that leaves it out gets a lockfile of its
+/// own, and the workspace's stays as it is.
+#[tokio::test]
+async fn real_node_tools_create_a_lock_below_another_project() {
+    let (registry, _temp) = registry();
+    for (leaf, manager, named, seed) in [
+        (
+            "package-lock.json",
+            Manager::Npm,
+            "npm@11.0.0",
+            npm_seed(&registry),
+        ),
+        (
+            "yarn.lock",
+            Manager::Npm,
+            "yarn@4.19.0",
+            BERRY_SEED.to_owned(),
+        ),
+        ("bun.lock", Manager::Bun, "bun@1.4.5", bun_seed(&registry)),
+    ] {
+        let mut files = project(&registry, leaf, seed).files;
+        if leaf == "yarn.lock" {
+            files.insert(".yarnrc.yml".into(), yarnrc(&registry));
+        }
+        files.insert(
+            "examples/demo/package.json".into(),
+            files["package.json"].clone(),
+        );
+        // npm and aube read only the `.npmrc` beside the project.
+        files.insert("examples/demo/.npmrc".into(), files[".npmrc"].clone());
+        let manifest = files.get_mut("package.json").unwrap();
+        *manifest = manifest.replacen(
+            '{',
+            &format!("{{\n  \"packageManager\": \"{named}\",\n  \"workspaces\": [\"packages/*\"],"),
+            1,
+        );
+        let mut executor = fixture(files.clone(), false, true);
+        Arc::get_mut(&mut executor).unwrap().node_registry = Some(registry.clone());
+        let path = format!("examples/demo/{leaf}");
+        let (p, warnings) = create(&files, &[(manager, &path)], executor).await;
+        assert_eq!(
+            p.contents().keys().collect::<Vec<_>>(),
+            [&path],
+            "{:?} {warnings:?}",
+            p.action()
+        );
+        assert!(
+            p.contents()[&path].contains("1.0.2"),
+            "{}",
+            p.contents()[&path]
+        );
+    }
+}

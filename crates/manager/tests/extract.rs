@@ -8746,6 +8746,7 @@ fn node_projects_name_the_lockfile_of_their_package_manager() {
                 ("package.json", r#"{"private":true}"#),
                 ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
                 ("packages/a/package.json", plain),
+                ("site/package.json", with("pnpm@10.1.0").as_str()),
             ],
             vec!["pnpm-lock.yaml"],
         ),

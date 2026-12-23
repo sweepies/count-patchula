@@ -124,7 +124,8 @@ For a `package.json`, the first of these that applies names the package manager:
 5. npm.
 
 He adds no lockfile for pnpm 8 or older, which reads an older format than he
-writes. If he picks the wrong one, set `packageManager`.
+writes, or for a pnpm project below a workspace that leaves it out, where pnpm
+installs the workspace instead. If he picks the wrong one, set `packageManager`.
 
 ## A PR of its own {#a-pr-of-its-own}
 

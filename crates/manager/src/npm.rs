@@ -780,6 +780,15 @@ fn lockfile(files: &Files, catalogs: &Catalogs, path: &str) -> Option<(Manager, 
                 _ => return None,
             }
         };
+        // pnpm run below a workspace that leaves the project out installs
+        // the workspace, so no lockfile of its own would be read.
+        let mut up = parent(root);
+        while let Some(dir) = up.filter(|_| lock == roles::PNPM_LOCK) {
+            if catalogs.pnpm.contains_key(dir) {
+                return None;
+            }
+            up = parent(dir);
+        }
         (root, lock)
     };
     let manager = if lock == roles::BUN_LOCK {
